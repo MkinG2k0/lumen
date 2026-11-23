@@ -1,7 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import isString from "lodash/isString";
 
-import type { Clip, CursorStatus, GrokUsage, KeyStatus, MachineStats, Note, OcrResult, Snippet } from "./types";
+import { defaultLayout, type PanelLayout, type PanelLive } from "./panel";
+import { defaultFeatures, type ChatThread, type ChatTurn, type Clip, type CursorStatus, type FeatureId, type GrokUsage, type KeyStatus, type MachineStats, type Note, type OcrResult, type Snippet, type WindowPrefs } from "./types";
 
 export function desktop(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -79,6 +81,67 @@ const sampleCursor: CursorStatus = {
   note: "Пример для предпросмотра в браузере. В окне Lumen здесь будут данные этой машины.",
 };
 
+const CHAT_STORE = "lumen.chats";
+
+function emptyChat(): ChatThread {
+  return { id: `c${Date.now().toString(36)}`, title: "Новый", updatedAt: Date.now(), messages: [] };
+}
+
+function readChats(): ChatThread[] {
+  try {
+    const raw = localStorage.getItem(CHAT_STORE);
+    if (raw) {
+      const parsed = JSON.parse(raw) as ChatThread[];
+      if (parsed.length > 0) return parsed;
+    }
+  } catch {
+    /* ниже создаём пустой чат */
+  }
+  const created = [emptyChat()];
+  localStorage.setItem(CHAT_STORE, JSON.stringify(created));
+  return created;
+}
+
+function writeChats(chats: ChatThread[], activeId: string): ChatTurn {
+  const next = chats.length > 0 ? chats : [emptyChat()];
+  localStorage.setItem(CHAT_STORE, JSON.stringify(next));
+  return { chats: next, activeId: activeId || next[0].id };
+}
+
+function browserNew(): ChatTurn {
+  const chats = readChats();
+  const blank = chats.find((chat) => chat.messages.length === 0);
+  if (blank) return { chats, activeId: blank.id };
+  const created = emptyChat();
+  return writeChats([created, ...chats], created.id);
+}
+
+function browserDelete(id: string): ChatTurn {
+  const next = readChats().filter((chat) => chat.id !== id);
+  const saved = next.length > 0 ? next : [emptyChat()];
+  return writeChats(saved, saved[0].id);
+}
+
+function browserSend(id: string, text: string, images: string[]): ChatTurn {
+  const chats = readChats();
+  const chat = chats.find((item) => item.id === id) ?? chats[0];
+  const now = Date.now();
+  chat.messages.push({ id: `m${now}`, role: "user", text, images, createdAt: now });
+  chat.messages.push({
+    id: `a${now}`,
+    role: "assistant",
+    text: "В браузере Grok не отвечает. В окне Lumen чат идёт с ключом из настроек.",
+    images: [],
+    createdAt: now,
+  });
+  if (chat.title === "Новый") {
+    const line = text.trim().split(/\s+/).join(" ");
+    chat.title = (line || (images.length > 0 ? "Фото" : "Новый")).slice(0, 42);
+  }
+  chat.updatedAt = now;
+  return writeChats(chats, chat.id);
+}
+
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   try {
     return await invoke<T>(command, args);
@@ -119,9 +182,40 @@ export const api = {
   clearKey: () => call<KeyStatus>("grok_key_clear"),
   importKey: () => call<KeyStatus>("grok_key_import"),
   grokUsage: () => (desktop() ? call<GrokUsage>("grok_usage") : Promise.resolve(sampleUsage)),
+  chats: () => (desktop() ? call<ChatThread[]>("chats_list") : Promise.resolve(readChats())),
+  chatNew: () => (desktop() ? call<ChatTurn>("chats_new") : Promise.resolve(browserNew())),
+  chatDelete: (id: string) =>
+    desktop() ? call<ChatTurn>("chats_delete", { id }) : Promise.resolve(browserDelete(id)),
+  chatSend: (id: string, text: string, images: string[]) =>
+    desktop() ? call<ChatTurn>("chats_send", { id, text, images }) : Promise.resolve(browserSend(id, text, images)),
   stats: () => (desktop() ? call<MachineStats>("stats_now") : Promise.resolve(sampleStats)),
+  panelLayout: () => (desktop() ? call<PanelLayout>("panel_layout") : Promise.resolve(defaultLayout())),
+  panelSave: (layout: PanelLayout) =>
+    desktop() ? call<PanelLayout>("panel_save", { layout }) : Promise.resolve(layout),
+  panelLive: () =>
+    desktop()
+      ? call<PanelLive>("panel_live")
+      : Promise.resolve({
+          temp: 2,
+          condition: "облачно",
+          place: "Москва",
+          humidity: 70,
+          diskUsed: 400_000_000_000,
+          diskTotal: 1_000_000_000_000,
+          host: "ПК",
+          linked: false,
+        }),
   hide: () => (desktop() ? call<void>("hide_window") : Promise.resolve()),
   show: (mode: string) => (desktop() ? call<void>("show_window", { mode }) : Promise.resolve()),
+  dragWindow: () => (desktop() ? getCurrentWindow().startDragging() : Promise.resolve()),
+  windowPrefs: () =>
+    desktop()
+      ? call<WindowPrefs>("window_prefs")
+      : Promise.resolve({ closeOutside: false, pinned: false, autostart: false, features: defaultFeatures() }),
+  setCloseOutside: (value: boolean) => call<WindowPrefs>("set_close_outside", { value }),
+  setAutostart: (value: boolean) => call<WindowPrefs>("set_autostart", { value }),
+  setPinned: (value: boolean) => call<WindowPrefs>("set_pinned", { value }),
+  setFeature: (id: FeatureId, value: boolean) => call<WindowPrefs>("set_feature", { id, value }),
   status: () =>
     desktop()
       ? call<{ shortcutError: string | null }>("app_status")

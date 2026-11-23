@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 
+import { ExpandIcon, PinIcon, TrashIcon } from "../icons";
 import { ago } from "../lib/format";
 import type { Clip } from "../types";
 
@@ -33,8 +34,14 @@ export function ClipboardView({ clips, onCopy, onPin, onRemove, onClear }: Props
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
-        <button className="quiet shrink-0" onClick={onClear} disabled={clips.every((clip) => clip.pinned)}>
-          Очистить
+        <button
+          className="icon-btn shrink-0"
+          title="Очистить"
+          aria-label="Очистить"
+          onClick={onClear}
+          disabled={clips.every((clip) => clip.pinned)}
+        >
+          <TrashIcon />
         </button>
       </div>
       {visible.length === 0 && (
@@ -54,19 +61,32 @@ export function ClipboardView({ clips, onCopy, onPin, onRemove, onClear }: Props
                 <p>{clip.text}</p>
               )}
             </button>
-            <div className="mt-2 flex items-center gap-3">
-              <span className="hint">{clip.pinned ? "закреплён · " : ""}{ago(clip.createdAt)}</span>
-              {clip.kind !== "image" && (
-                <button className="quiet" onClick={() => setOpenId((value) => (value === clip.id ? null : clip.id))}>
-                  {openId === clip.id ? "Свернуть" : "Весь текст"}
+            <div className="mt-2 flex items-center gap-1">
+              <span className="hint">{ago(clip.createdAt)}</span>
+              <span className="ml-auto flex items-center">
+                {clip.kind !== "image" && (
+                  <button
+                    className="icon-btn"
+                    title={openId === clip.id ? "Свернуть" : "Весь текст"}
+                    aria-label={openId === clip.id ? "Свернуть" : "Весь текст"}
+                    onClick={() => setOpenId((value) => (value === clip.id ? null : clip.id))}
+                  >
+                    <ExpandIcon open={openId === clip.id} />
+                  </button>
+                )}
+                <button
+                  className="icon-btn"
+                  title={clip.pinned ? "Открепить" : "Закрепить"}
+                  aria-label={clip.pinned ? "Открепить" : "Закрепить"}
+                  aria-pressed={clip.pinned}
+                  onClick={() => onPin(clip.id)}
+                >
+                  <PinIcon filled={clip.pinned} />
                 </button>
-              )}
-              <button className="quiet" onClick={() => onPin(clip.id)}>
-                {clip.pinned ? "Открепить" : "Закрепить"}
-              </button>
-              <button className="quiet" onClick={() => onRemove(clip.id)}>
-                Удалить
-              </button>
+                <button className="icon-btn" title="Удалить" aria-label="Удалить" onClick={() => onRemove(clip.id)}>
+                  <TrashIcon />
+                </button>
+              </span>
             </div>
           </article>
         ))}

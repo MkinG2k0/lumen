@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use tauri::{
@@ -7,9 +8,167 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, ShortcutState};
 
+use crate::models::{Features, WindowPrefs};
 use crate::paste::{input_anchor, remember_paste_target};
-use windows::Win32::Foundation::RECT;
 use crate::state::{guard, AppState};
+use windows::Win32::Foundation::RECT;
+
+pub fn load_prefs(root: &Path) -> WindowPrefs {
+    std::fs::read(root.join("window.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn write_prefs(root: &Path, prefs: &WindowPrefs) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(prefs).map_err(|err| err.to_string())?;
+    std::fs::write(root.join("window.json"), bytes).map_err(|err| err.to_string())
+}
+
+fn store_geometry(window: &WebviewWindow, prefs: &mut WindowPrefs) {
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    if let Ok(pos) = window.outer_position() {
+        prefs.x = Some(pos.x as f64 / scale);
+        prefs.y = Some(pos.y as f64 / scale);
+    }
+    if let Ok(size) = window.outer_size() {
+        let width = size.width as f64 / scale;
+        let height = size.height as f64 / scale;
+        if width >= 200.0 && height >= 200.0 {
+            prefs.w = Some(width);
+            prefs.h = Some(height);
+        }
+    }
+}
+
+fn clamp_on_screen(window: &WebviewWindow, x: f64, y: f64, width: f64, height: f64) -> (f64, f64) {
+    let Ok(monitors) = window.available_monitors() else {
+        return (x, y);
+    };
+    let mut fallback: Option<(f64, f64, f64, f64)> = None;
+    for monitor in monitors {
+        let scale = monitor.scale_factor().max(0.5);
+        let pos = monitor.position();
+        let size = monitor.size();
+        let left = pos.x as f64 / scale;
+        let top = pos.y as f64 / scale;
+        let right = left + size.width as f64 / scale;
+        let bottom = top + size.height as f64 / scale;
+        if fallback.is_none() {
+            fallback = Some((left, top, right, bottom));
+        }
+        let cx = x + width / 2.0;
+        let cy = y + 24.0;
+        if cx >= left && cx < right && cy >= top && cy < bottom {
+            let next_x = x.clamp(left, (right - width).max(left));
+            let next_y = y.clamp(top, (bottom - height).max(top));
+            return (next_x, next_y);
+        }
+    }
+    let Some((left, top, right, bottom)) = fallback else {
+        return (x, y);
+    };
+    (
+        x.clamp(left, (right - width).max(left)),
+        y.clamp(top, (bottom - height).max(top)),
+    )
+}
+
+fn covers_monitor(window: &WebviewWindow) -> bool {
+    let Ok(size) = window.outer_size() else {
+        return false;
+    };
+    let Ok(monitors) = window.available_monitors() else {
+        return false;
+    };
+    monitors.into_iter().any(|monitor| {
+        let monitor_size = monitor.size();
+        size.width + 8 >= monitor_size.width && size.height + 8 >= monitor_size.height
+    })
+}
+
+fn restore(window: &WebviewWindow, prefs: &WindowPrefs) {
+    let mut width = 460.0;
+    let mut height = 640.0;
+    if let (Some(saved_w), Some(saved_h)) = (prefs.w, prefs.h) {
+        width = saved_w.clamp(420.0, 1600.0);
+        height = saved_h.clamp(520.0, 1600.0);
+        let _ = window.set_size(LogicalSize::new(width, height));
+    } else if let Ok(size) = window.outer_size() {
+        let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+        width = size.width as f64 / scale;
+        height = size.height as f64 / scale;
+    }
+    let (Some(x), Some(y)) = (prefs.x, prefs.y) else {
+        return;
+    };
+    let (x, y) = clamp_on_screen(window, x, y, width, height);
+    let _ = window.set_position(LogicalPosition::new(x, y));
+}
+
+fn arm_dismiss(state: &AppState) {
+    let prefs = guard(&state.prefs).clone();
+    let mode = guard(&state.open_mode).clone();
+    *guard(&state.dismiss_on_blur) = !prefs.pinned && (prefs.close_outside || mode == "clipboard");
+}
+
+fn logical_size(window: &WebviewWindow) -> (f64, f64) {
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    window
+        .outer_size()
+        .map(|outer| (outer.width as f64 / scale, outer.height as f64 / scale))
+        .unwrap_or((460.0, 640.0))
+}
+
+fn home_origin(window: &WebviewWindow, width: f64, height: f64) -> Option<(f64, f64)> {
+    let cursor = window.cursor_position().ok()?;
+    let monitors = window.available_monitors().ok()?;
+    let monitor = monitors.into_iter().find(|monitor| {
+        let pos = monitor.position();
+        let size = monitor.size();
+        cursor.x >= pos.x as f64
+            && cursor.x < pos.x as f64 + size.width as f64
+            && cursor.y >= pos.y as f64
+            && cursor.y < pos.y as f64 + size.height as f64
+    })?;
+    let scale = monitor.scale_factor().max(0.5);
+    let monitor_size = monitor.size();
+    let pos = monitor.position();
+    let left = pos.x as f64 / scale;
+    let top = pos.y as f64 / scale;
+    let right = left + monitor_size.width as f64 / scale;
+    let bottom = top + monitor_size.height as f64 / scale;
+    let x = left + (monitor_size.width as f64 / scale - width) / 2.0;
+    let y = top + 16.0;
+    Some((
+        x.clamp(left, (right - width).max(left)),
+        y.clamp(top, (bottom - height).max(top)),
+    ))
+}
+
+fn snap_home(window: &WebviewWindow) -> Option<(f64, f64)> {
+    let (width, height) = logical_size(window);
+    let (x, y) = home_origin(window, width, height)?;
+    let _ = window.set_position(LogicalPosition::new(x, y));
+    Some((x, y))
+}
+
+fn dock_home(window: &WebviewWindow, prefs: &WindowPrefs) {
+    let (width, height) = match (prefs.w, prefs.h) {
+        (Some(w), Some(h)) => {
+            let width = w.clamp(420.0, 1600.0);
+            let height = h.clamp(520.0, 1600.0);
+            let _ = window.set_size(LogicalSize::new(width, height));
+            (width, height)
+        }
+        _ => logical_size(window),
+    };
+    if let Some((x, y)) = home_origin(window, width, height) {
+        let _ = window.set_position(LogicalPosition::new(x, y));
+    } else {
+        place(window);
+    }
+}
 
 pub fn place(window: &WebviewWindow) {
     let Ok(cursor) = window.cursor_position() else {
@@ -94,8 +253,14 @@ fn place_near_rect(window: &WebviewWindow, anchor: RECT) {
             x = field_left - width - gap;
         }
     }
-    x = x.clamp(work_left + margin, (work_right - width - margin).max(work_left + margin));
-    y = y.clamp(work_top + margin, (work_bottom - height - margin).max(work_top + margin));
+    x = x.clamp(
+        work_left + margin,
+        (work_right - width - margin).max(work_left + margin),
+    );
+    y = y.clamp(
+        work_top + margin,
+        (work_bottom - height - margin).max(work_top + margin),
+    );
     let _ = window.set_size(LogicalSize::new(width, height));
     let _ = window.set_position(LogicalPosition::new(x, y));
 }
@@ -147,10 +312,13 @@ pub fn place_near_cursor(window: &WebviewWindow) {
     let _ = window.set_position(LogicalPosition::new(x, y));
 }
 
-pub fn hide_if_clipboard_blur(app: &AppHandle) {
+pub fn hide_on_blur(app: &AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
+    if guard(&state.prefs).pinned {
+        return;
+    }
     if !*guard(&state.dismiss_on_blur) || Instant::now() < *guard(&state.blur_after) {
         return;
     }
@@ -158,24 +326,106 @@ pub fn hide_if_clipboard_blur(app: &AppHandle) {
         return;
     }
     *guard(&state.dismiss_on_blur) = false;
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
+    hide_main(app);
+}
+
+pub fn remember(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    if guard(&state.capture).is_some() || covers_monitor(&window) {
+        return;
     }
+    let mut prefs = guard(&state.prefs);
+    store_geometry(&window, &mut prefs);
+    let snapshot = prefs.clone();
+    drop(prefs);
+    let _ = write_prefs(&state.root, &snapshot);
+}
+
+pub fn hide_main(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if let Some(state) = app.try_state::<AppState>() {
+        let capturing = guard(&state.capture).is_some();
+        let pinned = guard(&state.prefs).pinned;
+        let mode = guard(&state.open_mode).clone();
+        if !capturing && (pinned || mode != "clipboard") {
+            let mut prefs = guard(&state.prefs);
+            store_geometry(&window, &mut prefs);
+            let snapshot = prefs.clone();
+            drop(prefs);
+            let _ = write_prefs(&state.root, &snapshot);
+        }
+    }
+    let _ = window.hide();
+}
+
+fn clipboard_blocked(app: &AppHandle, mode: &str) -> bool {
+    mode == "clipboard"
+        && app
+            .try_state::<AppState>()
+            .is_some_and(|state| !guard(&state.prefs).features.clipboard)
+}
+
+fn apply_feature(features: &mut Features, id: &str, value: bool) -> Result<(), String> {
+    match id {
+        "clipboard" => features.clipboard = value,
+        "load" => features.load = value,
+        "translate" => features.translate = value,
+        "capture" => features.capture = value,
+        "notes" => features.notes = value,
+        "timer" => features.timer = value,
+        "dropper" => features.dropper = value,
+        "units" => features.units = value,
+        "cursor" => features.cursor = value,
+        "snippets" => features.snippets = value,
+        "chat" => features.chat = value,
+        _ => return Err("Неизвестная фича".into()),
+    }
+    Ok(())
 }
 
 pub fn open(app: &AppHandle, mode: &str) {
+    let mode = if clipboard_blocked(app, mode) { "home" } else { mode };
     remember_paste_target(app);
     if let Some(state) = app.try_state::<AppState>() {
-        *guard(&state.dismiss_on_blur) = mode == "clipboard";
+        *guard(&state.open_mode) = mode.to_string();
         *guard(&state.blur_after) = Instant::now() + Duration::from_millis(280);
+        arm_dismiss(&state);
     }
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    if mode == "clipboard" {
+    let pinned = app
+        .try_state::<AppState>()
+        .is_some_and(|state| guard(&state.prefs).pinned);
+    let saved = app.try_state::<AppState>().and_then(|state| {
+        let prefs = guard(&state.prefs).clone();
+        if prefs.x.is_some() && prefs.y.is_some() {
+            Some(prefs)
+        } else {
+            None
+        }
+    });
+    let visible = window.is_visible().unwrap_or(false);
+    if mode == "clipboard" && !pinned {
         place_near_input(&window);
-    } else {
-        place(&window);
+    } else if !visible || covers_monitor(&window) {
+        let dock = !pinned && !covers_monitor(&window) && saved.is_some();
+        if dock {
+            if let Some(prefs) = saved.as_ref() {
+                dock_home(&window, prefs);
+            }
+        } else if let Some(prefs) = saved {
+            restore(&window, &prefs);
+        } else {
+            place(&window);
+        }
     }
     let _ = window.unminimize();
     let _ = window.set_always_on_top(true);
@@ -189,7 +439,7 @@ pub fn toggle(app: &AppHandle) {
         return;
     };
     if window.is_visible().unwrap_or(false) {
-        let _ = window.hide();
+        hide_main(app);
     } else {
         open(app, "home");
     }
@@ -260,14 +510,88 @@ pub fn install_tray(app: &AppHandle) -> tauri::Result<()> {
 
 #[tauri::command]
 pub fn hide_window(app: AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
+    hide_main(&app);
 }
 
 #[tauri::command]
 pub fn show_window(app: AppHandle, mode: String) {
     open(&app, &mode);
+}
+
+#[tauri::command]
+pub fn window_prefs(state: tauri::State<'_, AppState>) -> WindowPrefs {
+    guard(&state.prefs).clone()
+}
+
+#[tauri::command]
+pub fn set_autostart(state: tauri::State<'_, AppState>, value: bool) -> Result<WindowPrefs, String> {
+    crate::autostart::apply(value)?;
+    let mut prefs = guard(&state.prefs);
+    prefs.autostart = value;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_close_outside(
+    state: tauri::State<'_, AppState>,
+    value: bool,
+) -> Result<WindowPrefs, String> {
+    let snapshot = {
+        let mut prefs = guard(&state.prefs);
+        prefs.close_outside = value;
+        let snapshot = prefs.clone();
+        write_prefs(&state.root, &snapshot)?;
+        snapshot
+    };
+    arm_dismiss(&state);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_pinned(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    value: bool,
+) -> Result<WindowPrefs, String> {
+    let capturing = guard(&state.capture).is_some();
+    let snapshot = {
+        let mut prefs = guard(&state.prefs);
+        prefs.pinned = value;
+        if !capturing {
+            if let Some(window) = app.get_webview_window("main") {
+                if value {
+                    store_geometry(&window, &mut prefs);
+                } else if let Some((x, y)) = snap_home(&window) {
+                    prefs.x = Some(x);
+                    prefs.y = Some(y);
+                }
+            }
+        }
+        let snapshot = prefs.clone();
+        write_prefs(&state.root, &snapshot)?;
+        snapshot
+    };
+    arm_dismiss(&state);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_feature(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    value: bool,
+) -> Result<WindowPrefs, String> {
+    let snapshot = {
+        let mut prefs = guard(&state.prefs);
+        apply_feature(&mut prefs.features, &id, value)?;
+        let snapshot = prefs.clone();
+        write_prefs(&state.root, &snapshot)?;
+        snapshot
+    };
+    arm_dismiss(&state);
+    Ok(snapshot)
 }
 
 #[tauri::command]

@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { evaluateExpression } from "../lib/math";
-import type { Mode, Snippet } from "../types";
+import { modeAllowed, type Features, type Mode, type Snippet } from "../types";
 
 type Command = { title: string; hint: string; mode: Mode };
 
 const COMMANDS: Command[] = [
+  { title: "Чат", hint: "grok и фото", mode: "chat" },
   { title: "Буфер", hint: "Alt+V", mode: "clipboard" },
   { title: "Нагрузка", hint: "процессор и память", mode: "load" },
   { title: "Перевести текст", hint: "язык", mode: "translate" },
@@ -13,20 +14,28 @@ const COMMANDS: Command[] = [
   { title: "Заметки", hint: "короткие", mode: "notes" },
   { title: "Таймер, пипетка, единицы", hint: "инструменты", mode: "tools" },
   { title: "Лимиты Cursor", hint: "план и расход", mode: "cursor" },
+  { title: "Панель", hint: "экран на столе", mode: "panel" },
 ];
 
 type Row =
   | { key: string; title: string; hint: string; run: () => void }
   | { key: string; title: string; hint: string; run: () => void };
 
+function toolTitle(features: Features) {
+  return [features.timer ? "Таймер" : "", features.dropper ? "Пипетка" : "", features.units ? "Единицы" : ""]
+    .filter((item) => item.length > 0)
+    .join(", ");
+}
+
 type Props = {
   snippets: Snippet[];
+  features: Features;
   onMode: (mode: Mode) => void;
   onCopy: (text: string) => void;
   onCreateSnippet: (title: string, body: string) => Promise<void>;
 };
 
-export function Home({ snippets, onMode, onCopy, onCreateSnippet }: Props) {
+export function Home({ snippets, features, onMode, onCopy, onCreateSnippet }: Props) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [openForm, setOpenForm] = useState(false);
@@ -46,15 +55,18 @@ export function Home({ snippets, onMode, onCopy, onCreateSnippet }: Props) {
       });
     }
     for (const command of COMMANDS) {
-      if (!q || command.title.toLowerCase().includes(q) || command.hint.toLowerCase().includes(q)) {
+      if (!modeAllowed(command.mode, features)) continue;
+      const title = command.mode === "tools" ? toolTitle(features) : command.title;
+      if (!q || title.toLowerCase().includes(q) || command.hint.toLowerCase().includes(q)) {
         list.push({
           key: command.mode,
-          title: command.title,
+          title,
           hint: command.hint,
           run: () => onMode(command.mode),
         });
       }
     }
+    if (!features.snippets) return list;
     for (const snippet of snippets) {
       if (!q || snippet.title.toLowerCase().includes(q) || snippet.body.toLowerCase().includes(q)) {
         list.push({
@@ -66,7 +78,7 @@ export function Home({ snippets, onMode, onCopy, onCreateSnippet }: Props) {
       }
     }
     return list;
-  }, [onCopy, onMode, query, snippets]);
+  }, [features, onCopy, onMode, query, snippets]);
 
   useEffect(() => {
     setActive(0);
@@ -112,7 +124,7 @@ export function Home({ snippets, onMode, onCopy, onCreateSnippet }: Props) {
         ))}
       </div>
       <div className="mt-auto pt-2">
-        {openForm ? (
+        {features.snippets && openForm ? (
           <form
             className="flex flex-col gap-2"
             onSubmit={(event) => {
@@ -135,11 +147,11 @@ export function Home({ snippets, onMode, onCopy, onCreateSnippet }: Props) {
               </button>
             </div>
           </form>
-        ) : (
+        ) : features.snippets ? (
           <button className="quiet" onClick={() => setOpenForm(true)}>
             Новый сниппет
           </button>
-        )}
+        ) : null}
       </div>
     </div>
   );

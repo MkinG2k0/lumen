@@ -5,15 +5,17 @@ type Props = {
   result: OcrResult | null;
   error: string;
   onStart: () => void;
+  canTranslate: boolean;
   onTranslate: (text: string) => void;
   onCopy: (text: string) => void;
 };
 
-export function CaptureView({ busy, result, error, onStart, onTranslate, onCopy }: Props) {
+export function CaptureView({ busy, result, error, onStart, canTranslate, onTranslate, onCopy }: Props) {
   return (
     <div className="flex h-full flex-col gap-3">
       <p className="text-[13px] leading-relaxed text-muted">
-        Выделите область с текстом. Распознавание идёт языком Windows, затем текст можно перевести.
+        Выделите область с текстом. Распознавание идёт языком Windows
+        {canTranslate ? ", затем текст можно перевести." : "."}
       </p>
       <button className="quiet self-start" disabled={busy} onClick={onStart}>
         {busy ? "Готовлю снимок…" : "Снять область"}
@@ -27,9 +29,11 @@ export function CaptureView({ busy, result, error, onStart, onTranslate, onCopy 
           <p className="text-[13px] leading-relaxed whitespace-pre-wrap">{result.text || "Текст не распознан."}</p>
           {result.error && <p className="text-[12px] text-faint">{result.error}</p>}
           <div className="flex gap-3">
-            <button className="quiet" disabled={!result.text} onClick={() => onTranslate(result.text)}>
-              Перевести
-            </button>
+            {canTranslate && (
+              <button className="quiet" disabled={!result.text} onClick={() => onTranslate(result.text)}>
+                Перевести
+              </button>
+            )}
             <button className="quiet" disabled={!result.text} onClick={() => onCopy(result.text)}>
               Копировать
             </button>

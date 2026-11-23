@@ -84,7 +84,10 @@ fn recognize_png(png: &[u8]) -> Result<String, String> {
         }
     }
     if rows.is_empty() {
-        Ok(result.Text().map(|text| text.to_string()).unwrap_or_default())
+        Ok(result
+            .Text()
+            .map(|text| text.to_string())
+            .unwrap_or_default())
     } else {
         Ok(rows.join("\n"))
     }
@@ -121,6 +124,7 @@ pub fn capture_begin(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     let window = app
         .get_webview_window("main")
         .ok_or("Окно Lumen не найдено")?;
+    window::remember(&app);
     let cursor = window.cursor_position().map_err(|err| err.to_string())?;
     let (_, info) = monitor_under(cursor.x.round() as i32, cursor.y.round() as i32)?;
     *guard(&state.capture) = Some(CaptureSession {
@@ -185,12 +189,8 @@ pub fn capture_recognize(
     let scale_y = shot.height() as f64 / session.height.max(1) as f64;
     let x = (region.x * session.scale * scale_x).round().max(0.0) as u32;
     let y = (region.y * session.scale * scale_y).round().max(0.0) as u32;
-    let width = (region.width * session.scale * scale_x)
-        .round()
-        .max(1.0) as u32;
-    let height = (region.height * session.scale * scale_y)
-        .round()
-        .max(1.0) as u32;
+    let width = (region.width * session.scale * scale_x).round().max(1.0) as u32;
+    let height = (region.height * session.scale * scale_y).round().max(1.0) as u32;
     let x = x.min(shot.width().saturating_sub(1));
     let y = y.min(shot.height().saturating_sub(1));
     let width = width.min(shot.width() - x);
@@ -216,5 +216,9 @@ pub fn capture_recognize(
         None
     };
     *guard(&state.capture) = None;
-    Ok(OcrResult { text, preview, error })
+    Ok(OcrResult {
+        text,
+        preview,
+        error,
+    })
 }

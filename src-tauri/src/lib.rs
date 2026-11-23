@@ -1,9 +1,13 @@
+mod autostart;
+mod chat;
 mod capture;
 mod clipboard;
-mod grok;
-mod paste;
 mod cursorinfo;
+mod grok;
 mod models;
+mod panel;
+mod panel_layout;
+mod paste;
 mod sensors;
 mod state;
 mod stats;
@@ -20,8 +24,10 @@ use state::{guard, AppState, Vault};
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            window::open(app, "home");
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !autostart::from_args(&args) {
+                window::open(app, "home");
+            }
         }))
         .setup(|app| {
             let root = app
@@ -31,17 +37,31 @@ pub fn run() {
             std::fs::create_dir_all(root.join("images")).ok();
             let clips = clipboard::load(&root);
             let (notes, snippets) = vault::load(&root);
+            let chats = chat::load(&root);
+            let prefs = window::load_prefs(&root);
+            let panel = panel_layout::load(&root);
+            let _ = autostart::apply(prefs.autostart);
             app.manage(AppState {
                 root,
                 clips: Mutex::new(clips),
-                vault: Mutex::new(Vault { notes, snippets }),
+                vault: Mutex::new(Vault {
+                    notes,
+                    snippets,
+                    chats,
+                }),
                 capture: Mutex::new(None),
                 stats: Mutex::new(models::MachineStats::empty()),
                 shortcut_error: Mutex::new(None),
                 cursor_cache: Mutex::new(None),
+                grok_cache: Mutex::new(None),
+                panel: Mutex::new(panel),
+                panel_rev: Mutex::new(1),
+                panel_live: Mutex::new(models::PanelLive::default()),
                 paste_hwnd: Mutex::new(0),
                 dismiss_on_blur: Mutex::new(false),
                 blur_after: Mutex::new(std::time::Instant::now()),
+                prefs: Mutex::new(prefs),
+                open_mode: Mutex::new(String::from("home")),
             });
 
             if let Some(win) = app.get_webview_window("main") {
@@ -50,11 +70,9 @@ pub fn run() {
                 win.on_window_event(move |event| match event {
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
-                        if let Some(window) = handle.get_webview_window("main") {
-                            let _ = window.hide();
-                        }
+                        window::hide_main(&handle);
                     }
-                    WindowEvent::Focused(false) => window::hide_if_clipboard_blur(&handle),
+                    WindowEvent::Focused(false) => window::hide_on_blur(&handle),
                     _ => {}
                 });
             }
@@ -70,7 +88,10 @@ pub fn run() {
             }
             clipboard::spawn(app.handle().clone());
             stats::spawn(app.handle().clone());
-            window::open(app.handle(), "home");
+            panel::spawn(app.handle().clone());
+            if !autostart::from_args(std::env::args()) {
+                window::open(app.handle(), "home");
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -97,9 +118,21 @@ pub fn run() {
             grok::grok_key_clear,
             grok::grok_key_import,
             grok::grok_usage,
+            chat::chats_list,
+            chat::chats_new,
+            chat::chats_delete,
+            chat::chats_send,
             stats::stats_now,
+            panel_layout::panel_layout,
+            panel_layout::panel_save,
+            panel_layout::panel_live,
             window::hide_window,
             window::show_window,
+            window::window_prefs,
+            window::set_close_outside,
+            window::set_autostart,
+            window::set_pinned,
+            window::set_feature,
             window::app_status,
         ])
         .run(tauri::generate_context!())

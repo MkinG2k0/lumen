@@ -7,6 +7,8 @@ export const MODES = [
   "notes",
   "tools",
   "cursor",
+  "chat",
+  "panel",
   "settings",
 ] as const;
 
@@ -84,6 +86,79 @@ export type GrokUsage = {
 export type KeyStatus = {
   saved: boolean;
   hint: string;
+};
+
+export const FEATURES = [
+  { id: "clipboard", label: "Буфер" },
+  { id: "load", label: "Нагрузка" },
+  { id: "translate", label: "Перевод" },
+  { id: "capture", label: "Снимок" },
+  { id: "notes", label: "Заметки" },
+  { id: "timer", label: "Таймер" },
+  { id: "dropper", label: "Пипетка" },
+  { id: "units", label: "Единицы" },
+  { id: "cursor", label: "Cursor" },
+  { id: "snippets", label: "Сниппеты" },
+  { id: "chat", label: "Чат" },
+] as const;
+
+export type FeatureId = (typeof FEATURES)[number]["id"];
+
+export type Features = Record<FeatureId, boolean>;
+
+export function defaultFeatures(): Features {
+  return {
+    clipboard: true,
+    load: true,
+    translate: true,
+    capture: true,
+    notes: true,
+    timer: true,
+    dropper: true,
+    units: true,
+    cursor: true,
+    snippets: true,
+    chat: true,
+  };
+}
+
+export function modeAllowed(mode: Mode, features: Features): boolean {
+  if (mode === "home" || mode === "settings" || mode === "panel") return true;
+  if (mode === "tools") return features.timer || features.dropper || features.units;
+  if (mode === "clipboard") return features.clipboard;
+  if (mode === "load") return features.load;
+  if (mode === "translate") return features.translate;
+  if (mode === "capture") return features.capture;
+  if (mode === "notes") return features.notes;
+  if (mode === "chat") return features.chat;
+  return features.cursor;
+}
+
+export type ChatMessage = {
+  id: string;
+  role: string;
+  text: string;
+  images: string[];
+  createdAt: number;
+};
+
+export type ChatThread = {
+  id: string;
+  title: string;
+  updatedAt: number;
+  messages: ChatMessage[];
+};
+
+export type ChatTurn = {
+  chats: ChatThread[];
+  activeId: string;
+};
+
+export type WindowPrefs = {
+  closeOutside: boolean;
+  pinned: boolean;
+  autostart: boolean;
+  features: Features;
 };
 
 export type OcrResult = {

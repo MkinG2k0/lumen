@@ -153,6 +153,99 @@ pub struct AppStatus {
     pub shortcut_error: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Features {
+    pub clipboard: bool,
+    pub load: bool,
+    pub translate: bool,
+    pub capture: bool,
+    pub notes: bool,
+    pub timer: bool,
+    pub dropper: bool,
+    pub units: bool,
+    pub cursor: bool,
+    pub snippets: bool,
+    #[serde(default = "feature_on")]
+    pub chat: bool,
+}
+
+fn feature_on() -> bool {
+    true
+}
+
+impl Default for Features {
+    fn default() -> Self {
+        Self {
+            clipboard: true,
+            load: true,
+            translate: true,
+            capture: true,
+            notes: true,
+            timer: true,
+            dropper: true,
+            units: true,
+            cursor: true,
+            snippets: true,
+            chat: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessage {
+    pub id: String,
+    pub role: String,
+    pub text: String,
+    pub images: Vec<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatThread {
+    pub id: String,
+    pub title: String,
+    pub updated_at: i64,
+    pub messages: Vec<ChatMessage>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatTurn {
+    pub chats: Vec<ChatThread>,
+    pub active_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WindowPrefs {
+    pub close_outside: bool,
+    pub pinned: bool,
+    pub autostart: bool,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub w: Option<f64>,
+    pub h: Option<f64>,
+    pub features: Features,
+}
+
+impl Default for WindowPrefs {
+    fn default() -> Self {
+        Self {
+            close_outside: false,
+            pinned: false,
+            autostart: false,
+            x: None,
+            y: None,
+            w: None,
+            h: None,
+            features: Features::default(),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct RegionArgs {
     pub x: f64,
@@ -174,6 +267,42 @@ pub fn new_id() -> String {
     static SEQ: AtomicU64 = AtomicU64::new(1);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     format!("{:x}{:x}", now_ms(), n)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelWidget {
+    pub kind: String,
+    pub span: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelPage {
+    pub title: String,
+    pub widgets: Vec<PanelWidget>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelLayout {
+    pub city: String,
+    pub pages: Vec<PanelPage>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelLive {
+    pub temp: Option<f32>,
+    pub condition: String,
+    pub place: String,
+    pub humidity: Option<u8>,
+    pub disk_used: u64,
+    pub disk_total: u64,
+    pub host: String,
+    pub linked: bool,
 }
 
 pub fn fnv(bytes: &[u8]) -> u64 {

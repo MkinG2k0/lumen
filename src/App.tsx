@@ -6,9 +6,12 @@ import { api, desktop } from "./api";
 import { beep } from "./lib/beep";
 import { Shell } from "./shell";
 import {
+  defaultFeatures,
   isMode,
+  modeAllowed,
   type Clip,
   type CursorStatus,
+  type Features,
   type GrokUsage,
   type KeyStatus,
   type MachineStats,
@@ -19,10 +22,12 @@ import {
   type TimerState,
 } from "./types";
 import { CaptureView } from "./views/capture";
+import { ChatView } from "./views/chat";
 import { ClipboardView } from "./views/clipboard";
 import { CursorView } from "./views/cursor";
 import { Home } from "./views/home";
 import { LoadView } from "./views/load";
+import { PanelView } from "./views/panel";
 import { NotesView } from "./views/notes";
 import { RegionSelect } from "./views/region";
 import { SettingsView } from "./views/settings";
@@ -66,6 +71,10 @@ export default function App() {
   const [selecting, setSelecting] = useState(false);
   const [toast, setToast] = useState("");
   const [shortcutError, setShortcutError] = useState<string | null>(null);
+  const [pinned, setPinned] = useState(false);
+  const [closeOutside, setCloseOutside] = useState(false);
+  const [autostart, setAutostart] = useState(false);
+  const [features, setFeatures] = useState<Features>(defaultFeatures);
   const [timer, setTimer] = useState<TimerState>({
     running: false,
     endsAt: null,
@@ -141,6 +150,15 @@ export default function App() {
     void api.snippets().then(setSnippets).catch(() => undefined);
     void api.stats().then(setStats).catch(() => undefined);
     void api.status().then((status) => setShortcutError(status.shortcutError)).catch(() => undefined);
+    void api
+      .windowPrefs()
+      .then((prefs) => {
+        setPinned(prefs.pinned);
+        setCloseOutside(prefs.closeOutside);
+        setAutostart(prefs.autostart);
+        setFeatures({ ...defaultFeatures(), ...prefs.features });
+      })
+      .catch(() => undefined);
     refreshCursor(false);
     void api
       .keyStatus()
@@ -182,14 +200,24 @@ export default function App() {
           alarmed.current = true;
           beep();
           say(`${label} закончился`);
-          void api.show("tools");
+          if (features.timer) void api.show("tools");
         }
         return;
       }
       setTimer((current) => ({ ...current, remaining: left }));
     }, 250);
     return () => window.clearInterval(id);
-  }, [say, timer.endsAt, timer.label, timer.running]);
+  }, [features.timer, say, timer.endsAt, timer.label, timer.running]);
+
+  useEffect(() => {
+    if (features.timer) return;
+    setTimer((current) => (current.running ? { ...current, running: false, endsAt: null } : current));
+  }, [features.timer]);
+
+  useEffect(() => {
+    if (modeAllowed(mode, features)) return;
+    setMode("home");
+  }, [features, mode]);
 
   useEffect(() => {
     if (selecting) return;
@@ -234,15 +262,34 @@ export default function App() {
   return (
     <Shell
       mode={mode}
-      cpu={stats.cpu}
       toast={toast}
       shortcutError={shortcutError}
       onMode={setMode}
+      pinned={pinned}
+      features={features}
       onHide={() => void api.hide()}
+      onPin={() => {
+        const next = !pinned;
+        if (!desktop()) {
+          setPinned(next);
+          return;
+        }
+        void api
+          .setPinned(next)
+          .then((nextPrefs) => setPinned(nextPrefs.pinned))
+          .catch((reason: unknown) => {
+            say(reason instanceof Error ? reason.message : "Не закрепилось");
+          });
+      }}
+      onDrag={() => {
+        if (!pinned) return;
+        void api.dragWindow();
+      }}
     >
       {mode === "home" && (
         <Home
           snippets={snippets}
+          features={features}
           onMode={setMode}
           onCopy={(text) => void copyText(text)}
           onCreateSnippet={async (title, body) => {
@@ -279,6 +326,7 @@ export default function App() {
           busy={captureBusy}
           result={ocr}
           error={captureError}
+          canTranslate={features.translate}
           onStart={() => {
             setCaptureError("");
             setCaptureBusy(true);
@@ -308,6 +356,9 @@ export default function App() {
       {mode === "tools" && (
         <ToolsView
           timer={timer}
+          showTimer={features.timer}
+          showDropper={features.dropper}
+          showUnits={features.units}
           onTimer={setTimer}
           onPick={async () => {
             if (!window.EyeDropper) throw new Error("Пипетка недоступна в этом WebView");
@@ -322,6 +373,14 @@ export default function App() {
               await api.show("tools");
             }
           }}
+        />
+      )}
+      {mode === "panel" && <PanelView stats={stats} cursor={cursor} grok={grok} />}
+      {mode === "chat" && (
+        <ChatView
+          keySaved={keyStatus?.saved ?? false}
+          keyKnown={keyStatus != null}
+          onSettings={() => setMode("settings")}
         />
       )}
       {mode === "cursor" && (
@@ -339,6 +398,33 @@ export default function App() {
         <SettingsView
           status={keyStatus}
           busy={keyBusy}
+          closeOutside={closeOutside}
+          autostart={autostart}
+          features={features}
+          onFeature={async (id, value) => {
+            if (!desktop()) {
+              setFeatures((current) => ({ ...current, [id]: value }));
+              return;
+            }
+            const next = await api.setFeature(id, value);
+            setFeatures({ ...defaultFeatures(), ...next.features });
+          }}
+          onCloseOutside={async (value) => {
+            if (!desktop()) {
+              setCloseOutside(value);
+              return;
+            }
+            const next = await api.setCloseOutside(value);
+            setCloseOutside(next.closeOutside);
+          }}
+          onAutostart={async (value) => {
+            if (!desktop()) {
+              setAutostart(value);
+              return;
+            }
+            const next = await api.setAutostart(value);
+            setAutostart(next.autostart);
+          }}
           onSave={async (key) => {
             setKeyBusy(true);
             try {

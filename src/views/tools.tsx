@@ -28,11 +28,14 @@ const DATA = [
 
 type Props = {
   timer: TimerState;
+  showTimer: boolean;
+  showDropper: boolean;
+  showUnits: boolean;
   onTimer: (next: TimerState) => void;
   onPick: () => Promise<string | null>;
 };
 
-export function ToolsView({ timer, onTimer, onPick }: Props) {
+export function ToolsView({ timer, showTimer, showDropper, showUnits, onTimer, onPick }: Props) {
   const [color, setColor] = useState("#d5ddd0");
   const [colorError, setColorError] = useState("");
   const [amount, setAmount] = useState("1");
@@ -45,7 +48,7 @@ export function ToolsView({ timer, onTimer, onPick }: Props) {
 
   return (
     <div className="flex flex-col gap-6">
-      <section>
+      {showTimer && <section>
         <h2 className="mb-2 text-[12px] text-faint">Таймер</h2>
         <p className="stat text-[40px]">{clock(timer.remaining)}</p>
         <p className="mt-1 text-[12px] text-faint">{timer.label}</p>
@@ -96,9 +99,9 @@ export function ToolsView({ timer, onTimer, onPick }: Props) {
             Сброс
           </button>
         </div>
-      </section>
+      </section>}
 
-      <section>
+      {showDropper && <section>
         <h2 className="mb-2 text-[12px] text-faint">Пипетка</h2>
         <div className="flex items-center gap-3">
           <span className="h-8 w-8 rounded-lg border border-line" style={{ background: color }} />
@@ -120,9 +123,9 @@ export function ToolsView({ timer, onTimer, onPick }: Props) {
           </button>
         </div>
         {colorError && <p className="mt-2 text-[12px] text-muted">{colorError}</p>}
-      </section>
+      </section>}
 
-      <section>
+      {showUnits && <section>
         <h2 className="mb-2 text-[12px] text-faint">Единицы</h2>
         <div className="mb-2 flex gap-2">
           {(
@@ -170,7 +173,7 @@ export function ToolsView({ timer, onTimer, onPick }: Props) {
           )}
         </div>
         <p className="mt-2 font-mono text-[13px]">{converted}</p>
-      </section>
+      </section>}
     </div>
   );
 }

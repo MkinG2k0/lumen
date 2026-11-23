@@ -2,11 +2,15 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
-use crate::models::{CaptureSession, ClipStore, CursorStatus, MachineStats, Note, Snippet};
+use crate::models::{
+    CaptureSession, ChatThread, ClipStore, CursorStatus, GrokUsage, MachineStats, Note, PanelLayout,
+    PanelLive, Snippet, WindowPrefs,
+};
 
 pub struct Vault {
     pub notes: Vec<Note>,
     pub snippets: Vec<Snippet>,
+    pub chats: Vec<ChatThread>,
 }
 
 pub struct AppState {
@@ -17,9 +21,15 @@ pub struct AppState {
     pub stats: Mutex<MachineStats>,
     pub shortcut_error: Mutex<Option<String>>,
     pub cursor_cache: Mutex<Option<(Instant, CursorStatus)>>,
+    pub grok_cache: Mutex<Option<(Instant, GrokUsage)>>,
+    pub panel: Mutex<PanelLayout>,
+    pub panel_rev: Mutex<u64>,
+    pub panel_live: Mutex<PanelLive>,
     pub paste_hwnd: Mutex<isize>,
     pub dismiss_on_blur: Mutex<bool>,
     pub blur_after: Mutex<Instant>,
+    pub prefs: Mutex<WindowPrefs>,
+    pub open_mode: Mutex<String>,
 }
 
 pub fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
