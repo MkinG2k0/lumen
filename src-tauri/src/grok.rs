@@ -1,0 +1,202 @@
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::Value;
+use tauri::State;
+
+use crate::models::{GrokProduct, GrokUsage, KeyStatus};
+use crate::state::AppState;
+
+const BILLING: &str = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
+
+fn key_file(root: &Path) -> PathBuf {
+    root.join("grok.key")
+}
+
+fn normalize(raw: &str) -> String {
+    raw.trim().trim_start_matches("Bearer ").trim().to_string()
+}
+
+fn read_key(root: &Path) -> Option<String> {
+    let key = std::fs::read_to_string(key_file(root)).ok()?;
+    let key = normalize(&key);
+    (!key.is_empty()).then_some(key)
+}
+
+fn hint(key: &str) -> String {
+    let tail: String = key.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+    format!("••••{tail}")
+}
+
+fn status_of(root: &Path) -> KeyStatus {
+    match read_key(root) {
+        Some(key) => KeyStatus {
+            saved: true,
+            hint: hint(&key),
+        },
+        None => KeyStatus {
+            saved: false,
+            hint: String::new(),
+        },
+    }
+}
+
+fn write_key(root: &Path, key: &str) -> Result<KeyStatus, String> {
+    std::fs::write(key_file(root), key).map_err(|err| err.to_string())?;
+    Ok(KeyStatus {
+        saved: true,
+        hint: hint(key),
+    })
+}
+
+fn reject_wrong_kind(key: &str) -> Result<(), String> {
+    if key.len() < 20 {
+        return Err("Ключ слишком короткий".into());
+    }
+    if key.starts_with("xai-") {
+        return Err(
+            "Это ключ API xAI. Недельный процент им не читается. Нужен ключ входа после grok login."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn grok_key_status(state: State<'_, AppState>) -> KeyStatus {
+    status_of(&state.root)
+}
+
+#[tauri::command]
+pub fn grok_key_save(state: State<'_, AppState>, key: String) -> Result<KeyStatus, String> {
+    let key = normalize(&key);
+    reject_wrong_kind(&key)?;
+    write_key(&state.root, &key)
+}
+
+#[tauri::command]
+pub fn grok_key_clear(state: State<'_, AppState>) -> Result<KeyStatus, String> {
+    let path = key_file(&state.root);
+    if path.exists() {
+        std::fs::remove_file(path).map_err(|err| err.to_string())?;
+    }
+    Ok(status_of(&state.root))
+}
+
+#[tauri::command]
+pub fn grok_key_import(state: State<'_, AppState>) -> Result<KeyStatus, String> {
+    let key = import_login_key()?;
+    reject_wrong_kind(&key)?;
+    write_key(&state.root, &key)
+}
+
+#[tauri::command]
+pub fn grok_usage(state: State<'_, AppState>) -> Result<GrokUsage, String> {
+    let key = read_key(&state.root).ok_or("Ключ Grok не задан")?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|err| err.to_string())?;
+    let response = client
+        .get(BILLING)
+        .header("Authorization", format!("Bearer {key}"))
+        .header("X-XAI-Token-Auth", "xai-grok-cli")
+        .header("Accept", "application/json")
+        .send()
+        .map_err(|_| "Grok не ответил по лимиту".to_string())?;
+    let status = response.status();
+    if status.as_u16() == 401 || status.as_u16() == 403 {
+        return Err("Ключ не принят. Войди снова через grok login и подставь ключ заново.".into());
+    }
+    if !status.is_success() {
+        return Err(format!("Grok не отдал лимит ({})", status.as_u16()));
+    }
+    let value: Value = response
+        .json()
+        .map_err(|_| "Ответ с лимитом не читается".to_string())?;
+    parse_usage(&value).ok_or("В ответе нет процента недельного лимита".into())
+}
+
+fn import_login_key() -> Result<String, String> {
+    for path in auth_files() {
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        if let Some(key) = token_from(&value) {
+            return Ok(key);
+        }
+    }
+    Err("Файл входа Grok не найден. В терминале выполни grok login, затем нажми ещё раз.".into())
+}
+
+fn auth_files() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(home) = std::env::var("USERPROFILE") {
+        paths.push(PathBuf::from(home).join(".grok").join("auth.json"));
+    }
+    if let Ok(home) = std::env::var("GROK_HOME") {
+        paths.push(PathBuf::from(home).join("auth.json"));
+    }
+    paths
+}
+
+fn token_from(value: &Value) -> Option<String> {
+    for name in ["access_token", "accessToken", "token"] {
+        if let Some(key) = value.get(name).and_then(|item| item.as_str()) {
+            let key = normalize(key);
+            if key.len() >= 20 {
+                return Some(key);
+            }
+        }
+    }
+    None
+}
+
+fn parse_usage(value: &Value) -> Option<GrokUsage> {
+    let config = value.get("config").unwrap_or(value);
+    let used_percent = number(config.get("creditUsagePercent")?)?;
+    let period_end = config
+        .pointer("/currentPeriod/end")
+        .or_else(|| config.get("billingPeriodEnd"))
+        .and_then(|item| item.as_str())
+        .map(|item| item.to_string());
+    let products = config
+        .get("productUsage")
+        .and_then(|item| item.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let name = item.get("product").and_then(|part| part.as_str())?;
+                    Some(GrokProduct {
+                        name: name.to_string(),
+                        percent: item.get("usagePercent").and_then(number),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(GrokUsage {
+        used_percent,
+        period_end,
+        products,
+        extra_usd: config.get("onDemandUsed").and_then(money_usd),
+        extra_cap_usd: config.get("onDemandCap").and_then(money_usd),
+        credit_usd: config.get("prepaidBalance").and_then(money_usd),
+    })
+}
+
+fn number(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_i64().map(|item| item as f64))
+        .or_else(|| value.as_str().and_then(|item| item.parse().ok()))
+}
+
+fn money_usd(value: &Value) -> Option<f64> {
+    let raw = value.get("val").unwrap_or(value);
+    number(raw).map(|cents| cents / 100.0)
+}

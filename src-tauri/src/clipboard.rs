@@ -1,0 +1,339 @@
+use std::path::Path;
+use std::thread;
+use std::time::Duration;
+
+use arboard::{Clipboard, ImageData};
+use base64::Engine;
+use image::codecs::jpeg::JpegEncoder;
+use image::{ExtendedColorType, RgbaImage};
+use tauri::{AppHandle, Emitter, Manager, State};
+use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
+
+use crate::models::{fnv, new_id, now_ms, ClipDisk, ClipDto, ClipStore};
+use crate::state::{guard, AppState};
+
+pub fn load(root: &Path) -> ClipStore {
+    let path = root.join("clipboard.json");
+    let items = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<ClipDisk>>(&bytes).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|item| match &item.image_file {
+            Some(name) => root.join("images").join(name).exists(),
+            None => item.kind != "image",
+        })
+        .collect();
+    ClipStore { items }
+}
+
+fn save(root: &Path, store: &ClipStore) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(&store.items).map_err(|e| e.to_string())?;
+    std::fs::write(root.join("clipboard.json"), bytes).map_err(|e| e.to_string())
+}
+
+fn thumb_data(root: &Path, item: &ClipDisk) -> Option<String> {
+    let name = item.thumb_file.as_ref()?;
+    let bytes = std::fs::read(root.join("images").join(name)).ok()?;
+    Some(format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
+fn dto(root: &Path, item: &ClipDisk) -> ClipDto {
+    ClipDto {
+        id: item.id.clone(),
+        kind: item.kind.clone(),
+        text: item.text.clone(),
+        thumb: thumb_data(root, item),
+        pinned: item.pinned,
+        created_at: item.created_at,
+    }
+}
+
+fn sorted(root: &Path, store: &ClipStore) -> Vec<ClipDto> {
+    let mut items = store.items.clone();
+    items.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then(b.created_at.cmp(&a.created_at))
+    });
+    items.iter().map(|item| dto(root, item)).collect()
+}
+
+fn upsert(store: &mut ClipStore, item: ClipDisk) {
+    if let Some(existing) = store.items.iter_mut().find(|current| current.hash == item.hash) {
+        existing.created_at = item.created_at;
+        if existing.image_file.is_none() {
+            existing.image_file = item.image_file.clone();
+            existing.thumb_file = item.thumb_file.clone();
+        }
+        return;
+    }
+    store.items.insert(0, item);
+    let mut extra = store.items.iter().filter(|item| !item.pinned).count();
+    while extra > 60 {
+        if let Some(index) = store.items.iter().rposition(|item| !item.pinned) {
+            store.items.remove(index);
+            extra -= 1;
+        } else {
+            break;
+        }
+    }
+}
+
+fn write_image(root: &Path, id: &str, image: &RgbaImage) -> Result<(String, String), String> {
+    let dir = root.join("images");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let image_file = format!("{id}.png");
+    let thumb_file = format!("{id}.jpg");
+    image
+        .save(dir.join(&image_file))
+        .map_err(|e| e.to_string())?;
+
+    let thumb = if image.width() > 520 {
+        let height = ((image.height() as f32) * 520.0 / (image.width() as f32)).round() as u32;
+        image::imageops::resize(image, 520, height.max(1), image::imageops::FilterType::Triangle)
+    } else {
+        image.clone()
+    };
+    let rgb = image::DynamicImage::ImageRgba8(thumb).to_rgb8();
+    let mut jpeg = Vec::new();
+    let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, 68);
+    encoder
+        .encode(
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+            ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(&thumb_file), jpeg).map_err(|e| e.to_string())?;
+    Ok((image_file, thumb_file))
+}
+
+fn shrink(image: RgbaImage) -> RgbaImage {
+    let max_edge = image.width().max(image.height());
+    if max_edge <= 1920 {
+        return image;
+    }
+    let scale = 1920.0 / max_edge as f32;
+    let width = (image.width() as f32 * scale).round().max(1.0) as u32;
+    let height = (image.height() as f32 * scale).round().max(1.0) as u32;
+    image::imageops::resize(
+        &image,
+        width,
+        height,
+        image::imageops::FilterType::Triangle,
+    )
+}
+
+fn remember_text(store: &mut ClipStore, text: String) {
+    let hash = format!("t:{:x}", fnv(text.as_bytes()));
+    upsert(
+        store,
+        ClipDisk {
+            id: new_id(),
+            kind: "text".into(),
+            text: Some(text.chars().take(100_000).collect()),
+            image_file: None,
+            thumb_file: None,
+            pinned: false,
+            created_at: now_ms(),
+            hash,
+        },
+    );
+}
+
+fn remember_image(root: &Path, store: &mut ClipStore, image: RgbaImage) -> Result<(), String> {
+    let hash = format!("i:{:x}", fnv(image.as_raw()));
+    if store.items.iter().any(|item| item.hash == hash) {
+        upsert(
+            store,
+            ClipDisk {
+                id: new_id(),
+                kind: "image".into(),
+                text: None,
+                image_file: None,
+                thumb_file: None,
+                pinned: false,
+                created_at: now_ms(),
+                hash,
+            },
+        );
+        return Ok(());
+    }
+    let id = new_id();
+    let (image_file, thumb_file) = write_image(root, &id, &image)?;
+    upsert(
+        store,
+        ClipDisk {
+            id,
+            kind: "image".into(),
+            text: None,
+            image_file: Some(image_file),
+            thumb_file: Some(thumb_file),
+            pinned: false,
+            created_at: now_ms(),
+            hash,
+        },
+    );
+    Ok(())
+}
+
+fn ingest(app: &AppHandle) -> Result<(), String> {
+    let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
+    let text = clipboard
+        .get_text()
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let image = clipboard.get_image().ok().and_then(|image| {
+        if image.width < 8 || image.height < 8 {
+            return None;
+        }
+        RgbaImage::from_raw(image.width as u32, image.height as u32, image.bytes.into_owned())
+    });
+
+    let state = app.state::<AppState>();
+    let root = state.root.clone();
+    let mut store = guard(&state.clips);
+    if let Some(text) = text {
+        remember_text(&mut store, text);
+    }
+    if let Some(image) = image {
+        remember_image(&root, &mut store, shrink(image))?;
+    }
+    save(&root, &store)?;
+    drop(store);
+    let _ = app.emit("clipboard-updated", ());
+    Ok(())
+}
+
+pub fn spawn(app: AppHandle) {
+    thread::spawn(move || {
+        let mut last = unsafe { GetClipboardSequenceNumber() };
+        loop {
+            thread::sleep(Duration::from_millis(450));
+            let seq = unsafe { GetClipboardSequenceNumber() };
+            if seq == 0 || seq == last {
+                continue;
+            }
+            last = seq;
+            if let Err(err) = ingest(&app) {
+                eprintln!("lumen clipboard: {err}");
+            }
+        }
+    });
+}
+
+fn delete_files(root: &Path, item: &ClipDisk) {
+    let dir = root.join("images");
+    if let Some(name) = &item.image_file {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+    if let Some(name) = &item.thumb_file {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+}
+
+#[tauri::command]
+pub fn clipboard_list(state: State<'_, AppState>) -> Vec<ClipDto> {
+    let store = guard(&state.clips);
+    sorted(&state.root, &store)
+}
+
+fn write_clip(state: &AppState, id: &str) -> Result<(), String> {
+    let store = guard(&state.clips);
+    let item = store
+        .items
+        .iter()
+        .find(|item| item.id == id)
+        .cloned()
+        .ok_or("Запись буфера не найдена")?;
+    drop(store);
+    let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
+    if item.kind == "image" {
+        let name = item.image_file.ok_or("У записи нет файла")?;
+        let image = image::open(state.root.join("images").join(name))
+            .map_err(|e| e.to_string())?
+            .to_rgba8();
+        clipboard
+            .set_image(ImageData {
+                width: image.width() as usize,
+                height: image.height() as usize,
+                bytes: image.into_raw().into(),
+            })
+            .map_err(|e| e.to_string())?;
+    } else {
+        clipboard
+            .set_text(item.text.unwrap_or_default())
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn clipboard_copy(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    write_clip(&state, &id)
+}
+
+#[tauri::command]
+pub fn clipboard_paste(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    write_clip(&state, &id)?;
+    let hwnd = *guard(&state.paste_hwnd);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    crate::paste::paste_into(hwnd)
+}
+
+#[tauri::command]
+pub fn clipboard_write(text: String) -> Result<(), String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("Нечего копировать".into());
+    }
+    let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
+    clipboard
+        .set_text(trimmed)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn clipboard_pin(state: State<'_, AppState>, id: String) -> Result<Vec<ClipDto>, String> {
+    let mut store = guard(&state.clips);
+    let item = store
+        .items
+        .iter_mut()
+        .find(|item| item.id == id)
+        .ok_or("Запись буфера не найдена")?;
+    item.pinned = !item.pinned;
+    save(&state.root, &store)?;
+    Ok(sorted(&state.root, &store))
+}
+
+#[tauri::command]
+pub fn clipboard_remove(state: State<'_, AppState>, id: String) -> Result<Vec<ClipDto>, String> {
+    let mut store = guard(&state.clips);
+    if let Some(index) = store.items.iter().position(|item| item.id == id) {
+        let item = store.items.remove(index);
+        delete_files(&state.root, &item);
+    }
+    save(&state.root, &store)?;
+    Ok(sorted(&state.root, &store))
+}
+
+#[tauri::command]
+pub fn clipboard_clear(state: State<'_, AppState>) -> Result<Vec<ClipDto>, String> {
+    let mut store = guard(&state.clips);
+    let (keep, drop_items): (Vec<_>, Vec<_>) = store.items.iter().cloned().partition(|item| item.pinned);
+    for item in &drop_items {
+        delete_files(&state.root, item);
+    }
+    store.items = keep;
+    save(&state.root, &store)?;
+    Ok(sorted(&state.root, &store))
+}

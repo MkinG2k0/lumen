@@ -1,0 +1,214 @@
+import { useMemo, useState } from "react";
+
+import { clock } from "../lib/format";
+import type { TimerState } from "../types";
+
+const LENGTH = [
+  ["mm", "мм", 0.001],
+  ["cm", "см", 0.01],
+  ["m", "м", 1],
+  ["km", "км", 1000],
+  ["in", "дюйм", 0.0254],
+  ["ft", "фут", 0.3048],
+] as const;
+
+const MASS = [
+  ["g", "г", 1],
+  ["kg", "кг", 1000],
+  ["lb", "фунт", 453.592],
+  ["oz", "унция", 28.3495],
+] as const;
+
+const DATA = [
+  ["b", "Б", 1],
+  ["kb", "КБ", 1024],
+  ["mb", "МБ", 1024 ** 2],
+  ["gb", "ГБ", 1024 ** 3],
+] as const;
+
+type Props = {
+  timer: TimerState;
+  onTimer: (next: TimerState) => void;
+  onPick: () => Promise<string | null>;
+};
+
+export function ToolsView({ timer, onTimer, onPick }: Props) {
+  const [color, setColor] = useState("#d5ddd0");
+  const [colorError, setColorError] = useState("");
+  const [amount, setAmount] = useState("1");
+  const [group, setGroup] = useState<"length" | "mass" | "temp" | "data">("length");
+  const [from, setFrom] = useState("m");
+  const [to, setTo] = useState("cm");
+
+  const units = group === "mass" ? MASS : group === "data" ? DATA : LENGTH;
+  const converted = useMemo(() => convert(group, amount, from, to), [amount, from, group, to]);
+
+  return (
+    <div className="flex flex-col gap-6">
+      <section>
+        <h2 className="mb-2 text-[12px] text-faint">Таймер</h2>
+        <p className="stat text-[40px]">{clock(timer.remaining)}</p>
+        <p className="mt-1 text-[12px] text-faint">{timer.label}</p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {[
+            [25, "Фокус"],
+            [5, "Перерыв"],
+            [15, "Длинный перерыв"],
+          ].map(([minutes, label]) => (
+            <button
+              key={label}
+              className="quiet"
+              onClick={() =>
+                onTimer({
+                  running: false,
+                  endsAt: null,
+                  remaining: Number(minutes) * 60,
+                  total: Number(minutes) * 60,
+                  label: String(label),
+                })
+              }
+            >
+              {minutes} мин
+            </button>
+          ))}
+        </div>
+        <div className="mt-3 flex gap-3">
+          <button
+            className="quiet"
+            onClick={() => {
+              if (timer.running) {
+                onTimer({ ...timer, running: false, endsAt: null });
+                return;
+              }
+              onTimer({
+                ...timer,
+                running: true,
+                endsAt: Date.now() + timer.remaining * 1000,
+              });
+            }}
+          >
+            {timer.running ? "Пауза" : "Старт"}
+          </button>
+          <button
+            className="quiet"
+            onClick={() => onTimer({ ...timer, running: false, endsAt: null, remaining: timer.total })}
+          >
+            Сброс
+          </button>
+        </div>
+      </section>
+
+      <section>
+        <h2 className="mb-2 text-[12px] text-faint">Пипетка</h2>
+        <div className="flex items-center gap-3">
+          <span className="h-8 w-8 rounded-lg border border-line" style={{ background: color }} />
+          <span className="font-mono text-[13px]">{color}</span>
+          <button
+            className="quiet"
+            onClick={() => {
+              setColorError("");
+              void onPick()
+                .then((next) => {
+                  if (next) setColor(next);
+                })
+                .catch((reason: unknown) =>
+                  setColorError(reason instanceof Error ? reason.message : "Пипетка не открылась"),
+                );
+            }}
+          >
+            Взять цвет
+          </button>
+        </div>
+        {colorError && <p className="mt-2 text-[12px] text-muted">{colorError}</p>}
+      </section>
+
+      <section>
+        <h2 className="mb-2 text-[12px] text-faint">Единицы</h2>
+        <div className="mb-2 flex gap-2">
+          {(
+            [
+              ["length", "длина"],
+              ["mass", "масса"],
+              ["temp", "температура"],
+              ["data", "данные"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              className="nav-btn"
+              aria-current={group === id ? "page" : undefined}
+              onClick={() => {
+                setGroup(id);
+                if (id === "length") {
+                  setFrom("m");
+                  setTo("cm");
+                } else if (id === "mass") {
+                  setFrom("kg");
+                  setTo("lb");
+                } else if (id === "data") {
+                  setFrom("mb");
+                  setTo("gb");
+                }
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-2">
+          <input className="field" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} />
+          {group === "temp" ? (
+            <>
+              <UnitSelect value={from} options={[["C", "°C"], ["F", "°F"], ["K", "K"]]} onChange={setFrom} />
+              <UnitSelect value={to} options={[["C", "°C"], ["F", "°F"], ["K", "K"]]} onChange={setTo} />
+            </>
+          ) : (
+            <>
+              <UnitSelect value={from} options={units.map(([id, label]) => [id, label])} onChange={setFrom} />
+              <UnitSelect value={to} options={units.map(([id, label]) => [id, label])} onChange={setTo} />
+            </>
+          )}
+        </div>
+        <p className="mt-2 font-mono text-[13px]">{converted}</p>
+      </section>
+    </div>
+  );
+}
+
+function UnitSelect({
+  value,
+  options,
+  onChange,
+}: {
+  value: string;
+  options: readonly (readonly [string, string])[];
+  onChange: (value: string) => void;
+}) {
+  return (
+    <select className="field" value={value} onChange={(event) => onChange(event.target.value)}>
+      {options.map(([id, label]) => (
+        <option key={id} value={id}>
+          {label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function convert(group: string, amount: string, from: string, to: string) {
+  const value = Number(amount.replace(",", "."));
+  if (!Number.isFinite(value)) return "—";
+  if (group === "temp") {
+    const celsius = from === "C" ? value : from === "F" ? ((value - 32) * 5) / 9 : value - 273.15;
+    const out = to === "C" ? celsius : to === "F" ? (celsius * 9) / 5 + 32 : celsius + 273.15;
+    return trim(out);
+  }
+  const table = group === "mass" ? MASS : group === "data" ? DATA : LENGTH;
+  const fromFactor = table.find(([id]) => id === from)?.[2] ?? 1;
+  const toFactor = table.find(([id]) => id === to)?.[2] ?? 1;
+  return trim((value * fromFactor) / toFactor);
+}
+
+function trim(value: number) {
+  return String(Math.round(value * 1e6) / 1e6);
+}
