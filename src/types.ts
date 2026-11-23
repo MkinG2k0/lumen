@@ -2,6 +2,8 @@ export const MODES = [
   "home",
   "clipboard",
   "load",
+  "devices",
+  "dispatcher",
   "translate",
   "capture",
   "notes",
@@ -29,13 +31,6 @@ export type Note = {
   createdAt: number;
 };
 
-export type Snippet = {
-  id: string;
-  title: string;
-  body: string;
-  createdAt: number;
-};
-
 export type MachineStats = {
   cpu: number;
   cpuTemp: number | null;
@@ -52,6 +47,16 @@ export type MachineStats = {
   gpuMemTotal: number;
   gpuMhz: number;
   uptimeSecs: number;
+};
+
+export type DeviceBattery = {
+  id: string;
+  name: string;
+  kind: string;
+  percent: number | null;
+  charging: boolean;
+  source: string;
+  connected: boolean;
 };
 
 export type CursorStatus = {
@@ -88,9 +93,16 @@ export type KeyStatus = {
   hint: string;
 };
 
+export type KillResult = {
+  killed: number;
+  message: string;
+};
+
 export const FEATURES = [
   { id: "clipboard", label: "Буфер" },
   { id: "load", label: "Нагрузка" },
+  { id: "devices", label: "Устройства" },
+  { id: "dispatcher", label: "Диспетчер" },
   { id: "translate", label: "Перевод" },
   { id: "capture", label: "Снимок" },
   { id: "notes", label: "Заметки" },
@@ -98,7 +110,6 @@ export const FEATURES = [
   { id: "dropper", label: "Пипетка" },
   { id: "units", label: "Единицы" },
   { id: "cursor", label: "Cursor" },
-  { id: "snippets", label: "Сниппеты" },
   { id: "chat", label: "Чат" },
 ] as const;
 
@@ -110,15 +121,16 @@ export function defaultFeatures(): Features {
   return {
     clipboard: true,
     load: true,
+    devices: true,
+    dispatcher: true,
     translate: true,
-    capture: true,
-    notes: true,
-    timer: true,
-    dropper: true,
-    units: true,
-    cursor: true,
-    snippets: true,
-    chat: true,
+    capture: false,
+    notes: false,
+    timer: false,
+    dropper: false,
+    units: false,
+    cursor: false,
+    chat: false,
   };
 }
 
@@ -127,6 +139,8 @@ export function modeAllowed(mode: Mode, features: Features): boolean {
   if (mode === "tools") return features.timer || features.dropper || features.units;
   if (mode === "clipboard") return features.clipboard;
   if (mode === "load") return features.load;
+  if (mode === "devices") return features.devices;
+  if (mode === "dispatcher") return features.dispatcher;
   if (mode === "translate") return features.translate;
   if (mode === "capture") return features.capture;
   if (mode === "notes") return features.notes;
@@ -158,6 +172,7 @@ export type WindowPrefs = {
   closeOutside: boolean;
   pinned: boolean;
   autostart: boolean;
+  hotkeyHints: boolean;
   features: Features;
 };
 

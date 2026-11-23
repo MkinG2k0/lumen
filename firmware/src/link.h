@@ -78,10 +78,23 @@ struct PanelPage {
     uint8_t count;
 };
 
+struct PanelTheme {
+    uint8_t font;
+    uint16_t ink;
+    uint16_t bg;
+    uint16_t card;
+    uint16_t accent;
+    uint16_t muted;
+    uint16_t faint;
+    uint16_t line;
+    uint16_t raised;
+};
+
 struct PanelLayout {
     PanelPage pages[6];
     uint8_t count;
     bool changed;
+    PanelTheme theme;
 };
 
 void linkBegin();

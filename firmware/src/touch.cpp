@@ -84,13 +84,16 @@ int touchSide() {
     bool down = (status & 0x80) && points > 0;
     int side = -1;
     if (down && !wasDown && millis() - lastEdge > 280) {
-        uint8_t point[8] = {};
-        int x = 0;
+        // 0x8150 = XL, 0x8151 = XH, 0x8152 = YL, 0x8153 = YH (track id is 0x814F)
+        uint8_t point[4] = {};
         if (readReg(address, REG_POINT, point, sizeof(point))) {
-            x = point[1] | (point[2] << 8);
+            int x = point[0] | ((point[1] & 0x0F) << 8);
+            if (x > 799) {
+                x = 799;
+            }
+            side = x < 400 ? 0 : 1;
+            lastEdge = millis();
         }
-        side = x < 400 ? 0 : 1;
-        lastEdge = millis();
     }
     if (status & 0x80) {
         writeReg(address, REG_STATUS, 0);

@@ -36,6 +36,25 @@ export function ModeIcon({ mode }: { mode: Mode }) {
       </Glyph>
     );
   }
+  if (mode === "devices") {
+    return (
+      <Glyph>
+        <rect x="6" y="7" width="12" height="12" rx="2" />
+        <path d="M10 7V5a2 2 0 0 1 4 0v2" />
+        <path d="M10 12h4" />
+      </Glyph>
+    );
+  }
+  if (mode === "dispatcher") {
+    return (
+      <Glyph>
+        <rect x="4" y="4" width="16" height="16" rx="2" />
+        <path d="M8 9h8" />
+        <path d="M8 12h8" />
+        <path d="M8 15h5" />
+      </Glyph>
+    );
+  }
   if (mode === "translate") {
     return (
       <Glyph>

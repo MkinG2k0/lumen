@@ -3,7 +3,7 @@ use std::path::Path;
 use serde_json::Value;
 use tauri::State;
 
-use crate::models::{PanelLayout, PanelLive, PanelPage, PanelWidget};
+use crate::models::{PanelLayout, PanelLive, PanelPage, PanelTheme, PanelWidget};
 use crate::state::{guard, AppState};
 
 const KINDS: &[&str] = &[
@@ -19,23 +19,52 @@ fn widget(kind: &str, span: &str) -> PanelWidget {
     }
 }
 
-fn page(title: &str, widgets: Vec<PanelWidget>) -> PanelPage {
+fn page(title: &str, columns: u8, widgets: Vec<PanelWidget>) -> PanelPage {
     PanelPage {
         title: title.into(),
         widgets,
+        columns,
+    }
+}
+
+fn hex_color(value: &str, fallback: &str) -> String {
+    let raw = value.trim().trim_start_matches('#');
+    if raw.len() == 6 && raw.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        raw.to_ascii_uppercase()
+    } else {
+        fallback.into()
+    }
+}
+
+fn font_name(value: &str) -> String {
+    match value {
+        "compact" => "compact".into(),
+        "display" => "display".into(),
+        _ => "plain".into(),
+    }
+}
+
+fn font_code(value: &str) -> u8 {
+    match value {
+        "compact" => 0,
+        "display" => 2,
+        _ => 1,
     }
 }
 
 pub fn default_layout() -> PanelLayout {
     PanelLayout {
         city: "Москва".into(),
+        theme: PanelTheme::default(),
         pages: vec![
             page(
                 "Время",
+                2,
                 vec![widget("clock", "full"), widget("date", "half"), widget("weather", "half")],
             ),
             page(
                 "Нагрузка",
+                2,
                 vec![
                     widget("cpu", "half"),
                     widget("gpu", "half"),
@@ -43,8 +72,8 @@ pub fn default_layout() -> PanelLayout {
                     widget("disk", "half"),
                 ],
             ),
-            page("Лимиты", vec![widget("cursor", "full"), widget("grok", "full")]),
-            page("Ядра", vec![widget("cores", "full")]),
+            page("Лимиты", 1, vec![widget("cursor", "full"), widget("grok", "full")]),
+            page("Ядра", 1, vec![widget("cores", "full")]),
         ],
     }
 }
@@ -74,14 +103,20 @@ pub fn normalize(layout: PanelLayout) -> Result<PanelLayout, String> {
         if source.widgets.len() > 6 {
             return Err("На странице не больше шести виджетов".into());
         }
+        let columns: u8 = if source.columns == 1 { 1 } else { 2 };
         let mut widgets = Vec::new();
         for item in source.widgets {
             if !KINDS.contains(&item.kind.as_str()) {
                 return Err(format!("Неизвестный виджет {}", item.kind));
             }
+            let span = if columns == 1 || item.span != "half" {
+                "full"
+            } else {
+                "half"
+            };
             widgets.push(PanelWidget {
                 kind: item.kind,
-                span: if item.span == "half" { "half".into() } else { "full".into() },
+                span: span.into(),
                 label: clip(&item.label, 28),
             });
         }
@@ -89,14 +124,23 @@ pub fn normalize(layout: PanelLayout) -> Result<PanelLayout, String> {
         pages.push(PanelPage {
             title: if title.is_empty() { "страница".into() } else { title },
             widgets,
+            columns,
         });
     }
     if pages.is_empty() {
         return Err("Нужен хотя бы один виджет".into());
     }
+    let fallback = PanelTheme::default();
     Ok(PanelLayout {
         city: clip(&layout.city, 40),
         pages,
+        theme: PanelTheme {
+            font: font_name(&layout.theme.font),
+            ink: hex_color(&layout.theme.ink, &fallback.ink),
+            bg: hex_color(&layout.theme.bg, &fallback.bg),
+            card: hex_color(&layout.theme.card, &fallback.card),
+            accent: hex_color(&layout.theme.accent, &fallback.accent),
+        },
     })
 }
 
@@ -115,6 +159,14 @@ pub fn store(root: &Path, layout: &PanelLayout) -> Result<(), String> {
 
 pub fn lay(layout: &PanelLayout) -> String {
     let mut out = format!("LAY {}\n", layout.pages.len());
+    out.push_str(&format!(
+        "TH f={} i={} b={} c={} a={}\n",
+        font_code(&layout.theme.font),
+        layout.theme.ink,
+        layout.theme.bg,
+        layout.theme.card,
+        layout.theme.accent,
+    ));
     for page in &layout.pages {
         out.push_str(&format!("P {}\n", page.title));
         for widget in &page.widgets {
@@ -237,7 +289,8 @@ pub fn panel_save(state: State<'_, AppState>, layout: PanelLayout) -> Result<Pan
     let layout = normalize(layout)?;
     store(&state.root, &layout)?;
     *guard(&state.panel) = layout.clone();
-    *guard(&state.panel_rev) = guard(&state.panel_rev).saturating_add(1);
+    let mut rev = guard(&state.panel_rev);
+    *rev = rev.saturating_add(1);
     Ok(layout)
 }
 

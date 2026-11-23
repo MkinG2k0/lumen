@@ -144,6 +144,7 @@ pub fn capture_begin(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         ))
         .map_err(|err| err.to_string())?;
     let _ = window.set_always_on_top(true);
+    window::fit_shape(&window, false);
     let _ = window.show();
     let _ = window.set_focus();
     Ok(())

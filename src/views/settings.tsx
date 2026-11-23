@@ -7,9 +7,11 @@ export function SettingsView({
   status,
   busy,
   closeOutside,
+  hotkeyHints,
   autostart,
   features,
   onCloseOutside,
+  onHotkeyHints,
   onAutostart,
   onFeature,
   onSave,
@@ -19,9 +21,11 @@ export function SettingsView({
   status: KeyStatus | null;
   busy: boolean;
   closeOutside: boolean;
+  hotkeyHints: boolean;
   autostart: boolean;
   features: Features;
   onCloseOutside: (value: boolean) => Promise<void>;
+  onHotkeyHints: (value: boolean) => Promise<void>;
   onAutostart: (value: boolean) => Promise<void>;
   onFeature: (id: FeatureId, value: boolean) => Promise<void>;
   onSave: (key: string) => Promise<void>;
@@ -41,6 +45,7 @@ export function SettingsView({
 
   return (
     <div className="flex flex-col gap-4 px-1 pt-1">
+      {error ? <p className="px-2 text-[12px] leading-relaxed text-muted">{error}</p> : null}
       <button
         type="button"
         className="row"
@@ -69,6 +74,20 @@ export function SettingsView({
           </span>
         </span>
         <span className="shrink-0 font-mono text-[11px] text-muted">{closeOutside ? "вкл" : "выкл"}</span>
+      </button>
+      <button
+        type="button"
+        className="row"
+        aria-pressed={hotkeyHints}
+        onClick={() => run(() => onHotkeyHints(!hotkeyHints))}
+      >
+        <span className="min-w-0">
+          <span className="block text-[13px] text-ink">Подсказки горячих клавиш</span>
+          <span className="mt-1 block text-[12px] leading-relaxed text-faint">
+            Строка внизу с Alt+X и Alt+V. Выключи, если уже помнишь сочетания.
+          </span>
+        </span>
+        <span className="shrink-0 font-mono text-[11px] text-muted">{hotkeyHints ? "вкл" : "выкл"}</span>
       </button>
       <div className="flex flex-col">
         <p className="px-2 pb-1 text-[12px] text-faint">Фичи</p>

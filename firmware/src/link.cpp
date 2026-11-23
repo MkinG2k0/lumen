@@ -3,6 +3,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ui.h"
+
 static char line[1280];
 static size_t len = 0;
 static uint32_t lastBanner = 0;
@@ -98,6 +100,79 @@ static void apply(HostStats &stats, char *body) {
 
 static PanelLayout scratch = {};
 static bool inLay = false;
+static bool themed = false;
+
+struct Rgb {
+    int r;
+    int g;
+    int b;
+};
+
+static Rgb rgbOf(const char *hex, Rgb fallback) {
+    if (!hex || strlen(hex) < 6) {
+        return fallback;
+    }
+    char buf[7];
+    memcpy(buf, hex, 6);
+    buf[6] = 0;
+    for (int i = 0; i < 6; i++) {
+        char c = buf[i];
+        bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if (!ok) {
+            return fallback;
+        }
+    }
+    unsigned value = strtoul(buf, nullptr, 16);
+    return {static_cast<int>((value >> 16) & 255), static_cast<int>((value >> 8) & 255), static_cast<int>(value & 255)};
+}
+
+static Rgb mixRgb(Rgb a, Rgb b, int t) {
+    return {a.r + (b.r - a.r) * t / 100, a.g + (b.g - a.g) * t / 100, a.b + (b.b - a.b) * t / 100};
+}
+
+static uint16_t pack565(Rgb color) {
+    return static_cast<uint16_t>(((color.r & 0xF8) << 8) | ((color.g & 0xFC) << 3) | (color.b >> 3));
+}
+
+static void paintTheme(PanelTheme &theme, uint8_t font, Rgb ink, Rgb bg, Rgb card, Rgb accent) {
+    theme.font = font > 2 ? 1 : font;
+    theme.ink = pack565(ink);
+    theme.bg = pack565(bg);
+    theme.card = pack565(card);
+    theme.accent = pack565(accent);
+    theme.muted = pack565(mixRgb(ink, bg, 38));
+    theme.faint = pack565(mixRgb(ink, bg, 58));
+    theme.line = pack565(mixRgb(bg, ink, 14));
+    theme.raised = pack565(mixRgb(card, ink, 8));
+}
+
+static void themeDefault(PanelTheme &theme) {
+    paintTheme(theme, 1, {244, 244, 245}, {9, 9, 11}, {16, 16, 18}, {213, 221, 208});
+}
+
+static void pushTheme(char *body) {
+    uint8_t font = 1;
+    Rgb ink{244, 244, 245};
+    Rgb bg{9, 9, 11};
+    Rgb card{16, 16, 18};
+    Rgb accent{213, 221, 208};
+    char *token = strtok(body, " ");
+    while (token) {
+        char *eq = strchr(token, '=');
+        if (eq) {
+            *eq = 0;
+            const char *value = eq + 1;
+            if (strcmp(token, "f") == 0) font = static_cast<uint8_t>(atoi(value));
+            else if (strcmp(token, "i") == 0) ink = rgbOf(value, ink);
+            else if (strcmp(token, "b") == 0) bg = rgbOf(value, bg);
+            else if (strcmp(token, "c") == 0) card = rgbOf(value, card);
+            else if (strcmp(token, "a") == 0) accent = rgbOf(value, accent);
+        }
+        token = strtok(nullptr, " ");
+    }
+    paintTheme(scratch.theme, font, ink, bg, card, accent);
+    themed = true;
+}
 
 static WidgetKind kindOf(const char *name) {
     if (strcmp(name, "clock") == 0) return WidgetKind::Clock;
@@ -154,6 +229,7 @@ static void pushPage(const char *title) {
 
 static void beginLay() {
     memset(&scratch, 0, sizeof(scratch));
+    themed = false;
     inLay = true;
 }
 
@@ -161,6 +237,9 @@ static void commitLay(PanelLayout &layout) {
     inLay = false;
     if (scratch.count == 0) {
         return;
+    }
+    if (!themed) {
+        themeDefault(scratch.theme);
     }
     uint8_t count = scratch.count;
     layout = scratch;
@@ -195,11 +274,12 @@ void layoutDefault(PanelLayout &layout) {
     copyToken(layout.pages[3].title, sizeof(layout.pages[3].title), "Ядра");
     put(layout.pages[3], WidgetKind::Cores, false);
     layout.count = 4;
+    themeDefault(layout.theme);
 }
 
 void linkBegin() {
-    Serial.setRxBufferSize(2048);
-    Serial.setTxBufferSize(2048);
+    Serial.setRxBufferSize(4096);
+    Serial.setTxBufferSize(16384);
     Serial.begin(115200);
     Serial.println("LUMEN-PANEL");
     lastBanner = millis();
@@ -225,10 +305,22 @@ void linkPoll(HostStats &stats, PanelLayout &layout) {
         len = 0;
         if (strcmp(line, "?") == 0) {
             Serial.println("LUMEN-PANEL");
+        } else if (strncmp(line, "SNAP", 4) == 0) {
+            inLay = false;
+            // пока кадр уходит по UART, STAT не приходит — не роняем linkAlive
+            stats.seenMs = millis();
+            uint8_t scale = 2;
+            if (line[4] == ' ' && line[5]) {
+                scale = static_cast<uint8_t>(atoi(line + 5));
+            }
+            uiSendSnap(scale);
+            stats.seenMs = millis();
         } else if (strncmp(line, "LAY", 3) == 0) {
             beginLay();
         } else if (inLay && strcmp(line, "END") == 0) {
             commitLay(layout);
+        } else if (inLay && strncmp(line, "TH ", 3) == 0) {
+            pushTheme(line + 3);
         } else if (inLay && line[0] == 'P' && line[1] == ' ') {
             pushPage(line + 2);
         } else if (inLay && line[0] == 'W' && line[1] == ' ') {

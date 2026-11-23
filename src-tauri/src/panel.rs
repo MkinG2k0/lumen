@@ -2,6 +2,9 @@ use std::io::Write;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use base64::Engine;
+use image::codecs::jpeg::JpegEncoder;
+use image::{ExtendedColorType, RgbaImage};
 use serialport::{SerialPort, SerialPortType};
 use sysinfo::Disks;
 use tauri::{AppHandle, Manager};
@@ -24,12 +27,14 @@ fn serial_loop(app: AppHandle) {
     let mut disk_tick = 0u32;
     let mut sent_rev = 0u64;
     let mut force_lay = false;
+    let mut next_snap = Instant::now();
     loop {
         if port.is_none() && wait.elapsed() >= Duration::from_secs(4) {
             wait = Instant::now();
             port = claim();
             if port.is_some() {
                 force_lay = true;
+                next_snap = Instant::now() + Duration::from_secs(2);
             }
         }
         disk_tick = disk_tick.wrapping_add(1);
@@ -39,7 +44,7 @@ fn serial_loop(app: AppHandle) {
             disks.refresh(false);
         }
         let (disk_used, disk_total) = disk_space(&disks);
-        let snap = remember_live(&app, disk_used, disk_total, port.is_some());
+        let live = remember_live(&app, disk_used, disk_total, port.is_some());
         let grok = current_grok(&app);
         if let Some(link) = port.as_mut() {
             let rev = current_rev(&app);
@@ -50,21 +55,212 @@ fn serial_loop(app: AppHandle) {
                 if !failed {
                     sent_rev = rev;
                     force_lay = false;
+                    next_snap = Instant::now() + Duration::from_secs(2);
                 }
             }
             if !failed {
-                let line = encode(&current(&app), current_cursor(&app).as_ref(), grok.as_ref(), &snap);
+                let line = encode(&current(&app), current_cursor(&app).as_ref(), grok.as_ref(), &live);
                 failed = link.write_all(line.as_bytes()).is_err() || link.flush().is_err();
+            }
+            if !failed && Instant::now() >= next_snap {
+                match pull_snap(&mut **link, 2) {
+                    Ok((w, h, jpeg)) => {
+                        remember_frame(&app, Some(jpeg), Some(w), Some(h), None);
+                        next_snap = Instant::now() + Duration::from_secs(3);
+                    }
+                    Err(err) => {
+                        remember_frame(&app, None, None, None, Some(err));
+                        next_snap = Instant::now() + Duration::from_secs(8);
+                    }
+                }
             }
             if failed {
                 port = None;
                 force_lay = true;
                 remember_live(&app, disk_used, disk_total, false);
+                remember_frame(&app, None, None, None, Some("порт потерян".into()));
                 thread::sleep(Duration::from_secs(2));
             }
         }
         thread::sleep(Duration::from_secs(1));
     }
+}
+
+fn remember_frame(
+    app: &AppHandle,
+    jpeg: Option<String>,
+    w: Option<u32>,
+    h: Option<u32>,
+    err: Option<String>,
+) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let mut live = guard(&state.panel_live);
+    if jpeg.is_some() {
+        live.frame_jpeg = jpeg;
+        live.frame_w = w;
+        live.frame_h = h;
+        live.frame_age_ms = Some(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
+        );
+        live.frame_err = None;
+    } else if err.is_some() {
+        live.frame_err = err;
+    }
+}
+
+fn drain_rx(port: &mut dyn SerialPort) {
+    let mut buf = [0u8; 512];
+    let _ = port.set_timeout(Duration::from_millis(20));
+    loop {
+        match port.read(&mut buf) {
+            Ok(0) => break,
+            Ok(_) => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::TimedOut => break,
+            Err(_) => break,
+        }
+    }
+}
+
+/// Ждёт строку FRAME…\n; байты после \\n — уже начало RGB565.
+fn read_frame_header(port: &mut dyn SerialPort, budget: Duration) -> Result<(String, Vec<u8>), String> {
+    let deadline = Instant::now() + budget;
+    let mut acc = Vec::new();
+    let mut buf = [0u8; 512];
+    while Instant::now() < deadline {
+        match port.read(&mut buf) {
+            Ok(0) => {}
+            Ok(n) => {
+                acc.extend_from_slice(&buf[..n]);
+                if let Some((header, rest)) = split_frame_header(&acc) {
+                    return Ok((header, rest));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err("нет ответа FRAME".into())
+}
+
+fn split_frame_header(acc: &[u8]) -> Option<(String, Vec<u8>)> {
+    let mut start = 0usize;
+    while start < acc.len() {
+        let slice = &acc[start..];
+        let nl = slice.iter().position(|&b| b == b'\n')?;
+        let line = std::str::from_utf8(&slice[..nl]).ok()?.trim().trim_end_matches('\r');
+        if line.starts_with("FRAME ") || line.starts_with("FRAME ERR") {
+            let rest = slice[nl + 1..].to_vec();
+            return Some((line.to_string(), rest));
+        }
+        // баннер LUMEN-PANEL и прочий текст — пропускаем строку
+        start += nl + 1;
+    }
+    None
+}
+
+fn read_exact_from(port: &mut dyn SerialPort, seed: Vec<u8>, n: usize, budget: Duration) -> Result<Vec<u8>, String> {
+    let deadline = Instant::now() + budget;
+    let mut out = seed;
+    if out.len() > n {
+        out.truncate(n);
+        return Ok(out);
+    }
+    let mut got = out.len();
+    out.resize(n, 0);
+    while got < n {
+        if Instant::now() >= deadline {
+            return Err(format!("обрыв кадра {got}/{n}"));
+        }
+        match port.read(&mut out[got..]) {
+            Ok(0) => {}
+            Ok(k) => got += k,
+            Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Ok(out)
+}
+
+fn wait_endframe(port: &mut dyn SerialPort, budget: Duration) {
+    let deadline = Instant::now() + budget;
+    let mut acc = Vec::new();
+    let mut buf = [0u8; 64];
+    while Instant::now() < deadline {
+        match port.read(&mut buf) {
+            Ok(0) => {}
+            Ok(n) => {
+                acc.extend_from_slice(&buf[..n]);
+                if String::from_utf8_lossy(&acc).contains("ENDFRAME") {
+                    return;
+                }
+                if acc.len() > 64 {
+                    acc.drain(..acc.len() - 32);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(_) => return,
+        }
+    }
+}
+
+fn pull_snap(port: &mut dyn SerialPort, scale: u8) -> Result<(u32, u32, String), String> {
+    drain_rx(port);
+    let _ = port.set_timeout(Duration::from_millis(200));
+    port.write_all(format!("SNAP {scale}\n").as_bytes())
+        .map_err(|e| e.to_string())?;
+    port.flush().map_err(|e| e.to_string())?;
+    let _ = port.set_timeout(Duration::from_millis(500));
+    let (header, seed) = read_frame_header(port, Duration::from_secs(8))?;
+    if header.starts_with("FRAME ERR") {
+        return Err(header);
+    }
+    let parts: Vec<&str> = header.split_whitespace().collect();
+    if parts.len() < 5 || parts[0] != "FRAME" {
+        return Err(format!("плохой заголовок: {header}"));
+    }
+    let w: u32 = parts[1].parse().map_err(|_| "нет ширины".to_string())?;
+    let h: u32 = parts[2].parse().map_err(|_| "нет высоты".to_string())?;
+    let n: usize = parts[4].parse().map_err(|_| "нет размера".to_string())?;
+    if w == 0 || h == 0 || n != (w as usize) * (h as usize) * 2 || n > 800 * 480 * 2 {
+        return Err(format!("странный кадр {w}x{h} n={n}"));
+    }
+    let _ = port.set_timeout(Duration::from_millis(800));
+    let raw = read_exact_from(port, seed, n, Duration::from_secs(45))?;
+    wait_endframe(port, Duration::from_secs(3));
+    let _ = port.set_timeout(Duration::from_millis(80));
+    let jpeg = rgb565_jpeg(w, h, &raw)?;
+    Ok((w, h, jpeg))
+}
+
+fn rgb565_jpeg(w: u32, h: u32, data: &[u8]) -> Result<String, String> {
+    let mut img = RgbaImage::new(w, h);
+    for (i, chunk) in data.chunks_exact(2).enumerate() {
+        let x = (i as u32) % w;
+        let y = (i as u32) / w;
+        if y >= h {
+            break;
+        }
+        let px = u16::from_le_bytes([chunk[0], chunk[1]]);
+        let r = ((((px >> 11) & 0x1F) as u8) << 3) | ((((px >> 11) & 0x1F) as u8) >> 2);
+        let g = ((((px >> 5) & 0x3F) as u8) << 2) | ((((px >> 5) & 0x3F) as u8) >> 4);
+        let b = (((px & 0x1F) as u8) << 3) | (((px & 0x1F) as u8) >> 2);
+        img.put_pixel(x, y, image::Rgba([r, g, b, 255]));
+    }
+    let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
+    let mut jpeg = Vec::new();
+    let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, 78);
+    encoder
+        .encode(rgb.as_raw(), w, h, ExtendedColorType::Rgb8)
+        .map_err(|e| e.to_string())?;
+    Ok(format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(jpeg)
+    ))
 }
 
 fn feeds_loop(app: AppHandle) {

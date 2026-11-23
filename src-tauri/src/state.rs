@@ -4,12 +4,11 @@ use std::time::Instant;
 
 use crate::models::{
     CaptureSession, ChatThread, ClipStore, CursorStatus, GrokUsage, MachineStats, Note, PanelLayout,
-    PanelLive, Snippet, WindowPrefs,
+    PanelLive, WindowPrefs,
 };
 
 pub struct Vault {
     pub notes: Vec<Note>,
-    pub snippets: Vec<Snippet>,
     pub chats: Vec<ChatThread>,
 }
 
@@ -28,6 +27,8 @@ pub struct AppState {
     pub paste_hwnd: Mutex<isize>,
     pub dismiss_on_blur: Mutex<bool>,
     pub blur_after: Mutex<Instant>,
+    /// Пока true — не прятать окно по blur (долгий запрос чата и т.п.).
+    pub hold_dismiss: Mutex<bool>,
     pub prefs: Mutex<WindowPrefs>,
     pub open_mode: Mutex<String>,
 }

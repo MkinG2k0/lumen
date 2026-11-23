@@ -23,6 +23,7 @@ nvml-wrapper = "0.10"
 arboard = "3"
 xcap = "0.7"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+fontdue = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls", "charset", "blocking"] }
 rusqlite = { version = "0.34", features = ["bundled"] }
 base64 = "0.22"
@@ -36,15 +37,20 @@ windows = { version = "0.61", features = [
   "Win32_Graphics_Gdi",
   "Win32_System_Com",
   "Win32_System_DataExchange",
+  "Win32_System_LibraryLoader",
   "Win32_System_Performance",
   "Win32_System_Threading",
   "Win32_UI_Accessibility",
   "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_WindowsAndMessaging",
-    "Win32_System_SystemInformation",
-    "Win32_System_Registry",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Shell",
+  "Win32_System_SystemInformation",
+  "Win32_System_Registry",
+  "Win32_Devices_DeviceAndDriverInstallation",
+  "Win32_Devices_Properties",
   ]
 }
+hidapi = "2"
 serialport = "4.7"
 
 [profile.release]

@@ -3,6 +3,8 @@ mod chat;
 mod capture;
 mod clipboard;
 mod cursorinfo;
+mod devices;
+mod dispatcher;
 mod grok;
 mod models;
 mod panel;
@@ -12,6 +14,10 @@ mod sensors;
 mod state;
 mod stats;
 mod translate;
+mod screen_ocr;
+mod overlay_render;
+mod overlay_win;
+mod screen_translate;
 mod vault;
 mod window;
 
@@ -36,7 +42,7 @@ pub fn run() {
                 .unwrap_or_else(|_| std::env::temp_dir().join("lumen"));
             std::fs::create_dir_all(root.join("images")).ok();
             let clips = clipboard::load(&root);
-            let (notes, snippets) = vault::load(&root);
+            let notes = vault::load(&root);
             let chats = chat::load(&root);
             let prefs = window::load_prefs(&root);
             let panel = panel_layout::load(&root);
@@ -46,7 +52,6 @@ pub fn run() {
                 clips: Mutex::new(clips),
                 vault: Mutex::new(Vault {
                     notes,
-                    snippets,
                     chats,
                 }),
                 capture: Mutex::new(None),
@@ -60,19 +65,40 @@ pub fn run() {
                 paste_hwnd: Mutex::new(0),
                 dismiss_on_blur: Mutex::new(false),
                 blur_after: Mutex::new(std::time::Instant::now()),
+                hold_dismiss: Mutex::new(false),
                 prefs: Mutex::new(prefs),
                 open_mode: Mutex::new(String::from("home")),
             });
 
+            if let Some(studio) = app.get_webview_window("studio") {
+                let handle = app.handle().clone();
+                studio.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        window::hide_studio(&handle);
+                    }
+                });
+            }
+
             if let Some(win) = app.get_webview_window("main") {
                 let handle = app.handle().clone();
-                let _ = win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+                window::fit_shape(&win, true);
+                window::install_center_width_resize(&win);
                 win.on_window_event(move |event| match event {
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
                         window::hide_main(&handle);
                     }
                     WindowEvent::Focused(false) => window::hide_on_blur(&handle),
+                    WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                        if let Some(win) = handle.get_webview_window("main") {
+                            let round = match handle.try_state::<AppState>() {
+                                Some(state) => guard(&state.capture).is_none(),
+                                None => true,
+                            };
+                            window::fit_shape(&win, round);
+                        }
+                    }
                     _ => {}
                 });
             }
@@ -105,14 +131,19 @@ pub fn run() {
             vault::notes_list,
             vault::notes_add,
             vault::notes_delete,
-            vault::snippets_list,
-            vault::snippets_add,
-            vault::snippets_delete,
             translate::translate_text,
             capture::capture_begin,
             capture::capture_recognize,
             capture::capture_cancel,
+            screen_translate::screen_translate_begin,
+            screen_translate::screen_translate_region,
+            screen_translate::screen_translate_cancel,
+            screen_translate::screen_translate_repeat,
+            screen_translate::screen_translate_watch,
+            screen_translate::screen_translate_hotkey_hint,
             cursorinfo::cursor_status,
+            dispatcher::kill_node_processes,
+            dispatcher::kill_port,
             grok::grok_key_status,
             grok::grok_key_save,
             grok::grok_key_clear,
@@ -123,13 +154,19 @@ pub fn run() {
             chat::chats_delete,
             chat::chats_send,
             stats::stats_now,
+            devices::devices_battery,
+            devices::devices_remove,
             panel_layout::panel_layout,
             panel_layout::panel_save,
             panel_layout::panel_live,
+            window::hold_dismiss,
             window::hide_window,
             window::show_window,
+            window::open_panel_studio,
+            window::close_panel_studio,
             window::window_prefs,
             window::set_close_outside,
+            window::set_hotkey_hints,
             window::set_autostart,
             window::set_pinned,
             window::set_feature,

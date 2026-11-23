@@ -8,15 +8,6 @@ pub struct Note {
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Snippet {
-    pub id: String,
-    pub title: String,
-    pub body: String,
-    pub created_at: i64,
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipDto {
@@ -153,11 +144,18 @@ pub struct AppStatus {
     pub shortcut_error: Option<String>,
 }
 
+fn feature_on() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Features {
+    #[serde(default = "feature_on")]
     pub clipboard: bool,
+    #[serde(default = "feature_on")]
     pub load: bool,
+    #[serde(default = "feature_on")]
     pub translate: bool,
     pub capture: bool,
     pub notes: bool,
@@ -165,13 +163,11 @@ pub struct Features {
     pub dropper: bool,
     pub units: bool,
     pub cursor: bool,
-    pub snippets: bool,
-    #[serde(default = "feature_on")]
     pub chat: bool,
-}
-
-fn feature_on() -> bool {
-    true
+    #[serde(default = "feature_on")]
+    pub devices: bool,
+    #[serde(default = "feature_on")]
+    pub dispatcher: bool,
 }
 
 impl Default for Features {
@@ -180,14 +176,15 @@ impl Default for Features {
             clipboard: true,
             load: true,
             translate: true,
-            capture: true,
-            notes: true,
-            timer: true,
-            dropper: true,
-            units: true,
-            cursor: true,
-            snippets: true,
-            chat: true,
+            capture: false,
+            notes: false,
+            timer: false,
+            dropper: false,
+            units: false,
+            cursor: false,
+            chat: false,
+            devices: true,
+            dispatcher: true,
         }
     }
 }
@@ -218,12 +215,18 @@ pub struct ChatTurn {
     pub active_id: String,
 }
 
+fn default_hotkey_hints() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WindowPrefs {
     pub close_outside: bool,
     pub pinned: bool,
     pub autostart: bool,
+    #[serde(default = "default_hotkey_hints")]
+    pub hotkey_hints: bool,
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub w: Option<f64>,
@@ -237,6 +240,7 @@ impl Default for WindowPrefs {
             close_outside: false,
             pinned: false,
             autostart: false,
+            hotkey_hints: true,
             x: None,
             y: None,
             w: None,
@@ -278,11 +282,39 @@ pub struct PanelWidget {
     pub label: String,
 }
 
+fn default_columns() -> u8 {
+    2
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PanelPage {
     pub title: String,
     pub widgets: Vec<PanelWidget>,
+    #[serde(default = "default_columns")]
+    pub columns: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelTheme {
+    pub font: String,
+    pub ink: String,
+    pub bg: String,
+    pub card: String,
+    pub accent: String,
+}
+
+impl Default for PanelTheme {
+    fn default() -> Self {
+        Self {
+            font: "plain".into(),
+            ink: "F4F4F5".into(),
+            bg: "09090B".into(),
+            card: "101012".into(),
+            accent: "D5DDD0".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -290,6 +322,8 @@ pub struct PanelPage {
 pub struct PanelLayout {
     pub city: String,
     pub pages: Vec<PanelPage>,
+    #[serde(default)]
+    pub theme: PanelTheme,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -303,6 +337,17 @@ pub struct PanelLive {
     pub disk_total: u64,
     pub host: String,
     pub linked: bool,
+    /// data:image/jpeg;base64,… — снимок стекла с платы (с лагом UART)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_jpeg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_w: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_h: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_age_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_err: Option<String>,
 }
 
 pub fn fnv(bytes: &[u8]) -> u64 {

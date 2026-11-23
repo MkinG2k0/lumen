@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import isString from "lodash/isString";
 
 import { api, desktop } from "./api";
@@ -11,6 +12,7 @@ import {
   modeAllowed,
   type Clip,
   type CursorStatus,
+  type DeviceBattery,
   type Features,
   type GrokUsage,
   type KeyStatus,
@@ -18,21 +20,44 @@ import {
   type Mode,
   type Note,
   type OcrResult,
-  type Snippet,
   type TimerState,
 } from "./types";
 import { CaptureView } from "./views/capture";
 import { ChatView } from "./views/chat";
 import { ClipboardView } from "./views/clipboard";
 import { CursorView } from "./views/cursor";
+import { DevicesView } from "./views/devices";
+import { DispatcherView } from "./views/dispatcher";
 import { Home } from "./views/home";
 import { LoadView } from "./views/load";
 import { PanelView } from "./views/panel";
+import { PanelStudio } from "./views/panel-studio";
 import { NotesView } from "./views/notes";
 import { RegionSelect } from "./views/region";
 import { SettingsView } from "./views/settings";
 import { ToolsView } from "./views/tools";
 import { TranslateView } from "./views/translate";
+
+const HOTKEY_HINTS_KEY = "lumen.hotkeyHints";
+
+function readHotkeyHints(): boolean {
+  try {
+    const raw = window.localStorage.getItem(HOTKEY_HINTS_KEY);
+    if (raw === "0") return false;
+    if (raw === "1") return true;
+  } catch {
+    /* ignore */
+  }
+  return true;
+}
+
+function writeHotkeyHints(value: boolean) {
+  try {
+    window.localStorage.setItem(HOTKEY_HINTS_KEY, value ? "1" : "0");
+  } catch {
+    /* ignore */
+  }
+}
 
 const emptyStats: MachineStats = {
   cpu: 0,
@@ -53,11 +78,13 @@ const emptyStats: MachineStats = {
 };
 
 export default function App() {
+  const studio = (desktop() && getCurrentWindow().label === "studio") || (!desktop() && new URLSearchParams(window.location.search).get("studio") === "1");
   const [mode, setMode] = useState<Mode>("home");
   const [clips, setClips] = useState<Clip[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
-  const [snippets, setSnippets] = useState<Snippet[]>([]);
   const [stats, setStats] = useState<MachineStats>(emptyStats);
+  const [devices, setDevices] = useState<DeviceBattery[]>([]);
+  const [devicesBusy, setDevicesBusy] = useState(false);
   const [cursor, setCursor] = useState<CursorStatus | null>(null);
   const [cursorBusy, setCursorBusy] = useState(false);
   const [keyStatus, setKeyStatus] = useState<KeyStatus | null>(null);
@@ -69,10 +96,12 @@ export default function App() {
   const [captureError, setCaptureError] = useState("");
   const [captureBusy, setCaptureBusy] = useState(false);
   const [selecting, setSelecting] = useState(false);
+  const [screenPurpose, setScreenPurpose] = useState<"overlay" | "copy" | null>(null);
   const [toast, setToast] = useState("");
   const [shortcutError, setShortcutError] = useState<string | null>(null);
   const [pinned, setPinned] = useState(false);
   const [closeOutside, setCloseOutside] = useState(false);
+  const [hotkeyHints, setHotkeyHints] = useState(() => readHotkeyHints());
   const [autostart, setAutostart] = useState(false);
   const [features, setFeatures] = useState<Features>(defaultFeatures);
   const [timer, setTimer] = useState<TimerState>({
@@ -147,7 +176,6 @@ export default function App() {
   useEffect(() => {
     void api.clips().then(setClips).catch(() => undefined);
     void api.notes().then(setNotes).catch(() => undefined);
-    void api.snippets().then(setSnippets).catch(() => undefined);
     void api.stats().then(setStats).catch(() => undefined);
     void api.status().then((status) => setShortcutError(status.shortcutError)).catch(() => undefined);
     void api
@@ -157,6 +185,16 @@ export default function App() {
         setCloseOutside(prefs.closeOutside);
         setAutostart(prefs.autostart);
         setFeatures({ ...defaultFeatures(), ...prefs.features });
+        let hints = readHotkeyHints();
+        try {
+          if (window.localStorage.getItem(HOTKEY_HINTS_KEY) == null && prefs.hotkeyHints != null) {
+            hints = Boolean(prefs.hotkeyHints);
+            writeHotkeyHints(hints);
+          }
+        } catch {
+          if (prefs.hotkeyHints != null) hints = Boolean(prefs.hotkeyHints);
+        }
+        setHotkeyHints(hints);
       })
       .catch(() => undefined);
     refreshCursor(false);
@@ -179,11 +217,20 @@ export default function App() {
         void api.clips().then(setClips).catch(() => undefined);
       }),
       listen<MachineStats>("stats-tick", (event) => setStats(event.payload)),
+      listen<string>("screen-select-start", (event) => {
+        const purpose = event.payload === "copy" ? "copy" : "overlay";
+        setScreenPurpose(purpose);
+        setSelecting(true);
+        setCaptureError("");
+      }),
+      listen<string>("screen-toast", (event) => {
+        if (isString(event.payload) && event.payload) say(event.payload);
+      }),
     ];
     return () => {
       void Promise.all(subs).then((stops) => stops.forEach((stop) => stop()));
     };
-  }, []);
+  }, [say]);
 
   useEffect(() => {
     if (!timer.running || timer.endsAt == null) {
@@ -220,27 +267,73 @@ export default function App() {
   }, [features, mode]);
 
   useEffect(() => {
-    if (selecting) return;
+    if (mode !== "devices" || !features.devices) return;
+    let alive = true;
+    const load = () => {
+      setDevicesBusy(true);
+      void api
+        .devices()
+        .then((list) => {
+          if (alive) setDevices(list);
+        })
+        .catch(() => {
+          if (alive) setDevices([]);
+        })
+        .finally(() => {
+          if (alive) setDevicesBusy(false);
+        });
+    };
+    load();
+    const id = window.setInterval(load, 5_000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [features.devices, mode]);
+
+  useEffect(() => {
+    if (studio || selecting) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") void api.hide();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selecting]);
+  }, [selecting, studio]);
 
   const cancelSelect = useCallback(() => {
     setSelecting(false);
-    void api.cancelCapture();
-  }, []);
+    const purpose = screenPurpose;
+    setScreenPurpose(null);
+    if (purpose) {
+      void api.screenTranslateCancel();
+    } else {
+      void api.cancelCapture();
+    }
+  }, [screenPurpose]);
+
+  if (studio) {
+    return <PanelStudio stats={stats} cursor={cursor} grok={grok} />;
+  }
 
   if (selecting) {
     return (
       <RegionSelect
         onCancel={cancelSelect}
         onSelect={(rect) => {
+          const purpose = screenPurpose;
           setSelecting(false);
+          setScreenPurpose(null);
           setCaptureBusy(true);
           setCaptureError("");
+          if (purpose) {
+            void api
+              .screenTranslateRegion(rect)
+              .catch((reason: unknown) => {
+                say(reason instanceof Error ? reason.message : "Перевод области не получился");
+              })
+              .finally(() => setCaptureBusy(false));
+            return;
+          }
           void api
             .recognize(rect)
             .then((result) => {
@@ -267,6 +360,7 @@ export default function App() {
       onMode={setMode}
       pinned={pinned}
       features={features}
+      hotkeyHints={hotkeyHints}
       onHide={() => void api.hide()}
       onPin={() => {
         const next = !pinned;
@@ -288,14 +382,9 @@ export default function App() {
     >
       {mode === "home" && (
         <Home
-          snippets={snippets}
           features={features}
           onMode={setMode}
           onCopy={(text) => void copyText(text)}
-          onCreateSnippet={async (title, body) => {
-            setSnippets(await api.addSnippet(title, body));
-            say("Сниппет сохранён");
-          }}
         />
       )}
       {mode === "clipboard" && (
@@ -313,12 +402,54 @@ export default function App() {
         />
       )}
       {mode === "load" && <LoadView stats={stats} />}
+      {mode === "devices" && (
+        <DevicesView
+          devices={devices}
+          busy={devicesBusy}
+          onRemove={(id) => {
+            void api
+              .removeDevice(id)
+              .then(setDevices)
+              .catch((reason: unknown) => {
+                say(reason instanceof Error ? reason.message : "Не удалилось");
+              });
+          }}
+        />
+      )}
+      {mode === "dispatcher" && (
+        <DispatcherView
+          onKillNode={() => api.killNode()}
+          onKillPort={(port) => api.killPort(port)}
+          onToast={say}
+        />
+      )}
       {mode === "translate" && (
         <TranslateView
           draft={draft}
           onDraft={setDraft}
           onTranslate={(text, source, target) => api.translate(text, source, target)}
           onCopy={(text) => void copyText(text)}
+          hotkeyHint="Ctrl+Shift+T область · Ctrl+Shift+E копия OCR · Ctrl+Shift+Y повтор · Ctrl+Shift+W наблюдение"
+          onScreenCapture={() => {
+            setCaptureError("");
+            setCaptureBusy(true);
+            void api
+              .screenTranslateBegin("overlay")
+              .catch((reason: unknown) => {
+                say(reason instanceof Error ? reason.message : "Снимок не начался");
+              })
+              .finally(() => setCaptureBusy(false));
+          }}
+          onScreenRepeat={() => {
+            void api.screenTranslateRepeat().catch((reason: unknown) => {
+              say(reason instanceof Error ? reason.message : "Повтор не получился");
+            });
+          }}
+          onScreenWatch={() => {
+            void api.screenTranslateWatch().catch((reason: unknown) => {
+              say(reason instanceof Error ? reason.message : "Наблюдение не переключилось");
+            });
+          }}
         />
       )}
       {mode === "capture" && (
@@ -375,7 +506,7 @@ export default function App() {
           }}
         />
       )}
-      {mode === "panel" && <PanelView stats={stats} cursor={cursor} grok={grok} />}
+      {mode === "panel" && <PanelView />}
       {mode === "chat" && (
         <ChatView
           keySaved={keyStatus?.saved ?? false}
@@ -399,6 +530,7 @@ export default function App() {
           status={keyStatus}
           busy={keyBusy}
           closeOutside={closeOutside}
+          hotkeyHints={hotkeyHints}
           autostart={autostart}
           features={features}
           onFeature={async (id, value) => {
@@ -416,6 +548,20 @@ export default function App() {
             }
             const next = await api.setCloseOutside(value);
             setCloseOutside(next.closeOutside);
+          }}
+          onHotkeyHints={async (value) => {
+            setHotkeyHints(value);
+            writeHotkeyHints(value);
+            if (!desktop()) return;
+            try {
+              const next = await api.setHotkeyHints(value);
+              if (typeof next.hotkeyHints === "boolean") {
+                setHotkeyHints(next.hotkeyHints);
+                writeHotkeyHints(next.hotkeyHints);
+              }
+            } catch {
+              /* UI already updated; prefs sync may catch up on next restart */
+            }
           }}
           onAutostart={async (value) => {
             if (!desktop()) {

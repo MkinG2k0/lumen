@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 const LANGS = [
   ["auto", "Авто"],
@@ -17,14 +17,32 @@ type Props = {
   onDraft: (value: string) => void;
   onTranslate: (text: string, source: string, target: string) => Promise<string>;
   onCopy: (text: string) => void;
+  hotkeyHint?: string;
+  onScreenCapture?: () => void;
+  onScreenRepeat?: () => void;
+  onScreenWatch?: () => void;
 };
 
-export function TranslateView({ draft, onDraft, onTranslate, onCopy }: Props) {
+export function TranslateView({
+  draft,
+  onDraft,
+  onTranslate,
+  onCopy,
+  hotkeyHint,
+  onScreenCapture,
+  onScreenRepeat,
+  onScreenWatch,
+}: Props) {
   const [source, setSource] = useState("auto");
   const [target, setTarget] = useState("ru");
   const [result, setResult] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [hint, setHint] = useState(hotkeyHint ?? "");
+
+  useEffect(() => {
+    if (hotkeyHint) setHint(hotkeyHint);
+  }, [hotkeyHint]);
 
   return (
     <div className="flex h-full flex-col gap-3">
@@ -55,6 +73,29 @@ export function TranslateView({ draft, onDraft, onTranslate, onCopy }: Props) {
           ))}
         </select>
       </div>
+      {(onScreenCapture || hint) && (
+        <div className="rounded-xl border border-line px-3 py-2 text-[12px] leading-relaxed text-muted">
+          <p>Перевод прямо на экране: выделите область — русский текст наложится поверх английского.</p>
+          {hint && <p className="mt-1 font-mono text-[11px] text-faint">{hint}</p>}
+          <div className="mt-2 flex flex-wrap gap-2">
+            {onScreenCapture && (
+              <button className="quiet" onClick={onScreenCapture}>
+                Область на экране
+              </button>
+            )}
+            {onScreenRepeat && (
+              <button className="quiet" onClick={onScreenRepeat}>
+                Повтор
+              </button>
+            )}
+            {onScreenWatch && (
+              <button className="quiet" onClick={onScreenWatch}>
+                Наблюдение
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       <textarea
         className="field min-h-28 flex-1 resize-none"
         placeholder="Текст для перевода"

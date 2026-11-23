@@ -27,6 +27,21 @@
         "shadow": false,
         "center": false,
         "dragDropEnabled": false
+      },
+      {
+        "label": "studio",
+        "title": "Кастомизация экрана",
+        "url": "index.html",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 1100,
+        "minHeight": 680,
+        "resizable": true,
+        "decorations": true,
+        "transparent": false,
+        "visible": false,
+        "center": true,
+        "backgroundColor": "#101012"
       }
     ],
     "security": {

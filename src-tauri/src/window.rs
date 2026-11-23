@@ -1,17 +1,121 @@
+use std::cell::Cell;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewWindow,
+    window::Color,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
+    WebviewWindow,
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, ShortcutState};
 
 use crate::models::{Features, WindowPrefs};
 use crate::paste::{input_anchor, remember_paste_target};
 use crate::state::{guard, AppState};
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, HGDIOBJ, SetWindowRgn};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowRect, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NCDESTROY, WM_SIZING, WMSZ_BOTTOMLEFT,
+    WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOPLEFT, WMSZ_TOPRIGHT,
+};
+
+const CARD_RADIUS: f64 = 18.0;
+const CENTER_WIDTH_SUBCLASS: usize = 0x4C55_4D45; // LUME
+
+struct CenterWidthCtx {
+    app: AppHandle,
+    center_x: Cell<i32>,
+    sizing: Cell<bool>,
+}
+
+fn width_sizing_edge(edge: usize) -> bool {
+    matches!(
+        edge as u32,
+        WMSZ_LEFT
+            | WMSZ_RIGHT
+            | WMSZ_TOPLEFT
+            | WMSZ_TOPRIGHT
+            | WMSZ_BOTTOMLEFT
+            | WMSZ_BOTTOMRIGHT
+    )
+}
+
+fn center_width_allowed(app: &AppHandle) -> bool {
+    let Some(state) = app.try_state::<AppState>() else {
+        return false;
+    };
+    !guard(&state.prefs).pinned && guard(&state.capture).is_none()
+}
+
+unsafe extern "system" fn center_width_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    data: usize,
+) -> LRESULT {
+    let ctx = unsafe { &*(data as *const CenterWidthCtx) };
+    match msg {
+        WM_ENTERSIZEMOVE => {
+            let mut rect = RECT::default();
+            if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
+                ctx.center_x.set(rect.left.saturating_add(rect.right) / 2);
+                ctx.sizing.set(true);
+            }
+        }
+        WM_SIZING if ctx.sizing.get() && center_width_allowed(&ctx.app) => {
+            if width_sizing_edge(wparam.0) {
+                let rect = unsafe { &mut *(lparam.0 as *mut RECT) };
+                let width = (rect.right - rect.left).max(1);
+                let cx = ctx.center_x.get();
+                rect.left = cx - width / 2;
+                rect.right = rect.left + width;
+            }
+        }
+        WM_EXITSIZEMOVE => {
+            ctx.sizing.set(false);
+        }
+        WM_NCDESTROY => {
+            unsafe {
+                let _ = RemoveWindowSubclass(hwnd, Some(center_width_proc), CENTER_WIDTH_SUBCLASS);
+                drop(Box::from_raw(data as *mut CenterWidthCtx));
+            }
+            return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+        }
+        _ => {}
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+pub fn install_center_width_resize(window: &WebviewWindow) {
+    let Ok(foreign) = window.hwnd() else {
+        return;
+    };
+    let hwnd = HWND(foreign.0);
+    let ctx = Box::new(CenterWidthCtx {
+        app: window.app_handle().clone(),
+        center_x: Cell::new(0),
+        sizing: Cell::new(false),
+    });
+    let data = Box::into_raw(ctx) as usize;
+    let ok = unsafe {
+        SetWindowSubclass(
+            hwnd,
+            Some(center_width_proc),
+            CENTER_WIDTH_SUBCLASS,
+            data,
+        )
+    };
+    if !ok.as_bool() {
+        unsafe {
+            drop(Box::from_raw(data as *mut CenterWidthCtx));
+        }
+    }
+}
 
 pub fn load_prefs(root: &Path) -> WindowPrefs {
     std::fs::read(root.join("window.json"))
@@ -199,6 +303,83 @@ pub fn place(window: &WebviewWindow) {
     let _ = window.set_position(LogicalPosition::new(x, y));
 }
 
+pub fn fit_shape(window: &WebviewWindow, round: bool) {
+    let _ = window.set_background_color(Some(if round {
+        Color(16, 16, 18, 255)
+    } else {
+        Color(0, 0, 0, 0)
+    }));
+    let Ok(foreign) = window.hwnd() else {
+        return;
+    };
+    let hwnd = windows::Win32::Foundation::HWND(foreign.0);
+    if !round {
+        unsafe {
+            SetWindowRgn(hwnd, None, true);
+        }
+        return;
+    }
+    let Ok(size) = window.outer_size() else {
+        return;
+    };
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let radius = (CARD_RADIUS * scale).round() as i32;
+    let width = size.width as i32;
+    let height = size.height as i32;
+    if width < 8 || height < 8 {
+        return;
+    }
+    let region = unsafe { CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2) };
+    if region.0.is_null() {
+        return;
+    }
+    let applied = unsafe { SetWindowRgn(hwnd, Some(region), true) };
+    if applied == 0 {
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ(region.0));
+        }
+    }
+}
+
+fn pull_inside(
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    px: f64,
+    py: f64,
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+    margin: f64,
+) -> (f64, f64) {
+    let min_x = left + margin;
+    let max_x = (right - width - margin).max(min_x);
+    let min_y = top + margin;
+    let max_y = (bottom - height - margin).max(min_y);
+    let x = if px < x {
+        px.clamp(min_x, max_x)
+    } else if px > x + width {
+        (px - width).clamp(min_x, max_x)
+    } else {
+        x
+    };
+    let y = if py < y {
+        py.clamp(min_y, max_y)
+    } else if py > y + height {
+        (py - height).clamp(min_y, max_y)
+    } else {
+        y
+    };
+    (x, y)
+}
+
+fn place_px(window: &WebviewWindow, x: f64, y: f64, width: f64, height: f64, scale: f64) {
+    let _ = window.set_size(PhysicalSize::new(width * scale, height * scale));
+    let _ = window.set_position(PhysicalPosition::new(x * scale, y * scale));
+}
+
 pub fn place_near_input(window: &WebviewWindow) {
     let Some(anchor) = input_anchor() else {
         place_near_cursor(window);
@@ -261,8 +442,28 @@ fn place_near_rect(window: &WebviewWindow, anchor: RECT) {
         work_top + margin,
         (work_bottom - height - margin).max(work_top + margin),
     );
-    let _ = window.set_size(LogicalSize::new(width, height));
-    let _ = window.set_position(LogicalPosition::new(x, y));
+    let anchor_x = (field_left + field_right) / 2.0;
+    let anchor_y = (field_top + field_bottom) / 2.0;
+    let touches = anchor_x >= x - gap
+        && anchor_x <= x + width + gap
+        && anchor_y >= y - gap
+        && anchor_y <= y + height + gap;
+    if !touches {
+        (x, y) = pull_inside(
+            x,
+            y,
+            width,
+            height,
+            anchor_x,
+            anchor_y,
+            work_left,
+            work_top,
+            work_right,
+            work_bottom,
+            margin,
+        );
+    }
+    place_px(window, x, y, width, height, scale.max(0.5));
 }
 
 pub fn place_near_cursor(window: &WebviewWindow) {
@@ -298,18 +499,14 @@ pub fn place_near_cursor(window: &WebviewWindow) {
     let bottom = top + size.height as f64 / scale;
     let cursor_x = cursor.x / scale;
     let cursor_y = cursor.y / scale;
-    let mut x = cursor_x + 14.0;
-    let mut y = cursor_y + 18.0;
-    if x + width > right - margin {
-        x = cursor_x - width - 14.0;
-    }
-    if y + height > bottom - margin {
-        y = cursor_y - height - 18.0;
-    }
+    let mut x = cursor_x - 40.0;
+    let mut y = cursor_y - 56.0;
     x = x.clamp(left + margin, (right - width - margin).max(left + margin));
     y = y.clamp(top + margin, (bottom - height - margin).max(top + margin));
-    let _ = window.set_size(LogicalSize::new(width, height));
-    let _ = window.set_position(LogicalPosition::new(x, y));
+    (x, y) = pull_inside(
+        x, y, width, height, cursor_x, cursor_y, left, top, right, bottom, margin,
+    );
+    place_px(window, x, y, width, height, scale.max(0.5));
 }
 
 pub fn hide_on_blur(app: &AppHandle) {
@@ -317,6 +514,9 @@ pub fn hide_on_blur(app: &AppHandle) {
         return;
     };
     if guard(&state.prefs).pinned {
+        return;
+    }
+    if *guard(&state.hold_dismiss) {
         return;
     }
     if !*guard(&state.dismiss_on_blur) || Instant::now() < *guard(&state.blur_after) {
@@ -351,6 +551,7 @@ pub fn hide_main(app: &AppHandle) {
         return;
     };
     if let Some(state) = app.try_state::<AppState>() {
+        *guard(&state.hold_dismiss) = false;
         let capturing = guard(&state.capture).is_some();
         let pinned = guard(&state.prefs).pinned;
         let mode = guard(&state.open_mode).clone();
@@ -383,8 +584,9 @@ fn apply_feature(features: &mut Features, id: &str, value: bool) -> Result<(), S
         "dropper" => features.dropper = value,
         "units" => features.units = value,
         "cursor" => features.cursor = value,
-        "snippets" => features.snippets = value,
         "chat" => features.chat = value,
+        "dispatcher" => features.dispatcher = value,
+        "devices" => features.devices = value,
         _ => return Err("Неизвестная фича".into()),
     }
     Ok(())
@@ -429,6 +631,8 @@ pub fn open(app: &AppHandle, mode: &str) {
     }
     let _ = window.unminimize();
     let _ = window.set_always_on_top(true);
+    let _ = window.set_ignore_cursor_events(false);
+    fit_shape(&window, true);
     let _ = window.show();
     let _ = window.set_focus();
     let _ = app.emit("visor-open", mode);
@@ -452,10 +656,25 @@ pub fn install_shortcuts(app: &AppHandle) {
                 if event.state != ShortcutState::Pressed {
                     return;
                 }
+                let ctrl_shift = Modifiers::CONTROL | Modifiers::SHIFT;
                 if shortcut.matches(Modifiers::ALT, Code::KeyX) {
                     toggle(app);
                 } else if shortcut.matches(Modifiers::ALT, Code::KeyV) {
                     open(app, "clipboard");
+                } else if shortcut.matches(ctrl_shift, Code::KeyT) {
+                    crate::screen_translate::start_from_hotkey(
+                        app,
+                        crate::screen_translate::CaptureIntent::Overlay,
+                    );
+                } else if shortcut.matches(ctrl_shift, Code::KeyE) {
+                    crate::screen_translate::start_from_hotkey(
+                        app,
+                        crate::screen_translate::CaptureIntent::Copy,
+                    );
+                } else if shortcut.matches(ctrl_shift, Code::KeyY) {
+                    crate::screen_translate::repeat_last();
+                } else if shortcut.matches(ctrl_shift, Code::KeyW) {
+                    crate::screen_translate::toggle_watch(app);
                 }
             })
             .build(),
@@ -466,13 +685,21 @@ pub fn install_shortcuts(app: &AppHandle) {
         }
         return;
     }
-    if let Err(err) = app
-        .global_shortcut()
-        .register("alt+x")
-        .and_then(|_| app.global_shortcut().register("alt+v"))
-    {
-        if let Some(state) = app.try_state::<AppState>() {
-            *guard(&state.shortcut_error) = Some(format!("Сочетание занято: {err}"));
+    let keys = [
+        "alt+x",
+        "alt+v",
+        "ctrl+shift+t",
+        "ctrl+shift+e",
+        "ctrl+shift+y",
+        "ctrl+shift+w",
+    ];
+    for key in keys {
+        if let Err(err) = app.global_shortcut().register(key) {
+            if let Some(state) = app.try_state::<AppState>() {
+                *guard(&state.shortcut_error) =
+                    Some(format!("Сочетание занято ({key}): {err}. Закройте ScreenLingo, если он запущен."));
+            }
+            break;
         }
     }
 }
@@ -509,6 +736,14 @@ pub fn install_tray(app: &AppHandle) -> tauri::Result<()> {
 }
 
 #[tauri::command]
+pub fn hold_dismiss(state: tauri::State<'_, AppState>, hold: bool) {
+    *guard(&state.hold_dismiss) = hold;
+    if hold {
+        *guard(&state.blur_after) = Instant::now() + Duration::from_secs(120);
+    }
+}
+
+#[tauri::command]
 pub fn hide_window(app: AppHandle) {
     hide_main(&app);
 }
@@ -516,6 +751,30 @@ pub fn hide_window(app: AppHandle) {
 #[tauri::command]
 pub fn show_window(app: AppHandle, mode: String) {
     open(&app, &mode);
+}
+
+pub fn hide_studio(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("studio") {
+        let _ = window.set_always_on_top(false);
+        let _ = window.hide();
+    }
+}
+
+#[tauri::command]
+pub fn open_panel_studio(app: AppHandle) -> Result<(), String> {
+    let Some(window) = app.get_webview_window("studio") else {
+        return Err("Окно кастомизации не создалось".into());
+    };
+    let _ = window.unminimize();
+    let _ = window.set_always_on_top(true);
+    let _ = window.show();
+    let _ = window.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn close_panel_studio(app: AppHandle) {
+    hide_studio(&app);
 }
 
 #[tauri::command]
@@ -546,6 +805,18 @@ pub fn set_close_outside(
         snapshot
     };
     arm_dismiss(&state);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_hotkey_hints(
+    state: tauri::State<'_, AppState>,
+    value: bool,
+) -> Result<WindowPrefs, String> {
+    let mut prefs = guard(&state.prefs);
+    prefs.hotkey_hints = value;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
     Ok(snapshot)
 }
 

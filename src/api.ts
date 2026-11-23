@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import isString from "lodash/isString";
 
 import { defaultLayout, type PanelLayout, type PanelLive } from "./panel";
-import { defaultFeatures, type ChatThread, type ChatTurn, type Clip, type CursorStatus, type FeatureId, type GrokUsage, type KeyStatus, type MachineStats, type Note, type OcrResult, type Snippet, type WindowPrefs } from "./types";
+import { defaultFeatures, type ChatThread, type ChatTurn, type Clip, type CursorStatus, type DeviceBattery, type FeatureId, type GrokUsage, type KeyStatus, type KillResult, type MachineStats, type Note, type OcrResult, type WindowPrefs } from "./types";
 
 export function desktop(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -28,10 +28,6 @@ const sampleClips: Clip[] = [
 
 const sampleNotes: Note[] = [
   { id: "n", text: "Проверить перевод снимка на русском интерфейсе Windows.", createdAt: Date.now() },
-];
-
-const sampleSnippets: Snippet[] = [
-  { id: "s", title: "адрес", body: "hello@example.com", createdAt: Date.now() },
 ];
 
 const sampleStats: MachineStats = {
@@ -65,6 +61,27 @@ const sampleUsage: GrokUsage = {
 };
 
 const sampleKey: KeyStatus = { saved: true, hint: "••••demo" };
+
+const sampleDevices: DeviceBattery[] = [
+  {
+    id: "logi:b042:0:00",
+    name: "MX Master 4",
+    kind: "mouse",
+    percent: 68,
+    charging: false,
+    source: "logitech",
+    connected: true,
+  },
+  {
+    id: "centurion:0af7",
+    name: "PRO X 2 LIGHTSPEED",
+    kind: "headset",
+    percent: 79,
+    charging: false,
+    source: "logitech",
+    connected: false,
+  },
+];
 
 const sampleCursor: CursorStatus = {
   running: true,
@@ -163,18 +180,25 @@ export const api = {
   addNote: (text: string) =>
     desktop() ? call<Note[]>("notes_add", { text }) : Promise.resolve([{ id: "new", text, createdAt: Date.now() }, ...sampleNotes]),
   deleteNote: (id: string) => call<Note[]>("notes_delete", { id }),
-  snippets: () => (desktop() ? call<Snippet[]>("snippets_list") : Promise.resolve(sampleSnippets)),
-  addSnippet: (title: string, body: string) =>
-    desktop()
-      ? call<Snippet[]>("snippets_add", { title, body })
-      : Promise.resolve([{ id: "new", title, body, createdAt: Date.now() }, ...sampleSnippets]),
-  deleteSnippet: (id: string) => call<Snippet[]>("snippets_delete", { id }),
   translate: (text: string, source: string, target: string) =>
     call<string>("translate_text", { text, source, target }),
   beginCapture: () => call<void>("capture_begin"),
   recognize: (region: { x: number; y: number; width: number; height: number }) =>
     call<OcrResult>("capture_recognize", { region }),
   cancelCapture: () => call<void>("capture_cancel"),
+  screenTranslateBegin: (purpose: "overlay" | "copy" = "overlay") =>
+    call<void>("screen_translate_begin", { purpose }),
+  screenTranslateRegion: (region: { x: number; y: number; width: number; height: number }) =>
+    call<void>("screen_translate_region", { region }),
+  screenTranslateCancel: () => call<void>("screen_translate_cancel"),
+  screenTranslateRepeat: () => call<void>("screen_translate_repeat"),
+  screenTranslateWatch: () => call<void>("screen_translate_watch"),
+  screenHotkeyHint: () =>
+    desktop()
+      ? call<string>("screen_translate_hotkey_hint")
+      : Promise.resolve(
+          "Ctrl+Shift+T область · Ctrl+Shift+E копия OCR · Ctrl+Shift+Y повтор · Ctrl+Shift+W наблюдение",
+        ),
   cursor: (force = false) =>
     desktop() ? call<CursorStatus>("cursor_status", { force }) : Promise.resolve(sampleCursor),
   keyStatus: () => (desktop() ? call<KeyStatus>("grok_key_status") : Promise.resolve(sampleKey)),
@@ -189,9 +213,25 @@ export const api = {
   chatSend: (id: string, text: string, images: string[]) =>
     desktop() ? call<ChatTurn>("chats_send", { id, text, images }) : Promise.resolve(browserSend(id, text, images)),
   stats: () => (desktop() ? call<MachineStats>("stats_now") : Promise.resolve(sampleStats)),
+  killNode: () =>
+    desktop()
+      ? call<KillResult>("kill_node_processes")
+      : Promise.resolve({ killed: 0, message: "В браузере процессы не закрываются" }),
+  killPort: (port: number) =>
+    desktop()
+      ? call<KillResult>("kill_port", { port })
+      : Promise.resolve({ killed: 0, message: "В браузере порты не закрываются" }),
+  devices: () => (desktop() ? call<DeviceBattery[]>("devices_battery") : Promise.resolve(sampleDevices)),
+  removeDevice: (id: string) =>
+    desktop()
+      ? call<DeviceBattery[]>("devices_remove", { id })
+      : Promise.resolve(sampleDevices.filter((device) => device.id !== id)),
   panelLayout: () => (desktop() ? call<PanelLayout>("panel_layout") : Promise.resolve(defaultLayout())),
   panelSave: (layout: PanelLayout) =>
     desktop() ? call<PanelLayout>("panel_save", { layout }) : Promise.resolve(layout),
+  openPanelStudio: () => call<void>("open_panel_studio"),
+  closePanelStudio: () =>
+    desktop() ? call<void>("close_panel_studio") : Promise.resolve(),
   panelLive: () =>
     desktop()
       ? call<PanelLive>("panel_live")
@@ -204,15 +244,27 @@ export const api = {
           diskTotal: 1_000_000_000_000,
           host: "ПК",
           linked: false,
+          frameJpeg: null,
+          frameErr: "в браузере снимка с платы нет",
         }),
   hide: () => (desktop() ? call<void>("hide_window") : Promise.resolve()),
   show: (mode: string) => (desktop() ? call<void>("show_window", { mode }) : Promise.resolve()),
+  holdDismiss: (hold: boolean) =>
+    desktop() ? call<void>("hold_dismiss", { hold }) : Promise.resolve(),
   dragWindow: () => (desktop() ? getCurrentWindow().startDragging() : Promise.resolve()),
+  focusWindow: () => (desktop() ? getCurrentWindow().setFocus() : Promise.resolve()),
   windowPrefs: () =>
     desktop()
       ? call<WindowPrefs>("window_prefs")
-      : Promise.resolve({ closeOutside: false, pinned: false, autostart: false, features: defaultFeatures() }),
+      : Promise.resolve({
+          closeOutside: false,
+          pinned: false,
+          autostart: false,
+          hotkeyHints: true,
+          features: defaultFeatures(),
+        }),
   setCloseOutside: (value: boolean) => call<WindowPrefs>("set_close_outside", { value }),
+  setHotkeyHints: (value: boolean) => call<WindowPrefs>("set_hotkey_hints", { value }),
   setAutostart: (value: boolean) => call<WindowPrefs>("set_autostart", { value }),
   setPinned: (value: boolean) => call<WindowPrefs>("set_pinned", { value }),
   setFeature: (id: FeatureId, value: boolean) => call<WindowPrefs>("set_feature", { id, value }),

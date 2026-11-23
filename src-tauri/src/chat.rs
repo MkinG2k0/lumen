@@ -11,7 +11,8 @@ use crate::state::{guard, AppState};
 
 const CHAT: &str = "https://cli-chat-proxy.grok.com/v1/chat/completions";
 const MODEL: &str = "grok-4.5";
-const CLIENT_VERSION: &str = "0.2.101";
+const CLIENT_VERSION: &str = "1.0.92";
+const MIN_CLIENT: (u32, u32, u32) = (1, 0, 13);
 
 pub fn load(root: &Path) -> Vec<ChatThread> {
     std::fs::read(root.join("chats.json"))
@@ -195,7 +196,41 @@ fn title_from(text: &str, has_images: bool) -> String {
     if out.is_empty() { "Новый".into() } else { out }
 }
 
+fn client_version() -> String {
+    installed_version().unwrap_or_else(|| CLIENT_VERSION.to_string())
+}
+
+fn installed_version() -> Option<String> {
+    let home = std::env::var("USERPROFILE").ok()?;
+    let path = std::path::PathBuf::from(home)
+        .join(".grok")
+        .join("version.json");
+    let bytes = std::fs::read(path).ok()?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    let raw = value.get("version")?.as_str()?.trim();
+    acceptable_version(raw).then(|| raw.to_string())
+}
+
+fn acceptable_version(raw: &str) -> bool {
+    let raw = raw.trim().trim_start_matches('v');
+    if raw.is_empty() || raw.contains('-') || raw.contains('+') {
+        return false;
+    }
+    let mut parts = raw.split('.');
+    let Some(major) = parts.next().and_then(|item| item.parse::<u32>().ok()) else {
+        return false;
+    };
+    let Some(minor) = parts.next().and_then(|item| item.parse::<u32>().ok()) else {
+        return false;
+    };
+    let Some(patch) = parts.next().and_then(|item| item.parse::<u32>().ok()) else {
+        return false;
+    };
+    parts.next().is_none() && (major, minor, patch) >= MIN_CLIENT
+}
+
 fn complete(key: &str, history: &[ChatMessage]) -> Result<String, String> {
+    let version = client_version();
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(90))
         .build()
@@ -204,9 +239,9 @@ fn complete(key: &str, history: &[ChatMessage]) -> Result<String, String> {
         .post(CHAT)
         .header("Authorization", format!("Bearer {key}"))
         .header("X-XAI-Token-Auth", "xai-grok-cli")
-        .header("x-grok-client-version", CLIENT_VERSION)
+        .header("x-grok-client-version", &version)
         .header("x-grok-model-override", MODEL)
-        .header("User-Agent", format!("grok-cli/{CLIENT_VERSION}"))
+        .header("User-Agent", format!("grok-cli/{version}"))
         .header("Accept", "application/json")
         .json(&serde_json::json!({
             "model": MODEL,
@@ -294,15 +329,23 @@ fn fail_text(status: u16, body: &str) -> String {
     if status == 401 || status == 403 {
         return "Ключ не принят. Войди снова через grok login и подставь ключ заново.".into();
     }
-    if let Ok(value) = serde_json::from_str::<Value>(body) {
-        if let Some(message) = value.pointer("/error/message").and_then(|item| item.as_str()) {
-            let message = message.trim();
-            if !message.is_empty() {
-                return format!("Grok: {message}");
-            }
+    if let Some(message) = error_message(body) {
+        if status == 426 {
+            return format!("Версия клиента устарела. {message}");
         }
+        return format!("Grok: {message}");
     }
     format!("Grok не ответил ({status})")
+}
+
+fn error_message(body: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    let message = value
+        .pointer("/error/message")
+        .and_then(|item| item.as_str())
+        .or_else(|| value.get("error").and_then(|item| item.as_str()))?;
+    let message = message.trim();
+    (!message.is_empty()).then(|| message.to_string())
 }
 
 fn text_of(value: Option<&Value>) -> Option<String> {
@@ -360,7 +403,11 @@ fn reply_from_sse(body: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{content_of, fail_text, reply_from_json, reply_from_sse, title_from, ChatMessage};
+    use super::{
+        acceptable_version, client_version, content_of, fail_text, reply_from_json, reply_from_sse,
+        title_from,
+        ChatMessage,
+    };
 
     fn user(text: &str, images: Vec<&str>) -> ChatMessage {
         ChatMessage {
@@ -413,5 +460,22 @@ mod tests {
     #[test]
     fn auth_error_is_plain() {
         assert!(fail_text(401, "{}").contains("grok login"));
+    }
+
+    #[test]
+    fn outdated_client_explains_426() {
+        let body = r#"{"error":"Your Grok CLI version (0.2.101) is outdated. Please update to version 1.0.13 or later"}"#;
+        let text = fail_text(426, body);
+        assert!(text.contains("1.0.13"));
+        assert!(text.contains("устарела"));
+    }
+
+    #[test]
+    fn client_version_meets_proxy_floor() {
+        assert!(acceptable_version("1.0.92"));
+        assert!(acceptable_version("1.0.13"));
+        assert!(!acceptable_version("0.2.101"));
+        assert!(!acceptable_version("1.0.13-rc1"));
+        assert!(acceptable_version(&client_version()));
     }
 }

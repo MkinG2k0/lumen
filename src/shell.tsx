@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 
+import { api, desktop } from "./api";
 import { HideIcon, ModeIcon, PinIcon } from "./icons";
 import { modeAllowed, type Features, type Mode } from "./types";
 
@@ -7,6 +8,8 @@ const NAV: { id: Mode; label: string }[] = [
   { id: "chat", label: "Чат" },
   { id: "clipboard", label: "Буфер" },
   { id: "load", label: "Нагрузка" },
+  { id: "devices", label: "Устройства" },
+  { id: "dispatcher", label: "Диспетчер" },
   { id: "translate", label: "Перевод" },
   { id: "capture", label: "Снимок" },
   { id: "notes", label: "Заметки" },
@@ -20,6 +23,7 @@ type Props = {
   mode: Mode;
   pinned: boolean;
   features: Features;
+  hotkeyHints: boolean;
   toast: string;
   shortcutError: string | null;
   onMode: (mode: Mode) => void;
@@ -33,6 +37,7 @@ export function Shell({
   mode,
   pinned,
   features,
+  hotkeyHints,
   toast,
   shortcutError,
   onMode,
@@ -42,6 +47,7 @@ export function Shell({
   children,
 }: Props) {
   const [time, setTime] = useState(() => formatTime(new Date()));
+  const status = toast || shortcutError || "";
 
   useEffect(() => {
     const id = window.setInterval(() => setTime(formatTime(new Date())), 15_000);
@@ -49,7 +55,12 @@ export function Shell({
   }, []);
 
   return (
-    <section className="visor">
+    <section
+      className="visor"
+      onMouseDown={() => {
+        if (desktop()) void api.focusWindow();
+      }}
+    >
       <header className="flex items-center gap-3 px-4 pt-3 pb-2">
         <button className="text-[13px] font-medium tracking-tight" onClick={() => onMode("home")}>
           Lumen
@@ -80,7 +91,7 @@ export function Shell({
         </div>
       </header>
       <div className={mode === "chat" ? "stage stage-lock" : "stage"}>{children}</div>
-      <nav className="flex items-center justify-between px-3 pb-1">
+      <nav className={`flex items-center justify-between px-3${hotkeyHints ? " pb-1" : " pb-3"}`}>
         {NAV.filter((item) => modeAllowed(item.id, features)).map((item) => (
           <button
             key={item.id}
@@ -94,20 +105,25 @@ export function Shell({
           </button>
         ))}
       </nav>
-      <footer className="flex items-center gap-2 border-t border-line px-4 py-2.5 text-[11px] text-faint">
-        <Key name="alt" />
-        <Key name="x" />
-        <span>скрыть</span>
-        {features.clipboard && (
-          <>
-            <span className="mx-1 text-faint">/</span>
-            <Key name="alt" />
-            <Key name="v" />
-            <span>буфер</span>
-          </>
-        )}
-        <span className="ml-auto truncate text-muted">{toast || shortcutError || ""}</span>
-      </footer>
+      {hotkeyHints && (
+        <footer className="flex items-center gap-2 border-t border-line px-4 py-2.5 text-[11px] text-faint">
+          <Key name="alt" />
+          <Key name="x" />
+          <span>скрыть</span>
+          {features.clipboard && (
+            <>
+              <span className="mx-1 text-faint">/</span>
+              <Key name="alt" />
+              <Key name="v" />
+              <span>буфер</span>
+            </>
+          )}
+          {status ? <span className="ml-auto truncate text-muted">{status}</span> : null}
+        </footer>
+      )}
+      {!hotkeyHints && status ? (
+        <p className="px-4 pb-2.5 text-right text-[11px] text-muted">{status}</p>
+      ) : null}
     </section>
   );
 }

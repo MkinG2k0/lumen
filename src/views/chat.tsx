@@ -29,6 +29,7 @@ export function ChatView({
   const [error, setError] = useState("");
   const scroller = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
   const active = chats.find((chat) => chat.id === activeId) ?? chats[0];
   const busy = pending != null;
 
@@ -72,22 +73,31 @@ export function ChatView({
     if ((!body && images.length === 0) || busy || !active) return;
     const sent = images;
     const chatId = active.id;
-    setPending({ chatId, text: body, images: sent });
-    setText("");
-    setImages([]);
-    setError("");
-    void api
-      .chatSend(chatId, body, sent)
-      .then((turn) => {
+    void (async () => {
+      await api.holdDismiss(true);
+      setPending({ chatId, text: body, images: sent });
+      setText("");
+      setImages([]);
+      setError("");
+      // readOnly вместо disabled — иначе фокус уходит, окно ловит blur и клики «проваливаются» назад
+      requestAnimationFrame(() => {
+        fieldRef.current?.focus();
+        void api.focusWindow();
+      });
+      try {
+        const turn = await api.chatSend(chatId, body, sent);
         setChats(turn.chats);
         setActiveId((current) => (turn.chats.some((chat) => chat.id === current) ? current : turn.activeId));
-      })
-      .catch((reason: unknown) => {
+      } catch (reason: unknown) {
         setText(body);
         setImages(sent);
         setError(reason instanceof Error ? reason.message : "Не отправилось");
-      })
-      .finally(() => setPending(null));
+      } finally {
+        setPending(null);
+        await api.holdDismiss(false);
+        requestAnimationFrame(() => fieldRef.current?.focus());
+      }
+    })();
   };
 
   const create = () => {
@@ -193,19 +203,25 @@ export function ChatView({
         </div>
       )}
       <textarea
+        ref={fieldRef}
         className="field min-h-16 resize-none"
         placeholder="Сообщение"
         value={text}
-        disabled={busy}
+        readOnly={busy}
         autoFocus
         onChange={(event) => setText(event.target.value)}
         onPaste={(event) => {
+          if (busy) return;
           const files = [...event.clipboardData.files].filter((file) => file.type.startsWith("image/"));
           if (files.length === 0) return;
           event.preventDefault();
           addFiles(files);
         }}
         onKeyDown={(event) => {
+          if (busy) {
+            event.preventDefault();
+            return;
+          }
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();
             send();
