@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { ExpandIcon } from "../icons";
 import { FEATURES, type FeatureId, type Features, type KeyStatus } from "../types";
 
 export function SettingsView({
@@ -28,6 +29,7 @@ export function SettingsView({
   onClear: () => Promise<void>;
 }) {
   const [key, setKey] = useState("");
+  const [keyOpen, setKeyOpen] = useState(false);
   const [error, setError] = useState("");
 
   const run = (action: () => Promise<void>) => {
@@ -85,53 +87,60 @@ export function SettingsView({
           </button>
         ))}
       </div>
-      <div>
-        <p className="text-[12px] text-faint">Ключ входа Grok</p>
-        <p className="mt-2 text-[13px] leading-relaxed text-muted">
-          По нему читается недельный лимит и отвечает чат в панели. Обычный ключ API xAI этот
-          процент не отдаёт.
-        </p>
-      </div>
-      <input
-        className="field"
-        type="password"
-        autoComplete="off"
-        spellCheck={false}
-        placeholder="Вставь ключ"
-        value={key}
-        onChange={(event) => setKey(event.target.value)}
-      />
-      <div className="flex gap-4">
+      <div className="flex flex-col">
         <button
-          className="quiet"
-          disabled={busy || key.trim().length === 0}
-          onClick={() =>
-            run(async () => {
-              await onSave(key.trim());
-              setKey("");
-            })
-          }
+          type="button"
+          className="row"
+          aria-expanded={keyOpen}
+          onClick={() => setKeyOpen((open) => !open)}
         >
-          Сохранить
+          <span className="text-[13px]">Ключ входа Grok</span>
+          <span className="flex shrink-0 items-center gap-2">
+            <span className="font-mono text-[11px] text-muted">{status?.saved ? status.hint : "нет"}</span>
+            <ExpandIcon open={keyOpen} />
+          </span>
         </button>
-        <button className="quiet" disabled={busy} onClick={() => run(onImport)}>
-          Взять из grok login
-        </button>
+        {keyOpen && (
+          <div className="flex flex-col gap-4 px-2 pt-2">
+            <p className="text-[13px] leading-relaxed text-muted">
+              По нему читается недельный лимит и отвечает чат. Обычный ключ API xAI этот процент не
+              отдаёт. Ключ остаётся только на этом компьютере.
+            </p>
+            <input
+              className="field"
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="Вставь ключ"
+              value={key}
+              onChange={(event) => setKey(event.target.value)}
+            />
+            <div className="flex gap-4">
+              <button
+                className="quiet"
+                disabled={busy || key.trim().length === 0}
+                onClick={() =>
+                  run(async () => {
+                    await onSave(key.trim());
+                    setKey("");
+                  })
+                }
+              >
+                Сохранить
+              </button>
+              <button className="quiet" disabled={busy} onClick={() => run(onImport)}>
+                Взять из grok login
+              </button>
+              {status?.saved && (
+                <button className="quiet" disabled={busy} onClick={() => run(onClear)}>
+                  Удалить
+                </button>
+              )}
+            </div>
+            {error && <p className="text-[12px] leading-relaxed text-muted">{error}</p>}
+          </div>
+        )}
       </div>
-      {status?.saved && (
-        <div className="flex items-center gap-4">
-          <p className="font-mono text-[12px] text-muted">Сохранён {status.hint}</p>
-          <button className="quiet" disabled={busy} onClick={() => run(onClear)}>
-            Удалить
-          </button>
-        </div>
-      )}
-      {error && <p className="text-[12px] leading-relaxed text-muted">{error}</p>}
-      <p className="text-[12px] leading-relaxed text-faint">
-        Ключ лежит только в данных Lumen на этом компьютере. В чат и в интерфейс целиком он не
-        возвращается. Если grok login уже выполнен, вторая кнопка забирает ключ из локального файла
-        входа.
-      </p>
     </div>
   );
 }
