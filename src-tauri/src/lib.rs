@@ -1,8 +1,11 @@
+mod ai;
+mod airpods;
 mod autostart;
 mod chat;
 mod capture;
 mod clipboard;
 mod cursorinfo;
+mod debug;
 mod devices;
 mod dispatcher;
 mod grok;
@@ -15,10 +18,12 @@ mod state;
 mod stats;
 mod translate;
 mod screen_ocr;
+mod hotkeys;
 mod overlay_render;
 mod overlay_win;
 mod screen_translate;
 mod vault;
+mod obsidian;
 mod window;
 
 use std::sync::Mutex;
@@ -46,6 +51,7 @@ pub fn run() {
             let chats = chat::load(&root);
             let prefs = window::load_prefs(&root);
             let panel = panel_layout::load(&root);
+            let panel_port = panel::load_port_pref(&root);
             let _ = autostart::apply(prefs.autostart);
             app.manage(AppState {
                 root,
@@ -61,7 +67,13 @@ pub fn run() {
                 grok_cache: Mutex::new(None),
                 panel: Mutex::new(panel),
                 panel_rev: Mutex::new(1),
-                panel_live: Mutex::new(models::PanelLive::default()),
+                panel_live: Mutex::new(models::PanelLive {
+                    port_pref: panel_port.clone(),
+                    ..models::PanelLive::default()
+                }),
+                panel_port: Mutex::new(panel_port),
+                panel_resync: std::sync::atomic::AtomicBool::new(false),
+                panel_page_req: Mutex::new(None),
                 paste_hwnd: Mutex::new(0),
                 dismiss_on_blur: Mutex::new(false),
                 blur_after: Mutex::new(std::time::Instant::now()),
@@ -77,6 +89,24 @@ pub fn run() {
                         api.prevent_close();
                         window::hide_studio(&handle);
                     }
+                });
+            }
+
+            if let Some(clip) = app.get_webview_window("clipboard") {
+                let handle = app.handle().clone();
+                window::fit_shape(&clip, true);
+                clip.on_window_event(move |event| match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        window::hide_clipboard(&handle);
+                    }
+                    WindowEvent::Focused(false) => window::hide_clipboard_on_blur(&handle),
+                    WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                        if let Some(win) = handle.get_webview_window("clipboard") {
+                            window::fit_shape(&win, true);
+                        }
+                    }
+                    _ => {}
                 });
             }
 
@@ -103,7 +133,7 @@ pub fn run() {
                 });
             }
 
-            window::install_shortcuts(app.handle());
+            hotkeys::install(app.handle());
             if let Err(err) = window::install_tray(app.handle()) {
                 if let Some(state) = app.try_state::<AppState>() {
                     let mut slot = guard(&state.shortcut_error);
@@ -111,12 +141,17 @@ pub fn run() {
                         *slot = Some(format!("Трей не создался: {err}"));
                     }
                 }
+                debug::note("error", format!("tray: {err}"));
             }
+            debug::note(
+                "info",
+                format!("старт Lumen {}", env!("CARGO_PKG_VERSION")),
+            );
             clipboard::spawn(app.handle().clone());
             stats::spawn(app.handle().clone());
             panel::spawn(app.handle().clone());
-            if !autostart::from_args(std::env::args()) {
-                window::open(app.handle(), "home");
+            if let Some(state) = app.try_state::<AppState>() {
+                devices::spawn(app.handle().clone(), state.root.clone());
             }
             Ok(())
         })
@@ -131,6 +166,11 @@ pub fn run() {
             vault::notes_list,
             vault::notes_add,
             vault::notes_delete,
+            obsidian::obsidian_list,
+            obsidian::obsidian_read,
+            obsidian::obsidian_asset,
+            obsidian::obsidian_create_from_text,
+            obsidian::obsidian_from_clip,
             translate::translate_text,
             capture::capture_begin,
             capture::capture_recognize,
@@ -149,27 +189,45 @@ pub fn run() {
             grok::grok_key_clear,
             grok::grok_key_import,
             grok::grok_usage,
+            ai::ai_config_status,
+            ai::ai_config_save,
+            ai::ai_config_clear,
             chat::chats_list,
             chat::chats_new,
             chat::chats_delete,
             chat::chats_send,
             stats::stats_now,
+            debug::debug_snapshot,
+            debug::debug_report,
+            debug::debug_clear_logs,
+            debug::debug_log,
             devices::devices_battery,
             devices::devices_remove,
             panel_layout::panel_layout,
             panel_layout::panel_save,
             panel_layout::panel_live,
+            panel::panel_resync,
+            panel::panel_goto_page,
+            panel::panel_ports,
+            panel::panel_set_port,
             window::hold_dismiss,
             window::hide_window,
             window::show_window,
+            window::open_clipboard_popup,
             window::open_panel_studio,
             window::close_panel_studio,
             window::window_prefs,
             window::set_close_outside,
             window::set_hotkey_hints,
+            window::set_hotkey,
+            window::set_theme,
+            window::set_clipboard_layout,
+            window::set_window_size,
             window::set_autostart,
             window::set_pinned,
             window::set_feature,
+            window::set_obsidian_path,
+            window::set_obsidian_append_last,
             window::app_status,
         ])
         .run(tauri::generate_context!())

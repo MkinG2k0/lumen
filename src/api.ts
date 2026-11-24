@@ -2,8 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import isString from "lodash/isString";
 
-import { defaultLayout, type PanelLayout, type PanelLive } from "./panel";
-import { defaultFeatures, type ChatThread, type ChatTurn, type Clip, type CursorStatus, type DeviceBattery, type FeatureId, type GrokUsage, type KeyStatus, type KillResult, type MachineStats, type Note, type OcrResult, type WindowPrefs } from "./types";
+import { defaultLayout, type PanelLayout, type PanelLive, type PanelPortInfo } from "./panel";
+import { DEFAULT_AI_ENDPOINT, defaultFeatures, defaultUiTheme, type AiConfigStatus, type ChatThread, type ChatTurn, type Clip, type ClipboardLayout, type CursorStatus, type DebugSnapshot, type DeviceBattery, type FeatureId, type GrokUsage, type KeyStatus, type KillResult, type MachineStats, type Note, type ObsidianNote, type OcrResult, type UiTheme, type WindowPrefs } from "./types";
 
 export function desktop(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -35,10 +35,12 @@ const sampleStats: MachineStats = {
   cpuTemp: 42,
   cpuWatts: 36,
   cpuMhz: 4800,
-  cores: [22, 18, 40, 12, 9, 15, 11, 8],
+  cores: [
+    22, 18, 40, 12, 9, 15, 11, 8, 30, 6, 14, 20, 4, 28, 10, 16, 12, 8, 6, 18, 5, 9, 11, 7, 14, 3, 8, 22,
+  ],
   memUsed: 12_400_000_000,
   memTotal: 32_000_000_000,
-  gpuName: "Видеокарта",
+  gpuName: "NVIDIA GeForce RTX 4080 SUPER",
   gpuLoad: 26,
   gpuTemp: 36,
   gpuWatts: 34,
@@ -60,14 +62,79 @@ const sampleUsage: GrokUsage = {
   creditUsd: 0,
 };
 
+const sampleDebug: DebugSnapshot = {
+  version: "0.1.1",
+  os: "windows",
+  arch: "x86_64",
+  pid: 4242,
+  root: String.raw`C:\Users\demo\AppData\Roaming\app.lumen.desktop`,
+  exePath: String.raw`C:\Users\demo\lumen.exe`,
+  openMode: "debug",
+  pinned: false,
+  closeOutside: false,
+  autostart: false,
+  hotkeyHints: true,
+  theme: "graphite",
+  windowW: 460,
+  windowH: 640,
+  obsidianPath: String.raw`D:\Data\Obsidian Vault`,
+  features: Object.entries(defaultFeatures()).map(([id, on]) => ({ id, on })),
+  clips: 2,
+  notes: 1,
+  chats: 0,
+  panelLinked: false,
+  panelPort: null,
+  panelPortPref: null,
+  panelHost: "",
+  panelFrameErr: null,
+  shortcutError: null,
+  windows: ["main:visible", "clipboard:hidden", "studio:hidden"],
+  lumenProcessCount: 1,
+  lumenMemory: 180_000_000,
+  lumenCpu: 2.4,
+  processes: [
+    {
+      pid: 4242,
+      name: "lumen.exe",
+      cpu: 2.4,
+      memory: 180_000_000,
+      path: String.raw`C:\Users\demo\lumen.exe`,
+      selfProcess: true,
+    },
+  ],
+  system: sampleStats,
+  logs: [
+    { at: Date.now() - 12_000, level: "info", message: "старт Lumen 0.1.1" },
+    { at: Date.now() - 2_000, level: "info", message: "snapshot: lumen=1 mem=180000000 cpu=2.4%" },
+  ],
+  collectedAt: Date.now(),
+};
+
 const sampleKey: KeyStatus = { saved: true, hint: "••••demo" };
+const sampleAi: AiConfigStatus = {
+  saved: false,
+  hint: "",
+  endpoint: DEFAULT_AI_ENDPOINT,
+};
 
 const sampleDevices: DeviceBattery[] = [
+  {
+    id: "bt:981ca2d97be9",
+    name: "AirPods Pro",
+    kind: "earbuds",
+    percent: 95,
+    charging: false,
+    source: "airpods",
+    connected: true,
+    leftPercent: 95,
+    rightPercent: 95,
+    casePercent: null,
+  },
   {
     id: "logi:b042:0:00",
     name: "MX Master 4",
     kind: "mouse",
-    percent: 68,
+    percent: 15,
     charging: false,
     source: "logitech",
     connected: true,
@@ -76,7 +143,16 @@ const sampleDevices: DeviceBattery[] = [
     id: "centurion:0af7",
     name: "PRO X 2 LIGHTSPEED",
     kind: "headset",
-    percent: 79,
+    percent: 76,
+    charging: false,
+    source: "logitech",
+    connected: true,
+  },
+  {
+    id: "logi:b042:1:00",
+    name: "G304 Lightspeed Wireless Gaming Mouse",
+    kind: "mouse",
+    percent: 90,
     charging: false,
     source: "logitech",
     connected: false,
@@ -180,6 +256,45 @@ export const api = {
   addNote: (text: string) =>
     desktop() ? call<Note[]>("notes_add", { text }) : Promise.resolve([{ id: "new", text, createdAt: Date.now() }, ...sampleNotes]),
   deleteNote: (id: string) => call<Note[]>("notes_delete", { id }),
+  obsidianList: () =>
+    desktop()
+      ? call<ObsidianNote[]>("obsidian_list")
+      : Promise.resolve([
+          {
+            path: "Inbox/demo.md",
+            name: "demo",
+            modifiedAt: Date.now() - 3_600_000,
+          },
+        ]),
+  obsidianRead: (path: string) =>
+    desktop()
+      ? call<string>("obsidian_read", { path })
+      : Promise.resolve("# Demo\n\nПример заметки из браузерного превью.\n\n- пункт\n- ещё"),
+  obsidianAsset: (name: string, fromNote?: string) =>
+    desktop()
+      ? call<string>("obsidian_asset", { name, fromNote: fromNote ?? null })
+      : Promise.resolve(
+          "data:image/svg+xml;utf8," +
+            encodeURIComponent(
+              `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#222"/><text x="12" y="46" fill="#888" font-size="12">${name}</text></svg>`,
+            ),
+        ),
+  obsidianCreateFromText: (text: string, title?: string) =>
+    desktop()
+      ? call<ObsidianNote>("obsidian_create_from_text", { text, title: title ?? null })
+      : Promise.resolve({
+          path: `${(title || text.trim().split(/\s+/).slice(0, 4).join(" ") || "clip").slice(0, 40)}.md`,
+          name: title || "clip",
+          modifiedAt: Date.now(),
+        }),
+  obsidianFromClip: (id: string, toLast = false) =>
+    desktop()
+      ? call<ObsidianNote>("obsidian_from_clip", { id, toLast })
+      : Promise.resolve({
+          path: toLast ? "last.md" : "clip.md",
+          name: toLast ? "last" : "clip",
+          modifiedAt: Date.now(),
+        }),
   translate: (text: string, source: string, target: string) =>
     call<string>("translate_text", { text, source, target }),
   beginCapture: () => call<void>("capture_begin"),
@@ -194,18 +309,19 @@ export const api = {
   screenTranslateRepeat: () => call<void>("screen_translate_repeat"),
   screenTranslateWatch: () => call<void>("screen_translate_watch"),
   screenHotkeyHint: () =>
-    desktop()
-      ? call<string>("screen_translate_hotkey_hint")
-      : Promise.resolve(
-          "Ctrl+Shift+T область · Ctrl+Shift+E копия OCR · Ctrl+Shift+Y повтор · Ctrl+Shift+W наблюдение",
-        ),
+    desktop() ? call<string>("screen_translate_hotkey_hint") : Promise.resolve(""),
   cursor: (force = false) =>
     desktop() ? call<CursorStatus>("cursor_status", { force }) : Promise.resolve(sampleCursor),
   keyStatus: () => (desktop() ? call<KeyStatus>("grok_key_status") : Promise.resolve(sampleKey)),
   saveKey: (key: string) => call<KeyStatus>("grok_key_save", { key }),
   clearKey: () => call<KeyStatus>("grok_key_clear"),
   importKey: () => call<KeyStatus>("grok_key_import"),
-  grokUsage: () => (desktop() ? call<GrokUsage>("grok_usage") : Promise.resolve(sampleUsage)),
+  grokUsage: (force = false) =>
+    desktop() ? call<GrokUsage>("grok_usage", { force }) : Promise.resolve(sampleUsage),
+  aiConfig: () => (desktop() ? call<AiConfigStatus>("ai_config_status") : Promise.resolve(sampleAi)),
+  saveAiConfig: (apiKey: string, endpoint: string) =>
+    call<AiConfigStatus>("ai_config_save", { apiKey, endpoint }),
+  clearAiConfig: () => call<AiConfigStatus>("ai_config_clear"),
   chats: () => (desktop() ? call<ChatThread[]>("chats_list") : Promise.resolve(readChats())),
   chatNew: () => (desktop() ? call<ChatTurn>("chats_new") : Promise.resolve(browserNew())),
   chatDelete: (id: string) =>
@@ -213,6 +329,15 @@ export const api = {
   chatSend: (id: string, text: string, images: string[]) =>
     desktop() ? call<ChatTurn>("chats_send", { id, text, images }) : Promise.resolve(browserSend(id, text, images)),
   stats: () => (desktop() ? call<MachineStats>("stats_now") : Promise.resolve(sampleStats)),
+  debugSnapshot: () =>
+    desktop() ? call<DebugSnapshot>("debug_snapshot") : Promise.resolve(sampleDebug),
+  debugReport: () =>
+    desktop()
+      ? call<string>("debug_report")
+      : Promise.resolve("Lumen debug (browser mock)\n"),
+  debugClearLogs: () => (desktop() ? call<void>("debug_clear_logs") : Promise.resolve()),
+  debugLog: (level: string, message: string) =>
+    desktop() ? call<void>("debug_log", { level, message }) : Promise.resolve(),
   killNode: () =>
     desktop()
       ? call<KillResult>("kill_node_processes")
@@ -240,6 +365,8 @@ export const api = {
           condition: "облачно",
           place: "Москва",
           humidity: 70,
+          feels: -1,
+          wind: 4,
           diskUsed: 400_000_000_000,
           diskTotal: 1_000_000_000_000,
           host: "ПК",
@@ -247,8 +374,20 @@ export const api = {
           frameJpeg: null,
           frameErr: "в браузере снимка с платы нет",
         }),
-  hide: () => (desktop() ? call<void>("hide_window") : Promise.resolve()),
+  panelResync: () => (desktop() ? call<void>("panel_resync") : Promise.resolve()),
+  panelPorts: () => (desktop() ? call<PanelPortInfo[]>("panel_ports") : Promise.resolve([])),
+  panelSetPort: (port: string | null) =>
+    desktop() ? call<void>("panel_set_port", { port }) : Promise.resolve(),
+  panelGotoPage: (page: number) =>
+    desktop() ? call<void>("panel_goto_page", { page }) : Promise.resolve(),
+  hide: () =>
+    desktop()
+      ? call<void>("hide_window", { label: getCurrentWindow().label })
+      : Promise.resolve(),
   show: (mode: string) => (desktop() ? call<void>("show_window", { mode }) : Promise.resolve()),
+  /** Компактный попап буфера (как Alt+V). Для режима внутри main — `show("clipboard")`. */
+  openClipboardPopup: () =>
+    desktop() ? call<void>("open_clipboard_popup") : Promise.resolve(),
   holdDismiss: (hold: boolean) =>
     desktop() ? call<void>("hold_dismiss", { hold }) : Promise.resolve(),
   dragWindow: () => (desktop() ? getCurrentWindow().startDragging() : Promise.resolve()),
@@ -261,13 +400,29 @@ export const api = {
           pinned: false,
           autostart: false,
           hotkeyHints: true,
+          w: 460,
+          h: 640,
           features: defaultFeatures(),
+          obsidianPath: String.raw`D:\Data\Obsidian Vault`,
+          obsidianAppendLast: true,
+          theme: defaultUiTheme(),
+          clipboardLayout: "grid",
+          hotkeys: {},
         }),
   setCloseOutside: (value: boolean) => call<WindowPrefs>("set_close_outside", { value }),
   setHotkeyHints: (value: boolean) => call<WindowPrefs>("set_hotkey_hints", { value }),
+  setHotkey: (action: string, value: string) => call<WindowPrefs>("set_hotkey", { action, value }),
+  setTheme: (value: UiTheme) => call<WindowPrefs>("set_theme", { value }),
+  setClipboardLayout: (value: ClipboardLayout) =>
+    call<WindowPrefs>("set_clipboard_layout", { value }),
+  setWindowSize: (width: number, height: number) =>
+    call<WindowPrefs>("set_window_size", { width, height }),
   setAutostart: (value: boolean) => call<WindowPrefs>("set_autostart", { value }),
   setPinned: (value: boolean) => call<WindowPrefs>("set_pinned", { value }),
   setFeature: (id: FeatureId, value: boolean) => call<WindowPrefs>("set_feature", { id, value }),
+  setObsidianPath: (path: string) => call<WindowPrefs>("set_obsidian_path", { path }),
+  setObsidianAppendLast: (value: boolean) =>
+    call<WindowPrefs>("set_obsidian_append_last", { value }),
   status: () =>
     desktop()
       ? call<{ shortcutError: string | null }>("app_status")

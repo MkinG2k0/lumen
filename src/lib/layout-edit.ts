@@ -1,14 +1,6 @@
-import {
-  columnsOf,
-  defaultSpan,
-  type PanelColumns,
-  type PanelLayout,
-  type PanelPage,
-  type PanelWidget,
-  type WidgetKind,
-} from "../panel";
+import { makeWidget, type PanelLayout, type PanelPage, type PanelWidget, type WidgetKind } from "../panel";
 import type { DragPayload, DropHit } from "./drag";
-import { place } from "./grid";
+import { placeAt, resizeWidget } from "./grid";
 
 export type EditResult = {
   layout: PanelLayout;
@@ -25,54 +17,71 @@ function currentPage(layout: PanelLayout, page: number) {
   return layout.pages[page] ?? layout.pages[0];
 }
 
-export function setColumns(layout: PanelLayout, page: number, columns: PanelColumns): PanelLayout {
-  const current = currentPage(layout, page);
-  if (!current) return layout;
-  const widgets = current.widgets.map((widget) => ({
-    ...widget,
-    span: columns === 1 ? ("full" as const) : ("half" as const),
-  }));
-  return replacePage(layout, page, { ...current, columns, widgets });
-}
-
 export function applyDrop(layout: PanelLayout, page: number, payload: DragPayload, hit: DropHit): EditResult | null {
   const current = currentPage(layout, page);
   if (!current) return null;
   if (hit.kind === "click") return click(layout, page, current, payload);
   if (payload.type === "page" && hit.kind === "page") return movePage(layout, payload.index, hit.index);
-  if (hit.kind !== "slot") return null;
-  if (payload.type === "page") return null;
+  if (payload.type === "resize" && hit.kind === "resize") {
+    return applyResize(layout, page, current, payload.index, payload.edge, hit.col, hit.row);
+  }
+  if (hit.kind !== "cell") return null;
+  if (payload.type === "page" || payload.type === "resize") return null;
   const source = payload.type === "widget" ? { from: payload.index } : { kind: payload.kind };
-  const placed = place(current.widgets, source, hit.row, hit.lane, columnsOf(current));
-  if (!placed) return { layout, page, selected: payload.type === "widget" ? payload.index : null, note: "На странице не больше шести виджетов" };
+  const placed = placeAt(current.widgets, source, hit.col, hit.row);
+  if (!placed) return null;
+  if (placed.focus < 0) {
+    return { layout, page, selected: payload.type === "widget" ? payload.index : null, note: placed.note };
+  }
   return {
     layout: replacePage(layout, page, { ...current, widgets: placed.widgets }),
     page,
     selected: placed.focus,
-    note: "",
+    note: placed.note,
+  };
+}
+
+function applyResize(
+  layout: PanelLayout,
+  page: number,
+  current: PanelPage,
+  index: number,
+  edge: "e" | "s" | "se",
+  col: number,
+  row: number,
+): EditResult | null {
+  const widget = current.widgets[index];
+  if (!widget) return null;
+  let w = widget.w;
+  let h = widget.h;
+  if (edge === "e" || edge === "se") w = Math.max(1, col - widget.col + 1);
+  if (edge === "s" || edge === "se") h = Math.max(1, row - widget.row + 1);
+  const resized = resizeWidget(current.widgets, index, w, h);
+  if (!resized) return null;
+  return {
+    layout: replacePage(layout, page, { ...current, widgets: resized.widgets }),
+    page,
+    selected: index,
+    note: resized.note,
   };
 }
 
 function click(layout: PanelLayout, page: number, current: PanelPage, payload: DragPayload): EditResult | null {
   if (payload.type === "page") return { layout, page: payload.index, selected: null, note: "" };
   if (payload.type === "widget") return { layout, page, selected: payload.index, note: "" };
+  if (payload.type === "resize") return { layout, page, selected: payload.index, note: "" };
   return addKind(layout, page, current, payload.kind);
 }
 
 function addKind(layout: PanelLayout, page: number, current: PanelPage, kind: WidgetKind): EditResult | null {
-  if (current.widgets.length >= 6) {
-    return { layout, page, selected: null, note: "На странице не больше шести виджетов" };
+  const placed = placeAt(current.widgets, { kind }, 0, 0);
+  if (!placed || placed.focus < 0) {
+    return { layout, page, selected: null, note: placed?.note || "Нет места" };
   }
-  const widget: PanelWidget = {
-    kind,
-    span: columnsOf(current) === 1 ? "full" : defaultSpan(kind),
-    label: "",
-  };
-  const widgets = [...current.widgets, widget];
   return {
-    layout: replacePage(layout, page, { ...current, widgets }),
+    layout: replacePage(layout, page, { ...current, widgets: placed.widgets }),
     page,
-    selected: widgets.length - 1,
+    selected: placed.focus,
     note: "",
   };
 }
@@ -89,7 +98,7 @@ export function addPage(layout: PanelLayout): EditResult | null {
   if (layout.pages.length >= 6) return null;
   const pages = [
     ...layout.pages,
-    { title: "Страница", columns: 2 as const, widgets: [{ kind: "clock" as const, span: "full" as const, label: "" }] },
+    { title: "Страница", widgets: [makeWidget("clock")] },
   ];
   return { layout: { ...layout, pages }, page: pages.length - 1, selected: 0, note: "" };
 }
@@ -103,7 +112,23 @@ export function removePage(layout: PanelLayout, page: number): EditResult | null
 export function patchWidget(layout: PanelLayout, page: number, index: number, patch: Partial<PanelWidget>): PanelLayout {
   const current = currentPage(layout, page);
   if (!current) return layout;
-  const widgets = current.widgets.map((widget, widgetIndex) => (widgetIndex === index ? { ...widget, ...patch } : widget));
+  const widgets = current.widgets.map((widget, widgetIndex) => {
+    if (widgetIndex !== index) return widget;
+    const next = { ...widget, ...patch };
+    if (patch.w != null || patch.h != null || patch.col != null || patch.row != null) {
+      const resized = resizeWidget(
+        current.widgets.map((item, i) => (i === index ? next : item)),
+        index,
+        next.w,
+        next.h,
+      );
+      if (resized && !resized.note) return resized.widgets[index];
+      // try only size change keeping col/row
+      const again = resizeWidget(current.widgets, index, next.w, next.h);
+      if (again && !again.note) return again.widgets[index];
+    }
+    return next;
+  });
   return replacePage(layout, page, { ...current, widgets });
 }
 

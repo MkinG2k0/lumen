@@ -17,8 +17,14 @@ static uint16_t COL_SIGNAL = RGB565(213, 221, 208);
 
 static const uint8_t *FONT_SM = u8g2_font_8x13_t_cyrillic;
 static const uint8_t *FONT_MD = u8g2_font_10x20_t_cyrillic;
-static const uint8_t *FONT_NUM = u8g2_font_logisoso42_tn;
+/** Крупные цифры ≈ Geist Mono в превью (Inconsolata Bold) */
+static const uint8_t *FONT_NUM = u8g2_font_inb53_mn;
+static const uint8_t *FONT_NUM_SM = u8g2_font_inb42_mn;
+/** Латиница крупно (host / ASCII) */
+static const uint8_t *FONT_LAT = u8g2_font_inb42_mr;
 static uint8_t FONT_KIND = 1;
+static int FONT_NUM_ASCENT = 53;
+static int FONT_SM_ASCENT = 42;
 
 static void bindTheme(const PanelLayout &layout) {
     const PanelTheme &theme = layout.theme;
@@ -34,15 +40,27 @@ static void bindTheme(const PanelLayout &layout) {
     if (FONT_KIND == 0) {
         FONT_SM = u8g2_font_6x12_t_cyrillic;
         FONT_MD = u8g2_font_8x13_t_cyrillic;
-        FONT_NUM = u8g2_font_logisoso32_tn;
+        FONT_NUM = u8g2_font_inb42_mn;
+        FONT_NUM_SM = u8g2_font_inb30_mn;
+        FONT_LAT = u8g2_font_inb30_mr;
+        FONT_NUM_ASCENT = 42;
+        FONT_SM_ASCENT = 30;
     } else if (FONT_KIND == 2) {
         FONT_SM = u8g2_font_10x20_t_cyrillic;
         FONT_MD = u8g2_font_10x20_t_cyrillic;
-        FONT_NUM = u8g2_font_logisoso54_tn;
+        FONT_NUM = u8g2_font_inb63_mn;
+        FONT_NUM_SM = u8g2_font_inb49_mn;
+        FONT_LAT = u8g2_font_inb49_mr;
+        FONT_NUM_ASCENT = 63;
+        FONT_SM_ASCENT = 49;
     } else {
         FONT_SM = u8g2_font_8x13_t_cyrillic;
         FONT_MD = u8g2_font_10x20_t_cyrillic;
-        FONT_NUM = u8g2_font_logisoso42_tn;
+        FONT_NUM = u8g2_font_inb53_mn;
+        FONT_NUM_SM = u8g2_font_inb42_mn;
+        FONT_LAT = u8g2_font_inb42_mr;
+        FONT_NUM_ASCENT = 53;
+        FONT_SM_ASCENT = 42;
     }
 }
 
@@ -56,6 +74,8 @@ struct Cell {
     int y;
     int w;
     int h;
+    int gw;
+    int gh;
 };
 
 static void flushRows(int y, int h) {
@@ -274,11 +294,18 @@ static Box clampBox(Box box) {
 
 static Box valueBox(const Cell &cell, WidgetKind kind) {
     if (kind == WidgetKind::Clock && cell.h >= 110) {
-        int hw = 52;
-        int gap = 28;
-        int baseline = cell.y + cell.h / 2 + 8;
-        int sx = cell.x + (cell.w - hw - gap - hw) / 2;
-        return clampBox({sx - 28, baseline - 52, hw + gap + hw + 56, 92});
+        // Ширина — вся карточка: старый hw=52 не покрывал inb53/inb63,
+        // при тике секунд минуты наслаивались на предыдущий кадр.
+        int baseline = cell.y + cell.h / 2 + FONT_NUM_ASCENT / 3;
+        int top = baseline - FONT_NUM_ASCENT - 8;
+        if (top < cell.y + 26) {
+            top = cell.y + 26; // ниже лейбла
+        }
+        int bottom = baseline + 48; // секунды на baseline+28
+        if (bottom > cell.y + cell.h - 4) {
+            bottom = cell.y + cell.h - 4;
+        }
+        return clampBox({cell.x + 8, top, cell.w - 16, bottom - top});
     }
     // до низа карточки: caption baseline ≈ h-12 + descent
     return clampBox({cell.x + 8, cell.y + 30, cell.w - 16, cell.h - 34});
@@ -387,8 +414,8 @@ static void serialWriteAll(const uint8_t *data, size_t n) {
 }
 
 void uiSendSnap(uint8_t scale) {
-    if (scale != 2 && scale != 4) {
-        scale = 2;
+    if (scale != 1 && scale != 2 && scale != 4) {
+        scale = 1;
     }
     if (!fbPanel) {
         Serial.println("FRAME ERR no-panel");
@@ -401,23 +428,41 @@ void uiSendSnap(uint8_t scale) {
     }
     const int dw = 800 / scale;
     const int dh = 480 / scale;
-    const size_t bytes = static_cast<size_t>(dw) * static_cast<size_t>(dh) * 2u;
-    Serial.printf("FRAME %d %d 565 %u\n", dw, dh, static_cast<unsigned>(bytes));
-    uint8_t row[400 * 2];
+    // RLE: [count:u8 1..255][color:u16 LE]… пока не наберётся dw*dh пикселей
+    Serial.printf("FRAME %d %d rle\n", dw, dh);
+    uint8_t run[3];
+    uint16_t color = src[0];
+    uint8_t count = 0;
+    auto flush = [&]() {
+        if (count == 0) {
+            return;
+        }
+        run[0] = count;
+        run[1] = static_cast<uint8_t>(color & 0xFF);
+        run[2] = static_cast<uint8_t>(color >> 8);
+        serialWriteAll(run, 3);
+        count = 0;
+    };
     for (int y = 0; y < dh; y++) {
         const int sy = y * scale;
-        uint8_t *out = row;
         for (int x = 0; x < dw; x++) {
             const uint16_t px = src[sy * 800 + x * scale];
-            out[0] = static_cast<uint8_t>(px & 0xFF);
-            out[1] = static_cast<uint8_t>(px >> 8);
-            out += 2;
+            if (count == 0) {
+                color = px;
+                count = 1;
+            } else if (px == color && count < 255) {
+                count++;
+            } else {
+                flush();
+                color = px;
+                count = 1;
+            }
         }
-        serialWriteAll(row, static_cast<size_t>(dw) * 2u);
         if ((y & 7) == 0) {
             delay(0);
         }
     }
+    flush();
     Serial.println("ENDFRAME");
 }
 
@@ -426,6 +471,59 @@ static void paint(Arduino_GFX *gfx, const uint8_t *font, int16_t x, int16_t base
     gfx->setTextColor(color);
     gfx->setCursor(x, baseline);
     gfx->print(text);
+}
+
+static int textWidth(Arduino_GFX *gfx, const uint8_t *font, const char *text) {
+    gfx->setFont(font);
+    int16_t x1 = 0;
+    int16_t y1 = 0;
+    uint16_t w = 0;
+    uint16_t h = 0;
+    gfx->getTextBounds(text, 0, 0, &x1, &y1, &w, &h);
+    return static_cast<int>(w);
+}
+
+/** Крупный шрифт только если ячейка реально вмещает глиф. */
+static bool useTall(const Cell &cell) {
+    return cell.h >= 150 && cell.w >= 300 && cell.gw >= 2 && cell.gh >= 2;
+}
+
+/** Как Face: крупное значение сразу под лейблом карточки */
+static int mainBaseline(const Cell &cell, bool tall) {
+    int ascent = tall ? FONT_NUM_ASCENT : FONT_SM_ASCENT;
+    int topPad = (cell.gw * cell.gh >= 2 && cell.h >= 72) ? 30 : 12;
+    int baseline = cell.y + topPad + ascent;
+    int floor = cell.y + cell.h - 18;
+    if (baseline > floor) {
+        baseline = floor;
+    }
+    if (baseline < cell.y + ascent + 4) {
+        baseline = cell.y + ascent + 4;
+    }
+    return baseline;
+}
+
+static void paintMain(Arduino_GFX *gfx, const Cell &cell, const char *text, const char *unit) {
+    bool tall = useTall(cell);
+    const uint8_t *font = tall ? FONT_NUM : FONT_NUM_SM;
+    int maxW = cell.w - 28;
+    if (textWidth(gfx, font, text) > maxW && tall) {
+        tall = false;
+        font = FONT_NUM_SM;
+    }
+    // совсем узкая плитка — MD цифры не тянем, остаёмся на NUM_SM
+    int baseline = mainBaseline(cell, tall);
+    paint(gfx, font, cell.x + 14, baseline, COL_INK, text);
+    if (unit && unit[0] && gfx->getCursorX() + 20 < cell.x + cell.w - 8) {
+        int ux = gfx->getCursorX() + 4;
+        paint(gfx, FONT_MD, ux, baseline, COL_FAINT, unit);
+    }
+}
+
+static void paintMainLat(Arduino_GFX *gfx, const Cell &cell, const char *text) {
+    bool tall = useTall(cell);
+    int baseline = mainBaseline(cell, tall);
+    paint(gfx, FONT_LAT, cell.x + 14, baseline, COL_INK, text);
 }
 
 static void show(char *out, size_t n, const char *src) {
@@ -482,68 +580,64 @@ static int prefer(WidgetKind kind) {
     }
 }
 
-static int pack(const PanelPage &page, Cell *cells) {
-    struct Row {
-        int a;
-        int b;
-        int h;
-    };
-    Row rows[6];
-    int n = 0;
-    int i = 0;
-    while (i < page.count && n < 6) {
-        bool pair = page.widgets[i].half && i + 1 < page.count && page.widgets[i + 1].half;
-        rows[n].a = i;
-        rows[n].b = pair ? i + 1 : -1;
-        int ha = prefer(page.widgets[i].kind);
-        int hb = pair ? prefer(page.widgets[i + 1].kind) : ha;
-        rows[n].h = ha > hb ? ha : hb;
-        i += pair ? 2 : 1;
-        n++;
-    }
-    if (n == 0) {
+static int pack(const PanelPage &page, Cell *cells, bool header) {
+    if (page.count == 0) {
         return 0;
     }
-    int gap = 8;
-    int sum = (n - 1) * gap;
-    for (int r = 0; r < n; r++) {
-        sum += rows[r].h;
+    const int gap = 8;
+    const int gridCols = 4;
+    const int cellW = (776 - (gridCols - 1) * gap) / gridCols;
+    int maxRow = 1;
+    for (int i = 0; i < page.count; i++) {
+        int end = page.widgets[i].row + page.widgets[i].h;
+        if (end > maxRow) maxRow = end;
     }
-    int extra = 422 - sum;
+    if (maxRow > 6) maxRow = 6;
+    int budget = header ? 422 : 456;
+    int unit = (budget - (maxRow - 1) * gap) / maxRow;
+    if (unit < 56) unit = 56;
+    int rowH[6];
+    for (int r = 0; r < maxRow; r++) rowH[r] = unit;
+    int used = maxRow * unit + (maxRow - 1) * gap;
+    int extra = budget - used;
     if (extra > 0) {
-        int best = 0;
-        for (int r = 1; r < n; r++) {
-            if (rows[r].h > rows[best].h) {
-                best = r;
-            }
+        int cursor = 0;
+        while (extra > 0) {
+            rowH[cursor % maxRow]++;
+            cursor++;
+            extra--;
         }
-        rows[best].h += extra;
-    } else {
+    } else if (extra < 0) {
         int over = -extra;
         while (over > 0) {
             int best = 0;
-            for (int r = 1; r < n; r++) {
-                if (rows[r].h > rows[best].h) {
-                    best = r;
-                }
+            for (int r = 1; r < maxRow; r++) {
+                if (rowH[r] > rowH[best]) best = r;
             }
-            if (rows[best].h <= 72) {
-                break;
-            }
-            rows[best].h--;
+            if (rowH[best] <= 56) break;
+            rowH[best]--;
             over--;
         }
     }
-    int y = 46;
+    int rowY[6];
+    int y = header ? 46 : 12;
+    for (int r = 0; r < maxRow; r++) {
+        rowY[r] = y;
+        y += rowH[r] + gap;
+    }
     int count = 0;
-    for (int r = 0; r < n; r++) {
-        if (rows[r].b < 0) {
-            cells[count++] = {rows[r].a, 12, y, 776, rows[r].h};
-        } else {
-            cells[count++] = {rows[r].a, 12, y, 382, rows[r].h};
-            cells[count++] = {rows[r].b, 406, y, 382, rows[r].h};
+    for (int i = 0; i < page.count; i++) {
+        const PanelWidget &widget = page.widgets[i];
+        if (widget.row >= maxRow) continue;
+        int x = 12 + widget.col * (cellW + gap);
+        int top = rowY[widget.row];
+        int height = 0;
+        for (int r = widget.row; r < widget.row + widget.h && r < maxRow; r++) {
+            height += rowH[r];
+            if (r > widget.row) height += gap;
         }
-        y += rows[r].h + gap;
+        int width = widget.w * cellW + (widget.w - 1) * gap;
+        cells[count++] = {i, x, top, width, height, widget.w, widget.h};
     }
     return count;
 }
@@ -574,65 +668,6 @@ static void card(Arduino_GFX *gfx, const Cell &cell) {
     gfx->drawRoundRect(cell.x, cell.y, cell.w, cell.h, 16, COL_LINE);
 }
 
-static void caption(Arduino_GFX *gfx, const Cell &cell, const char *text) {
-    // baseline у нижнего края: глифы растут вверх, под полоской нужно ~13–20px
-    paint(gfx, FONT_SM, cell.x + 16, cell.y + cell.h - 12, COL_MUTED, text);
-}
-
-static void bar(Arduino_GFX *gfx, const Cell &cell, float value) {
-    int x = cell.x + 16;
-    // высота бара 12 + зазор + ascent FONT_SM (8x13 / 10x20)
-    int y = cell.y + cell.h - (FONT_KIND == 2 ? 52 : 44);
-    int w = cell.w - 32;
-    gfx->fillRoundRect(x, y, w, 12, 6, COL_RAISED);
-    if (isnan(value) || value <= 0) {
-        return;
-    }
-    int fill = static_cast<int>(w * (value > 100 ? 100 : value) / 100.0f);
-    if (fill < 8) {
-        fill = 8;
-    }
-    gfx->fillRoundRect(x, y, fill, 12, 6, COL_SIGNAL);
-}
-
-static void bigNum(Arduino_GFX *gfx, const Cell &cell, const char *text, bool percent) {
-    const uint8_t *font = cell.h >= 150 ? FONT_NUM : FONT_MD;
-    int baseline = cell.h >= 150 ? cell.y + 96 : cell.y + 56;
-    paint(gfx, font, cell.x + 16, baseline, COL_INK, text);
-    if (percent) {
-        paint(gfx, FONT_MD, gfx->getCursorX() + 4, baseline, COL_MUTED, "%");
-    }
-}
-
-static void clockValue(Arduino_GFX *gfx, const Cell &cell, const HostStats &stats) {
-    char hh[4] = "--";
-    char mm[4] = "--";
-    if (strlen(stats.clock) >= 5) {
-        memcpy(hh, stats.clock, 2);
-        hh[2] = 0;
-        memcpy(mm, stats.clock + 3, 2);
-        mm[2] = 0;
-    }
-    if (cell.h < 110) {
-        char line[12];
-        snprintf(line, sizeof(line), "%s:%s", hh, mm);
-        paint(gfx, FONT_MD, cell.x + 16, cell.y + 58, COL_INK, line);
-        return;
-    }
-    int hw = FONT_KIND == 0 ? 40 : FONT_KIND == 2 ? 66 : 52;
-    int gap = FONT_KIND == 2 ? 36 : 28;
-    int baseline = cell.y + cell.h / 2 + 8;
-    int sx = cell.x + (cell.w - hw - gap - hw) / 2;
-    paint(gfx, FONT_NUM, sx, baseline, COL_INK, hh);
-    int cx = sx + hw + gap / 2;
-    gfx->fillCircle(cx, baseline - 28, 3, COL_INK);
-    gfx->fillCircle(cx, baseline - 12, 3, COL_INK);
-    paint(gfx, FONT_NUM, sx + hw + gap, baseline, COL_INK, mm);
-    if (stats.sec[0]) {
-        paint(gfx, FONT_SM, cell.x + (cell.w - 16) / 2, baseline + 24, COL_MUTED, stats.sec);
-    }
-}
-
 static void joined(char *out, size_t n, const char *a, const char *b, const char *c) {
     out[0] = 0;
     int used = 0;
@@ -642,65 +677,193 @@ static void joined(char *out, size_t n, const char *a, const char *b, const char
     if (out[0] == 0) snprintf(out, n, "--");
 }
 
+/** Зоны карточки: скрытие снизу вверх bar → caption → meta при сжатии. */
+static bool zoneBar(const Cell &cell) {
+    if (cell.gw * cell.gh < 4) return false;
+    return cell.h >= 100;
+}
+
+static bool zoneCaption(const Cell &cell) {
+    if (cell.gw * cell.gh < 2) return false;
+    return cell.h >= 88;
+}
+
+static bool zoneSplit(const Cell &cell) {
+    return cell.gw >= 4 && cell.h >= 80;
+}
+
+static void caption(Arduino_GFX *gfx, const Cell &cell, const char *text) {
+    if (!zoneCaption(cell)) return;
+    char buf[72];
+    snprintf(buf, sizeof(buf), "%s", text ? text : "");
+    int maxW = cell.w - 28;
+    while (buf[0] && textWidth(gfx, FONT_SM, buf) > maxW) {
+        size_t n = strlen(buf);
+        if (n <= 1) break;
+        buf[n - 1] = 0;
+    }
+    // baseline выше низа, чтобы descent глифов не вылезал за карточку
+    int baseline = cell.y + cell.h - 16;
+    paint(gfx, FONT_SM, cell.x + 14, baseline, COL_MUTED, buf);
+}
+
+static void bar(Arduino_GFX *gfx, const Cell &cell, float value) {
+    if (!zoneBar(cell)) return;
+    int x = cell.x + 16;
+    int y = cell.y + cell.h - 36;
+    if (y < cell.y + 40) return;
+    int w = cell.w - 32;
+    gfx->fillRoundRect(x, y, w, 10, 5, COL_RAISED);
+    if (isnan(value) || value <= 0) {
+        return;
+    }
+    int fill = static_cast<int>(w * (value > 100 ? 100 : value) / 100.0f);
+    if (fill < 6) {
+        fill = 6;
+    }
+    gfx->fillRoundRect(x, y, fill, 10, 5, COL_SIGNAL);
+}
+
+static void paintChips(Arduino_GFX *gfx, const Cell &cell, const char *a, const char *b, const char *c) {
+    if (!zoneCaption(cell) && !zoneSplit(cell)) return;
+    if (zoneSplit(cell)) {
+        int x = cell.x + cell.w / 2;
+        int y = cell.y + 48;
+        if (a && a[0]) {
+            paint(gfx, FONT_SM, x, y, COL_MUTED, a);
+            y += 22;
+        }
+        if (b && b[0]) {
+            paint(gfx, FONT_SM, x, y, COL_MUTED, b);
+            y += 22;
+        }
+        if (c && c[0]) {
+            paint(gfx, FONT_SM, x, y, COL_MUTED, c);
+        }
+        return;
+    }
+    char line[72];
+    joined(line, sizeof(line), a, b, c);
+    if (line[0]) caption(gfx, cell, line);
+}
+
+static void bigNum(Arduino_GFX *gfx, const Cell &cell, const char *text, bool percent) {
+    paintMain(gfx, cell, text, percent ? "%" : nullptr);
+}
+
+static void clockValue(Arduino_GFX *gfx, const Cell &cell, const HostStats &stats, bool seconds) {
+    char hh[4] = "--";
+    char mm[4] = "--";
+    if (strlen(stats.clock) >= 5) {
+        memcpy(hh, stats.clock, 2);
+        hh[2] = 0;
+        memcpy(mm, stats.clock + 3, 2);
+        mm[2] = 0;
+    }
+    // узкая / низкая плитка — одна строка HH:MM
+    if (cell.h < 110 || cell.gw < 2 || !useTall(cell)) {
+        char line[12];
+        snprintf(line, sizeof(line), "%s:%s", hh, mm);
+        paintMain(gfx, cell, line, nullptr);
+        return;
+    }
+    const uint8_t *font = FONT_NUM;
+    int gap = FONT_KIND == 2 ? 36 : 28;
+    int hw = textWidth(gfx, font, "00");
+    int total = hw + gap + hw;
+    if (total > cell.w - 24) {
+        font = FONT_NUM_SM;
+        hw = textWidth(gfx, font, "00");
+        gap = 20;
+        total = hw + gap + hw;
+    }
+    int ascent = (font == FONT_NUM) ? FONT_NUM_ASCENT : FONT_SM_ASCENT;
+    int baseline = cell.y + cell.h / 2 + ascent / 3;
+    if (baseline + 8 > cell.y + cell.h) {
+        baseline = cell.y + cell.h - 8;
+    }
+    int sx = cell.x + (cell.w - total) / 2;
+    if (sx < cell.x + 8) sx = cell.x + 8;
+    paint(gfx, font, sx, baseline, COL_INK, hh);
+    int cx = sx + hw + gap / 2;
+    int mid = baseline - ascent / 2;
+    int dot = FONT_KIND == 2 ? 5 : 4;
+    gfx->fillCircle(cx, mid - 10, dot, COL_INK);
+    gfx->fillCircle(cx, mid + 10, dot, COL_INK);
+    paint(gfx, font, sx + hw + gap, baseline, COL_INK, mm);
+    if (seconds && stats.sec[0] && baseline + 28 < cell.y + cell.h - 4) {
+        int sw = textWidth(gfx, FONT_MD, stats.sec);
+        paint(gfx, FONT_MD, cell.x + (cell.w - sw) / 2, baseline + 28, COL_MUTED, stats.sec);
+    }
+}
+
 static void metricValue(Arduino_GFX *gfx, const Cell &cell, const PanelWidget &widget, const HostStats &stats) {
     bool live = linkAlive(stats);
+    const WidgetOpts &opts = widget.opts;
     char num[16];
     char line[72];
     char extra[48];
     switch (widget.kind) {
     case WidgetKind::Clock:
-        clockValue(gfx, cell, stats);
+        clockValue(gfx, cell, stats, opts.seconds);
         break;
     case WidgetKind::Date:
-        paint(gfx, FONT_MD, cell.x + 16, cell.y + (cell.h >= 110 ? 78 : 56), COL_INK, stats.day[0] ? stats.day : "--");
-        show(extra, sizeof(extra), stats.wday);
-        caption(gfx, cell, extra[0] ? extra : "--");
+        paintMain(gfx, cell, stats.day[0] ? stats.day : "--", nullptr);
+        if (opts.weekday) {
+            show(extra, sizeof(extra), stats.wday);
+            caption(gfx, cell, extra[0] ? extra : "--");
+        }
         break;
     case WidgetKind::Weather:
         if (!live || isnan(stats.weatherTemp)) {
             show(line, sizeof(line), stats.weatherText);
-            paint(gfx, FONT_MD, cell.x + 16, cell.y + 70, COL_INK, line[0] ? line : "нет данных");
+            paint(gfx, FONT_MD, cell.x + 16, mainBaseline(cell, false), COL_INK, line[0] ? line : "нет данных");
         } else {
             snprintf(num, sizeof(num), "%.0f", stats.weatherTemp);
-            bigNum(gfx, cell, num, false);
-            paint(gfx, FONT_MD, gfx->getCursorX() + 6, cell.h >= 150 ? cell.y + 96 : cell.y + 56, COL_MUTED, "C");
-            char place[32];
-            show(place, sizeof(place), stats.weatherPlace);
-            show(extra, sizeof(extra), stats.weatherText);
-            char hum[16] = "";
-            if (!isnan(stats.weatherHum)) snprintf(hum, sizeof(hum), "%.0f%%", stats.weatherHum);
-            joined(line, sizeof(line), place, extra, hum);
-            caption(gfx, cell, line);
+            paintMain(gfx, cell, num, "C");
+            char place[32] = "";
+            char cond[32] = "";
+            char hum[24] = "";
+            if (opts.place) show(place, sizeof(place), stats.weatherPlace);
+            if (opts.condition) show(cond, sizeof(cond), stats.weatherText);
+            if (opts.humidity && !isnan(stats.weatherHum)) snprintf(hum, sizeof(hum), "%.0f%%", stats.weatherHum);
+            if (zoneSplit(cell) && !isnan(stats.weatherFeels)) {
+                char feels[24];
+                snprintf(feels, sizeof(feels), "ощущ. %.0f", stats.weatherFeels);
+                if (!hum[0]) snprintf(hum, sizeof(hum), "%s", feels);
+            }
+            paintChips(gfx, cell, place, cond, hum);
         }
         break;
     case WidgetKind::Cpu:
         pct(num, sizeof(num), live ? stats.cpu : NAN);
         bigNum(gfx, cell, num, !isnan(live ? stats.cpu : NAN));
-        if (!live) snprintf(line, sizeof(line), "--");
-        else {
+        {
             char ghz[16] = "";
             char temp[16] = "";
             char watts[16] = "";
-            if (stats.cpuMhz) snprintf(ghz, sizeof(ghz), "%.1f ГГц", stats.cpuMhz / 1000.0);
-            if (!isnan(stats.cpuTemp)) snprintf(temp, sizeof(temp), "%.0f C", stats.cpuTemp);
-            if (!isnan(stats.cpuWatts)) snprintf(watts, sizeof(watts), "%.0f Вт", stats.cpuWatts);
-            joined(line, sizeof(line), ghz, temp, watts);
+            if (live) {
+                if (opts.detail && stats.cpuMhz) snprintf(ghz, sizeof(ghz), "%.1f ГГц", stats.cpuMhz / 1000.0);
+                if (opts.temp && !isnan(stats.cpuTemp)) snprintf(temp, sizeof(temp), "%.0f C", stats.cpuTemp);
+                if (opts.watts && !isnan(stats.cpuWatts)) snprintf(watts, sizeof(watts), "%.0f Вт", stats.cpuWatts);
+            }
+            paintChips(gfx, cell, ghz, temp, watts);
         }
-        caption(gfx, cell, line);
         break;
     case WidgetKind::Gpu:
         pct(num, sizeof(num), live ? stats.gpuLoad : NAN);
         bigNum(gfx, cell, num, live && !isnan(stats.gpuLoad));
-        show(extra, sizeof(extra), stats.gpu);
-        if (!live) snprintf(line, sizeof(line), "--");
-        else {
+        {
+            char name[48] = "";
             char temp[16] = "";
             char watts[16] = "";
-            if (!isnan(stats.gpuTemp)) snprintf(temp, sizeof(temp), "%.0f C", stats.gpuTemp);
-            if (!isnan(stats.gpuWatts)) snprintf(watts, sizeof(watts), "%.0f Вт", stats.gpuWatts);
-            joined(line, sizeof(line), extra, temp, watts);
+            if (live) {
+                if (opts.detail) show(name, sizeof(name), stats.gpu);
+                if (opts.temp && !isnan(stats.gpuTemp)) snprintf(temp, sizeof(temp), "%.0f C", stats.gpuTemp);
+                if (opts.watts && !isnan(stats.gpuWatts)) snprintf(watts, sizeof(watts), "%.0f Вт", stats.gpuWatts);
+            }
+            paintChips(gfx, cell, name, temp, watts);
         }
-        caption(gfx, cell, line);
         break;
     case WidgetKind::Ram:
     case WidgetKind::Vram:
@@ -710,9 +873,11 @@ static void metricValue(Arduino_GFX *gfx, const Cell &cell, const PanelWidget &w
         float load = live ? ratio(used, total) : NAN;
         pct(num, sizeof(num), load);
         bigNum(gfx, cell, num, !isnan(load));
-        bar(gfx, cell, load);
-        spaceText(line, sizeof(line), used, total);
-        caption(gfx, cell, line);
+        if (opts.bar) bar(gfx, cell, load);
+        if (opts.bytes) {
+            spaceText(line, sizeof(line), used, total);
+            caption(gfx, cell, line);
+        }
         break;
     }
     case WidgetKind::Cores: {
@@ -750,25 +915,64 @@ static void metricValue(Arduino_GFX *gfx, const Cell &cell, const PanelWidget &w
         break;
     }
     case WidgetKind::Uptime: {
+        if (!live) {
+            paintMain(gfx, cell, "--", nullptr);
+            break;
+        }
         unsigned hours = stats.uptime / 3600;
         unsigned mins = (stats.uptime % 3600) / 60;
-        snprintf(line, sizeof(line), "%uч %uм", hours, mins);
-        paint(gfx, FONT_MD, cell.x + 16, cell.y + (cell.h >= 110 ? 78 : 58), COL_INK, live ? line : "--");
+        char hoursBuf[12];
+        char minsBuf[12];
+        snprintf(hoursBuf, sizeof(hoursBuf), "%u", hours);
+        snprintf(minsBuf, sizeof(minsBuf), "%u", mins);
+        bool tall = useTall(cell);
+        const uint8_t *font = tall ? FONT_NUM : FONT_NUM_SM;
+        // если не влезает в ширину — компактная одна строка меньшим шрифтом
+        int baseline = mainBaseline(cell, tall);
+        int need = textWidth(gfx, font, hoursBuf) + textWidth(gfx, FONT_MD, "ч") + 12 +
+                   textWidth(gfx, font, minsBuf) + textWidth(gfx, FONT_MD, "м");
+        if (need > cell.w - 24) {
+            char line[24];
+            snprintf(line, sizeof(line), "%uч %uм", hours, mins);
+            paint(gfx, FONT_MD, cell.x + 14, baseline, COL_INK, line);
+            break;
+        }
+        int x = cell.x + 14;
+        paint(gfx, font, x, baseline, COL_INK, hoursBuf);
+        x = gfx->getCursorX() + 2;
+        paint(gfx, FONT_MD, x, baseline, COL_INK, "ч");
+        x = gfx->getCursorX() + 8;
+        paint(gfx, font, x, baseline, COL_INK, minsBuf);
+        x = gfx->getCursorX() + 2;
+        paint(gfx, FONT_MD, x, baseline, COL_INK, "м");
         break;
     }
     case WidgetKind::Host:
         show(line, sizeof(line), stats.host);
-        paint(gfx, FONT_MD, cell.x + 16, cell.y + (cell.h >= 110 ? 78 : 58), COL_INK, line[0] ? line : "--");
+        if (!line[0]) {
+            paintMain(gfx, cell, "--", nullptr);
+        } else {
+            // латиница крупно; иначе MD
+            bool ascii = true;
+            for (const char *p = line; *p; p++) {
+                if (static_cast<unsigned char>(*p) > 127) {
+                    ascii = false;
+                    break;
+                }
+            }
+            if (ascii) paintMainLat(gfx, cell, line);
+            else paint(gfx, FONT_MD, cell.x + 16, mainBaseline(cell, cell.h >= 150), COL_INK, line);
+        }
         break;
     case WidgetKind::Cursor:
         if (!live || !stats.cursorKnown) {
-            paint(gfx, FONT_MD, cell.x + 16, cell.y + 70, COL_FAINT, "открой раздел Cursor");
+            paint(gfx, FONT_MD, cell.x + 16, mainBaseline(cell, false), COL_FAINT, "открой раздел Cursor");
         } else if (stats.cursorUnlimited) {
-            paint(gfx, FONT_MD, cell.x + 16, cell.y + 78, COL_INK, "без лимита");
+            paint(gfx, FONT_MD, cell.x + 16, mainBaseline(cell, false), COL_INK, "без лимита");
         } else {
             pct(num, sizeof(num), stats.cursorTotal);
             bigNum(gfx, cell, num, !isnan(stats.cursorTotal));
-            bar(gfx, cell, stats.cursorTotal);
+            if (opts.bar) bar(gfx, cell, stats.cursorTotal);
             char autoText[16] = "";
             char apiText[16] = "";
             if (!isnan(stats.cursorAuto)) snprintf(autoText, sizeof(autoText), "Auto %.0f", stats.cursorAuto);
@@ -781,11 +985,11 @@ static void metricValue(Arduino_GFX *gfx, const Cell &cell, const PanelWidget &w
         break;
     case WidgetKind::Grok:
         if (!live || isnan(stats.grokPercent)) {
-            paint(gfx, FONT_MD, cell.x + 16, cell.y + 70, COL_FAINT, "нет ключа");
+            paint(gfx, FONT_MD, cell.x + 16, mainBaseline(cell, false), COL_FAINT, "нет ключа");
         } else {
             pct(num, sizeof(num), stats.grokPercent);
             bigNum(gfx, cell, num, true);
-            bar(gfx, cell, stats.grokPercent);
+            if (opts.bar) bar(gfx, cell, stats.grokPercent);
             if (stats.grokEnd[0] && strcmp(stats.grokEnd, "na") != 0) snprintf(line, sizeof(line), "до %s", stats.grokEnd);
             else snprintf(line, sizeof(line), "неделя");
             caption(gfx, cell, line);
@@ -793,14 +997,27 @@ static void metricValue(Arduino_GFX *gfx, const Cell &cell, const PanelWidget &w
         break;
     case WidgetKind::Text:
         show(line, sizeof(line), widget.label);
-        paint(gfx, FONT_MD, cell.x + 16, cell.y + cell.h / 2 + 6, COL_INK, line[0] ? line : "...");
+        if (!line[0]) {
+            paintMain(gfx, cell, "...", nullptr);
+        } else {
+            bool ascii = true;
+            for (const char *p = line; *p; p++) {
+                if (static_cast<unsigned char>(*p) > 127) {
+                    ascii = false;
+                    break;
+                }
+            }
+            if (ascii) paintMainLat(gfx, cell, line);
+            else paint(gfx, FONT_MD, cell.x + 16, mainBaseline(cell, cell.h >= 150), COL_INK, line);
+        }
         break;
-    case WidgetKind::Board:
-        snprintf(line, sizeof(line), "%.0f C", temperatureRead());
-        paint(gfx, FONT_MD, cell.x + 16, cell.y + 64, COL_INK, line);
+    case WidgetKind::Board: {
+        snprintf(num, sizeof(num), "%.0f", temperatureRead());
+        paintMain(gfx, cell, num, "C");
         snprintf(line, sizeof(line), "heap %u КБ   psram %u КБ", static_cast<unsigned>(ESP.getFreeHeap() / 1024), static_cast<unsigned>(ESP.getFreePsram() / 1024));
         caption(gfx, cell, line);
         break;
+    }
     }
 }
 
@@ -814,14 +1031,19 @@ static void wipe(Arduino_GFX *gfx, const Cell &cell) {
 }
 
 static void headerChrome(Arduino_GFX *gfx, const PanelLayout &layout, uint8_t page) {
-    const char *title = page < layout.count ? layout.pages[page].title : "панель";
-    paint(gfx, FONT_MD, 16, 30, COL_INK, title);
-    int count = layout.count;
-    if (count > 6) count = 6;
-    for (int i = 0; i < count; i++) {
-        int x = 230 + i * 22;
-        if (i == page) gfx->fillRoundRect(x, 18, 16, 8, 4, COL_SIGNAL);
-        else gfx->fillRoundRect(x, 20, 16, 4, 2, COL_LINE);
+    if (!layout.chrome.header) return;
+    if (layout.chrome.title) {
+        const char *title = page < layout.count ? layout.pages[page].title : "панель";
+        paint(gfx, FONT_MD, 16, 30, COL_INK, title);
+    }
+    if (layout.chrome.dots) {
+        int count = layout.count;
+        if (count > 6) count = 6;
+        for (int i = 0; i < count; i++) {
+            int x = 230 + i * 22;
+            if (i == page) gfx->fillRoundRect(x, 18, 16, 8, 4, COL_SIGNAL);
+            else gfx->fillRoundRect(x, 20, 16, 4, 2, COL_LINE);
+        }
     }
 }
 
@@ -851,8 +1073,10 @@ void uiDraw(Arduino_GFX *gfx, const PanelLayout &layout, uint8_t page, const Hos
     bindTheme(layout);
     Arduino_GFX *dst = frame ? static_cast<Arduino_GFX *>(frame) : gfx;
     dst->fillScreen(COL_VOID);
-    headerChrome(dst, layout, page);
-    headerLive(dst, stats);
+    if (layout.chrome.header) {
+        headerChrome(dst, layout, page);
+        if (layout.chrome.clock) headerLive(dst, stats);
+    }
     const PanelPage *shown = currentPage(layout, page);
     if (!shown) {
         paint(dst, FONT_MD, 24, 120, COL_MUTED, "пустая панель");
@@ -862,11 +1086,15 @@ void uiDraw(Arduino_GFX *gfx, const PanelLayout &layout, uint8_t page, const Hos
         return;
     }
     Cell cells[8];
-    int count = pack(*shown, cells);
+    int count = pack(*shown, cells, layout.chrome.header);
     for (int i = 0; i < count; i++) {
         card(dst, cells[i]);
-        const char *label = labelOf(shown->widgets[cells[i].index].kind);
-        if (label[0]) paint(dst, FONT_SM, cells[i].x + 16, cells[i].y + 22, COL_FAINT, label);
+        const PanelWidget &item = shown->widgets[cells[i].index];
+        // label скрывается на крошечных плитках (как cardZones на FE)
+        if (item.opts.showLabel && cells[i].gw * cells[i].gh >= 2 && cells[i].h >= 72) {
+            const char *label = labelOf(item.kind);
+            if (label[0]) paint(dst, FONT_SM, cells[i].x + 16, cells[i].y + 22, COL_FAINT, label);
+        }
     }
     values(dst, *shown, cells, count, stats);
     if (frame) publishFrame();
@@ -877,14 +1105,14 @@ void uiDraw(Arduino_GFX *gfx, const PanelLayout &layout, uint8_t page, const Hos
 void uiUpdate(Arduino_GFX *gfx, const PanelLayout &layout, uint8_t page, const HostStats &stats) {
     bindTheme(layout);
     if (!scratch) {
-        headerLive(gfx, stats);
+        if (layout.chrome.header && layout.chrome.clock) headerLive(gfx, stats);
         const PanelPage *shown = currentPage(layout, page);
         if (!shown) {
-            flushRows(0, 40);
+            if (layout.chrome.header) flushRows(0, 40);
             return;
         }
         Cell cells[8];
-        int count = pack(*shown, cells);
+        int count = pack(*shown, cells, layout.chrome.header);
         int top = 480;
         int bottom = 0;
         for (int i = 0; i < count; i++) {
@@ -893,11 +1121,13 @@ void uiUpdate(Arduino_GFX *gfx, const PanelLayout &layout, uint8_t page, const H
             if (cells[i].y + cells[i].h > bottom) bottom = cells[i].y + cells[i].h;
         }
         values(gfx, *shown, cells, count, stats);
-        flushRows(0, 40);
+        if (layout.chrome.header) flushRows(0, 40);
         if (bottom > top) flushRows(top, bottom - top);
         return;
     }
-    compose({470, 8, 314, 26}, COL_VOID, [&](Arduino_GFX *view) { headerLive(view, stats); });
+    if (layout.chrome.header && layout.chrome.clock) {
+        compose({470, 8, 314, 26}, COL_VOID, [&](Arduino_GFX *view) { headerLive(view, stats); });
+    }
     const PanelPage *shown = currentPage(layout, page);
     if (!shown) {
         return;
@@ -906,7 +1136,7 @@ void uiUpdate(Arduino_GFX *gfx, const PanelLayout &layout, uint8_t page, const H
         return;
     }
     Cell cells[8];
-    int count = pack(*shown, cells);
+    int count = pack(*shown, cells, layout.chrome.header);
     for (int i = 0; i < count; i++) {
         uint8_t index = static_cast<uint8_t>(cells[i].index);
         if (index >= 6) {

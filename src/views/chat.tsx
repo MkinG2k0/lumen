@@ -130,8 +130,8 @@ export function ChatView({
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-2">
-      <div className="flex items-center gap-1 overflow-x-auto pb-1">
-        <button className="quiet shrink-0 px-1" onClick={create}>
+      <div className="chat-tabs">
+        <button className="soft-btn is-ghost shrink-0" onClick={create}>
           новый
         </button>
         {chats.map((chat) => {
@@ -139,7 +139,7 @@ export function ChatView({
           return (
             <button
               key={chat.id}
-              className={`flex max-w-36 shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[12px] ${on ? "bg-white/10 text-ink" : "text-muted"}`}
+              className="chat-tab"
               title={chat.title}
               aria-current={on ? "true" : undefined}
               onClick={() => setActiveId(chat.id)}
@@ -161,11 +161,13 @@ export function ChatView({
           );
         })}
       </div>
-      <div ref={scroller} className="min-h-0 flex-1 overflow-auto pr-1">
+      <div ref={scroller} className="chat-thread min-h-0 flex-1 overflow-auto pr-1">
         {active && active.messages.length === 0 && !shownPending && (
-          <p className="px-1 text-[13px] leading-relaxed text-muted">
-            Напиши или вставь фото. Enter отправляет, Shift+Enter переносит строку.
-          </p>
+          <div className="surface is-quiet">
+            <p className="empty-copy">
+              Напиши или вставь фото. Enter отправляет, Shift+Enter переносит строку.
+            </p>
+          </div>
         )}
         {active?.messages.map((message) => (
           <Message key={message.id} message={message} />
@@ -181,10 +183,10 @@ export function ChatView({
             }}
           />
         )}
-        {shownPending && <p className="hint px-1 py-2">думает…</p>}
+        {shownPending && <p className="hint px-1 py-1">думает…</p>}
       </div>
       {keyKnown && !keySaved && (
-        <button className="quiet self-start" onClick={onSettings}>
+        <button className="soft-btn self-start" onClick={onSettings}>
           Нужен ключ Grok в настройках
         </button>
       )}
@@ -228,11 +230,15 @@ export function ChatView({
           }
         }}
       />
-      <div className="flex items-center gap-3">
-        <button className="quiet" disabled={busy} onClick={() => fileRef.current?.click()}>
+      <div className="flex items-center gap-2">
+        <button className="soft-btn is-ghost" disabled={busy} onClick={() => fileRef.current?.click()}>
           Фото
         </button>
-        <button className="quiet" disabled={busy || (!text.trim() && images.length === 0)} onClick={send}>
+        <button
+          className="soft-btn"
+          disabled={busy || (!text.trim() && images.length === 0)}
+          onClick={send}
+        >
           Отправить
         </button>
         {error && (
@@ -260,8 +266,8 @@ export function ChatView({
 function Message({ message }: { message: ChatMessage }) {
   const mine = message.role === "user";
   return (
-    <article className="border-b border-[#222226] px-1 py-2">
-      <p className="hint">{mine ? "ты" : "grok"}</p>
+    <article className={`chat-msg${mine ? " is-mine" : ""}`}>
+      <p className="chat-msg-role">{mine ? "ты" : "grok"}</p>
       {message.images.length > 0 && (
         <div className="mt-1 flex flex-wrap gap-1">
           {message.images.map((image, index) => (
@@ -269,7 +275,9 @@ function Message({ message }: { message: ChatMessage }) {
           ))}
         </div>
       )}
-      {message.text && <p className="mt-1 text-[13px] leading-relaxed whitespace-pre-wrap">{message.text}</p>}
+      {message.text && (
+        <p className="m-0 text-[13px] leading-relaxed whitespace-pre-wrap text-ink">{message.text}</p>
+      )}
     </article>
   );
 }

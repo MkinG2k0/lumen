@@ -7,10 +7,16 @@ import { api, desktop } from "./api";
 import { beep } from "./lib/beep";
 import { Shell } from "./shell";
 import {
+  DEFAULT_AI_ENDPOINT,
+  defaultClipboardLayout,
   defaultFeatures,
+  isClipboardLayout,
   isMode,
+  isUiTheme,
   modeAllowed,
+  type AiConfigStatus,
   type Clip,
+  type ClipboardLayout,
   type CursorStatus,
   type DeviceBattery,
   type Features,
@@ -19,20 +25,26 @@ import {
   type MachineStats,
   type Mode,
   type Note,
+  type ObsidianNote,
   type OcrResult,
   type TimerState,
+  type UiTheme,
 } from "./types";
 import { CaptureView } from "./views/capture";
 import { ChatView } from "./views/chat";
 import { ClipboardView } from "./views/clipboard";
 import { CursorView } from "./views/cursor";
+import { DebugView } from "./views/debug";
 import { DevicesView } from "./views/devices";
 import { DispatcherView } from "./views/dispatcher";
 import { Home } from "./views/home";
 import { LoadView } from "./views/load";
+import { NotesView } from "./views/notes";
+import { ObsidianView } from "./views/obsidian";
 import { PanelView } from "./views/panel";
 import { PanelStudio } from "./views/panel-studio";
-import { NotesView } from "./views/notes";
+import { translateHotkeyHint, type Hotkeys } from "./lib/hotkeys";
+import { applyTheme, readStoredTheme, writeStoredTheme } from "./lib/theme";
 import { RegionSelect } from "./views/region";
 import { SettingsView } from "./views/settings";
 import { ToolsView } from "./views/tools";
@@ -77,8 +89,31 @@ const emptyStats: MachineStats = {
   uptimeSecs: 0,
 };
 
+function statsNearlySame(a: MachineStats, b: MachineStats) {
+  return (
+    a.cpu === b.cpu &&
+    a.cpuTemp === b.cpuTemp &&
+    a.cpuWatts === b.cpuWatts &&
+    a.cpuMhz === b.cpuMhz &&
+    a.memUsed === b.memUsed &&
+    a.memTotal === b.memTotal &&
+    a.gpuLoad === b.gpuLoad &&
+    a.gpuTemp === b.gpuTemp &&
+    a.gpuWatts === b.gpuWatts &&
+    a.gpuMemUsed === b.gpuMemUsed &&
+    a.gpuMhz === b.gpuMhz &&
+    a.uptimeSecs === b.uptimeSecs &&
+    a.gpuName === b.gpuName &&
+    a.cores.length === b.cores.length &&
+    a.cores.every((value, index) => value === b.cores[index])
+  );
+}
+
 export default function App() {
-  const studio = (desktop() && getCurrentWindow().label === "studio") || (!desktop() && new URLSearchParams(window.location.search).get("studio") === "1");
+  const label = desktop() ? getCurrentWindow().label : "";
+  const params = !desktop() ? new URLSearchParams(window.location.search) : null;
+  const studio = label === "studio" || params?.get("studio") === "1";
+  const clipboardWin = label === "clipboard" || params?.get("clipboard") === "1";
   const [mode, setMode] = useState<Mode>("home");
   const [clips, setClips] = useState<Clip[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
@@ -89,6 +124,8 @@ export default function App() {
   const [cursorBusy, setCursorBusy] = useState(false);
   const [keyStatus, setKeyStatus] = useState<KeyStatus | null>(null);
   const [keyBusy, setKeyBusy] = useState(false);
+  const [aiStatus, setAiStatus] = useState<AiConfigStatus | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
   const [grok, setGrok] = useState<GrokUsage | null>(null);
   const [grokError, setGrokError] = useState("");
   const [draft, setDraft] = useState("");
@@ -102,7 +139,17 @@ export default function App() {
   const [pinned, setPinned] = useState(false);
   const [closeOutside, setCloseOutside] = useState(false);
   const [hotkeyHints, setHotkeyHints] = useState(() => readHotkeyHints());
+  const [hotkeys, setHotkeys] = useState<Hotkeys>({});
+  const [theme, setTheme] = useState<UiTheme>(() => readStoredTheme());
+  const [clipboardLayout, setClipboardLayout] = useState<ClipboardLayout>(defaultClipboardLayout);
   const [autostart, setAutostart] = useState(false);
+  const [windowWidth, setWindowWidth] = useState(460);
+  const [windowHeight, setWindowHeight] = useState(640);
+  const [obsidianPath, setObsidianPath] = useState(String.raw`D:\Data\Obsidian Vault`);
+  const [obsidianAppendLast, setObsidianAppendLast] = useState(true);
+  const [obsidianNotes, setObsidianNotes] = useState<ObsidianNote[]>([]);
+  const [obsidianBusy, setObsidianBusy] = useState(false);
+  const [obsidianError, setObsidianError] = useState("");
   const [features, setFeatures] = useState<Features>(defaultFeatures);
   const [timer, setTimer] = useState<TimerState>({
     running: false,
@@ -152,7 +199,7 @@ export default function App() {
       .finally(() => setCursorBusy(false));
   }, []);
 
-  const refreshGrok = useCallback((saved: boolean) => {
+  const refreshGrok = useCallback((saved: boolean, force = false) => {
     if (!saved) {
       setGrok(null);
       setGrokError("");
@@ -161,7 +208,7 @@ export default function App() {
     setCursorBusy(true);
     setGrokError("");
     void api
-      .grokUsage()
+      .grokUsage(force)
       .then((usage) => {
         setGrok(usage);
         setGrokError("");
@@ -184,6 +231,12 @@ export default function App() {
         setPinned(prefs.pinned);
         setCloseOutside(prefs.closeOutside);
         setAutostart(prefs.autostart);
+        setWindowWidth(typeof prefs.w === "number" ? prefs.w : 460);
+        setWindowHeight(typeof prefs.h === "number" ? prefs.h : 640);
+        if (typeof prefs.obsidianPath === "string") setObsidianPath(prefs.obsidianPath);
+        if (typeof prefs.obsidianAppendLast === "boolean") {
+          setObsidianAppendLast(prefs.obsidianAppendLast);
+        }
         setFeatures({ ...defaultFeatures(), ...prefs.features });
         let hints = readHotkeyHints();
         try {
@@ -195,6 +248,17 @@ export default function App() {
           if (prefs.hotkeyHints != null) hints = Boolean(prefs.hotkeyHints);
         }
         setHotkeyHints(hints);
+        if (typeof prefs.theme === "string" && isUiTheme(prefs.theme)) {
+          setTheme(prefs.theme);
+          applyTheme(prefs.theme);
+          writeStoredTheme(prefs.theme);
+        }
+        if (typeof prefs.clipboardLayout === "string" && isClipboardLayout(prefs.clipboardLayout)) {
+          setClipboardLayout(prefs.clipboardLayout);
+        }
+        if (prefs.hotkeys && typeof prefs.hotkeys === "object") {
+          setHotkeys(prefs.hotkeys as Hotkeys);
+        }
       })
       .catch(() => undefined);
     refreshCursor(false);
@@ -205,6 +269,7 @@ export default function App() {
         refreshGrok(status.saved);
       })
       .catch(() => undefined);
+    void api.aiConfig().then(setAiStatus).catch(() => undefined);
   }, [refreshCursor, refreshGrok]);
 
   useEffect(() => {
@@ -216,7 +281,9 @@ export default function App() {
       listen("clipboard-updated", () => {
         void api.clips().then(setClips).catch(() => undefined);
       }),
-      listen<MachineStats>("stats-tick", (event) => setStats(event.payload)),
+      listen<MachineStats>("stats-tick", (event) => {
+        setStats((prev) => (statsNearlySame(prev, event.payload) ? prev : event.payload));
+      }),
       listen<string>("screen-select-start", (event) => {
         const purpose = event.payload === "copy" ? "copy" : "overlay";
         setScreenPurpose(purpose);
@@ -225,6 +292,17 @@ export default function App() {
       }),
       listen<string>("screen-toast", (event) => {
         if (isString(event.payload) && event.payload) say(event.payload);
+      }),
+      listen<DeviceBattery[]>("devices-updated", (event) => {
+        setDevices(event.payload);
+        setDevicesBusy(false);
+      }),
+      listen<boolean>("devices-scanning", (event) => {
+        setDevicesBusy(Boolean(event.payload));
+      }),
+      listen<CursorStatus>("cursor-updated", (event) => {
+        setCursor(event.payload);
+        setCursorBusy(false);
       }),
     ];
     return () => {
@@ -251,8 +329,10 @@ export default function App() {
         }
         return;
       }
-      setTimer((current) => ({ ...current, remaining: left }));
-    }, 250);
+      setTimer((current) =>
+        current.remaining === left ? current : { ...current, remaining: left },
+      );
+    }, 1000);
     return () => window.clearInterval(id);
   }, [features.timer, say, timer.endsAt, timer.label, timer.running]);
 
@@ -270,21 +350,18 @@ export default function App() {
     if (mode !== "devices" || !features.devices) return;
     let alive = true;
     const load = () => {
-      setDevicesBusy(true);
       void api
         .devices()
         .then((list) => {
           if (alive) setDevices(list);
         })
-        .catch(() => {
-          if (alive) setDevices([]);
-        })
-        .finally(() => {
-          if (alive) setDevicesBusy(false);
-        });
+        .catch(() => undefined);
     };
+    // Keep last devices visible; empty list shows loader until scan event/result.
+    if (devices.length === 0) setDevicesBusy(true);
     load();
-    const id = window.setInterval(load, 5_000);
+    // Rare fallback poll — live updates come from devices-updated.
+    const id = window.setInterval(load, 60_000);
     return () => {
       alive = false;
       window.clearInterval(id);
@@ -300,6 +377,49 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [selecting, studio]);
 
+  useEffect(() => {
+    if (!clipboardWin) return;
+    void api.clips().then(setClips).catch(() => undefined);
+    void api
+      .windowPrefs()
+      .then((prefs) => {
+        setFeatures({ ...defaultFeatures(), ...prefs.features });
+        if (typeof prefs.obsidianPath === "string") setObsidianPath(prefs.obsidianPath);
+        if (typeof prefs.obsidianAppendLast === "boolean") {
+          setObsidianAppendLast(prefs.obsidianAppendLast);
+        }
+        if (typeof prefs.clipboardLayout === "string" && isClipboardLayout(prefs.clipboardLayout)) {
+          setClipboardLayout(prefs.clipboardLayout);
+        }
+      })
+      .catch(() => undefined);
+    if (!desktop()) return;
+    const subs = [
+      listen("clipboard-open", () => {
+        void api.clips().then(setClips).catch(() => undefined);
+        void api
+          .windowPrefs()
+          .then((prefs) => {
+            setFeatures({ ...defaultFeatures(), ...prefs.features });
+            if (typeof prefs.obsidianPath === "string") setObsidianPath(prefs.obsidianPath);
+            if (typeof prefs.obsidianAppendLast === "boolean") {
+              setObsidianAppendLast(prefs.obsidianAppendLast);
+            }
+            if (typeof prefs.clipboardLayout === "string" && isClipboardLayout(prefs.clipboardLayout)) {
+              setClipboardLayout(prefs.clipboardLayout);
+            }
+          })
+          .catch(() => undefined);
+      }),
+      listen("clipboard-updated", () => {
+        void api.clips().then(setClips).catch(() => undefined);
+      }),
+    ];
+    return () => {
+      void Promise.all(subs).then((stops) => stops.forEach((stop) => stop()));
+    };
+  }, [clipboardWin]);
+
   const cancelSelect = useCallback(() => {
     setSelecting(false);
     const purpose = screenPurpose;
@@ -311,8 +431,68 @@ export default function App() {
     }
   }, [screenPurpose]);
 
+  const refreshObsidian = useCallback(() => {
+    if (!features.obsidian) return;
+    setObsidianBusy(true);
+    setObsidianError("");
+    void api
+      .obsidianList()
+      .then((list) => {
+        setObsidianNotes(list);
+        setObsidianError("");
+      })
+      .catch((reason: unknown) => {
+        setObsidianNotes([]);
+        setObsidianError(reason instanceof Error ? reason.message : "Vault не прочитался");
+      })
+      .finally(() => setObsidianBusy(false));
+  }, [features.obsidian]);
+
+  const saveClipToObsidian = useCallback(
+    async (id: string, toLast = false) => {
+      await api.obsidianFromClip(id, toLast);
+      if (mode === "obsidian") refreshObsidian();
+    },
+    [mode, refreshObsidian],
+  );
+
+  useEffect(() => {
+    if (mode !== "obsidian" || !features.obsidian) return;
+    refreshObsidian();
+  }, [features.obsidian, mode, refreshObsidian, obsidianPath]);
+
   if (studio) {
     return <PanelStudio stats={stats} cursor={cursor} grok={grok} />;
+  }
+
+  if (clipboardWin) {
+    return (
+      <ClipboardView
+        popup
+        layout={clipboardLayout}
+        clips={clips}
+        showObsidian={features.obsidian}
+        showAppendLast={features.obsidian && obsidianAppendLast}
+        onHide={() => void api.hide()}
+        onCopy={(id) => {
+          void api.pasteClip(id).catch((reason: unknown) => {
+            say(reason instanceof Error ? reason.message : "Не вставилось");
+            void api.openClipboardPopup();
+          });
+        }}
+        onPin={(id) => void api.pinClip(id).then(setClips)}
+        onSaveToObsidian={
+          features.obsidian ? (id) => saveClipToObsidian(id, false) : undefined
+        }
+        onAppendToLast={
+          features.obsidian && obsidianAppendLast
+            ? (id) => saveClipToObsidian(id, true)
+            : undefined
+        }
+        onRemove={(id) => void api.removeClip(id).then(setClips)}
+        onClear={() => void api.clearClips().then(setClips)}
+      />
+    );
   }
 
   if (selecting) {
@@ -361,6 +541,7 @@ export default function App() {
       pinned={pinned}
       features={features}
       hotkeyHints={hotkeyHints}
+      hotkeys={hotkeys}
       onHide={() => void api.hide()}
       onPin={() => {
         const next = !pinned;
@@ -390,13 +571,23 @@ export default function App() {
       {mode === "clipboard" && (
         <ClipboardView
           clips={clips}
+          layout={clipboardLayout}
+          showObsidian={features.obsidian}
+          showAppendLast={features.obsidian && obsidianAppendLast}
           onCopy={(id) => {
-            void api.pasteClip(id).catch((reason: unknown) => {
-              say(reason instanceof Error ? reason.message : "Не вставилось");
-              void api.show("clipboard");
+            void api.copyClip(id).catch((reason: unknown) => {
+              say(reason instanceof Error ? reason.message : "Не скопировалось");
             });
           }}
           onPin={(id) => void api.pinClip(id).then(setClips)}
+          onSaveToObsidian={
+            features.obsidian ? (id) => saveClipToObsidian(id, false) : undefined
+          }
+          onAppendToLast={
+            features.obsidian && obsidianAppendLast
+              ? (id) => saveClipToObsidian(id, true)
+              : undefined
+          }
           onRemove={(id) => void api.removeClip(id).then(setClips)}
           onClear={() => void api.clearClips().then(setClips)}
         />
@@ -429,7 +620,7 @@ export default function App() {
           onDraft={setDraft}
           onTranslate={(text, source, target) => api.translate(text, source, target)}
           onCopy={(text) => void copyText(text)}
-          hotkeyHint="Ctrl+Shift+T область · Ctrl+Shift+E копия OCR · Ctrl+Shift+Y повтор · Ctrl+Shift+W наблюдение"
+          hotkeyHint={translateHotkeyHint(hotkeys)}
           onScreenCapture={() => {
             setCaptureError("");
             setCaptureBusy(true);
@@ -484,6 +675,18 @@ export default function App() {
           onCopy={(text) => void copyText(text)}
         />
       )}
+      {mode === "obsidian" && (
+        <ObsidianView
+          notes={obsidianNotes}
+          busy={obsidianBusy}
+          error={obsidianError}
+          vaultPath={obsidianPath}
+          onRefresh={refreshObsidian}
+          onOpenSettings={() => setMode("settings")}
+          onRead={(path) => api.obsidianRead(path)}
+          onAsset={(name, fromNote) => api.obsidianAsset(name, fromNote)}
+        />
+      )}
       {mode === "tools" && (
         <ToolsView
           timer={timer}
@@ -521,18 +724,90 @@ export default function App() {
           busy={cursorBusy}
           keySaved={keyStatus?.saved ?? false}
           error={grokError}
-          onRefresh={() => refreshGrok(true)}
+          onRefresh={() => refreshGrok(true, true)}
           onSettings={() => setMode("settings")}
         />
       )}
+      {mode === "debug" && <DebugView onToast={say} />}
       {mode === "settings" && (
         <SettingsView
           status={keyStatus}
           busy={keyBusy}
+          aiStatus={aiStatus}
+          aiBusy={aiBusy}
           closeOutside={closeOutside}
           hotkeyHints={hotkeyHints}
+          hotkeys={hotkeys}
+          theme={theme}
+          clipboardLayout={clipboardLayout}
           autostart={autostart}
+          windowWidth={windowWidth}
+          windowHeight={windowHeight}
           features={features}
+          obsidianPath={obsidianPath}
+          obsidianAppendLast={obsidianAppendLast}
+          onHotkey={async (action, value) => {
+            if (!desktop()) {
+              setHotkeys((current) => ({ ...current, [action]: value }));
+              return;
+            }
+            const next = await api.setHotkey(action, value);
+            if (next.hotkeys && typeof next.hotkeys === "object") {
+              setHotkeys(next.hotkeys as Hotkeys);
+            } else {
+              setHotkeys((current) => ({ ...current, [action]: value }));
+            }
+            void api.status().then((status) => setShortcutError(status.shortcutError)).catch(() => undefined);
+          }}
+          onClipboardLayout={async (value) => {
+            setClipboardLayout(value);
+            if (!desktop()) return;
+            try {
+              const next = await api.setClipboardLayout(value);
+              if (
+                typeof next.clipboardLayout === "string" &&
+                isClipboardLayout(next.clipboardLayout)
+              ) {
+                setClipboardLayout(next.clipboardLayout);
+              }
+            } catch {
+              /* UI already updated */
+            }
+          }}
+          onTheme={async (value) => {
+            setTheme(value);
+            applyTheme(value);
+            writeStoredTheme(value);
+            if (!desktop()) return;
+            try {
+              const next = await api.setTheme(value);
+              if (typeof next.theme === "string" && isUiTheme(next.theme)) {
+                setTheme(next.theme);
+                applyTheme(next.theme);
+                writeStoredTheme(next.theme);
+              }
+            } catch {
+              /* UI already updated */
+            }
+          }}
+          onObsidianPath={async (path) => {
+            if (!desktop()) {
+              setObsidianPath(path);
+              return;
+            }
+            const next = await api.setObsidianPath(path);
+            setObsidianPath(typeof next.obsidianPath === "string" ? next.obsidianPath : path);
+          }}
+          onObsidianAppendLast={async (value) => {
+            if (!desktop()) {
+              setObsidianAppendLast(value);
+              return;
+            }
+            const next = await api.setObsidianAppendLast(value);
+            setObsidianAppendLast(
+              typeof next.obsidianAppendLast === "boolean" ? next.obsidianAppendLast : value,
+            );
+          }}
           onFeature={async (id, value) => {
             if (!desktop()) {
               setFeatures((current) => ({ ...current, [id]: value }));
@@ -562,6 +837,16 @@ export default function App() {
             } catch {
               /* UI already updated; prefs sync may catch up on next restart */
             }
+          }}
+          onWindowSize={async (width, height) => {
+            if (!desktop()) {
+              setWindowWidth(width);
+              setWindowHeight(height);
+              return;
+            }
+            const next = await api.setWindowSize(width, height);
+            setWindowWidth(typeof next.w === "number" ? next.w : width);
+            setWindowHeight(typeof next.h === "number" ? next.h : height);
           }}
           onAutostart={async (value) => {
             if (!desktop()) {
@@ -601,6 +886,42 @@ export default function App() {
               say("Ключ удалён");
             } finally {
               setKeyBusy(false);
+            }
+          }}
+          onSaveAi={async (apiKey, endpoint) => {
+            setAiBusy(true);
+            try {
+              if (!desktop()) {
+                setAiStatus({
+                  saved: true,
+                  hint: "••••demo",
+                  endpoint,
+                });
+                say("ИИ API сохранён");
+                return;
+              }
+              setAiStatus(await api.saveAiConfig(apiKey, endpoint));
+              say("ИИ API сохранён");
+            } finally {
+              setAiBusy(false);
+            }
+          }}
+          onClearAi={async () => {
+            setAiBusy(true);
+            try {
+              if (!desktop()) {
+                setAiStatus({
+                  saved: false,
+                  hint: "",
+                  endpoint: aiStatus?.endpoint ?? DEFAULT_AI_ENDPOINT,
+                });
+                say("ИИ API удалён");
+                return;
+              }
+              setAiStatus(await api.clearAiConfig());
+              say("ИИ API удалён");
+            } finally {
+              setAiBusy(false);
             }
           }}
         />

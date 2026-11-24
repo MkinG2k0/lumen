@@ -47,7 +47,7 @@ static RUNTIME: Mutex<ScreenRuntime> = Mutex::new(ScreenRuntime {
 });
 
 const OVERLAY_SECONDS: u32 = 18;
-const WATCH_INTERVAL_MS: u64 = 2000;
+const WATCH_INTERVAL_MS: u64 = 4500;
 const TARGET_LANG: &str = "ru";
 
 fn monitor_geom(monitor: &xcap::Monitor) -> Result<(i32, i32, u32, u32, f64), String> {
@@ -327,7 +327,9 @@ pub fn repeat_last() {
     let Some(area) = area else {
         return;
     };
-    let _ = process_area(area, false, false);
+    thread::spawn(move || {
+        let _ = process_area(area, false, false);
+    });
 }
 
 pub fn toggle_watch(app: &AppHandle) {
@@ -404,10 +406,19 @@ pub fn screen_translate_region(
         runtime.intent = None;
         runtime.last_area = Some(area);
     }
-    process_area(area, intent == CaptureIntent::Copy, false)?;
-    if intent == CaptureIntent::Copy {
-        let _ = app.emit("screen-toast", "Текст скопирован");
-    }
+    let copy_only = intent == CaptureIntent::Copy;
+    let handle = app.clone();
+    thread::spawn(move || {
+        match process_area(area, copy_only, false) {
+            Ok(()) if copy_only => {
+                let _ = handle.emit("screen-toast", "Текст скопирован");
+            }
+            Ok(()) => {}
+            Err(err) => {
+                let _ = handle.emit("screen-toast", err);
+            }
+        }
+    });
     Ok(())
 }
 
@@ -422,13 +433,32 @@ pub fn screen_translate_cancel(app: AppHandle, state: State<'_, AppState>) -> Re
 }
 
 #[tauri::command]
-pub fn screen_translate_repeat() -> Result<(), String> {
+pub fn screen_translate_repeat(app: AppHandle) -> Result<(), String> {
     let area = RUNTIME
         .lock()
         .map_err(|e| e.to_string())?
         .last_area
-        .ok_or_else(|| "Сначала выделите область с помощью Ctrl+Shift+T".to_string())?;
-    process_area(area, false, false)
+        .ok_or_else(|| {
+            let hint = app
+                .try_state::<crate::state::AppState>()
+                .map(|state| {
+                    let prefs = crate::state::guard(&state.prefs);
+                    let key = crate::hotkeys::resolve(&prefs, "translate.overlay");
+                    if key.is_empty() {
+                        "хоткеем области".to_string()
+                    } else {
+                        crate::hotkeys::format_hotkey(&key)
+                    }
+                })
+                .unwrap_or_else(|| "Ctrl+Shift+T".into());
+            format!("Сначала выделите область с помощью {hint}")
+        })?;
+    thread::spawn(move || {
+        if let Err(err) = process_area(area, false, false) {
+            let _ = app.emit("screen-toast", err);
+        }
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -438,9 +468,16 @@ pub fn screen_translate_watch(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn screen_translate_hotkey_hint() -> String {
-    "Ctrl+Shift+T область · Ctrl+Shift+E копия OCR · Ctrl+Shift+Y повтор · Ctrl+Shift+W наблюдение"
-        .into()
+pub fn screen_translate_hotkey_hint(
+    state: tauri::State<'_, crate::state::AppState>,
+) -> String {
+    let prefs = crate::state::guard(&state.prefs);
+    let hint = crate::hotkeys::translate_hint(&prefs);
+    if hint.is_empty() {
+        "Хоткеи перевода не заданы".into()
+    } else {
+        hint
+    }
 }
 
 pub fn start_from_hotkey(app: &AppHandle, intent: CaptureIntent) {

@@ -1,12 +1,16 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
 use rusqlite::{Connection, OpenFlags};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
-use tauri::State;
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::models::CursorStatus;
 use crate::state::{guard, AppState};
+
+const FRESH_FOR: Duration = Duration::from_secs(45);
+const STALE_FOR: Duration = Duration::from_secs(10 * 60);
 
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
@@ -154,16 +158,12 @@ fn fetch_usage(token: &str, status: &mut CursorStatus) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub fn cursor_status(state: State<'_, AppState>, force: Option<bool>) -> Result<CursorStatus, String> {
-    if !force.unwrap_or(false) {
-        let cache = guard(&state.cursor_cache);
-        if let Some((at, status)) = cache.as_ref() {
-            if at.elapsed() < Duration::from_secs(45) {
-                return Ok(status.clone());
-            }
-        }
-    }
+fn refreshing() -> &'static AtomicBool {
+    static FLAG: AtomicBool = AtomicBool::new(false);
+    &FLAG
+}
+
+fn compute_status() -> CursorStatus {
     let (running, process_count, memory_mb) = processes();
     let mut status = CursorStatus {
         running,
@@ -195,6 +195,49 @@ pub fn cursor_status(state: State<'_, AppState>, force: Option<bool>) -> Result<
     if status.plan.is_none() && !status.running {
         status.note = "Cursor не запущен, и локальная сессия не прочиталась.".into();
     }
+    status
+}
+
+fn schedule_refresh(app: AppHandle) {
+    if refreshing()
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    std::thread::spawn(move || {
+        let status = compute_status();
+        if let Some(state) = app.try_state::<AppState>() {
+            *guard(&state.cursor_cache) = Some((Instant::now(), status.clone()));
+        }
+        refreshing().store(false, Ordering::SeqCst);
+        let _ = app.emit("cursor-updated", &status);
+    });
+}
+
+/// Fresh cache → instant. Stale/force → return last snapshot and refresh in background.
+#[tauri::command]
+pub fn cursor_status(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    force: Option<bool>,
+) -> Result<CursorStatus, String> {
+    let force = force.unwrap_or(false);
+    let cached = guard(&state.cursor_cache)
+        .as_ref()
+        .map(|(at, status)| (at.elapsed(), status.clone()));
+
+    if let Some((age, status)) = cached {
+        if !force && age < FRESH_FOR {
+            return Ok(status);
+        }
+        if age < STALE_FOR {
+            schedule_refresh(app);
+            return Ok(status);
+        }
+    }
+
+    let status = compute_status();
     *guard(&state.cursor_cache) = Some((Instant::now(), status.clone()));
     Ok(status)
 }

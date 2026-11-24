@@ -1,7 +1,7 @@
 import { useEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
 
 import type { DragPayload } from "../lib/drag";
-import { CATEGORIES, isWidgetKind, themeVars, widgetMeta, type PanelLive, type PanelTheme, type WidgetKind } from "../panel";
+import { CATEGORIES, isWidgetKind, makeWidget, themeVars, widgetMeta, type PanelLive, type PanelTheme, type WidgetKind } from "../panel";
 import type { CursorStatus, GrokUsage, MachineStats } from "../types";
 import { shownOf } from "./widget-face";
 
@@ -37,7 +37,7 @@ function Thumb({
   live: PanelLive;
   now: Date;
 }) {
-  const widget = { kind, span: "full" as const, label: kind === "text" ? "свой текст" : "" };
+  const widget = makeWidget(kind, kind === "text" ? "свой текст" : "");
   const shown = shownOf(widget, stats, cursor, grok, live, now);
   const cores = stats.cores.length ? stats.cores.slice(0, 8) : [28, 46, 18, 62, 14, 33, 22, 9];
   const unit = unitOf(kind);
@@ -75,22 +75,29 @@ export function PanelPalette({ theme, stats, cursor, grok, live, onStart }: Prop
   const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 1000);
+    const id = window.setInterval(() => {
+      setNow((prev) => {
+        const next = new Date();
+        return prev.getMinutes() === next.getMinutes() && prev.getSeconds() === next.getSeconds()
+          ? prev
+          : next;
+      });
+    }, 1000);
     return () => window.clearInterval(id);
   }, []);
 
   return (
     <aside className="studio-rail left">
-      <p className="px-1 text-[12px] text-faint">Компоненты</p>
+      <p className="px-1 text-[13px] text-muted">Компоненты</p>
       {CATEGORIES.map((category) => (
-        <section key={category.id} className="flex flex-col gap-1">
-          <h2 className="px-1 text-[12px] text-muted">{category.label}</h2>
+        <section key={category.id} className="flex flex-col gap-1.5">
+          <h2 className="px-1 text-[13px] text-muted">{category.label}</h2>
           {category.kinds.map((kind) =>
             isWidgetKind(kind) ? (
               <button key={kind} type="button" className="palette-card" onPointerDown={(event) => onStart(event, { type: "kind", kind })}>
                 <Thumb kind={kind} theme={theme} stats={stats} cursor={cursor} grok={grok} live={live} now={now} />
                 <span className="flex items-baseline justify-between gap-3 px-1">
-                  <span className="text-[13px]">{widgetMeta(kind).label}</span>
+                  <span className="text-[14px]">{widgetMeta(kind).label}</span>
                   <span className="hint truncate">{widgetMeta(kind).hint}</span>
                 </span>
               </button>

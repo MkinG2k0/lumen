@@ -39,7 +39,7 @@ pub fn spawn(app: AppHandle) {
         let mut previous = read_processors();
         system.refresh_memory();
         loop {
-            thread::sleep(Duration::from_secs(1));
+            thread::sleep(Duration::from_millis(1500));
             system.refresh_memory();
             system.refresh_cpu_frequency();
             sensors.collect();

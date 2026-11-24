@@ -7,15 +7,17 @@ type Command = { title: string; hint: string; mode: Mode };
 
 const COMMANDS: Command[] = [
   { title: "Чат", hint: "grok и фото", mode: "chat" },
-  { title: "Буфер", hint: "Alt+V", mode: "clipboard" },
+  { title: "Буфер", hint: "история · Alt+V попап", mode: "clipboard" },
   { title: "Нагрузка", hint: "процессор и память", mode: "load" },
   { title: "Устройства", hint: "заряд мыши и наушников", mode: "devices" },
   { title: "Диспетчер", hint: "node и порты", mode: "dispatcher" },
   { title: "Перевести текст", hint: "язык", mode: "translate" },
   { title: "Снять область", hint: "текст с экрана", mode: "capture" },
   { title: "Заметки", hint: "короткие", mode: "notes" },
+  { title: "Obsidian", hint: "локальный vault", mode: "obsidian" },
   { title: "Таймер, пипетка, единицы", hint: "инструменты", mode: "tools" },
   { title: "Лимиты Cursor", hint: "план и расход", mode: "cursor" },
+  { title: "Debug", hint: "память, процессы, логи", mode: "debug" },
   { title: "Панель", hint: "экран на столе", mode: "panel" },
 ];
 
@@ -92,8 +94,12 @@ export function Home({ features, onMode, onCopy }: Props) {
           }
         }}
       />
-      <div className="flex flex-col">
-        {rows.length === 0 && <p className="px-2 text-[13px] text-muted">Ничего не нашлось.</p>}
+      <div className="view-summary">
+        <span>{query.trim() ? "результаты" : "команды"}</span>
+        <span className="text-faint">{rows.length}</span>
+      </div>
+      <div className="flex flex-col gap-0.5">
+        {rows.length === 0 && <p className="empty">Ничего не нашлось.</p>}
         {rows.map((row, index) => (
           <button
             key={row.key}
@@ -102,7 +108,7 @@ export function Home({ features, onMode, onCopy }: Props) {
             onMouseEnter={() => setActive(index)}
             onClick={row.run}
           >
-            <span className="truncate text-[13px]">{row.title}</span>
+            <span className="truncate text-[13px] tracking-tight text-ink">{row.title}</span>
             <span className="hint truncate">{row.hint}</span>
           </button>
         ))}

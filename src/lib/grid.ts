@@ -1,84 +1,85 @@
-import type { PanelWidget, WidgetKind, WidgetSpan } from "../panel";
+import {
+  defaultSize,
+  findSlot,
+  fitsOnGrid,
+  GRID_COLS,
+  makeWidget,
+  MAX_GRID_ROWS,
+  MAX_WIDGETS,
+  normalizeRect,
+  type PanelWidget,
+  type WidgetKind,
+} from "../panel";
 
-export type Lane = "left" | "right" | "full";
+export type GridHit = { col: number; row: number };
 
-type Item = PanelWidget & { id: number };
-
-function group(items: Item[]) {
-  const rows: Item[][] = [];
-  let index = 0;
-  while (index < items.length && rows.length < 6) {
-    const pair = items[index].span === "half" && items[index + 1]?.span === "half";
-    rows.push(pair ? [items[index], items[index + 1]] : [items[index]]);
-    index += pair ? 2 : 1;
+export function placeAt(
+  widgets: PanelWidget[],
+  source: { from: number } | { kind: WidgetKind },
+  col: number,
+  row: number,
+): { widgets: PanelWidget[]; focus: number; note: string } | null {
+  if ("kind" in source) {
+    if (widgets.length >= MAX_WIDGETS) {
+      return { widgets, focus: -1, note: `На странице не больше ${MAX_WIDGETS} виджетов` };
+    }
+    const size = defaultSize(source.kind);
+    const rect = normalizeRect(col, row, size.w, size.h);
+    let widget = makeWidget(source.kind, "", { col: rect.col, row: rect.row });
+    widget = { ...widget, ...rect };
+    if (!fitsOnGrid(widgets, widget)) {
+      const slot = findSlot(widgets, size.w, size.h);
+      if (!slot) return { widgets, focus: -1, note: "Нет места под этот размер" };
+      widget = { ...widget, col: slot.col, row: slot.row };
+    }
+    const next = [...widgets, widget];
+    return { widgets: next, focus: next.length - 1, note: "" };
   }
-  return rows;
+
+  const moving = widgets[source.from];
+  if (!moving) return null;
+  const rect = normalizeRect(col, row, moving.w, moving.h);
+  const candidate = { ...moving, ...rect };
+  if (!fitsOnGrid(widgets, candidate, source.from)) {
+    return { widgets, focus: source.from, note: "Ячейка занята" };
+  }
+  const next = widgets.map((widget, index) => (index === source.from ? candidate : widget));
+  return { widgets: next, focus: source.from, note: "" };
 }
 
-function finish(rows: Item[][], movingId: number) {
-  const flat = rows.flat();
-  if (flat.length === 0 || flat.length > 6) return null;
-  const focus = flat.findIndex((item) => item.id === movingId);
+export function resizeWidget(
+  widgets: PanelWidget[],
+  index: number,
+  w: number,
+  h: number,
+): { widgets: PanelWidget[]; note: string } | null {
+  const current = widgets[index];
+  if (!current) return null;
+  const rect = normalizeRect(current.col, current.row, w, h);
+  // Если вылезли за край — прижать col/row
+  let col = rect.col;
+  let row = rect.row;
+  if (col + rect.w > GRID_COLS) col = GRID_COLS - rect.w;
+  if (row + rect.h > MAX_GRID_ROWS) row = MAX_GRID_ROWS - rect.h;
+  const candidate = { ...current, col, row, w: rect.w, h: rect.h };
+  if (!fitsOnGrid(widgets, candidate, index)) {
+    return { widgets, note: "Размер пересекается с другой плиткой" };
+  }
   return {
-    widgets: flat.map((item) => ({ kind: item.kind, span: item.span, label: item.label })),
-    focus: focus < 0 ? 0 : focus,
+    widgets: widgets.map((widget, i) => (i === index ? candidate : widget)),
+    note: "",
   };
 }
 
-export function place(
-  widgets: PanelWidget[],
-  source: { from: number } | { kind: WidgetKind },
-  rowIndex: number,
-  lane: Lane,
-  columns: 1 | 2,
-) {
-  const rows = group(widgets.map((widget, id) => ({ ...widget, id })));
-  const dropRow = rowIndex;
-  let moving: Item | null = null;
-  let removedOnly = false;
-  let removedRow = -1;
-
-  if ("from" in source) {
-    for (let row = 0; row < rows.length; row += 1) {
-      const at = rows[row].findIndex((item) => item.id === source.from);
-      if (at < 0) continue;
-      moving = rows[row][at];
-      rows[row].splice(at, 1);
-      if (rows[row].length === 0) {
-        rows.splice(row, 1);
-        removedOnly = true;
-        removedRow = row;
-        if (row < rowIndex) rowIndex -= 1;
+export function occupiedCells(widgets: PanelWidget[], ignoreIndex = -1): Set<string> {
+  const set = new Set<string>();
+  widgets.forEach((widget, index) => {
+    if (index === ignoreIndex) return;
+    for (let r = widget.row; r < widget.row + widget.h; r += 1) {
+      for (let c = widget.col; c < widget.col + widget.w; c += 1) {
+        set.add(`${c}:${r}`);
       }
-      break;
     }
-    if (!moving) return null;
-  } else {
-    if (widgets.length >= 6) return null;
-    moving = { kind: source.kind, span: "half", label: "", id: -1 };
-  }
-
-  const asFull = columns === 1 || lane === "full";
-  const ownRow = removedOnly && removedRow === dropRow;
-  if (asFull || ownRow || rowIndex >= rows.length) {
-    const span: WidgetSpan = asFull ? "full" : "half";
-    const at = Math.max(0, Math.min(rowIndex, rows.length));
-    rows.splice(at, 0, [{ ...moving, span }]);
-    return finish(rows, moving.id);
-  }
-
-  const target = rows[rowIndex];
-  const placed: Item = { ...moving, span: "half" };
-  if (target.length <= 1) {
-    const other = target[0] ? { ...target[0], span: "half" as const } : null;
-    rows[rowIndex] = other ? (lane === "right" ? [other, placed] : [placed, other]) : [placed];
-  } else {
-    const slot = lane === "right" ? 1 : 0;
-    const stay = slot === 0 ? 1 : 0;
-    const displaced: Item = { ...target[slot], span: "full" };
-    target[slot] = placed;
-    target[stay] = { ...target[stay], span: "half" };
-    rows.splice(rowIndex + 1, 0, [displaced]);
-  }
-  return finish(rows, moving.id);
+  });
+  return set;
 }

@@ -1,4 +1,6 @@
 use std::io::Write;
+use std::sync::atomic::Ordering;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -7,12 +9,142 @@ use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, RgbaImage};
 use serialport::{SerialPort, SerialPortType};
 use sysinfo::Disks;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, State};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
-use crate::models::{CursorStatus, GrokUsage, MachineStats, PanelLive};
+use crate::models::{CursorStatus, GrokUsage, MachineStats, PanelLive, PanelPortInfo};
 use crate::panel_layout::{self, apply_weather};
 use crate::state::{guard, AppState};
+
+const PORTS_CACHE_FOR: Duration = Duration::from_secs(8);
+
+fn ports_cache() -> &'static Mutex<Option<(Instant, Vec<PanelPortInfo>)>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<PanelPortInfo>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+#[tauri::command]
+pub fn panel_resync(state: State<'_, AppState>) -> Result<(), String> {
+    if let Ok(mut guard) = ports_cache().lock() {
+        *guard = None;
+    }
+    state.panel_resync.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn panel_goto_page(state: State<'_, AppState>, page: u8) -> Result<(), String> {
+    *guard(&state.panel_page_req) = Some(page);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn panel_ports() -> Result<Vec<PanelPortInfo>, String> {
+    Ok(list_ports())
+}
+
+#[tauri::command]
+pub fn panel_set_port(state: State<'_, AppState>, port: Option<String>) -> Result<(), String> {
+    let trimmed = port
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    store_port_pref(&state.root, trimmed.as_deref())?;
+    *guard(&state.panel_port) = trimmed.clone();
+    guard(&state.panel_live).port_pref = trimmed;
+    if let Ok(mut guard) = ports_cache().lock() {
+        *guard = None;
+    }
+    state.panel_resync.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+pub fn load_port_pref(root: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(root.join("panel.port"))
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+}
+
+fn store_port_pref(root: &std::path::Path, port: Option<&str>) -> Result<(), String> {
+    let path = root.join("panel.port");
+    match port {
+        Some(name) => std::fs::write(&path, name).map_err(|err| err.to_string()),
+        None => {
+            if path.exists() {
+                std::fs::remove_file(&path).map_err(|err| err.to_string())?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn list_ports() -> Vec<PanelPortInfo> {
+    if let Ok(guard) = ports_cache().lock() {
+        if let Some((at, ports)) = guard.as_ref() {
+            if at.elapsed() < PORTS_CACHE_FOR {
+                return ports.clone();
+            }
+        }
+    }
+    let ports = list_ports_uncached();
+    if let Ok(mut guard) = ports_cache().lock() {
+        *guard = Some((Instant::now(), ports.clone()));
+    }
+    ports
+}
+
+fn list_ports_uncached() -> Vec<PanelPortInfo> {
+    let Ok(mut ports) = serialport::available_ports() else {
+        return Vec::new();
+    };
+    ports.sort_by(|a, b| a.port_name.cmp(&b.port_name));
+    ports
+        .into_iter()
+        .map(|info| {
+            let (ch340, product) = match info.port_type {
+                SerialPortType::UsbPort(usb) => {
+                    let ch340 = usb.vid == 0x1A86;
+                    let product = usb
+                        .product
+                        .filter(|text| !text.trim().is_empty())
+                        .or_else(|| {
+                            if ch340 {
+                                Some("CH340".into())
+                            } else {
+                                None
+                            }
+                        });
+                    (ch340, product)
+                }
+                _ => (false, None),
+            };
+            PanelPortInfo {
+                name: info.port_name,
+                ch340,
+                product,
+            }
+        })
+        .collect()
+}
+
+fn take_page_request(app: &AppHandle) -> Option<u8> {
+    app.try_state::<AppState>()
+        .and_then(|state| guard(&state.panel_page_req).take())
+}
+
+fn pull_page_file(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let path = state.root.join("panel.page");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let _ = std::fs::remove_file(&path);
+    if let Ok(page) = text.trim().parse::<u8>() {
+        *guard(&state.panel_page_req) = Some(page);
+    }
+}
 
 pub fn spawn(app: AppHandle) {
     let feeds = app.clone();
@@ -29,12 +161,22 @@ fn serial_loop(app: AppHandle) {
     let mut force_lay = false;
     let mut next_snap = Instant::now();
     loop {
+        if app
+            .try_state::<AppState>()
+            .is_some_and(|state| state.panel_resync.swap(false, Ordering::SeqCst))
+        {
+            port = None;
+            wait = Instant::now() - Duration::from_secs(30);
+            force_lay = true;
+            remember_frame(&app, None, None, None, Some("ресинк…".into()));
+        }
         if port.is_none() && wait.elapsed() >= Duration::from_secs(4) {
             wait = Instant::now();
-            port = claim();
+            port = claim(&app);
             if port.is_some() {
                 force_lay = true;
                 next_snap = Instant::now() + Duration::from_secs(2);
+                remember_frame(&app, None, None, None, None);
             }
         }
         disk_tick = disk_tick.wrapping_add(1);
@@ -44,7 +186,8 @@ fn serial_loop(app: AppHandle) {
             disks.refresh(false);
         }
         let (disk_used, disk_total) = disk_space(&disks);
-        let live = remember_live(&app, disk_used, disk_total, port.is_some());
+        let linked_name = port.as_ref().and_then(|link| link.name());
+        let live = remember_live(&app, disk_used, disk_total, linked_name);
         let grok = current_grok(&app);
         if let Some(link) = port.as_mut() {
             let rev = current_rev(&app);
@@ -59,25 +202,37 @@ fn serial_loop(app: AppHandle) {
                 }
             }
             if !failed {
+                pull_page_file(&app);
+                if let Some(page) = take_page_request(&app) {
+                    let cmd = format!("PAGE {page}\n");
+                    failed = link.write_all(cmd.as_bytes()).is_err() || link.flush().is_err();
+                    if !failed {
+                        // дать loop: PAGE → redraw → потом SNAP
+                        thread::sleep(Duration::from_millis(1200));
+                        next_snap = Instant::now();
+                    }
+                }
+            }
+            if !failed {
                 let line = encode(&current(&app), current_cursor(&app).as_ref(), grok.as_ref(), &live);
                 failed = link.write_all(line.as_bytes()).is_err() || link.flush().is_err();
             }
             if !failed && Instant::now() >= next_snap {
-                match pull_snap(&mut **link, 2) {
+                match pull_snap(&mut **link, 1) {
                     Ok((w, h, jpeg)) => {
                         remember_frame(&app, Some(jpeg), Some(w), Some(h), None);
-                        next_snap = Instant::now() + Duration::from_secs(3);
+                        next_snap = Instant::now() + Duration::from_secs(1);
                     }
                     Err(err) => {
                         remember_frame(&app, None, None, None, Some(err));
-                        next_snap = Instant::now() + Duration::from_secs(8);
+                        next_snap = Instant::now() + Duration::from_secs(5);
                     }
                 }
             }
             if failed {
                 port = None;
                 force_lay = true;
-                remember_live(&app, disk_used, disk_total, false);
+                remember_live(&app, disk_used, disk_total, None);
                 remember_frame(&app, None, None, None, Some("порт потерян".into()));
                 thread::sleep(Duration::from_secs(2));
             }
@@ -96,6 +251,15 @@ fn remember_frame(
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
+    if let Some(ref data_url) = jpeg {
+        if let Some(b64) = data_url.strip_prefix("data:image/jpeg;base64,") {
+            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
+                let path = state.root.join("images").join("board-live.jpg");
+                let _ = std::fs::create_dir_all(state.root.join("images"));
+                let _ = std::fs::write(&path, bytes);
+            }
+        }
+    }
     let mut live = guard(&state.panel_live);
     if jpeg.is_some() {
         live.frame_jpeg = jpeg;
@@ -220,21 +384,75 @@ fn pull_snap(port: &mut dyn SerialPort, scale: u8) -> Result<(u32, u32, String),
         return Err(header);
     }
     let parts: Vec<&str> = header.split_whitespace().collect();
-    if parts.len() < 5 || parts[0] != "FRAME" {
+    if parts.len() < 4 || parts[0] != "FRAME" {
         return Err(format!("плохой заголовок: {header}"));
     }
     let w: u32 = parts[1].parse().map_err(|_| "нет ширины".to_string())?;
     let h: u32 = parts[2].parse().map_err(|_| "нет высоты".to_string())?;
-    let n: usize = parts[4].parse().map_err(|_| "нет размера".to_string())?;
-    if w == 0 || h == 0 || n != (w as usize) * (h as usize) * 2 || n > 800 * 480 * 2 {
-        return Err(format!("странный кадр {w}x{h} n={n}"));
+    let fmt = parts[3];
+    if w == 0 || h == 0 || w > 800 || h > 480 {
+        return Err(format!("странный кадр {w}x{h}"));
     }
     let _ = port.set_timeout(Duration::from_millis(800));
-    let raw = read_exact_from(port, seed, n, Duration::from_secs(45))?;
+    let raw = if fmt == "rle" {
+        decode_rle_frame(port, seed, w, h, Duration::from_secs(30))?
+    } else if fmt == "565" && parts.len() >= 5 {
+        let n: usize = parts[4].parse().map_err(|_| "нет размера".to_string())?;
+        if n != (w as usize) * (h as usize) * 2 {
+            return Err(format!("странный размер n={n}"));
+        }
+        read_exact_from(port, seed, n, Duration::from_secs(45))?
+    } else {
+        return Err(format!("неизвестный формат: {fmt}"));
+    };
     wait_endframe(port, Duration::from_secs(3));
     let _ = port.set_timeout(Duration::from_millis(80));
     let jpeg = rgb565_jpeg(w, h, &raw)?;
     Ok((w, h, jpeg))
+}
+
+fn decode_rle_frame(
+    port: &mut dyn SerialPort,
+    seed: Vec<u8>,
+    w: u32,
+    h: u32,
+    budget: Duration,
+) -> Result<Vec<u8>, String> {
+    let need = (w as usize) * (h as usize);
+    let mut out = Vec::with_capacity(need * 2);
+    let mut buf = seed;
+    let mut pos = 0usize;
+    let deadline = Instant::now() + budget;
+    let mut tmp = [0u8; 1024];
+
+    while out.len() / 2 < need {
+        while pos + 3 > buf.len() {
+            if Instant::now() >= deadline {
+                return Err(format!("обрыв RLE {}/{}", out.len() / 2, need));
+            }
+            match port.read(&mut tmp) {
+                Ok(0) => {}
+                Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {}
+                Err(err) => return Err(err.to_string()),
+            }
+        }
+        let count = buf[pos] as usize;
+        if count == 0 {
+            return Err("пустой RLE run".into());
+        }
+        let lo = buf[pos + 1];
+        let hi = buf[pos + 2];
+        pos += 3;
+        for _ in 0..count {
+            if out.len() / 2 >= need {
+                break;
+            }
+            out.push(lo);
+            out.push(hi);
+        }
+    }
+    Ok(out)
 }
 
 fn rgb565_jpeg(w: u32, h: u32, data: &[u8]) -> Result<String, String> {
@@ -253,7 +471,7 @@ fn rgb565_jpeg(w: u32, h: u32, data: &[u8]) -> Result<String, String> {
     }
     let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
     let mut jpeg = Vec::new();
-    let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, 78);
+    let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, 85);
     encoder
         .encode(rgb.as_raw(), w, h, ExtendedColorType::Rgb8)
         .map_err(|e| e.to_string())?;
@@ -327,13 +545,16 @@ fn current_lay(app: &AppHandle) -> String {
         .unwrap_or_else(|| "LAY 0\nEND\n".into())
 }
 
-fn remember_live(app: &AppHandle, disk_used: u64, disk_total: u64, linked: bool) -> PanelLive {
+fn remember_live(app: &AppHandle, disk_used: u64, disk_total: u64, port: Option<String>) -> PanelLive {
     app.try_state::<AppState>()
         .map(|state| {
+            let pref = guard(&state.panel_port).clone();
             let mut live = guard(&state.panel_live);
             live.disk_used = disk_used;
             live.disk_total = disk_total;
-            live.linked = linked;
+            live.linked = port.is_some();
+            live.port = port;
+            live.port_pref = pref;
             if live.host.is_empty() {
                 live.host = host_name();
             }
@@ -342,8 +563,34 @@ fn remember_live(app: &AppHandle, disk_used: u64, disk_total: u64, linked: bool)
         .unwrap_or_default()
 }
 
-fn claim() -> Option<Box<dyn SerialPort>> {
-    let ports = serialport::available_ports().ok()?;
+fn port_pref(app: &AppHandle) -> Option<String> {
+    app.try_state::<AppState>()
+        .and_then(|state| guard(&state.panel_port).clone())
+}
+
+fn claim(app: &AppHandle) -> Option<Box<dyn SerialPort>> {
+    let preferred = port_pref(app);
+    let mut ports = serialport::available_ports().ok()?;
+    if let Some(want) = preferred {
+        let Some(info) = ports
+            .into_iter()
+            .find(|info| info.port_name.eq_ignore_ascii_case(&want))
+        else {
+            return None;
+        };
+        return try_open(&info);
+    }
+    // авто: CH340 с баннером; COM13 раньше чужого CH340
+    ports.sort_by_key(|info| {
+        let name = info.port_name.to_ascii_uppercase();
+        if name.contains("COM13") {
+            0
+        } else if name.contains("COM9") {
+            2
+        } else {
+            1
+        }
+    });
     for info in ports {
         let SerialPortType::UsbPort(usb) = &info.port_type else {
             continue;
@@ -351,20 +598,34 @@ fn claim() -> Option<Box<dyn SerialPort>> {
         if usb.vid != 0x1A86 {
             continue;
         }
-        let Ok(mut port) = serialport::new(&info.port_name, 115_200)
+        if let Some(port) = try_open(&info) {
+            return Some(port);
+        }
+    }
+    None
+}
+
+fn try_open(info: &serialport::SerialPortInfo) -> Option<Box<dyn SerialPort>> {
+    // сначала новый baud, потом запасной — после прошивки / старых сборок
+    for baud in [921_600u32, 115_200] {
+        let Ok(mut port) = serialport::new(&info.port_name, baud)
             .timeout(Duration::from_millis(80))
             .open()
         else {
             continue;
         };
+        // CH340 при open часто дергает DTR → ресет ESP32; ждём boot + banner
         let _ = port.write_data_terminal_ready(false);
         let _ = port.write_request_to_send(false);
-        thread::sleep(Duration::from_millis(400));
+        thread::sleep(Duration::from_millis(2200));
+        let _ = port.clear(serialport::ClearBuffer::All);
         let _ = port.write_all(b"?\n");
         let _ = port.flush();
-        if read_banner(&mut *port, Duration::from_millis(2500)) {
+        if read_banner(&mut *port, Duration::from_millis(3500)) {
             return Some(port);
         }
+        drop(port);
+        thread::sleep(Duration::from_millis(400));
     }
     None
 }
@@ -425,7 +686,7 @@ fn encode(stats: &MachineStats, cursor: Option<&CursorStatus>, grok: Option<&Gro
         .join(",");
     let (hour, minute, second, day, wday) = local_time();
     format!(
-        "STAT cpu={cpu} ct={ct} cw={cw} mhz={mhz} mu={mu} mt={mt} gl={gl} gt={gt} gw={gw} gmu={gmu} gmt={gmt} gmhz={gmhz} up={up} cores={cores} gpu={gpu} host={host} clk={clk} sec={sec} day={day} wday={wday} cr={cr} cm={cm} cn={cn} cpl={cpl} ca={ca} ci={ci} cto={cto} cu={cu} ce={ce} du={du} dt={dt} wt={wt} wc={wc} wp={wp} wh={wh} gp={gp} ge={ge}\n",
+        "STAT cpu={cpu} ct={ct} cw={cw} mhz={mhz} mu={mu} mt={mt} gl={gl} gt={gt} gw={gw} gmu={gmu} gmt={gmt} gmhz={gmhz} up={up} cores={cores} gpu={gpu} host={host} clk={clk} sec={sec} day={day} wday={wday} cr={cr} cm={cm} cn={cn} cpl={cpl} ca={ca} ci={ci} cto={cto} cu={cu} ce={ce} du={du} dt={dt} wt={wt} wc={wc} wp={wp} wh={wh} wf={wf} ww={ww} gp={gp} ge={ge}\n",
         cpu = one(stats.cpu),
         ct = opt(stats.cpu_temp),
         cw = opt(stats.cpu_watts),
@@ -460,6 +721,8 @@ fn encode(stats: &MachineStats, cursor: Option<&CursorStatus>, grok: Option<&Gro
         wc = word(&live.condition, 18),
         wp = word(&live.place, 18),
         wh = live.humidity.map(|item| item.to_string()).unwrap_or_else(|| "na".into()),
+        wf = live.feels.map(one).unwrap_or_else(|| "na".into()),
+        ww = live.wind.map(one).unwrap_or_else(|| "na".into()),
         gp = grok.map(|item| format!("{:.0}", item.used_percent)).unwrap_or_else(|| "na".into()),
         ge = date10(grok.and_then(|item| item.period_end.as_deref()).unwrap_or("")),
     )

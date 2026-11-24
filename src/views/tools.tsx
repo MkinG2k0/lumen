@@ -45,135 +45,159 @@ export function ToolsView({ timer, showTimer, showDropper, showUnits, onTimer, o
 
   const units = group === "mass" ? MASS : group === "data" ? DATA : LENGTH;
   const converted = useMemo(() => convert(group, amount, from, to), [amount, from, group, to]);
+  const progress =
+    timer.total > 0 ? Math.max(0, Math.min(100, ((timer.total - timer.remaining) / timer.total) * 100)) : 0;
 
   return (
-    <div className="flex flex-col gap-6">
-      {showTimer && <section>
-        <h2 className="mb-2 text-[12px] text-faint">Таймер</h2>
-        <p className="stat text-[40px]">{clock(timer.remaining)}</p>
-        <p className="mt-1 text-[12px] text-faint">{timer.label}</p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          {[
-            [25, "Фокус"],
-            [5, "Перерыв"],
-            [15, "Длинный перерыв"],
-          ].map(([minutes, label]) => (
-            <button
-              key={label}
-              className="quiet"
-              onClick={() =>
-                onTimer({
-                  running: false,
-                  endsAt: null,
-                  remaining: Number(minutes) * 60,
-                  total: Number(minutes) * 60,
-                  label: String(label),
-                })
-              }
-            >
-              {minutes} мин
-            </button>
-          ))}
-        </div>
-        <div className="mt-3 flex gap-3">
-          <button
-            className="quiet"
-            onClick={() => {
-              if (timer.running) {
-                onTimer({ ...timer, running: false, endsAt: null });
-                return;
-              }
-              onTimer({
-                ...timer,
-                running: true,
-                endsAt: Date.now() + timer.remaining * 1000,
-              });
-            }}
-          >
-            {timer.running ? "Пауза" : "Старт"}
-          </button>
-          <button
-            className="quiet"
-            onClick={() => onTimer({ ...timer, running: false, endsAt: null, remaining: timer.total })}
-          >
-            Сброс
-          </button>
-        </div>
-      </section>}
-
-      {showDropper && <section>
-        <h2 className="mb-2 text-[12px] text-faint">Пипетка</h2>
-        <div className="flex items-center gap-3">
-          <span className="h-8 w-8 rounded-lg border border-line" style={{ background: color }} />
-          <span className="font-mono text-[13px]">{color}</span>
-          <button
-            className="quiet"
-            onClick={() => {
-              setColorError("");
-              void onPick()
-                .then((next) => {
-                  if (next) setColor(next);
-                })
-                .catch((reason: unknown) =>
-                  setColorError(reason instanceof Error ? reason.message : "Пипетка не открылась"),
-                );
-            }}
-          >
-            Взять цвет
-          </button>
-        </div>
-        {colorError && <p className="mt-2 text-[12px] text-muted">{colorError}</p>}
-      </section>}
-
-      {showUnits && <section>
-        <h2 className="mb-2 text-[12px] text-faint">Единицы</h2>
-        <div className="mb-2 flex gap-2">
-          {(
-            [
-              ["length", "длина"],
-              ["mass", "масса"],
-              ["temp", "температура"],
-              ["data", "данные"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              className="nav-btn"
-              aria-current={group === id ? "page" : undefined}
-              onClick={() => {
-                setGroup(id);
-                if (id === "length") {
-                  setFrom("m");
-                  setTo("cm");
-                } else if (id === "mass") {
-                  setFrom("kg");
-                  setTo("lb");
-                } else if (id === "data") {
-                  setFrom("mb");
-                  setTo("gb");
+    <div className="view-stack">
+      {showTimer && (
+        <section className="surface">
+          <div className="view-summary !px-0">
+            <span>таймер</span>
+            <span className="text-faint">{timer.label}</span>
+          </div>
+          <p className="stat text-[40px]">{clock(timer.remaining)}</p>
+          <div className="meter mt-3">
+            <i style={{ width: `${progress}%` }} />
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {[
+              [25, "Фокус"],
+              [5, "Перерыв"],
+              [15, "Длинный перерыв"],
+            ].map(([minutes, label]) => (
+              <button
+                key={label}
+                className="soft-btn is-ghost"
+                onClick={() =>
+                  onTimer({
+                    running: false,
+                    endsAt: null,
+                    remaining: Number(minutes) * 60,
+                    total: Number(minutes) * 60,
+                    label: String(label),
+                  })
                 }
+              >
+                {minutes} мин
+              </button>
+            ))}
+          </div>
+          <div className="mt-3 flex gap-2">
+            <button
+              className="soft-btn"
+              onClick={() => {
+                if (timer.running) {
+                  onTimer({ ...timer, running: false, endsAt: null });
+                  return;
+                }
+                onTimer({
+                  ...timer,
+                  running: true,
+                  endsAt: Date.now() + timer.remaining * 1000,
+                });
               }}
             >
-              {label}
+              {timer.running ? "Пауза" : "Старт"}
             </button>
-          ))}
-        </div>
-        <div className="flex items-center gap-2">
-          <input className="field" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} />
-          {group === "temp" ? (
-            <>
-              <UnitSelect value={from} options={[["C", "°C"], ["F", "°F"], ["K", "K"]]} onChange={setFrom} />
-              <UnitSelect value={to} options={[["C", "°C"], ["F", "°F"], ["K", "K"]]} onChange={setTo} />
-            </>
-          ) : (
-            <>
-              <UnitSelect value={from} options={units.map(([id, label]) => [id, label])} onChange={setFrom} />
-              <UnitSelect value={to} options={units.map(([id, label]) => [id, label])} onChange={setTo} />
-            </>
-          )}
-        </div>
-        <p className="mt-2 font-mono text-[13px]">{converted}</p>
-      </section>}
+            <button
+              className="soft-btn is-ghost"
+              onClick={() => onTimer({ ...timer, running: false, endsAt: null, remaining: timer.total })}
+            >
+              Сброс
+            </button>
+          </div>
+        </section>
+      )}
+
+      {showDropper && (
+        <section className="surface">
+          <h2 className="m-0 text-[13px] tracking-tight text-ink">Пипетка</h2>
+          <div className="mt-3 flex items-center gap-3">
+            <span
+              className="h-9 w-9 rounded-[10px] border border-line shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+              style={{ background: color }}
+            />
+            <span className="font-mono text-[13px] text-ink">{color}</span>
+            <button
+              className="soft-btn ml-auto"
+              onClick={() => {
+                setColorError("");
+                void onPick()
+                  .then((next) => {
+                    if (next) setColor(next);
+                  })
+                  .catch((reason: unknown) =>
+                    setColorError(reason instanceof Error ? reason.message : "Пипетка не открылась"),
+                  );
+              }}
+            >
+              Взять цвет
+            </button>
+          </div>
+          {colorError && <p className="mt-2 text-[12px] text-muted">{colorError}</p>}
+        </section>
+      )}
+
+      {showUnits && (
+        <section className="surface">
+          <h2 className="m-0 mb-3 text-[13px] tracking-tight text-ink">Единицы</h2>
+          <div className="seg mb-3 w-full">
+            {(
+              [
+                ["length", "длина"],
+                ["mass", "масса"],
+                ["temp", "°C"],
+                ["data", "данные"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                className="flex-1"
+                aria-pressed={group === id}
+                onClick={() => {
+                  setGroup(id);
+                  if (id === "length") {
+                    setFrom("m");
+                    setTo("cm");
+                  } else if (id === "mass") {
+                    setFrom("kg");
+                    setTo("lb");
+                  } else if (id === "data") {
+                    setFrom("mb");
+                    setTo("gb");
+                  } else {
+                    setFrom("C");
+                    setTo("F");
+                  }
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              className="field"
+              inputMode="decimal"
+              value={amount}
+              onChange={(event) => setAmount(event.target.value)}
+            />
+            {group === "temp" ? (
+              <>
+                <UnitSelect value={from} options={[["C", "°C"], ["F", "°F"], ["K", "K"]]} onChange={setFrom} />
+                <UnitSelect value={to} options={[["C", "°C"], ["F", "°F"], ["K", "K"]]} onChange={setTo} />
+              </>
+            ) : (
+              <>
+                <UnitSelect value={from} options={units.map(([id, label]) => [id, label])} onChange={setFrom} />
+                <UnitSelect value={to} options={units.map(([id, label]) => [id, label])} onChange={setTo} />
+              </>
+            )}
+          </div>
+          <p className="mt-3 font-mono text-[22px] tracking-tight text-ink">{converted}</p>
+        </section>
+      )}
     </div>
   );
 }

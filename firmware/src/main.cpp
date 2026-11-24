@@ -66,6 +66,8 @@ void setup() {
     stats.cursorTotal = NAN;
     stats.weatherTemp = NAN;
     stats.weatherHum = NAN;
+    stats.weatherFeels = NAN;
+    stats.weatherWind = NAN;
     stats.grokPercent = NAN;
     layoutDefault(layout);
     linkBegin();
@@ -93,9 +95,14 @@ void loop() {
     if (page >= count) {
         page = 0;
     }
-    bool turnedPage = side >= 0 && count > 1;
-    if (turnedPage) {
+    int hostPage = linkTakePage();
+    bool turnedPage = false;
+    if (hostPage >= 0 && count > 0) {
+        page = static_cast<uint8_t>(hostPage % count);
+        turnedPage = true;
+    } else if (side >= 0 && count > 1) {
         page = shift(page, side == 0 ? -1 : 1, count);
+        turnedPage = true;
     }
     uint32_t now = millis();
     if (!gfx) {
@@ -116,6 +123,12 @@ void loop() {
         uiUpdate(gfx, layout, page, stats);
         stats.fresh = false;
         lastDraw = now;
+    }
+    uint8_t snap = linkTakeSnap();
+    if (snap) {
+        stats.seenMs = millis();
+        uiSendSnap(snap);
+        stats.seenMs = millis();
     }
     delay(8);
 }

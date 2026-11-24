@@ -44,6 +44,8 @@ struct HostStats {
     char weatherText[32];
     char weatherPlace[32];
     float weatherHum;
+    float weatherFeels;
+    float weatherWind;
     float grokPercent;
     char grokEnd[12];
 };
@@ -66,15 +68,33 @@ enum class WidgetKind : uint8_t {
     Board,
 };
 
+struct WidgetOpts {
+    bool showLabel;
+    bool seconds;
+    bool weekday;
+    bool place;
+    bool condition;
+    bool humidity;
+    bool detail;
+    bool temp;
+    bool watts;
+    bool bar;
+    bool bytes;
+};
+
 struct PanelWidget {
     WidgetKind kind;
-    bool half;
+    uint8_t col;
+    uint8_t row;
+    uint8_t w;
+    uint8_t h;
     char label[40];
+    WidgetOpts opts;
 };
 
 struct PanelPage {
     char title[48];
-    PanelWidget widgets[6];
+    PanelWidget widgets[8];
     uint8_t count;
 };
 
@@ -90,14 +110,26 @@ struct PanelTheme {
     uint16_t raised;
 };
 
+struct PanelChrome {
+    bool header;
+    bool title;
+    bool dots;
+    bool clock;
+};
+
 struct PanelLayout {
     PanelPage pages[6];
     uint8_t count;
     bool changed;
     PanelTheme theme;
+    PanelChrome chrome;
 };
 
 void linkBegin();
 void linkPoll(HostStats &stats, PanelLayout &layout);
 void layoutDefault(PanelLayout &layout);
 bool linkAlive(const HostStats &stats);
+/** -1 если не было PAGE; иначе индекс страницы с хоста */
+int linkTakePage();
+/** 0 если нет запроса; иначе scale для uiSendSnap после отрисовки */
+uint8_t linkTakeSnap();

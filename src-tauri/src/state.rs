@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -24,6 +25,12 @@ pub struct AppState {
     pub panel: Mutex<PanelLayout>,
     pub panel_rev: Mutex<u64>,
     pub panel_live: Mutex<PanelLive>,
+    /// Предпочтительный COM (`None` = авто-поиск CH340 с баннером LUMEN-PANEL).
+    pub panel_port: Mutex<Option<String>>,
+    /// Сброс COM и повторный claim платы (кнопка «ресинк»).
+    pub panel_resync: AtomicBool,
+    /// Хост просит плату показать страницу (PAGE n).
+    pub panel_page_req: Mutex<Option<u8>>,
     pub paste_hwnd: Mutex<isize>,
     pub dismiss_on_blur: Mutex<bool>,
     pub blur_after: Mutex<Instant>,

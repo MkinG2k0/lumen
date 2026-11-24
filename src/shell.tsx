@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import { api, desktop } from "./api";
 import { HideIcon, ModeIcon, PinIcon } from "./icons";
+import { formatHotkey, resolveHotkey, type Hotkeys } from "./lib/hotkeys";
 import { modeAllowed, type Features, type Mode } from "./types";
 
 const NAV: { id: Mode; label: string }[] = [
@@ -13,8 +14,10 @@ const NAV: { id: Mode; label: string }[] = [
   { id: "translate", label: "Перевод" },
   { id: "capture", label: "Снимок" },
   { id: "notes", label: "Заметки" },
+  { id: "obsidian", label: "Obsidian" },
   { id: "tools", label: "Ещё" },
   { id: "cursor", label: "Cursor" },
+  { id: "debug", label: "Debug" },
   { id: "panel", label: "Панель" },
   { id: "settings", label: "Настройки" },
 ];
@@ -24,6 +27,7 @@ type Props = {
   pinned: boolean;
   features: Features;
   hotkeyHints: boolean;
+  hotkeys?: Hotkeys;
   toast: string;
   shortcutError: string | null;
   onMode: (mode: Mode) => void;
@@ -38,6 +42,7 @@ export function Shell({
   pinned,
   features,
   hotkeyHints,
+  hotkeys = {},
   toast,
   shortcutError,
   onMode,
@@ -61,8 +66,11 @@ export function Shell({
         if (desktop()) void api.focusWindow();
       }}
     >
-      <header className="flex items-center gap-3 px-4 pt-3 pb-2">
-        <button className="text-[13px] font-medium tracking-tight" onClick={() => onMode("home")}>
+      <header className="flex items-center gap-3 px-4 pt-3.5 pb-2">
+        <button
+          className="text-[13px] font-medium tracking-tight text-ink"
+          onClick={() => onMode("home")}
+        >
           Lumen
         </button>
         <div
@@ -72,10 +80,10 @@ export function Shell({
             onDrag();
           }}
         >
-          <span className="text-[12px] text-faint">рабочий слой</span>
-          <time className="ml-auto font-mono text-[11px] text-muted">{time}</time>
+          <span className="text-[12px] text-faint">{modeSubtitle(mode)}</span>
+          <time className="ml-auto font-mono text-[11px] tabular-nums text-muted">{time}</time>
         </div>
-        <div className="flex items-center">
+        <div className="flex items-center gap-0.5">
           <button
             className="icon-btn"
             title={pinned ? "Открепить" : "Закрепить"}
@@ -91,7 +99,7 @@ export function Shell({
         </div>
       </header>
       <div className={mode === "chat" ? "stage stage-lock" : "stage"}>{children}</div>
-      <nav className={`flex items-center justify-between px-3${hotkeyHints ? " pb-1" : " pb-3"}`}>
+      <nav className={`flex items-center justify-between px-2.5${hotkeyHints ? " pb-1" : " pb-2.5"}`}>
         {NAV.filter((item) => modeAllowed(item.id, features)).map((item) => (
           <button
             key={item.id}
@@ -107,17 +115,14 @@ export function Shell({
       </nav>
       {hotkeyHints && (
         <footer className="flex items-center gap-2 border-t border-line px-4 py-2.5 text-[11px] text-faint">
-          <Key name="alt" />
-          <Key name="x" />
-          <span>скрыть</span>
-          {features.clipboard && (
-            <>
-              <span className="mx-1 text-faint">/</span>
-              <Key name="alt" />
-              <Key name="v" />
-              <span>буфер</span>
-            </>
-          )}
+          <HotkeyHint value={resolveHotkey(hotkeys, "panel.toggle")} label="скрыть" />
+          {features.clipboard ? (
+            <HotkeyHint
+              value={resolveHotkey(hotkeys, "clipboard.open")}
+              label="буфер"
+              prefix="/"
+            />
+          ) : null}
           {status ? <span className="ml-auto truncate text-muted">{status}</span> : null}
         </footer>
       )}
@@ -128,8 +133,33 @@ export function Shell({
   );
 }
 
-function Key({ name }: { name: string }) {
-  return <span className="keycap">{name}</span>;
+function modeSubtitle(mode: Mode) {
+  if (mode === "home") return "рабочий слой";
+  return NAV.find((item) => item.id === mode)?.label.toLowerCase() ?? "рабочий слой";
+}
+
+function HotkeyHint({
+  value,
+  label,
+  prefix,
+}: {
+  value: string;
+  label: string;
+  prefix?: string;
+}) {
+  if (!value) return null;
+  const parts = formatHotkey(value).split("+");
+  return (
+    <>
+      {prefix ? <span className="mx-1 text-faint">{prefix}</span> : null}
+      {parts.map((part) => (
+        <span key={`${label}-${part}`} className="keycap">
+          {part.toLowerCase()}
+        </span>
+      ))}
+      <span>{label}</span>
+    </>
+  );
 }
 
 function formatTime(date: Date) {

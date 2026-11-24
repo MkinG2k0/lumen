@@ -8,7 +8,7 @@ export const WIDGETS = [
   { kind: "vram", label: "Видеопамять", hint: "полоса" },
   { kind: "disk", label: "Диски", hint: "сколько занято" },
   { kind: "cores", label: "Ядра", hint: "сетка" },
-  { kind: "uptime", label: "Аптайм", hint: "сколько включён" },
+  { kind: "uptime", label: "Включён", hint: "сколько включён" },
   { kind: "host", label: "Компьютер", hint: "имя машины" },
   { kind: "cursor", label: "Лимит Cursor", hint: "период, Auto, API" },
   { kind: "grok", label: "Лимит Grok", hint: "недельный процент" },
@@ -17,15 +17,53 @@ export const WIDGETS = [
 ] as const;
 
 export type WidgetKind = (typeof WIDGETS)[number]["kind"];
-export type WidgetSpan = "full" | "half";
+
+/** Сетка платы: 4 колонки, виджет занимает w×h ячеек. */
+export const GRID_COLS = 4;
+export const GRID_GAP = 8;
+export const GRID_X = 12;
+export const GRID_CONTENT_W = 776;
+export const GRID_CELL_W = (GRID_CONTENT_W - (GRID_COLS - 1) * GRID_GAP) / GRID_COLS;
+export const MAX_WIDGETS = 8;
+export const MAX_GRID_ROWS = 6;
+
+/** Настройки карточки — что показывать внутри виджета. */
+export type WidgetOpts = {
+  showLabel: boolean;
+  seconds: boolean;
+  weekday: boolean;
+  place: boolean;
+  condition: boolean;
+  humidity: boolean;
+  detail: boolean;
+  temp: boolean;
+  watts: boolean;
+  bar: boolean;
+  bytes: boolean;
+};
+
+/** Верхняя полоса экрана панели. */
+export type PanelChrome = {
+  header: boolean;
+  title: boolean;
+  dots: boolean;
+  clock: boolean;
+};
 
 export type PanelWidget = {
   kind: WidgetKind;
-  span: WidgetSpan;
+  /** Колонка 0…3 */
+  col: number;
+  /** Ряд 0… */
+  row: number;
+  /** Ширина в ячейках 1…4 */
+  w: number;
+  /** Высота в ячейках 1…4 */
+  h: number;
   label: string;
+  opts: WidgetOpts;
 };
 
-export type PanelColumns = 1 | 2;
 export type PanelFont = "compact" | "plain" | "display";
 
 export type PanelTheme = {
@@ -38,13 +76,13 @@ export type PanelTheme = {
 
 export type PanelPage = {
   title: string;
-  columns: PanelColumns;
   widgets: PanelWidget[];
 };
 
 export type PanelLayout = {
   city: string;
   theme: PanelTheme;
+  chrome: PanelChrome;
   pages: PanelPage[];
 };
 
@@ -53,27 +91,64 @@ export type PanelLive = {
   condition: string;
   place: string;
   humidity: number | null;
+  feels: number | null;
+  wind: number | null;
   diskUsed: number;
   diskTotal: number;
   host: string;
   linked: boolean;
-  /** data-url JPEG с платы (лаг UART ~15–20 с на кадр 400×240) */
+  port?: string | null;
+  portPref?: string | null;
   frameJpeg?: string | null;
   frameW?: number | null;
   frameH?: number | null;
   frameAgeMs?: number | null;
   frameErr?: string | null;
+  /** Температура ESP с платы (если пришла в live) */
+  boardTemp?: number | null;
+  boardHeap?: number | null;
+  boardPsram?: number | null;
 };
+
+export type PanelPortInfo = {
+  name: string;
+  ch340: boolean;
+  product?: string | null;
+};
+
+export type SizePreset = { id: string; label: string; w: number; h: number };
+
+export const SIZE_PRESETS: SizePreset[] = [
+  { id: "1x1", label: "1×1", w: 1, h: 1 },
+  { id: "2x1", label: "2×1", w: 2, h: 1 },
+  { id: "1x2", label: "1×2", w: 1, h: 2 },
+  { id: "2x2", label: "2×2", w: 2, h: 2 },
+  { id: "4x1", label: "4×1", w: 4, h: 1 },
+  { id: "4x2", label: "4×2", w: 4, h: 2 },
+];
 
 export function widgetMeta(kind: WidgetKind) {
   return WIDGETS.find((item) => item.kind === kind) ?? WIDGETS[0];
 }
 
-export function defaultSpan(kind: WidgetKind): WidgetSpan {
-  if (kind === "date" || kind === "cpu" || kind === "gpu" || kind === "ram" || kind === "vram" || kind === "disk" || kind === "uptime" || kind === "host" || kind === "board") {
-    return "half";
-  }
-  return "full";
+/** Дефолтный размер по kind. */
+export function defaultSize(kind: WidgetKind): { w: number; h: number } {
+  if (kind === "clock" || kind === "cores") return { w: 4, h: 2 };
+  if (kind === "weather" || kind === "cursor" || kind === "grok") return { w: 4, h: 2 };
+  if (kind === "cpu" || kind === "gpu" || kind === "ram" || kind === "vram" || kind === "disk") return { w: 2, h: 2 };
+  return { w: 2, h: 1 };
+}
+
+export function clampGrid(value: number, min: number, max: number) {
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+export function normalizeRect(col: number, row: number, w: number, h: number) {
+  const gw = clampGrid(w, 1, GRID_COLS);
+  const gh = clampGrid(h, 1, MAX_GRID_ROWS);
+  const gc = clampGrid(col, 0, GRID_COLS - gw);
+  const gr = clampGrid(row, 0, MAX_GRID_ROWS - gh);
+  return { col: gc, row: gr, w: gw, h: gh };
 }
 
 export const FONTS = [
@@ -104,39 +179,210 @@ export function defaultTheme(): PanelTheme {
   return { font: "plain", ink: night.ink, bg: night.bg, card: night.card, accent: night.accent };
 }
 
+export function defaultChrome(): PanelChrome {
+  return { header: true, title: true, dots: true, clock: true };
+}
+
+export function defaultOpts(kind: WidgetKind = "text"): WidgetOpts {
+  return {
+    showLabel: kind !== "text",
+    seconds: true,
+    weekday: true,
+    place: true,
+    condition: true,
+    humidity: true,
+    detail: true,
+    temp: true,
+    watts: true,
+    bar: true,
+    bytes: true,
+  };
+}
+
+export function makeWidget(kind: WidgetKind, label = "", at?: { col: number; row: number }): PanelWidget {
+  const size = defaultSize(kind);
+  const rect = normalizeRect(at?.col ?? 0, at?.row ?? 0, size.w, size.h);
+  return { kind, ...rect, label, opts: defaultOpts(kind) };
+}
+
+export function normalizeOpts(kind: WidgetKind, opts: Partial<WidgetOpts> | undefined): WidgetOpts {
+  const base = defaultOpts(kind);
+  if (!opts) return base;
+  return {
+    showLabel: opts.showLabel ?? base.showLabel,
+    seconds: opts.seconds ?? base.seconds,
+    weekday: opts.weekday ?? base.weekday,
+    place: opts.place ?? base.place,
+    condition: opts.condition ?? base.condition,
+    humidity: opts.humidity ?? base.humidity,
+    detail: opts.detail ?? base.detail,
+    temp: opts.temp ?? base.temp,
+    watts: opts.watts ?? base.watts,
+    bar: opts.bar ?? base.bar,
+    bytes: opts.bytes ?? base.bytes,
+  };
+}
+
+export function normalizeChrome(chrome: Partial<PanelChrome> | undefined): PanelChrome {
+  const base = defaultChrome();
+  if (!chrome) return base;
+  return {
+    header: chrome.header ?? base.header,
+    title: chrome.title ?? base.title,
+    dots: chrome.dots ?? base.dots,
+    clock: chrome.clock ?? base.clock,
+  };
+}
+
+/** Пересечение прямоугольников сетки. */
+export function rectsOverlap(
+  a: { col: number; row: number; w: number; h: number },
+  b: { col: number; row: number; w: number; h: number },
+) {
+  return a.col < b.col + b.w && a.col + a.w > b.col && a.row < b.row + b.h && a.row + a.h > b.row;
+}
+
+export function fitsOnGrid(widgets: PanelWidget[], candidate: PanelWidget, ignoreIndex = -1) {
+  if (candidate.col < 0 || candidate.row < 0) return false;
+  if (candidate.w < 1 || candidate.h < 1) return false;
+  if (candidate.col + candidate.w > GRID_COLS) return false;
+  if (candidate.row + candidate.h > MAX_GRID_ROWS) return false;
+  return widgets.every((widget, index) => index === ignoreIndex || !rectsOverlap(widget, candidate));
+}
+
+/** Первая свободная ячейка под размер. */
+export function findSlot(widgets: PanelWidget[], w: number, h: number): { col: number; row: number } | null {
+  const size = normalizeRect(0, 0, w, h);
+  for (let row = 0; row <= MAX_GRID_ROWS - size.h; row += 1) {
+    for (let col = 0; col <= GRID_COLS - size.w; col += 1) {
+      const probe = { col, row, w: size.w, h: size.h, kind: "text" as WidgetKind, label: "", opts: defaultOpts() };
+      if (fitsOnGrid(widgets, probe)) return { col, row };
+    }
+  }
+  return null;
+}
+
+/**
+ * Миграция старого half/full → col/row/w/h.
+ * Сохраняет порядок пар half+half в одном ряду.
+ */
+export function migrateFromSpan(
+  items: Array<{ kind: WidgetKind; span?: string; label?: string; opts?: Partial<WidgetOpts>; col?: number; row?: number; w?: number; h?: number }>,
+): PanelWidget[] {
+  const out: PanelWidget[] = [];
+  let index = 0;
+  let row = 0;
+  while (index < items.length && out.length < MAX_WIDGETS && row < MAX_GRID_ROWS) {
+    const item = items[index];
+    if (item.col != null && item.row != null && item.w != null && item.h != null) {
+      const rect = normalizeRect(item.col, item.row, item.w, item.h);
+      out.push({
+        kind: item.kind,
+        ...rect,
+        label: item.label ?? "",
+        opts: normalizeOpts(item.kind, item.opts),
+      });
+      index += 1;
+      continue;
+    }
+    const span = item.span === "half" ? "half" : "full";
+    const next = items[index + 1];
+    const pair = span === "half" && next && (next.span === "half" || (next.w == null && next.span !== "full"));
+    if (span === "full" || !pair) {
+      const size = span === "half" ? { w: 2, h: defaultSize(item.kind).h } : defaultSize(item.kind);
+      const h = Math.min(size.h, MAX_GRID_ROWS - row);
+      out.push({
+        kind: item.kind,
+        col: span === "half" ? 0 : 0,
+        row,
+        w: span === "half" ? 2 : Math.min(4, size.w),
+        h: Math.max(1, h),
+        label: item.label ?? "",
+        opts: normalizeOpts(item.kind, item.opts),
+      });
+      row += Math.max(1, h);
+      index += 1;
+    } else {
+      const ha = Math.min(defaultSize(item.kind).h, MAX_GRID_ROWS - row);
+      const hb = Math.min(defaultSize(next.kind).h, MAX_GRID_ROWS - row);
+      const h = Math.max(1, Math.max(ha, hb));
+      out.push({
+        kind: item.kind,
+        col: 0,
+        row,
+        w: 2,
+        h,
+        label: item.label ?? "",
+        opts: normalizeOpts(item.kind, item.opts),
+      });
+      out.push({
+        kind: next.kind,
+        col: 2,
+        row,
+        w: 2,
+        h,
+        label: next.label ?? "",
+        opts: normalizeOpts(next.kind, next.opts),
+      });
+      row += h;
+      index += 2;
+    }
+  }
+  return resolveOverlaps(out);
+}
+
+function resolveOverlaps(widgets: PanelWidget[]): PanelWidget[] {
+  const placed: PanelWidget[] = [];
+  for (const widget of widgets) {
+    if (fitsOnGrid(placed, widget)) {
+      placed.push(widget);
+      continue;
+    }
+    const slot = findSlot(placed, widget.w, widget.h);
+    if (!slot) continue;
+    placed.push({ ...widget, col: slot.col, row: slot.row });
+  }
+  return placed;
+}
+
 export function defaultLayout(): PanelLayout {
   return {
     city: "Москва",
     theme: defaultTheme(),
+    chrome: defaultChrome(),
     pages: [
       {
         title: "Время",
-        columns: 2,
         widgets: [
-          { kind: "clock", span: "full", label: "" },
-          { kind: "date", span: "half", label: "" },
-          { kind: "weather", span: "half", label: "" },
+          makeWidget("clock", "", { col: 0, row: 0 }),
+          { ...makeWidget("date"), col: 0, row: 2, w: 2, h: 1 },
+          { ...makeWidget("weather"), col: 2, row: 2, w: 2, h: 2 },
+          { ...makeWidget("uptime"), col: 0, row: 3, w: 2, h: 1 },
         ],
       },
       {
         title: "Нагрузка",
-        columns: 2,
         widgets: [
-          { kind: "cpu", span: "half", label: "" },
-          { kind: "gpu", span: "half", label: "" },
-          { kind: "ram", span: "half", label: "" },
-          { kind: "disk", span: "half", label: "" },
+          { ...makeWidget("cpu"), col: 0, row: 0 },
+          { ...makeWidget("gpu"), col: 2, row: 0 },
+          { ...makeWidget("ram"), col: 0, row: 2 },
+          { ...makeWidget("vram"), col: 2, row: 2 },
+          { ...makeWidget("disk"), col: 0, row: 4, w: 2, h: 1 },
+          { ...makeWidget("board"), col: 2, row: 4, w: 2, h: 1 },
         ],
       },
       {
+        title: "Ядра",
+        widgets: [makeWidget("cores", "", { col: 0, row: 0 })],
+      },
+      {
         title: "Лимиты",
-        columns: 1,
         widgets: [
-          { kind: "cursor", span: "full", label: "" },
-          { kind: "grok", span: "full", label: "" },
+          { ...makeWidget("cursor"), col: 0, row: 0 },
+          { ...makeWidget("grok"), col: 0, row: 2 },
+          { ...makeWidget("text", "Lumen"), col: 0, row: 4, w: 4, h: 1 },
         ],
       },
-      { title: "Ядра", columns: 1, widgets: [{ kind: "cores", span: "full", label: "" }] },
     ],
   };
 }
@@ -201,10 +447,6 @@ export function fontScale(font: PanelFont) {
   return 1;
 }
 
-export function columnsOf(page: PanelPage): PanelColumns {
-  return page.columns === 1 ? 1 : 2;
-}
-
 export function normalizeTheme(theme: Partial<PanelTheme> | undefined): PanelTheme {
   const base = defaultTheme();
   return {
@@ -216,15 +458,51 @@ export function normalizeTheme(theme: Partial<PanelTheme> | undefined): PanelThe
   };
 }
 
-export function withTheme(layout: PanelLayout): PanelLayout {
+type RawWidget = {
+  kind: string;
+  span?: string;
+  col?: number;
+  row?: number;
+  w?: number;
+  h?: number;
+  label?: string;
+  opts?: Partial<WidgetOpts>;
+};
+
+type RawPage = {
+  title?: string;
+  columns?: number;
+  widgets?: RawWidget[];
+};
+
+export function withTheme(layout: PanelLayout | { city?: string; theme?: Partial<PanelTheme>; chrome?: Partial<PanelChrome>; pages?: RawPage[] }): PanelLayout {
+  const pages = (layout.pages ?? []).map((page) => {
+    const rawWidgets = (page.widgets ?? []).filter((widget): widget is RawWidget & { kind: WidgetKind } => isWidgetKind(widget.kind));
+    const hasGrid = rawWidgets.some((widget) => widget.col != null && widget.row != null && widget.w != null && widget.h != null);
+    const widgets = hasGrid
+      ? resolveOverlaps(
+          rawWidgets.slice(0, MAX_WIDGETS).map((widget) => {
+            const size = defaultSize(widget.kind);
+            const rect = normalizeRect(widget.col ?? 0, widget.row ?? 0, widget.w ?? size.w, widget.h ?? size.h);
+            return {
+              kind: widget.kind,
+              ...rect,
+              label: widget.label ?? "",
+              opts: normalizeOpts(widget.kind, widget.opts),
+            };
+          }),
+        )
+      : migrateFromSpan(rawWidgets);
+    return {
+      title: page.title ?? "Страница",
+      widgets,
+    };
+  });
   return {
     city: layout.city ?? "Москва",
     theme: normalizeTheme(layout.theme),
-    pages: (layout.pages ?? []).map((page) => ({
-      title: page.title ?? "Страница",
-      columns: page.columns === 1 ? 1 : 2,
-      widgets: page.widgets ?? [],
-    })),
+    chrome: normalizeChrome(layout.chrome),
+    pages: pages.length ? pages : defaultLayout().pages,
   };
 }
 
@@ -238,57 +516,163 @@ export type GlassCell = {
   y: number;
   w: number;
   h: number;
+  /** Ширина в ячейках сетки */
+  gw: number;
+  /** Высота в ячейках сетки */
+  gh: number;
 };
 
-function glassPrefer(kind: WidgetKind) {
-  if (kind === "clock" || kind === "cores") return 220;
-  if (kind === "cpu" || kind === "gpu" || kind === "cursor" || kind === "grok" || kind === "weather") return 168;
-  if (kind === "ram" || kind === "vram" || kind === "disk") return 124;
-  return 96;
+export type Density = "xs" | "sm" | "md" | "lg" | "xl";
+
+export function densityOf(gw: number, gh: number): Density {
+  if (gw <= 1 && gh <= 1) return "xs";
+  if (gw === 4 && gh >= 2) return "xl";
+  if (gw === 4 && gh === 1) return "lg";
+  if (gw >= 2 && gh >= 2) return "md";
+  return "sm";
 }
 
-export function packGlass(widgets: PanelWidget[]): GlassCell[] {
-  const rows: { a: number; b: number; h: number }[] = [];
-  let index = 0;
-  while (index < widgets.length && rows.length < 6) {
-    const pair = widgets[index].span === "half" && widgets[index + 1]?.span === "half";
-    const ha = glassPrefer(widgets[index].kind);
-    const hb = pair ? glassPrefer(widgets[index + 1].kind) : ha;
-    rows.push({ a: index, b: pair ? index + 1 : -1, h: Math.max(ha, hb) });
-    index += pair ? 2 : 1;
+/** Какие зоны карточки показывать — скрытие снизу вверх при нехватке места. */
+export type CardZones = {
+  label: boolean;
+  meta: boolean;
+  bar: boolean;
+  caption: boolean;
+  split: boolean;
+};
+
+export function cardZones(cell: GlassCell, opts: WidgetOpts, showLabel: boolean): CardZones {
+  const density = densityOf(cell.gw, cell.gh);
+  let label = showLabel && density !== "xs";
+  let meta = density === "md" || density === "xl" || density === "lg";
+  let bar = opts.bar && (density === "md" || density === "xl");
+  let caption = density !== "xs";
+  let split = density === "lg" || density === "xl";
+
+  // Пиксельный бюджет: bar → caption → meta → label
+  if (cell.h < 100) bar = false;
+  if (cell.h < 88) caption = false;
+  if (cell.h < 80) meta = false;
+  if (cell.h < 72) {
+    label = false;
+    split = false;
   }
-  if (rows.length === 0) return [];
-  const gap = 8;
-  let sum = (rows.length - 1) * gap;
-  for (const row of rows) sum += row.h;
-  let extra = 422 - sum;
+  if (cell.h < 64) {
+    bar = false;
+    caption = false;
+    meta = false;
+    label = false;
+  }
+  return { label, meta, bar, caption, split };
+}
+
+export function glassTop(header: boolean) {
+  return header ? 46 : 12;
+}
+
+export function glassBudget(header: boolean) {
+  return header ? 422 : 456;
+}
+
+export type GridMetrics = {
+  maxRow: number;
+  rowH: number[];
+  rowY: number[];
+};
+
+/** Единая геометрия рядов для pack / overlay / hit-test. */
+export function gridMetrics(header: boolean, maxRowInput: number): GridMetrics {
+  const maxRow = Math.max(1, Math.min(MAX_GRID_ROWS, maxRowInput));
+  const gap = GRID_GAP;
+  const budget = glassBudget(header);
+  let unit = Math.floor((budget - (maxRow - 1) * gap) / maxRow);
+  if (unit < 56) unit = 56;
+  let used = maxRow * unit + (maxRow - 1) * gap;
+  let extra = budget - used;
+  const rowH = Array.from({ length: maxRow }, () => unit);
   if (extra > 0) {
-    let best = 0;
-    rows.forEach((row, rowIndex) => {
-      if (row.h > rows[best].h) best = rowIndex;
-    });
-    rows[best].h += extra;
-  } else {
+    let cursor = 0;
+    while (extra > 0) {
+      rowH[cursor % maxRow] += 1;
+      cursor += 1;
+      extra -= 1;
+    }
+  } else if (extra < 0) {
     let over = -extra;
     while (over > 0) {
       let best = 0;
-      rows.forEach((row, rowIndex) => {
-        if (row.h > rows[best].h) best = rowIndex;
-      });
-      if (rows[best].h <= 72) break;
-      rows[best].h -= 1;
+      for (let i = 1; i < maxRow; i += 1) {
+        if (rowH[i] > rowH[best]) best = i;
+      }
+      if (rowH[best] <= 56) break;
+      rowH[best] -= 1;
       over -= 1;
     }
   }
-  const cells: GlassCell[] = [];
-  let y = 46;
-  for (const row of rows) {
-    if (row.b < 0) cells.push({ index: row.a, x: 12, y, w: 776, h: row.h });
-    else {
-      cells.push({ index: row.a, x: 12, y, w: 382, h: row.h });
-      cells.push({ index: row.b, x: 406, y, w: 382, h: row.h });
-    }
-    y += row.h + gap;
+  const rowY: number[] = [];
+  let y = glassTop(header);
+  for (let r = 0; r < maxRow; r += 1) {
+    rowY[r] = y;
+    y += rowH[r] + gap;
   }
+  return { maxRow, rowH, rowY };
+}
+
+export function pageMaxRow(widgets: PanelWidget[]) {
+  let maxRow = 1;
+  for (const widget of widgets) {
+    maxRow = Math.max(maxRow, widget.row + widget.h);
+  }
+  return Math.max(1, Math.min(MAX_GRID_ROWS, maxRow));
+}
+
+export function rectPixels(
+  col: number,
+  row: number,
+  w: number,
+  h: number,
+  metrics: GridMetrics,
+): { x: number; y: number; w: number; h: number } {
+  const gap = GRID_GAP;
+  const x = GRID_X + col * (GRID_CELL_W + gap);
+  const top = metrics.rowY[row] ?? glassTop(true);
+  let height = 0;
+  for (let r = row; r < row + h && r < metrics.maxRow; r += 1) {
+    height += metrics.rowH[r];
+    if (r > row) height += gap;
+  }
+  const width = w * GRID_CELL_W + (w - 1) * gap;
+  return { x, y: top, w: width, h: height };
+}
+
+export function packGlass(widgets: PanelWidget[], header = true): GlassCell[] {
+  if (widgets.length === 0) return [];
+  const metrics = gridMetrics(header, pageMaxRow(widgets));
+  const cells: GlassCell[] = [];
+  widgets.forEach((widget, index) => {
+    if (widget.row >= metrics.maxRow) return;
+    const box = rectPixels(widget.col, widget.row, widget.w, widget.h, metrics);
+    cells.push({
+      index,
+      ...box,
+      gw: widget.w,
+      gh: widget.h,
+    });
+  });
   return cells;
+}
+
+/** Пиксель → ячейка сетки внутри стекла (локальные coords 0…800). */
+export function hitGridCell(localX: number, localY: number, header: boolean, maxRow = MAX_GRID_ROWS): { col: number; row: number } {
+  const metrics = gridMetrics(header, maxRow);
+  const col = clampGrid(Math.floor((localX - GRID_X) / (GRID_CELL_W + GRID_GAP)), 0, GRID_COLS - 1);
+  let row = metrics.maxRow - 1;
+  for (let r = 0; r < metrics.maxRow; r += 1) {
+    const bottom = metrics.rowY[r] + metrics.rowH[r];
+    if (localY < bottom + GRID_GAP / 2) {
+      row = r;
+      break;
+    }
+  }
+  return { col, row: clampGrid(row, 0, metrics.maxRow - 1) };
 }

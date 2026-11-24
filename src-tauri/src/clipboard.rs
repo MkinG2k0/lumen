@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -11,6 +13,11 @@ use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
 
 use crate::models::{fnv, new_id, now_ms, ClipDisk, ClipDto, ClipStore};
 use crate::state::{guard, AppState};
+
+fn thumb_cache() -> &'static Mutex<HashMap<String, String>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 pub fn load(root: &Path) -> ClipStore {
     let path = root.join("clipboard.json");
@@ -34,11 +41,38 @@ fn save(root: &Path, store: &ClipStore) -> Result<(), String> {
 
 fn thumb_data(root: &Path, item: &ClipDisk) -> Option<String> {
     let name = item.thumb_file.as_ref()?;
+    let key = format!("{}:{name}", item.id);
+    if let Ok(cache) = thumb_cache().lock() {
+        if let Some(hit) = cache.get(&key) {
+            return Some(hit.clone());
+        }
+    }
     let bytes = std::fs::read(root.join("images").join(name)).ok()?;
-    Some(format!(
+    let data = format!(
         "data:image/jpeg;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)
-    ))
+    );
+    if let Ok(mut cache) = thumb_cache().lock() {
+        if cache.len() > 96 {
+            cache.clear();
+        }
+        cache.insert(key, data.clone());
+    }
+    Some(data)
+}
+
+fn image_fingerprint(image: &RgbaImage) -> String {
+    let raw = image.as_raw();
+    let pixels = raw.len() / 4;
+    let step = (pixels / 192).max(1);
+    let mut sample = Vec::with_capacity(192 * 4 + 16);
+    sample.extend_from_slice(&image.width().to_le_bytes());
+    sample.extend_from_slice(&image.height().to_le_bytes());
+    for index in (0..pixels).step_by(step).take(192) {
+        let offset = index * 4;
+        sample.extend_from_slice(&raw[offset..offset + 4]);
+    }
+    format!("i:{:x}", fnv(&sample))
 }
 
 fn dto(root: &Path, item: &ClipDisk) -> ClipDto {
@@ -147,7 +181,7 @@ fn remember_text(store: &mut ClipStore, text: String) {
 }
 
 fn remember_image(root: &Path, store: &mut ClipStore, image: RgbaImage) -> Result<(), String> {
-    let hash = format!("i:{:x}", fnv(image.as_raw()));
+    let hash = image_fingerprint(&image);
     if store.items.iter().any(|item| item.hash == hash) {
         upsert(
             store,
@@ -223,6 +257,7 @@ pub fn spawn(app: AppHandle) {
             last = seq;
             if let Err(err) = ingest(&app) {
                 eprintln!("lumen clipboard: {err}");
+                crate::debug::note("warn", format!("clipboard: {err}"));
             }
         }
     });
@@ -283,6 +318,9 @@ pub fn clipboard_copy(state: State<'_, AppState>, id: String) -> Result<(), Stri
 pub fn clipboard_paste(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
     write_clip(&state, &id)?;
     let hwnd = *guard(&state.paste_hwnd);
+    if let Some(window) = app.get_webview_window("clipboard") {
+        let _ = window.hide();
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }

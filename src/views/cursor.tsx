@@ -27,59 +27,79 @@ export function CursorView({
 }) {
   if (!keySaved) {
     return (
-      <div className="flex flex-col gap-3 px-1 pt-2">
-        <p className="text-[13px] leading-relaxed text-muted">
-          Недельный лимит читается по ключу входа Grok. Сначала сохрани его в настройках.
-        </p>
-        <button className="quiet self-start" onClick={onSettings}>
-          Открыть настройки
-        </button>
+      <div className="view-stack">
+        <div className="surface">
+          <p className="empty-title">Нужен ключ Grok</p>
+          <p className="empty-copy">
+            Недельный лимит читается по ключу входа. Сначала сохрани его в настройках.
+          </p>
+          <button className="soft-btn mt-3" onClick={onSettings}>
+            Открыть настройки
+          </button>
+        </div>
       </div>
     );
   }
   if (!usage && !error) {
-    return <p className="px-1 pt-6 text-[13px] text-muted">Читаю недельный лимит…</p>;
+    return <p className="empty">Читаю недельный лимит…</p>;
   }
   const reset = usage?.periodEnd
     ? new Date(usage.periodEnd).toLocaleDateString("ru-RU", { day: "numeric", month: "long" })
     : null;
+  const used = usage ? Math.round(usage.usedPercent) : 0;
+
   return (
-    <div className="flex flex-col gap-4 px-1 pt-1">
+    <div className="view-stack">
       {usage && (
         <>
-          <div>
-            <p className="text-[12px] text-faint">Включено за неделю</p>
-            <p className="stat mt-1">
-              {Math.round(usage.usedPercent)}
+          <div className="view-summary">
+            <span>лимиты за неделю</span>
+            {reset ? <span className="text-faint">сброс {reset}</span> : null}
+          </div>
+
+          <section className={`surface${used >= 90 ? " is-warn" : ""}`}>
+            <p className="text-[12px] text-faint">Включено</p>
+            <p className={`stat mt-1 text-[40px]${used >= 90 ? " is-low" : used >= 75 ? " is-mid" : ""}`}>
+              {used}
               <span>%</span>
             </p>
-            <p className="mt-2 text-[12px] text-muted">{reset ? `сброс ${reset}` : "дата сброса не пришла"}</p>
-          </div>
-          {usage.products.map((product) => (
-            <Bar
-              key={product.name}
-              label={PRODUCTS[product.name] ?? product.name}
-              value={product.percent}
-            />
-          ))}
-          <div className="grid grid-cols-2 gap-2">
-            <Cell label="дополнительно" value={money(usage.extraUsd, usage.extraCapUsd)} />
-            <Cell label="кредиты" value={usage.creditUsd == null ? "—" : usd(usage.creditUsd)} />
-          </div>
+            <div className="mt-4 flex flex-col gap-3">
+              {usage.products.map((product) => (
+                <Bar
+                  key={product.name}
+                  label={PRODUCTS[product.name] ?? product.name}
+                  value={product.percent}
+                />
+              ))}
+            </div>
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <Cell label="дополнительно" value={money(usage.extraUsd, usage.extraCapUsd)} />
+              <Cell label="кредиты" value={usage.creditUsd == null ? "—" : usd(usage.creditUsd)} />
+            </div>
+          </section>
         </>
       )}
-      {error && <p className="text-[12px] leading-relaxed text-muted">{error}</p>}
-      {cursor && (
-        <p className="text-[12px] text-faint">
-          {cursor.running ? "Cursor запущен" : "Cursor не запущен"} · {cursor.processCount} проц. ·{" "}
-          {cursor.memoryMb} МБ
-        </p>
+
+      {error && (
+        <section className="surface is-warn">
+          <p className="text-[12px] leading-relaxed text-muted">{error}</p>
+        </section>
       )}
-      <div className="flex gap-4">
-        <button className="quiet" disabled={busy} onClick={onRefresh}>
+
+      {cursor && (
+        <section className="surface is-quiet">
+          <p className="text-[12px] text-muted">
+            {cursor.running ? "Cursor запущен" : "Cursor не запущен"} · {cursor.processCount} проц. ·{" "}
+            {cursor.memoryMb} МБ
+          </p>
+        </section>
+      )}
+
+      <div className="flex gap-2 px-0.5 pt-1">
+        <button className="soft-btn" disabled={busy} onClick={onRefresh}>
           {busy ? "Обновляю…" : "Обновить"}
         </button>
-        <button className="quiet" onClick={onSettings}>
+        <button className="soft-btn is-ghost" onClick={onSettings}>
           Ключ
         </button>
       </div>
@@ -88,14 +108,16 @@ export function CursorView({
 }
 
 function Bar({ label, value }: { label: string; value: number | null }) {
+  const pct = Math.max(0, Math.min(100, value ?? 0));
+  const tone = value == null ? "is-offline" : pct >= 90 ? "is-low" : pct >= 75 ? "is-mid" : "";
   return (
     <div>
       <div className="mb-1.5 flex justify-between text-[12px]">
         <span>{label}</span>
         <span className="font-mono text-muted">{value == null ? "—" : `${Math.round(value)}%`}</span>
       </div>
-      <div className="meter">
-        <i style={{ width: `${Math.max(0, Math.min(100, value ?? 0))}%` }} />
+      <div className={`meter ${tone}`.trim()}>
+        <i style={{ width: `${pct}%` }} />
       </div>
     </div>
   );
@@ -103,9 +125,9 @@ function Bar({ label, value }: { label: string; value: number | null }) {
 
 function Cell({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-xl border border-line px-2 py-2">
-      <div className="text-[11px] text-faint">{label}</div>
-      <div className="mt-1 font-mono text-[12px]">{value}</div>
+    <div className="metric-cell">
+      <div className="metric-cell-label">{label}</div>
+      <div className="metric-cell-value">{value}</div>
     </div>
   );
 }

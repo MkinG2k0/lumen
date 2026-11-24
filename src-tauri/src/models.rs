@@ -140,6 +140,14 @@ pub struct KeyStatus {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AiConfigStatus {
+    pub saved: bool,
+    pub hint: String,
+    pub endpoint: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppStatus {
     pub shortcut_error: Option<String>,
 }
@@ -168,6 +176,8 @@ pub struct Features {
     pub devices: bool,
     #[serde(default = "feature_on")]
     pub dispatcher: bool,
+    pub obsidian: bool,
+    pub debug: bool,
 }
 
 impl Default for Features {
@@ -185,8 +195,74 @@ impl Default for Features {
             chat: false,
             devices: true,
             dispatcher: true,
+            obsidian: false,
+            debug: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DebugLogLine {
+    pub at: i64,
+    pub level: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DebugProcess {
+    pub pid: u32,
+    pub name: String,
+    pub cpu: f32,
+    pub memory: u64,
+    pub path: String,
+    pub self_process: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DebugSnapshot {
+    pub version: String,
+    pub os: String,
+    pub arch: String,
+    pub pid: u32,
+    pub root: String,
+    pub exe_path: String,
+    pub open_mode: String,
+    pub pinned: bool,
+    pub close_outside: bool,
+    pub autostart: bool,
+    pub hotkey_hints: bool,
+    pub theme: String,
+    pub window_w: Option<f64>,
+    pub window_h: Option<f64>,
+    pub obsidian_path: String,
+    pub features: Vec<DebugFeatureFlag>,
+    pub clips: usize,
+    pub notes: usize,
+    pub chats: usize,
+    pub panel_linked: bool,
+    pub panel_port: Option<String>,
+    pub panel_port_pref: Option<String>,
+    pub panel_host: String,
+    pub panel_frame_err: Option<String>,
+    pub shortcut_error: Option<String>,
+    pub windows: Vec<String>,
+    pub lumen_process_count: u32,
+    pub lumen_memory: u64,
+    pub lumen_cpu: f32,
+    pub processes: Vec<DebugProcess>,
+    pub system: MachineStats,
+    pub logs: Vec<DebugLogLine>,
+    pub collected_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DebugFeatureFlag {
+    pub id: String,
+    pub on: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -219,6 +295,32 @@ fn default_hotkey_hints() -> bool {
     true
 }
 
+fn default_obsidian_path() -> String {
+    String::from(r"D:\Data\Obsidian Vault")
+}
+
+fn default_theme() -> String {
+    String::from("graphite")
+}
+
+fn default_clipboard_layout() -> String {
+    String::from("grid")
+}
+
+pub fn normalize_theme(value: &str) -> String {
+    match value {
+        "midnight" | "ember" | "chalk" | "graphite" => value.to_string(),
+        _ => default_theme(),
+    }
+}
+
+pub fn normalize_clipboard_layout(value: &str) -> String {
+    match value {
+        "list" | "grid" => value.to_string(),
+        _ => default_clipboard_layout(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WindowPrefs {
@@ -232,6 +334,19 @@ pub struct WindowPrefs {
     pub w: Option<f64>,
     pub h: Option<f64>,
     pub features: Features,
+    #[serde(default = "default_obsidian_path")]
+    pub obsidian_path: String,
+    /// Кнопка «в последнюю заметку» в буфере.
+    #[serde(default = "default_true")]
+    pub obsidian_append_last: bool,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    /// Вид буфера: `grid` или `list`.
+    #[serde(default = "default_clipboard_layout")]
+    pub clipboard_layout: String,
+    /// Горячие клавиши: actionId → "ctrl+shift+t" или "" (выкл). Нет ключа = дефолт.
+    #[serde(default)]
+    pub hotkeys: std::collections::HashMap<String, String>,
 }
 
 impl Default for WindowPrefs {
@@ -246,6 +361,11 @@ impl Default for WindowPrefs {
             w: None,
             h: None,
             features: Features::default(),
+            obsidian_path: default_obsidian_path(),
+            obsidian_append_last: true,
+            theme: default_theme(),
+            clipboard_layout: default_clipboard_layout(),
+            hotkeys: std::collections::HashMap::new(),
         }
     }
 }
@@ -275,15 +395,114 @@ pub fn new_id() -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PanelWidget {
-    pub kind: String,
-    pub span: String,
-    #[serde(default)]
-    pub label: String,
+pub struct WidgetOpts {
+    #[serde(default = "default_true")]
+    pub show_label: bool,
+    #[serde(default = "default_true")]
+    pub seconds: bool,
+    #[serde(default = "default_true")]
+    pub weekday: bool,
+    #[serde(default = "default_true")]
+    pub place: bool,
+    #[serde(default = "default_true")]
+    pub condition: bool,
+    #[serde(default = "default_true")]
+    pub humidity: bool,
+    #[serde(default = "default_true")]
+    pub detail: bool,
+    #[serde(default = "default_true")]
+    pub temp: bool,
+    #[serde(default = "default_true")]
+    pub watts: bool,
+    #[serde(default = "default_true")]
+    pub bar: bool,
+    #[serde(default = "default_true")]
+    pub bytes: bool,
 }
 
-fn default_columns() -> u8 {
+fn default_true() -> bool {
+    true
+}
+
+impl Default for WidgetOpts {
+    fn default() -> Self {
+        Self {
+            show_label: true,
+            seconds: true,
+            weekday: true,
+            place: true,
+            condition: true,
+            humidity: true,
+            detail: true,
+            temp: true,
+            watts: true,
+            bar: true,
+            bytes: true,
+        }
+    }
+}
+
+impl WidgetOpts {
+    pub fn for_kind(kind: &str) -> Self {
+        let mut opts = Self::default();
+        if kind == "text" {
+            opts.show_label = false;
+        }
+        opts
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelChrome {
+    #[serde(default = "default_true")]
+    pub header: bool,
+    #[serde(default = "default_true")]
+    pub title: bool,
+    #[serde(default = "default_true")]
+    pub dots: bool,
+    #[serde(default = "default_true")]
+    pub clock: bool,
+}
+
+impl Default for PanelChrome {
+    fn default() -> Self {
+        Self {
+            header: true,
+            title: true,
+            dots: true,
+            clock: true,
+        }
+    }
+}
+
+fn default_one() -> u8 {
+    1
+}
+
+fn default_two() -> u8 {
     2
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelWidget {
+    pub kind: String,
+    /// Legacy half/full — мигрируется в col/row/w/h при normalize.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<String>,
+    #[serde(default)]
+    pub col: u8,
+    #[serde(default)]
+    pub row: u8,
+    #[serde(default = "default_two")]
+    pub w: u8,
+    #[serde(default = "default_one")]
+    pub h: u8,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub opts: WidgetOpts,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -291,8 +510,9 @@ fn default_columns() -> u8 {
 pub struct PanelPage {
     pub title: String,
     pub widgets: Vec<PanelWidget>,
-    #[serde(default = "default_columns")]
-    pub columns: u8,
+    /// Legacy 1|2 columns — игнорируется после миграции на сетку.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -324,6 +544,8 @@ pub struct PanelLayout {
     pub pages: Vec<PanelPage>,
     #[serde(default)]
     pub theme: PanelTheme,
+    #[serde(default)]
+    pub chrome: PanelChrome,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -333,10 +555,18 @@ pub struct PanelLive {
     pub condition: String,
     pub place: String,
     pub humidity: Option<u8>,
+    pub feels: Option<f32>,
+    pub wind: Option<f32>,
     pub disk_used: u64,
     pub disk_total: u64,
     pub host: String,
     pub linked: bool,
+    /// Открытый сейчас COM (если на связи).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
+    /// Выбранный в настройках COM; None = авто (CH340 + LUMEN-PANEL).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port_pref: Option<String>,
     /// data:image/jpeg;base64,… — снимок стекла с платы (с лагом UART)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame_jpeg: Option<String>,
@@ -348,6 +578,14 @@ pub struct PanelLive {
     pub frame_age_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame_err: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelPortInfo {
+    pub name: String,
+    pub ch340: bool,
+    pub product: Option<String>,
 }
 
 pub fn fnv(bytes: &[u8]) -> u64 {

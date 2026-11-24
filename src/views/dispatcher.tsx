@@ -39,20 +39,33 @@ export function DispatcherView({ onKillNode, onKillPort, onToast }: Props) {
   };
 
   return (
-    <div className="flex flex-col gap-6 px-1 pt-1">
-      <section>
-        <h2 className="mb-2 text-[12px] text-faint">Node.js</h2>
-        <p className="mb-3 text-[12px] leading-relaxed text-muted">
+    <div className="view-stack">
+      <div className="view-summary">
+        <span>диспетчер</span>
+        {(status || error) && (
+          <span className={error ? "view-summary-warn" : "text-faint"}>
+            {error || status}
+          </span>
+        )}
+      </div>
+
+      <section className="surface">
+        <h2 className="m-0 text-[13px] tracking-tight text-ink">Node.js</h2>
+        <p className="mt-1.5 mb-3 text-[12px] leading-relaxed text-faint">
           Завершает все процессы node.exe на этой машине — Vite, скрипты, локальные серверы.
         </p>
-        <button className="quiet" disabled={busy != null} onClick={() => run("node", onKillNode)}>
+        <button
+          className="soft-btn"
+          disabled={busy != null}
+          onClick={() => run("node", onKillNode)}
+        >
           {busy === "node" ? "Закрываю…" : "Закрыть все Node.js"}
         </button>
       </section>
 
-      <section>
-        <h2 className="mb-2 text-[12px] text-faint">Порт</h2>
-        <p className="mb-3 text-[12px] leading-relaxed text-muted">
+      <section className="surface">
+        <h2 className="m-0 text-[13px] tracking-tight text-ink">Порт</h2>
+        <p className="mt-1.5 mb-3 text-[12px] leading-relaxed text-faint">
           Находит процесс, который слушает указанный TCP-порт, и завершает его.
         </p>
         <div className="flex items-center gap-2">
@@ -69,14 +82,11 @@ export function DispatcherView({ onKillNode, onKillPort, onToast }: Props) {
               closePort();
             }}
           />
-          <button className="quiet" disabled={busy != null || !port} onClick={closePort}>
+          <button className="soft-btn" disabled={busy != null || !port} onClick={closePort}>
             {busy === "port" ? "Закрываю…" : "Закрыть"}
           </button>
         </div>
       </section>
-
-      {status && <p className="text-[12px] text-muted">{status}</p>}
-      {error && <p className="text-[12px] text-muted">{error}</p>}
     </div>
   );
 }

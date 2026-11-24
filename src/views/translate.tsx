@@ -45,7 +45,7 @@ export function TranslateView({
   }, [hotkeyHint]);
 
   return (
-    <div className="flex h-full flex-col gap-3">
+    <div className="view-stack h-full">
       <div className="flex items-center gap-2 text-[12px]">
         <select className="field" aria-label="Язык оригинала" value={source} onChange={(event) => setSource(event.target.value)}>
           {LANGS.map(([code, label]) => (
@@ -55,7 +55,7 @@ export function TranslateView({
           ))}
         </select>
         <button
-          className="quiet shrink-0"
+          className="soft-btn is-ghost shrink-0"
           onClick={() => {
             if (source === "auto") return;
             const next = source;
@@ -74,27 +74,29 @@ export function TranslateView({
         </select>
       </div>
       {(onScreenCapture || hint) && (
-        <div className="rounded-xl border border-line px-3 py-2 text-[12px] leading-relaxed text-muted">
-          <p>Перевод прямо на экране: выделите область — русский текст наложится поверх английского.</p>
+        <section className="surface">
+          <p className="m-0 text-[12px] leading-relaxed text-muted">
+            Перевод прямо на экране: выделите область — русский текст наложится поверх английского.
+          </p>
           {hint && <p className="mt-1 font-mono text-[11px] text-faint">{hint}</p>}
-          <div className="mt-2 flex flex-wrap gap-2">
+          <div className="mt-3 flex flex-wrap gap-2">
             {onScreenCapture && (
-              <button className="quiet" onClick={onScreenCapture}>
+              <button className="soft-btn" onClick={onScreenCapture}>
                 Область на экране
               </button>
             )}
             {onScreenRepeat && (
-              <button className="quiet" onClick={onScreenRepeat}>
+              <button className="soft-btn is-ghost" onClick={onScreenRepeat}>
                 Повтор
               </button>
             )}
             {onScreenWatch && (
-              <button className="quiet" onClick={onScreenWatch}>
+              <button className="soft-btn is-ghost" onClick={onScreenWatch}>
                 Наблюдение
               </button>
             )}
           </div>
-        </div>
+        </section>
       )}
       <textarea
         className="field min-h-28 flex-1 resize-none"
@@ -102,9 +104,9 @@ export function TranslateView({
         value={draft}
         onChange={(event) => onDraft(event.target.value)}
       />
-      <div className="flex gap-3">
+      <div className="flex gap-2">
         <button
-          className="quiet"
+          className="soft-btn"
           disabled={busy}
           onClick={() => {
             setBusy(true);
@@ -117,12 +119,16 @@ export function TranslateView({
         >
           {busy ? "Перевожу…" : "Перевести"}
         </button>
-        <button className="quiet" disabled={!result} onClick={() => onCopy(result)}>
+        <button className="soft-btn is-ghost" disabled={!result} onClick={() => onCopy(result)}>
           Копировать
         </button>
       </div>
       {error && <p className="text-[12px] text-muted">{error}</p>}
-      {result && <p className="rounded-xl border border-line px-3 py-2 text-[13px] leading-relaxed whitespace-pre-wrap">{result}</p>}
+      {result && (
+        <section className="surface">
+          <p className="m-0 text-[13px] leading-relaxed whitespace-pre-wrap text-ink">{result}</p>
+        </section>
+      )}
     </div>
   );
 }

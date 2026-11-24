@@ -5,7 +5,7 @@ use base64::Engine;
 use serde_json::Value;
 use tauri::State;
 
-use crate::grok::session_key;
+use crate::grok::{ensure_session_key, force_refresh_session, SESSION_HELP};
 use crate::models::{new_id, now_ms, ChatMessage, ChatThread, ChatTurn};
 use crate::state::{guard, AppState};
 
@@ -82,7 +82,7 @@ pub fn chats_delete(state: State<'_, AppState>, id: String) -> Result<ChatTurn, 
 }
 
 #[tauri::command]
-pub fn chats_send(
+pub async fn chats_send(
     state: State<'_, AppState>,
     id: String,
     text: String,
@@ -96,7 +96,6 @@ pub fn chats_send(
     if text.chars().count() > 8_000 {
         return Err("Сообщение слишком длинное".into());
     }
-    let key = session_key(&state.root).ok_or("Ключ Grok не задан. Он включается в настройках.")?;
     let user = ChatMessage {
         id: new_id(),
         role: "user".into(),
@@ -115,7 +114,11 @@ pub fn chats_send(
         history.push(user.clone());
         history
     };
-    let reply = complete(&key, &history)?;
+    let root = state.root.clone();
+    // Keep the long HTTP call off the sync command pool so other IPC stays responsive.
+    let reply = tauri::async_runtime::spawn_blocking(move || complete(&root, &history))
+        .await
+        .map_err(|err| err.to_string())??;
     let assistant = ChatMessage {
         id: new_id(),
         role: "assistant".into(),
@@ -229,32 +232,41 @@ fn acceptable_version(raw: &str) -> bool {
     parts.next().is_none() && (major, minor, patch) >= MIN_CLIENT
 }
 
-fn complete(key: &str, history: &[ChatMessage]) -> Result<String, String> {
-    let version = client_version();
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(90))
-        .build()
-        .map_err(|_| "Запрос к Grok не собрался".to_string())?;
-    let response = client
-        .post(CHAT)
-        .header("Authorization", format!("Bearer {key}"))
-        .header("X-XAI-Token-Auth", "xai-grok-cli")
-        .header("x-grok-client-version", &version)
-        .header("x-grok-model-override", MODEL)
-        .header("User-Agent", format!("grok-cli/{version}"))
-        .header("Accept", "application/json")
-        .json(&serde_json::json!({
-            "model": MODEL,
-            "stream": false,
-            "messages": outbound(history),
-        }))
-        .send()
-        .map_err(|_| "Grok не ответил".to_string())?;
-    let status = response.status();
-    let body = response
-        .text()
-        .map_err(|_| "Ответ Grok не читается".to_string())?;
-    read_reply(status, &body)
+fn complete(root: &Path, history: &[ChatMessage]) -> Result<String, String> {
+    let mut key = ensure_session_key(root)?;
+    for attempt in 0..2 {
+        let version = client_version();
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(90))
+            .build()
+            .map_err(|_| "Запрос к Grok не собрался".to_string())?;
+        let response = client
+            .post(CHAT)
+            .header("Authorization", format!("Bearer {key}"))
+            .header("X-XAI-Token-Auth", "xai-grok-cli")
+            .header("x-grok-client-version", &version)
+            .header("x-grok-model-override", MODEL)
+            .header("User-Agent", format!("grok-cli/{version}"))
+            .header("Accept", "application/json")
+            .json(&serde_json::json!({
+                "model": MODEL,
+                "stream": false,
+                "messages": outbound(history),
+            }))
+            .send()
+            .map_err(|_| "Grok не ответил".to_string())?;
+        let status = response.status();
+        let body = response
+            .text()
+            .map_err(|_| "Ответ Grok не читается".to_string())?;
+        let code = status.as_u16();
+        if (code == 401 || code == 403) && attempt == 0 {
+            key = force_refresh_session(root)?;
+            continue;
+        }
+        return read_reply(status, &body);
+    }
+    Err(SESSION_HELP.into())
 }
 
 fn outbound(history: &[ChatMessage]) -> Vec<Value> {
@@ -327,7 +339,7 @@ fn read_reply(status: reqwest::StatusCode, body: &str) -> Result<String, String>
 
 fn fail_text(status: u16, body: &str) -> String {
     if status == 401 || status == 403 {
-        return "Ключ не принят. Войди снова через grok login и подставь ключ заново.".into();
+        return SESSION_HELP.into();
     }
     if let Some(message) = error_message(body) {
         if status == 426 {

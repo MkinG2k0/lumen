@@ -8,6 +8,8 @@
 static char line[1280];
 static size_t len = 0;
 static uint32_t lastBanner = 0;
+static int pendingPage = -1;
+static uint8_t pendingSnap = 0;
 
 static void copyToken(char *dst, size_t n, const char *src) {
     if (n == 0) {
@@ -89,6 +91,8 @@ static void apply(HostStats &stats, char *body) {
             else if (strcmp(key, "wc") == 0) copyToken(stats.weatherText, sizeof(stats.weatherText), value);
             else if (strcmp(key, "wp") == 0) copyToken(stats.weatherPlace, sizeof(stats.weatherPlace), value);
             else if (strcmp(key, "wh") == 0) stats.weatherHum = parseFloat(value);
+            else if (strcmp(key, "wf") == 0) stats.weatherFeels = parseFloat(value);
+            else if (strcmp(key, "ww") == 0) stats.weatherWind = parseFloat(value);
             else if (strcmp(key, "gp") == 0) stats.grokPercent = parseFloat(value);
             else if (strcmp(key, "ge") == 0) copyToken(stats.grokEnd, sizeof(stats.grokEnd), value);
         }
@@ -150,6 +154,78 @@ static void themeDefault(PanelTheme &theme) {
     paintTheme(theme, 1, {244, 244, 245}, {9, 9, 11}, {16, 16, 18}, {213, 221, 208});
 }
 
+static void optsDefault(WidgetOpts &opts, WidgetKind kind) {
+    opts.showLabel = kind != WidgetKind::Text;
+    opts.seconds = true;
+    opts.weekday = true;
+    opts.place = true;
+    opts.condition = true;
+    opts.humidity = true;
+    opts.detail = true;
+    opts.temp = true;
+    opts.watts = true;
+    opts.bar = true;
+    opts.bytes = true;
+}
+
+static void chromeDefault(PanelChrome &chrome) {
+    chrome.header = true;
+    chrome.title = true;
+    chrome.dots = true;
+    chrome.clock = true;
+}
+
+static bool flagOf(const char *value, bool fallback) {
+    if (!value || !value[0]) return fallback;
+    return value[0] != '0';
+}
+
+static void pushChrome(char *body) {
+    PanelChrome chrome;
+    chromeDefault(chrome);
+    char *token = strtok(body, " ");
+    while (token) {
+        char *eq = strchr(token, '=');
+        if (eq) {
+            *eq = 0;
+            const char *value = eq + 1;
+            if (strcmp(token, "h") == 0) chrome.header = flagOf(value, true);
+            else if (strcmp(token, "t") == 0) chrome.title = flagOf(value, true);
+            else if (strcmp(token, "d") == 0) chrome.dots = flagOf(value, true);
+            else if (strcmp(token, "k") == 0) chrome.clock = flagOf(value, true);
+        }
+        token = strtok(nullptr, " ");
+    }
+    scratch.chrome = chrome;
+}
+
+static void pushOpts(char *body) {
+    if (scratch.count == 0) return;
+    PanelPage &page = scratch.pages[scratch.count - 1];
+    if (page.count == 0) return;
+    PanelWidget &widget = page.widgets[page.count - 1];
+    char *token = strtok(body, " ");
+    while (token) {
+        char *eq = strchr(token, '=');
+        if (eq) {
+            *eq = 0;
+            const char *value = eq + 1;
+            if (strcmp(token, "L") == 0) widget.opts.showLabel = flagOf(value, true);
+            else if (strcmp(token, "S") == 0) widget.opts.seconds = flagOf(value, true);
+            else if (strcmp(token, "wd") == 0) widget.opts.weekday = flagOf(value, true);
+            else if (strcmp(token, "pl") == 0) widget.opts.place = flagOf(value, true);
+            else if (strcmp(token, "cd") == 0) widget.opts.condition = flagOf(value, true);
+            else if (strcmp(token, "hu") == 0) widget.opts.humidity = flagOf(value, true);
+            else if (strcmp(token, "dt") == 0) widget.opts.detail = flagOf(value, true);
+            else if (strcmp(token, "tp") == 0) widget.opts.temp = flagOf(value, true);
+            else if (strcmp(token, "wt") == 0) widget.opts.watts = flagOf(value, true);
+            else if (strcmp(token, "br") == 0) widget.opts.bar = flagOf(value, true);
+            else if (strcmp(token, "by") == 0) widget.opts.bytes = flagOf(value, true);
+        }
+        token = strtok(nullptr, " ");
+    }
+}
+
 static void pushTheme(char *body) {
     uint8_t font = 1;
     Rgb ink{244, 244, 245};
@@ -197,7 +273,7 @@ static void pushWidget(char *body) {
         return;
     }
     PanelPage &page = scratch.pages[scratch.count - 1];
-    if (page.count >= 6) {
+    if (page.count >= 8) {
         return;
     }
     char *gap = strchr(body, ' ');
@@ -205,17 +281,46 @@ static void pushWidget(char *body) {
         return;
     }
     *gap = 0;
-    char *span = gap + 1;
-    char *rest = strchr(span, ' ');
-    const char *label = "";
-    if (rest) {
-        *rest = 0;
-        label = rest + 1;
-    }
+    char *rest = gap + 1;
     PanelWidget &widget = page.widgets[page.count++];
     widget.kind = kindOf(body);
-    widget.half = strcmp(span, "half") == 0;
-    copyToken(widget.label, sizeof(widget.label), label);
+    widget.col = 0;
+    widget.row = 0;
+    widget.w = 4;
+    widget.h = 1;
+    widget.label[0] = 0;
+    // Legacy: W kind half|full [label]
+    if (strncmp(rest, "half", 4) == 0 || strncmp(rest, "full", 4) == 0) {
+        bool half = strncmp(rest, "half", 4) == 0;
+        widget.w = half ? 2 : 4;
+        widget.h = 1;
+        char *labelAt = strchr(rest, ' ');
+        if (labelAt) {
+            copyToken(widget.label, sizeof(widget.label), labelAt + 1);
+        }
+    } else {
+        // W kind col row w h [label]
+        int col = 0;
+        int row = 0;
+        int w = 2;
+        int h = 1;
+        int taken = 0;
+        if (sscanf(rest, "%d %d %d %d%n", &col, &row, &w, &h, &taken) >= 4) {
+            widget.col = col < 0 ? 0 : (col > 3 ? 3 : col);
+            widget.row = row < 0 ? 0 : (row > 5 ? 5 : row);
+            widget.w = w < 1 ? 1 : (w > 4 ? 4 : w);
+            widget.h = h < 1 ? 1 : (h > 6 ? 6 : h);
+            if (widget.col + widget.w > 4) {
+                widget.col = 4 - widget.w;
+            }
+            const char *labelAt = rest + taken;
+            while (*labelAt == ' ') labelAt++;
+            if (*labelAt) {
+                copyToken(widget.label, sizeof(widget.label), labelAt);
+            }
+        }
+    }
+    optsDefault(widget.opts, widget.kind);
 }
 
 static void pushPage(const char *title) {
@@ -230,6 +335,7 @@ static void pushPage(const char *title) {
 static void beginLay() {
     memset(&scratch, 0, sizeof(scratch));
     themed = false;
+    chromeDefault(scratch.chrome);
     inLay = true;
 }
 
@@ -247,40 +353,46 @@ static void commitLay(PanelLayout &layout) {
     layout.changed = true;
 }
 
-static void put(PanelPage &page, WidgetKind kind, bool half) {
-    if (page.count >= 6) {
+static void put(PanelPage &page, WidgetKind kind, uint8_t col, uint8_t row, uint8_t w, uint8_t h) {
+    if (page.count >= 8) {
         return;
     }
     PanelWidget &widget = page.widgets[page.count++];
     widget.kind = kind;
-    widget.half = half;
+    widget.col = col;
+    widget.row = row;
+    widget.w = w;
+    widget.h = h;
     widget.label[0] = 0;
+    optsDefault(widget.opts, kind);
 }
 
 void layoutDefault(PanelLayout &layout) {
     memset(&layout, 0, sizeof(layout));
     copyToken(layout.pages[0].title, sizeof(layout.pages[0].title), "Время");
-    put(layout.pages[0], WidgetKind::Clock, false);
-    put(layout.pages[0], WidgetKind::Date, true);
-    put(layout.pages[0], WidgetKind::Weather, true);
+    put(layout.pages[0], WidgetKind::Clock, 0, 0, 4, 2);
+    put(layout.pages[0], WidgetKind::Date, 0, 2, 2, 1);
+    put(layout.pages[0], WidgetKind::Weather, 2, 2, 2, 2);
     copyToken(layout.pages[1].title, sizeof(layout.pages[1].title), "Нагрузка");
-    put(layout.pages[1], WidgetKind::Cpu, true);
-    put(layout.pages[1], WidgetKind::Gpu, true);
-    put(layout.pages[1], WidgetKind::Ram, true);
-    put(layout.pages[1], WidgetKind::Disk, true);
+    put(layout.pages[1], WidgetKind::Cpu, 0, 0, 2, 2);
+    put(layout.pages[1], WidgetKind::Gpu, 2, 0, 2, 2);
+    put(layout.pages[1], WidgetKind::Ram, 0, 2, 2, 2);
+    put(layout.pages[1], WidgetKind::Disk, 2, 2, 2, 2);
     copyToken(layout.pages[2].title, sizeof(layout.pages[2].title), "Лимиты");
-    put(layout.pages[2], WidgetKind::Cursor, false);
-    put(layout.pages[2], WidgetKind::Grok, false);
+    put(layout.pages[2], WidgetKind::Cursor, 0, 0, 4, 2);
+    put(layout.pages[2], WidgetKind::Grok, 0, 2, 4, 2);
     copyToken(layout.pages[3].title, sizeof(layout.pages[3].title), "Ядра");
-    put(layout.pages[3], WidgetKind::Cores, false);
+    put(layout.pages[3], WidgetKind::Cores, 0, 0, 4, 2);
     layout.count = 4;
     themeDefault(layout.theme);
+    chromeDefault(layout.chrome);
 }
 
 void linkBegin() {
     Serial.setRxBufferSize(4096);
     Serial.setTxBufferSize(16384);
-    Serial.begin(115200);
+    // 921600: полный кадр RLE обычно за несколько секунд; STAT/LAY без изменений
+    Serial.begin(921600);
     Serial.println("LUMEN-PANEL");
     lastBanner = millis();
 }
@@ -307,20 +419,29 @@ void linkPoll(HostStats &stats, PanelLayout &layout) {
             Serial.println("LUMEN-PANEL");
         } else if (strncmp(line, "SNAP", 4) == 0) {
             inLay = false;
-            // пока кадр уходит по UART, STAT не приходит — не роняем linkAlive
+            // не шлём кадр здесь: сначала PAGE/redraw в loop, потом linkTakeSnap
             stats.seenMs = millis();
-            uint8_t scale = 2;
+            uint8_t scale = 1;
             if (line[4] == ' ' && line[5]) {
                 scale = static_cast<uint8_t>(atoi(line + 5));
             }
-            uiSendSnap(scale);
-            stats.seenMs = millis();
+            if (scale != 1 && scale != 2 && scale != 4) {
+                scale = 1;
+            }
+            pendingSnap = scale;
+        } else if (strncmp(line, "PAGE ", 5) == 0) {
+            inLay = false;
+            pendingPage = atoi(line + 5);
         } else if (strncmp(line, "LAY", 3) == 0) {
             beginLay();
         } else if (inLay && strcmp(line, "END") == 0) {
             commitLay(layout);
         } else if (inLay && strncmp(line, "TH ", 3) == 0) {
             pushTheme(line + 3);
+        } else if (inLay && strncmp(line, "CH ", 3) == 0) {
+            pushChrome(line + 3);
+        } else if (inLay && line[0] == 'O' && line[1] == ' ') {
+            pushOpts(line + 2);
         } else if (inLay && line[0] == 'P' && line[1] == ' ') {
             pushPage(line + 2);
         } else if (inLay && line[0] == 'W' && line[1] == ' ') {
@@ -339,4 +460,16 @@ void linkPoll(HostStats &stats, PanelLayout &layout) {
 
 bool linkAlive(const HostStats &stats) {
     return stats.seenMs != 0 && millis() - stats.seenMs < 4000;
+}
+
+int linkTakePage() {
+    int page = pendingPage;
+    pendingPage = -1;
+    return page;
+}
+
+uint8_t linkTakeSnap() {
+    uint8_t scale = pendingSnap;
+    pendingSnap = 0;
+    return scale;
 }

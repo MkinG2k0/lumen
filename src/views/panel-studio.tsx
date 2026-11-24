@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 
 import { api, desktop } from "../api";
-import { columnsOf, defaultLayout, widgetMeta, withTheme, type PanelLayout, type PanelLive } from "../panel";
+import { defaultLayout, widgetMeta, withTheme, type PanelLayout, type PanelLive } from "../panel";
 import type { CursorStatus, GrokUsage, MachineStats } from "../types";
 import { usePointerDrag, type DragPayload } from "../lib/drag";
-import { addPage, applyDrop, removePage, removeWidget, setColumns, type EditResult } from "../lib/layout-edit";
+import { addPage, applyDrop, removePage, removeWidget, type EditResult } from "../lib/layout-edit";
 import { PanelCanvas } from "./panel-canvas";
 import { PanelInspector } from "./panel-inspector";
 import { PanelPalette } from "./panel-palette";
@@ -14,6 +14,8 @@ const emptyLive: PanelLive = {
   condition: "",
   place: "",
   humidity: null,
+  feels: null,
+  wind: null,
   diskUsed: 0,
   diskTotal: 0,
   host: "",
@@ -66,7 +68,7 @@ export function PanelStudio({ stats, cursor, grok }: Props) {
     };
     pull();
     if (!desktop()) return;
-    const timer = window.setInterval(pull, 1500);
+    const timer = window.setInterval(pull, 2500);
     return () => window.clearInterval(timer);
   }, []);
 
@@ -108,27 +110,7 @@ export function PanelStudio({ stats, cursor, grok }: Props) {
       <PanelPalette theme={layout.theme} stats={stats} cursor={cursor} grok={grok} live={live} onStart={start} />
       <section className="studio-stage">
         <div className="flex items-center justify-between gap-3">
-          <p className="text-[12px] text-faint">Стекло 800×480</p>
-          <div className="seg">
-            <button
-              type="button"
-              aria-pressed={current ? columnsOf(current) === 1 : false}
-              onClick={() => {
-                if (current && columnsOf(current) !== 1) commit(setColumns(layout, page, 1));
-              }}
-            >
-              1 колонка
-            </button>
-            <button
-              type="button"
-              aria-pressed={current ? columnsOf(current) === 2 : false}
-              onClick={() => {
-                if (current && columnsOf(current) !== 2) commit(setColumns(layout, page, 2));
-              }}
-            >
-              2 колонки
-            </button>
-          </div>
+          <p className="text-[13px] text-muted">Превью платы · сетка 4×N · 800×480</p>
           <div className="flex min-w-0 items-center gap-3">
             <p className="truncate text-[12px] text-muted">{note || link}</p>
             <button type="button" className="quiet shrink-0" onClick={() => void api.closePanelStudio()}>
@@ -145,6 +127,10 @@ export function PanelStudio({ stats, cursor, grok }: Props) {
               data-slot={`p:${index}`}
               aria-selected={index === page}
               onPointerDown={(event) => start(event, { type: "page", index })}
+              onClick={() => {
+                setPage(index);
+                void api.panelGotoPage(index);
+              }}
             >
               {item.title || "страница"}
             </button>
@@ -159,6 +145,7 @@ export function PanelStudio({ stats, cursor, grok }: Props) {
             pageIndex={Math.min(page, layout.pages.length - 1)}
             pageCount={layout.pages.length}
             theme={layout.theme}
+            chrome={layout.chrome}
             selected={selected}
             drag={drag}
             hover={hover}
@@ -171,7 +158,7 @@ export function PanelStudio({ stats, cursor, grok }: Props) {
         )}
         <BoardShot live={live} />
         <p className="text-[12px] leading-relaxed text-faint">
-          Тяните виджет на левую или правую половину. Верхняя полоса ряда ставит его на всю ширину. На плате левая половина стекла листает назад, правая — вперёд.
+          Перетащите плитку на ячейку сетки · углы выбранной плитки — resize · занятые ячейки подсвечиваются
         </p>
       </section>
       <PanelInspector
@@ -197,24 +184,25 @@ export function PanelStudio({ stats, cursor, grok }: Props) {
 function ghostLabel(layout: PanelLayout, page: number, drag: DragPayload) {
   if (drag.type === "page") return layout.pages[drag.index]?.title || "страница";
   if (drag.type === "kind") return widgetMeta(drag.kind).label;
+  if (drag.type === "resize") return "размер";
   const widget = layout.pages[page]?.widgets[drag.index];
   return widget ? widgetMeta(widget.kind).label : "виджет";
 }
 
 function BoardShot({ live }: { live: PanelLive }) {
-  const age =
-    live.frameAgeMs != null ? Math.max(0, Math.round((Date.now() - live.frameAgeMs) / 1000)) : null;
+  const age = live.frameAgeMs != null ? Math.max(0, Math.round((Date.now() - live.frameAgeMs) / 1000)) : null;
   const label = !live.linked
     ? "плата не на USB"
     : live.frameErr
       ? live.frameErr
       : live.frameJpeg
-        ? `кадр с платы${age != null ? ` · ${age} с назад` : ""}${live.frameW && live.frameH ? ` · ${live.frameW}×${live.frameH}` : ""}`
-        : "ждём первый кадр с платы…";
+        ? `${age != null ? `${age} с назад` : "кадр"}${live.frameW && live.frameH ? ` · ${live.frameW}×${live.frameH}` : ""}`
+        : "ждём кадр…";
+
   return (
     <div className="board-shot">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-[12px] text-faint">Реальный экран</p>
+        <p className="text-[13px] text-muted">Реальный экран</p>
         <p className="truncate text-[12px] text-muted">{label}</p>
       </div>
       <div className="board-shot-frame">
