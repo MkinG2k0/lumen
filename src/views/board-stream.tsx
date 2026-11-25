@@ -1,0 +1,145 @@
+import { useEffect, useRef, useState } from "react";
+
+import { api, desktop } from "../api";
+import { captureJpeg } from "../lib/glass-capture";
+import {
+  defaultLayout,
+  fontScale,
+  packGlass,
+  pageMaxRow,
+  themeVars,
+  withTheme,
+  type PanelLayout,
+  type PanelLive,
+} from "../panel";
+import type { CursorStatus, GrokUsage, MachineStats } from "../types";
+import { Face, shownOf } from "./widget-face";
+
+const emptyLive: PanelLive = {
+  temp: null,
+  condition: "",
+  place: "",
+  humidity: null,
+  feels: null,
+  wind: null,
+  diskUsed: 0,
+  diskTotal: 0,
+  host: "",
+  linked: false,
+};
+
+type Props = {
+  stats: MachineStats;
+  cursor: CursorStatus | null;
+  grok: GrokUsage | null;
+};
+
+/** Скрытое 800×480 стекло → JPEG → Wi‑Fi стрим на плату (~2 FPS). */
+export function BoardStream({ stats, cursor, grok }: Props) {
+  const glass = useRef<HTMLDivElement>(null);
+  const busy = useRef(false);
+  const [layout, setLayout] = useState<PanelLayout>(defaultLayout);
+  const [live, setLive] = useState<PanelLive>(emptyLive);
+  const [page, setPage] = useState(0);
+  const [now, setNow] = useState(() => new Date());
+
+  useEffect(() => {
+    if (!desktop()) return;
+    const pull = () => {
+      void api.panelLayout().then((next) => setLayout(withTheme(next))).catch(() => undefined);
+      void api.panelLive().then((next) => {
+        setLive(next);
+        if (typeof next.page === "number") setPage(next.page);
+      }).catch(() => undefined);
+    };
+    pull();
+    const timer = window.setInterval(pull, 1500);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    if (!desktop()) return;
+    const tick = () => {
+      if (busy.current || !glass.current) return;
+      busy.current = true;
+      void captureJpeg(glass.current, 0.7)
+        .then((b64) => api.panelPushFrame(b64))
+        .catch(() => undefined)
+        .finally(() => {
+          busy.current = false;
+        });
+    };
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const current = layout.pages[Math.min(page, Math.max(0, layout.pages.length - 1))] ?? layout.pages[0];
+  if (!current) return null;
+  const headerOn = layout.chrome.header;
+  const cells = packGlass(current.widgets, headerOn);
+  const maxRow = Math.max(pageMaxRow(current.widgets), 1);
+
+  return (
+    <div className="board-stream" aria-hidden>
+      <div
+        ref={glass}
+        className="glass is-stream"
+        data-header={headerOn ? "1" : "0"}
+        data-rows={String(maxRow)}
+        style={themeVars(layout.theme)}
+      >
+        {headerOn && (
+          <div className="flex items-center px-4 pt-3">
+            {layout.chrome.title ? (
+              <span className="truncate text-[18px]">{current.title || "страница"}</span>
+            ) : (
+              <span />
+            )}
+            {layout.chrome.dots ? (
+              <span className="ml-4 flex gap-1.5">
+                {layout.pages.map((_, index) => (
+                  <i
+                    key={index}
+                    className={`block h-1.5 rounded-full ${index === page ? "w-4 bg-signal" : "w-2 bg-line"}`}
+                  />
+                ))}
+              </span>
+            ) : null}
+            {layout.chrome.clock ? (
+              <span className="ml-auto font-mono text-[14px] text-muted">
+                {now.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+              </span>
+            ) : null}
+          </div>
+        )}
+        {cells.map((cell) => {
+          const widget = current.widgets[cell.index];
+          if (!widget) return null;
+          const shown = shownOf(widget, stats, cursor, grok, live, now);
+          const showLabel = widget.opts?.showLabel !== false && widget.kind !== "text";
+          return (
+            <div
+              key={cell.index}
+              className="glass-card"
+              style={{ left: cell.x, top: cell.y, width: cell.w, height: cell.h }}
+            >
+              <Face
+                widget={widget}
+                cell={cell}
+                shown={shown}
+                stats={stats}
+                scale={fontScale(layout.theme.font)}
+                showLabel={showLabel}
+              />
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

@@ -66,6 +66,7 @@ export function Shell({
         if (desktop()) void api.focusWindow();
       }}
     >
+      <div className="visor-face">
       <header className="flex items-center gap-3 px-4 pt-3.5 pb-2">
         <button
           className="text-[13px] font-medium tracking-tight text-ink"
@@ -129,6 +130,7 @@ export function Shell({
       {!hotkeyHints && status ? (
         <p className="px-4 pb-2.5 text-right text-[11px] text-muted">{status}</p>
       ) : null}
+      </div>
     </section>
   );
 }

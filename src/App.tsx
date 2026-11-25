@@ -41,6 +41,7 @@ import { Home } from "./views/home";
 import { LoadView } from "./views/load";
 import { NotesView } from "./views/notes";
 import { ObsidianView } from "./views/obsidian";
+import { BoardStream } from "./views/board-stream";
 import { PanelView } from "./views/panel";
 import { PanelStudio } from "./views/panel-studio";
 import { translateHotkeyHint, type Hotkeys } from "./lib/hotkeys";
@@ -926,6 +927,7 @@ export default function App() {
           }}
         />
       )}
+      {desktop() ? <BoardStream stats={stats} cursor={cursor} grok={grok} /> : null}
     </Shell>
   );
 }

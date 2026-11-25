@@ -12,6 +12,7 @@ mod grok;
 mod models;
 mod panel;
 mod panel_layout;
+mod panel_stream;
 mod paste;
 mod sensors;
 mod state;
@@ -150,6 +151,7 @@ pub fn run() {
             clipboard::spawn(app.handle().clone());
             stats::spawn(app.handle().clone());
             panel::spawn(app.handle().clone());
+            panel_stream::start(app.handle().clone());
             if let Some(state) = app.try_state::<AppState>() {
                 devices::spawn(app.handle().clone(), state.root.clone());
             }
@@ -210,6 +212,10 @@ pub fn run() {
             panel::panel_goto_page,
             panel::panel_ports,
             panel::panel_set_port,
+            panel_stream::panel_push_frame,
+            panel_stream::panel_stream_status,
+            panel_stream::panel_wifi_get,
+            panel_stream::panel_wifi_set,
             window::hold_dismiss,
             window::hide_window,
             window::show_window,

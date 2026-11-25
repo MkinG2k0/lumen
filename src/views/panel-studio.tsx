@@ -191,25 +191,23 @@ function ghostLabel(layout: PanelLayout, page: number, drag: DragPayload) {
 
 function BoardShot({ live }: { live: PanelLive }) {
   const age = live.frameAgeMs != null ? Math.max(0, Math.round((Date.now() - live.frameAgeMs) / 1000)) : null;
-  const label = !live.linked
-    ? "плата не на USB"
-    : live.frameErr
-      ? live.frameErr
-      : live.frameJpeg
-        ? `${age != null ? `${age} с назад` : "кадр"}${live.frameW && live.frameH ? ` · ${live.frameW}×${live.frameH}` : ""}`
-        : "ждём кадр…";
+  const label = live.frameErr
+    ? live.frameErr
+    : live.frameJpeg
+      ? `стрим ПК → Wi‑Fi${age != null ? ` · ${age} с` : ""}${live.streamSeq != null ? ` · #${live.streamSeq}` : ""}`
+      : "ждём кадр хоста…";
 
   return (
     <div className="board-shot">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-[13px] text-muted">Реальный экран</p>
+        <p className="text-[13px] text-muted">Кадр на плату</p>
         <p className="truncate text-[12px] text-muted">{label}</p>
       </div>
       <div className="board-shot-frame">
         {live.frameJpeg ? (
-          <img src={live.frameJpeg} alt="кадр с платы" draggable={false} />
+          <img src={live.frameJpeg} alt="кадр стрима" draggable={false} />
         ) : (
-          <span className="board-shot-empty">{live.linked ? "снимок идёт по UART…" : "подключите плату"}</span>
+          <span className="board-shot-empty">хост рисует HTML → JPEG ~2 FPS</span>
         )}
       </div>
     </div>

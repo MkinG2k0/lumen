@@ -35,6 +35,8 @@ pub fn panel_resync(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 pub fn panel_goto_page(state: State<'_, AppState>, page: u8) -> Result<(), String> {
     *guard(&state.panel_page_req) = Some(page);
+    crate::panel_stream::set_page(page);
+    guard(&state.panel_live).page = Some(page);
     Ok(())
 }
 
@@ -159,7 +161,8 @@ fn serial_loop(app: AppHandle) {
     let mut disk_tick = 0u32;
     let mut sent_rev = 0u64;
     let mut force_lay = false;
-    let mut next_snap = Instant::now();
+    let mut stream_fp = String::new();
+    let mut force_stream = false;
     loop {
         if app
             .try_state::<AppState>()
@@ -168,6 +171,8 @@ fn serial_loop(app: AppHandle) {
             port = None;
             wait = Instant::now() - Duration::from_secs(30);
             force_lay = true;
+            force_stream = true;
+            stream_fp.clear();
             remember_frame(&app, None, None, None, Some("ресинк…".into()));
         }
         if port.is_none() && wait.elapsed() >= Duration::from_secs(4) {
@@ -175,7 +180,8 @@ fn serial_loop(app: AppHandle) {
             port = claim(&app);
             if port.is_some() {
                 force_lay = true;
-                next_snap = Instant::now() + Duration::from_secs(2);
+                force_stream = true;
+                stream_fp.clear();
                 remember_frame(&app, None, None, None, None);
             }
         }
@@ -198,37 +204,30 @@ fn serial_loop(app: AppHandle) {
                 if !failed {
                     sent_rev = rev;
                     force_lay = false;
-                    next_snap = Instant::now() + Duration::from_secs(2);
                 }
             }
             if !failed {
                 pull_page_file(&app);
                 if let Some(page) = take_page_request(&app) {
+                    crate::panel_stream::set_page(page);
                     let cmd = format!("PAGE {page}\n");
                     failed = link.write_all(cmd.as_bytes()).is_err() || link.flush().is_err();
-                    if !failed {
-                        // дать loop: PAGE → redraw → потом SNAP
-                        thread::sleep(Duration::from_millis(1200));
-                        next_snap = Instant::now();
-                    }
+                }
+            }
+            if !failed {
+                match push_stream_config(&app, link, &mut stream_fp, force_stream) {
+                    Ok(()) => force_stream = false,
+                    Err(()) => failed = true,
                 }
             }
             if !failed {
                 let line = encode(&current(&app), current_cursor(&app).as_ref(), grok.as_ref(), &live);
                 failed = link.write_all(line.as_bytes()).is_err() || link.flush().is_err();
             }
-            if !failed && Instant::now() >= next_snap {
-                match pull_snap(&mut **link, 1) {
-                    Ok((w, h, jpeg)) => {
-                        remember_frame(&app, Some(jpeg), Some(w), Some(h), None);
-                        next_snap = Instant::now() + Duration::from_secs(1);
-                    }
-                    Err(err) => {
-                        remember_frame(&app, None, None, None, Some(err));
-                        next_snap = Instant::now() + Duration::from_secs(5);
-                    }
-                }
+            if !failed {
+                drain_touch(&app, &mut **link);
             }
+            // UART SNAP отключён: пиксели идут хост→плата по Wi‑Fi JPEG.
             if failed {
                 port = None;
                 force_lay = true;
@@ -238,6 +237,78 @@ fn serial_loop(app: AppHandle) {
             }
         }
         thread::sleep(Duration::from_secs(1));
+    }
+}
+
+fn push_stream_config(
+    app: &AppHandle,
+    link: &mut Box<dyn SerialPort>,
+    sent_fp: &mut String,
+    force: bool,
+) -> Result<(), ()> {
+    let Some(state) = app.try_state::<AppState>() else {
+        return Err(());
+    };
+    let wifi = crate::panel_stream::load_wifi(&state.root);
+    let ip = crate::panel_stream::lan_ip();
+    let fp = format!(
+        "{ip}:{}|{}|{}",
+        crate::panel_stream::STREAM_PORT,
+        wifi.ssid,
+        wifi.pass
+    );
+    if !force && *sent_fp == fp {
+        return Ok(());
+    }
+    let host_line = format!("HOST {ip}:{}\n", crate::panel_stream::STREAM_PORT);
+    if link.write_all(host_line.as_bytes()).is_err() || link.flush().is_err() {
+        return Err(());
+    }
+    if !wifi.ssid.is_empty() {
+        let ssid = urlencoding::encode(&wifi.ssid);
+        let pass = urlencoding::encode(&wifi.pass);
+        let wifi_line = format!("WIFI ssid={ssid} pass={pass}\n");
+        if link.write_all(wifi_line.as_bytes()).is_err() || link.flush().is_err() {
+            return Err(());
+        }
+    }
+    if link.write_all(b"MODE stream\n").is_err() || link.flush().is_err() {
+        return Err(());
+    }
+    *sent_fp = fp;
+    Ok(())
+}
+
+fn drain_touch(app: &AppHandle, port: &mut dyn SerialPort) {
+    let mut buf = [0u8; 256];
+    let _ = port.set_timeout(Duration::from_millis(15));
+    let mut acc = String::new();
+    loop {
+        match port.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                acc.push_str(&String::from_utf8_lossy(&buf[..n]));
+                while let Some(idx) = acc.find('\n') {
+                    let line = acc[..idx].trim().trim_end_matches('\r').to_string();
+                    acc = acc[idx + 1..].to_string();
+                    if let Some(rest) = line.strip_prefix("TOUCH ") {
+                        let side = rest.trim().parse::<i8>().unwrap_or(1);
+                        let dir = if side == 0 { -1 } else { 1 };
+                        let count = app
+                            .try_state::<AppState>()
+                            .map(|s| guard(&s.panel).pages.len().min(255) as u8)
+                            .unwrap_or(1);
+                        let page = crate::panel_stream::bump_page(dir, count);
+                        if let Some(state) = app.try_state::<AppState>() {
+                            *guard(&state.panel_page_req) = Some(page);
+                            guard(&state.panel_live).page = Some(page);
+                        }
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::TimedOut => break,
+            Err(_) => break,
+        }
     }
 }
 

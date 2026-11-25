@@ -104,10 +104,30 @@ export type PanelLive = {
   frameH?: number | null;
   frameAgeMs?: number | null;
   frameErr?: string | null;
+  page?: number | null;
+  streamUrl?: string | null;
+  streamSeq?: number | null;
+  wifiSsid?: string | null;
   /** Температура ESP с платы (если пришла в live) */
   boardTemp?: number | null;
   boardHeap?: number | null;
   boardPsram?: number | null;
+};
+
+export type PanelWifiConfig = {
+  ssid: string;
+  pass: string;
+};
+
+export type PanelStreamStatus = {
+  url: string;
+  lanIp: string;
+  port: number;
+  seq: number;
+  ageMs?: number | null;
+  bytes: number;
+  wifi: PanelWifiConfig;
+  page: number;
 };
 
 export type PanelPortInfo = {

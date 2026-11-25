@@ -2,7 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import isString from "lodash/isString";
 
-import { defaultLayout, type PanelLayout, type PanelLive, type PanelPortInfo } from "./panel";
+import {
+  defaultLayout,
+  type PanelLayout,
+  type PanelLive,
+  type PanelPortInfo,
+  type PanelStreamStatus,
+  type PanelWifiConfig,
+} from "./panel";
 import { DEFAULT_AI_ENDPOINT, defaultFeatures, defaultUiTheme, type AiConfigStatus, type ChatThread, type ChatTurn, type Clip, type ClipboardLayout, type CursorStatus, type DebugSnapshot, type DeviceBattery, type FeatureId, type GrokUsage, type KeyStatus, type KillResult, type MachineStats, type Note, type ObsidianNote, type OcrResult, type UiTheme, type WindowPrefs } from "./types";
 
 export function desktop(): boolean {
@@ -373,6 +380,10 @@ export const api = {
           linked: false,
           frameJpeg: null,
           frameErr: "в браузере снимка с платы нет",
+          page: 0,
+          streamUrl: null,
+          streamSeq: null,
+          wifiSsid: null,
         }),
   panelResync: () => (desktop() ? call<void>("panel_resync") : Promise.resolve()),
   panelPorts: () => (desktop() ? call<PanelPortInfo[]>("panel_ports") : Promise.resolve([])),
@@ -380,6 +391,27 @@ export const api = {
     desktop() ? call<void>("panel_set_port", { port }) : Promise.resolve(),
   panelGotoPage: (page: number) =>
     desktop() ? call<void>("panel_goto_page", { page }) : Promise.resolve(),
+  panelPushFrame: (jpegBase64: string) =>
+    desktop() ? call<void>("panel_push_frame", { jpegBase64 }) : Promise.resolve(),
+  panelStreamStatus: () =>
+    desktop()
+      ? call<PanelStreamStatus>("panel_stream_status")
+      : Promise.resolve({
+          url: "http://127.0.0.1:17865/frame.jpg",
+          lanIp: "127.0.0.1",
+          port: 17865,
+          seq: 0,
+          ageMs: null,
+          bytes: 0,
+          wifi: { ssid: "", pass: "" },
+          page: 0,
+        }),
+  panelWifiGet: () =>
+    desktop() ? call<PanelWifiConfig>("panel_wifi_get") : Promise.resolve({ ssid: "", pass: "" }),
+  panelWifiSet: (ssid: string, pass: string) =>
+    desktop()
+      ? call<PanelWifiConfig>("panel_wifi_set", { ssid, pass })
+      : Promise.resolve({ ssid, pass }),
   hide: () =>
     desktop()
       ? call<void>("hide_window", { label: getCurrentWindow().label })

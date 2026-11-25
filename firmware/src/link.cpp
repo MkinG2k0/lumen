@@ -3,7 +3,46 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "wstream.h"
 #include "ui.h"
+
+static void urlDecode(char *dst, size_t n, const char *src) {
+    if (n == 0) return;
+    size_t o = 0;
+    for (size_t i = 0; src[i] && o + 1 < n; i++) {
+        if (src[i] == '%' && src[i + 1] && src[i + 2]) {
+            char hex[3] = {src[i + 1], src[i + 2], 0};
+            dst[o++] = static_cast<char>(strtol(hex, nullptr, 16));
+            i += 2;
+        } else if (src[i] == '+') {
+            dst[o++] = ' ';
+        } else {
+            dst[o++] = src[i];
+        }
+    }
+    dst[o] = 0;
+}
+
+static void applyWifi(char *body) {
+    char ssid[64] = {};
+    char pass[64] = {};
+    char *token = strtok(body, " ");
+    while (token) {
+        char *eq = strchr(token, '=');
+        if (eq) {
+            *eq = 0;
+            const char *key = token;
+            const char *value = eq + 1;
+            if (strcmp(key, "ssid") == 0) urlDecode(ssid, sizeof(ssid), value);
+            else if (strcmp(key, "pass") == 0) urlDecode(pass, sizeof(pass), value);
+        }
+        token = strtok(nullptr, " ");
+    }
+    if (ssid[0]) {
+        streamSetWifi(ssid, pass);
+        Serial.printf("wifi set %s\n", ssid);
+    }
+}
 
 static char line[1280];
 static size_t len = 0;
@@ -417,6 +456,16 @@ void linkPoll(HostStats &stats, PanelLayout &layout) {
         len = 0;
         if (strcmp(line, "?") == 0) {
             Serial.println("LUMEN-PANEL");
+        } else if (strncmp(line, "WIFI ", 5) == 0) {
+            inLay = false;
+            applyWifi(line + 5);
+        } else if (strncmp(line, "HOST ", 5) == 0) {
+            inLay = false;
+            streamSetHost(line + 5);
+            Serial.printf("host %s\n", line + 5);
+        } else if (strncmp(line, "MODE ", 5) == 0) {
+            inLay = false;
+            streamSetMode(strcmp(line + 5, "stream") == 0 || strcmp(line + 5, "1") == 0);
         } else if (strncmp(line, "SNAP", 4) == 0) {
             inLay = false;
             // не шлём кадр здесь: сначала PAGE/redraw в loop, потом linkTakeSnap

@@ -131,6 +131,7 @@ html,
 body,
 #root {
   height: 100%;
+  overflow: hidden;
 }
 
 body {
@@ -375,6 +376,24 @@ div.studio.is-dragging {
   line-height: normal;
 }
 
+.board-stream {
+  position: fixed;
+  left: -10000px;
+  top: 0;
+  width: 800px;
+  height: 480px;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 1;
+  z-index: -1;
+}
+
+.glass.is-stream {
+  zoom: 1;
+  border-radius: 0;
+  border: none;
+}
+
 button,
 input,
 textarea,
@@ -416,26 +435,23 @@ html.preview #root {
 }
 
 .visor {
-  position: relative;
-  display: flex;
-  height: 100%;
-  min-height: 0;
-  flex-direction: column;
+  position: fixed;
+  inset: 0;
   overflow: hidden;
   border: 0;
   border-radius: 18px;
   background: var(--color-panel);
 }
 
-/* Stroke above children — inset box-shadow is covered by header/stage/nav */
-.visor::after {
-  content: "";
+.visor-face {
   position: absolute;
   inset: 0;
-  z-index: 40;
-  pointer-events: none;
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
   border-radius: inherit;
-  border: 1px solid var(--color-line);
+  background: var(--color-panel);
 }
 
 .stage {
@@ -726,7 +742,7 @@ html.preview #root {
   width: min(100%, 420px);
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid var(--color-line);
+  border: 2px solid var(--color-line);
   border-radius: 16px;
   background:
     linear-gradient(180deg, var(--color-sheen), transparent 40%),

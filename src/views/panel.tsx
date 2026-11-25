@@ -39,16 +39,28 @@ export function PanelView() {
   const [ports, setPorts] = useState<PanelPortInfo[]>([]);
   const [error, setError] = useState("");
   const [resyncing, setResyncing] = useState(false);
+  const [ssid, setSsid] = useState("");
+  const [pass, setPass] = useState("");
+  const [streamUrl, setStreamUrl] = useState("");
+  const [wifiNote, setWifiNote] = useState("");
 
   useEffect(() => {
     if (!desktop()) return;
     const pullLive = () => {
       void api.panelLive().then(setLive).catch(() => undefined);
       void api.panelLayout().then(setLayout).catch(() => undefined);
+      void api
+        .panelStreamStatus()
+        .then((s) => setStreamUrl(s.url))
+        .catch(() => undefined);
     };
     const pullPorts = () => {
       void api.panelPorts().then(setPorts).catch(() => undefined);
     };
+    void api.panelWifiGet().then((w) => {
+      setSsid(w.ssid);
+      setPass(w.pass);
+    });
     pullLive();
     pullPorts();
     const liveTimer = window.setInterval(pullLive, resyncing ? 1000 : 4000);
@@ -98,6 +110,20 @@ export function PanelView() {
       });
   };
 
+  const saveWifi = () => {
+    if (!desktop()) return;
+    setWifiNote("");
+    void api
+      .panelWifiSet(ssid, pass)
+      .then(() => {
+        setWifiNote(live.linked ? "сохранено · уйдёт на плату по USB" : "сохранено · подключи плату для провижна");
+        if (live.linked) void api.panelResync();
+      })
+      .catch((reason: unknown) => {
+        setWifiNote(reason instanceof Error ? reason.message : "не сохранилось");
+      });
+  };
+
   return (
     <div className="flex flex-col gap-6 px-1 pt-2">
       <div className="px-1">
@@ -115,11 +141,36 @@ export function PanelView() {
         </p>
         <p className="mt-1 text-[13px] leading-relaxed text-muted">
           {live.linked
-            ? `Guition JC8048W550C · ${live.port || "CH340"}`
+            ? `Guition JC8048W550C · ${live.port || "CH340"} · JPEG по Wi‑Fi`
             : pref
               ? `Ждём ${pref}: после перетыкания USB выбери новый COM, если номер сменился.`
-              : "Раскладка уйдёт на стекло, когда плата появится на USB."}
+              : "USB нужен для провижна Wi‑Fi; картинка идёт по сети."}
         </p>
+      </div>
+      <div className="flex flex-col gap-2 px-1">
+        <p className="text-[12px] text-faint">Wi‑Fi панели</p>
+        <label className="flex flex-col gap-1">
+          <span className="text-[13px] text-muted">SSID</span>
+          <input className="field" value={ssid} onChange={(e) => setSsid(e.target.value)} placeholder="домашняя сеть" />
+        </label>
+        <label className="flex flex-col gap-1">
+          <span className="text-[13px] text-muted">Пароль</span>
+          <input
+            className="field"
+            type="password"
+            value={pass}
+            onChange={(e) => setPass(e.target.value)}
+            placeholder="••••••••"
+          />
+        </label>
+        <button type="button" className="row" onClick={saveWifi}>
+          <span className="text-[13px]">Сохранить Wi‑Fi</span>
+          <span className="hint">NVS</span>
+        </button>
+        {wifiNote ? <p className="text-[12px] text-muted">{wifiNote}</p> : null}
+        {streamUrl ? (
+          <p className="text-[11px] leading-relaxed text-faint break-all">Стрим: {streamUrl}</p>
+        ) : null}
       </div>
       <label className="flex flex-col gap-1 px-1">
         <span className="text-[13px] text-muted">COM-порт</span>

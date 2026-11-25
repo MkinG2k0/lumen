@@ -1069,6 +1069,46 @@ static void values(Arduino_GFX *gfx, const PanelPage &page, const Cell *cells, i
     }
 }
 
+void uiShowStatus(const char *title, const char *line2, const char *line3, bool ok) {
+    if (!fbPanel && !frame) {
+        Serial.println("status err no-dst");
+        return;
+    }
+    // Ярко и однозначно: почти-чёрный 0x0320/0x00AB выглядел как «чёрный экран».
+    const uint16_t bg = ok ? RGB565(16, 110, 56) : RGB565(24, 72, 160);
+    const uint16_t accent = ok ? RGB565(120, 255, 160) : RGB565(255, 220, 80);
+    const uint16_t muted = RGB565(200, 210, 230);
+
+    // Рисуем прямо в живой FB панели (как гарантированный путь), frame — зеркало.
+    Arduino_GFX *live = fbPanel ? static_cast<Arduino_GFX *>(fbPanel) : static_cast<Arduino_GFX *>(frame);
+    live->fillScreen(bg);
+    paint(live, FONT_MD, 40, 160, 0xFFFF, title ? title : "");
+    if (line2 && line2[0]) {
+        paint(live, FONT_SM, 40, 200, accent, line2);
+    }
+    if (line3 && line3[0]) {
+        paint(live, FONT_SM, 40, 240, muted, line3);
+    }
+    paint(live, FONT_SM, 40, 300, muted, "Lumen panel · phase1");
+
+    uint16_t *fb = fbPanel ? fbPanel->getFramebuffer() : nullptr;
+    if (fb) {
+        Cache_WriteBack_Addr(reinterpret_cast<uint32_t>(fb), 800u * 480u * 2u);
+    }
+    if (frame && fbPanel) {
+        // держим offscreen в синхроне на случай следующего publishFrame из uiDraw
+        frame->fillScreen(bg);
+        paint(frame, FONT_MD, 40, 160, 0xFFFF, title ? title : "");
+        if (line2 && line2[0]) paint(frame, FONT_SM, 40, 200, accent, line2);
+        if (line3 && line3[0]) paint(frame, FONT_SM, 40, 240, muted, line3);
+        paint(frame, FONT_SM, 40, 300, muted, "Lumen panel · phase1");
+    }
+    Serial.printf("status paint ok=%d bg=%04x mid=%04x\n",
+                  ok ? 1 : 0,
+                  bg,
+                  fb ? fb[800 * 240 + 400] : 0);
+}
+
 void uiDraw(Arduino_GFX *gfx, const PanelLayout &layout, uint8_t page, const HostStats &stats) {
     bindTheme(layout);
     Arduino_GFX *dst = frame ? static_cast<Arduino_GFX *>(frame) : gfx;

@@ -518,7 +518,9 @@ pub fn panel_save(state: State<'_, AppState>, layout: PanelLayout) -> Result<Pan
 
 #[tauri::command]
 pub fn panel_live(state: State<'_, AppState>) -> PanelLive {
-    guard(&state.panel_live).clone()
+    let mut live = guard(&state.panel_live).clone();
+    crate::panel_stream::fill_live_stream(&mut live, &state.root);
+    live
 }
 
 #[cfg(test)]

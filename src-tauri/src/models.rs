@@ -567,7 +567,7 @@ pub struct PanelLive {
     /// Выбранный в настройках COM; None = авто (CH340 + LUMEN-PANEL).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port_pref: Option<String>,
-    /// data:image/jpeg;base64,… — снимок стекла с платы (с лагом UART)
+    /// data:image/jpeg;base64,… — кадр, который хост отдаёт на плату (Wi‑Fi JPEG)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame_jpeg: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -578,6 +578,15 @@ pub struct PanelLive {
     pub frame_age_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame_err: Option<String>,
+    /// Текущая страница на хосте (стрим / Studio)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wifi_ssid: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
