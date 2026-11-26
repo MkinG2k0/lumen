@@ -649,12 +649,14 @@ fn remember_live(app: &AppHandle, disk_used: u64, disk_total: u64, port: Option<
     app.try_state::<AppState>()
         .map(|state| {
             let pref = guard(&state.panel_port).clone();
+            let devices = crate::devices::peek(&state.root);
             let mut live = guard(&state.panel_live);
             live.disk_used = disk_used;
             live.disk_total = disk_total;
             live.linked = port.is_some();
             live.port = port;
             live.port_pref = pref;
+            live.devices = devices;
             if live.host.is_empty() {
                 live.host = host_name();
             }
@@ -800,8 +802,18 @@ fn encode(stats: &MachineStats, cursor: Option<&CursorStatus>, grok: Option<&Gro
         "na".into()
     };
     let (hour, minute, second, day, wday) = local_time();
+    let (top_name, top_cpu) = stats
+        .cpu_top
+        .first()
+        .map(|hit| (word(&hit.name, 18), one(hit.cpu)))
+        .unwrap_or_else(|| ("na".into(), "na".into()));
+    let (gpu_top_name, gpu_top) = stats
+        .gpu_top
+        .first()
+        .map(|hit| (word(&hit.name, 18), one(hit.gpu)))
+        .unwrap_or_else(|| ("na".into(), "na".into()));
     format!(
-        "STAT cpu={cpu} ct={ct} cw={cw} mhz={mhz} mu={mu} mt={mt} gl={gl} gt={gt} gw={gw} gmu={gmu} gmt={gmt} gmhz={gmhz} up={up} cores={cores} ck={ck} gpu={gpu} host={host} clk={clk} sec={sec} day={day} wday={wday} cr={cr} cm={cm} cn={cn} cpl={cpl} ca={ca} ci={ci} cto={cto} cu={cu} ce={ce} du={du} dt={dt} wt={wt} wc={wc} wp={wp} wh={wh} wf={wf} ww={ww} gp={gp} ge={ge} pz={pz} pp={pp} pl={pl} pn={pn} ps={ps}\n",
+        "STAT cpu={cpu} ct={ct} cw={cw} mhz={mhz} mu={mu} mt={mt} gl={gl} gt={gt} gw={gw} gmu={gmu} gmt={gmt} gmhz={gmhz} up={up} cores={cores} ck={ck} gpu={gpu} host={host} clk={clk} sec={sec} day={day} wday={wday} cr={cr} cm={cm} cn={cn} cpl={cpl} ca={ca} ci={ci} cto={cto} cu={cu} ce={ce} du={du} dt={dt} wt={wt} wc={wc} wp={wp} wh={wh} wf={wf} ww={ww} wu={wu} gp={gp} ge={ge} pz={pz} pp={pp} pl={pl} pn={pn} ps={ps} pnt={pnt} pbt={pbt} pe={pe} tn={tn} tp={tp} gn={gn} gtp={gtp} dv={dv}\n",
         cpu = one(stats.cpu),
         ct = opt(stats.cpu_temp),
         cw = opt(stats.cpu_watts),
@@ -839,6 +851,7 @@ fn encode(stats: &MachineStats, cursor: Option<&CursorStatus>, grok: Option<&Gro
         wh = live.humidity.map(|item| item.to_string()).unwrap_or_else(|| "na".into()),
         wf = live.feels.map(one).unwrap_or_else(|| "na".into()),
         ww = live.wind.map(one).unwrap_or_else(|| "na".into()),
+        wu = live.uv.map(one).unwrap_or_else(|| "na".into()),
         gp = grok.map(|item| format!("{:.0}", item.used_percent)).unwrap_or_else(|| "na".into()),
         ge = date10(grok.and_then(|item| item.period_end.as_deref()).unwrap_or("")),
         pz = if live.prayer.len() >= 29 { live.prayer.as_str() } else { "na" },
@@ -846,7 +859,95 @@ fn encode(stats: &MachineStats, cursor: Option<&CursorStatus>, grok: Option<&Gro
         pl = live.print_left.map(|item| item.to_string()).unwrap_or_else(|| "na".into()),
         pn = word(&live.print_name, 28),
         ps = if live.print_state.is_empty() { "na".into() } else { word(&live.print_state, 8) },
+        pnt = live.print_nozzle.map(one).unwrap_or_else(|| "na".into()),
+        pbt = live.print_bed.map(one).unwrap_or_else(|| "na".into()),
+        pe = if live.print_error { "1" } else { "0" },
+        tn = top_name,
+        tp = top_cpu,
+        gn = gpu_top_name,
+        gtp = gpu_top,
+        dv = pack_devices(&live.devices),
     )
+}
+
+fn pack_devices(devices: &[crate::devices::DeviceBattery]) -> String {
+    let mut ranked: Vec<_> = devices.iter().collect();
+    ranked.sort_by(|a, b| {
+        b.connected
+            .cmp(&a.connected)
+            .then_with(|| {
+                let ap = a.percent.unwrap_or(255);
+                let bp = b.percent.unwrap_or(255);
+                ap.cmp(&bp)
+            })
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    let mut parts = Vec::new();
+    for device in ranked.into_iter().take(3) {
+        let name = word(&short_device_name(&device.name, &device.kind), 10);
+        let body = if device.left_percent.is_some()
+            || device.right_percent.is_some()
+            || device.case_percent.is_some()
+        {
+            format!(
+                "{}.{}.{}",
+                device
+                    .left_percent
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "-".into()),
+                device
+                    .right_percent
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "-".into()),
+                device
+                    .case_percent
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "-".into()),
+            )
+        } else if let Some(pct) = device.percent {
+            format!("{pct}")
+        } else {
+            "na".into()
+        };
+        let mark = if !device.connected {
+            "!"
+        } else if device.charging {
+            "+"
+        } else {
+            ""
+        };
+        parts.push(format!("{name}:{body}{mark}"));
+    }
+    if parts.is_empty() {
+        "na".into()
+    } else {
+        parts.join(",")
+    }
+}
+
+fn short_device_name(name: &str, kind: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("airpods") {
+        return "AirPods".into();
+    }
+    if lower.contains("mx master") || lower.contains("mx ") {
+        return "MX".into();
+    }
+    if lower.contains("pro x") {
+        return "PRO_X".into();
+    }
+    if kind.eq_ignore_ascii_case("mouse") {
+        return "Mouse".into();
+    }
+    if kind.eq_ignore_ascii_case("headset") || kind.eq_ignore_ascii_case("headphones") {
+        return "Headset".into();
+    }
+    name.split_whitespace()
+        .next()
+        .unwrap_or(name)
+        .chars()
+        .take(10)
+        .collect()
 }
 
 fn one(value: f32) -> String {

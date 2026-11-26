@@ -48,6 +48,20 @@ fn client() -> Result<reqwest::blocking::Client, String> {
         .map_err(|e| e.to_string())
 }
 
+fn resolve_langs(text: &str, source: &str, target: &str) -> (String, String) {
+    let from = if source == "auto" {
+        guess(text).to_string()
+    } else {
+        source.to_string()
+    };
+    let to = if from == target {
+        if from == "ru" { "en" } else { "ru" }.to_string()
+    } else {
+        target.to_string()
+    };
+    (from, to)
+}
+
 fn parse_google(json: &serde_json::Value) -> Option<String> {
     let segments = json.get(0)?.as_array()?;
     let mut out = String::new();
@@ -103,6 +117,10 @@ fn translate_mymemory(
         .map_err(|e| format!("Переводчик не ответил: {e}"))?
         .json()
         .map_err(|e| format!("Ответ переводчика не читается: {e}"))?;
+    parse_mymemory(&body)
+}
+
+fn parse_mymemory(body: &serde_json::Value) -> Result<String, String> {
     let value = body
         .pointer("/responseData/translatedText")
         .and_then(|item| item.as_str())
@@ -120,26 +138,20 @@ pub fn translate_chunk(text: &str, source: &str, target: &str) -> Result<String,
     if text.is_empty() {
         return Ok(String::new());
     }
-    let from = if source == "auto" {
-        guess(text)
-    } else {
-        source
-    };
-    let mut to = target;
-    if from == to {
-        to = if from == "ru" { "en" } else { "ru" };
-    }
+    let (from, to) = resolve_langs(text, source, target);
     let client = client()?;
-    match translate_google(&client, text, to) {
+    match translate_google(&client, text, &to) {
         Ok(value) => Ok(value),
-        Err(google_err) => translate_mymemory(&client, text, from, to).map_err(|memory_err| {
+        Err(google_err) => translate_mymemory(&client, text, &from, &to).map_err(|memory_err| {
             format!("{google_err}; запасной сервис: {memory_err}")
         }),
     }
 }
 
-#[tauri::command]
-pub fn translate_text(text: String, source: String, target: String) -> Result<String, String> {
+fn compose<F>(text: &str, source: &str, target: &str, mut chunk: F) -> Result<String, String>
+where
+    F: FnMut(&str, &str, &str) -> Result<String, String>,
+{
     let text = text.trim();
     if text.is_empty() {
         return Err("Вставьте текст".into());
@@ -147,7 +159,7 @@ pub fn translate_text(text: String, source: String, target: String) -> Result<St
     if text.chars().count() > 8000 {
         return Err("Текст длиннее 8000 знаков".into());
     }
-    if !allowed(&source) || !allowed(&target) || target == "auto" {
+    if !allowed(source) || !allowed(target) || target == "auto" {
         return Err("Неизвестная пара языков".into());
     }
     let mut translated = String::new();
@@ -156,11 +168,97 @@ pub fn translate_text(text: String, source: String, target: String) -> Result<St
             translated.push_str("\n\n");
             continue;
         }
-        let value = translate_chunk(piece.trim(), &source, &target)?;
+        let value = chunk(piece.trim(), source, target)?;
         if !translated.is_empty() && !translated.ends_with("\n\n") {
             translated.push(' ');
         }
         translated.push_str(&value);
     }
     Ok(translated.trim().to_string())
+}
+
+#[tauri::command]
+pub fn translate_text(text: String, source: String, target: String) -> Result<String, String> {
+    compose(&text, &source, &target, translate_chunk)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn echo(text: &str, source: &str, target: &str) -> Result<String, String> {
+        Ok(format!("{source}>{target}:{text}"))
+    }
+
+    #[test]
+    fn guesses_cyrillic_as_russian() {
+        assert_eq!(guess("Привет, мир"), "ru");
+        assert_eq!(guess("Hello, world"), "en");
+        assert_eq!(guess("ok да"), "ru");
+        assert_eq!(guess("hello я"), "en");
+        assert_eq!(guess("12345"), "en");
+    }
+
+    #[test]
+    fn flips_pair_when_source_matches_target() {
+        assert_eq!(resolve_langs("Привет", "auto", "ru"), ("ru".into(), "en".into()));
+        assert_eq!(resolve_langs("Hello", "auto", "ru"), ("en".into(), "ru".into()));
+        assert_eq!(resolve_langs("Hello", "en", "en"), ("en".into(), "ru".into()));
+        assert_eq!(resolve_langs("Hallo", "de", "ru"), ("de".into(), "ru".into()));
+    }
+
+    #[test]
+    fn splits_long_text_and_keeps_paragraphs() {
+        let text = format!("{}\n\n{}", "word ".repeat(200), "tail");
+        let parts = pieces(&text);
+        assert_eq!(parts.iter().filter(|part| part.as_str() == "\n\n").count(), 1);
+        let chunks: Vec<_> = parts.into_iter().filter(|part| part != "\n\n").collect();
+        assert!(chunks.len() >= 3);
+        assert!(chunks.iter().all(|part| part.chars().count() <= 420));
+        assert_eq!(chunks.last().map(String::as_str), Some("tail"));
+    }
+
+    #[test]
+    fn rejects_empty_unknown_and_oversized_text() {
+        let err = |text: &str, source: &str, target: &str| {
+            compose(text, source, target, echo).unwrap_err()
+        };
+        assert_eq!(err("   ", "auto", "ru"), "Вставьте текст");
+        assert_eq!(err("hi", "nope", "ru"), "Неизвестная пара языков");
+        assert_eq!(err("hi", "en", "auto"), "Неизвестная пара языков");
+        let huge = "я".repeat(8001);
+        assert_eq!(err(&huge, "ru", "en"), "Текст длиннее 8000 знаков");
+    }
+
+    #[test]
+    fn joins_paragraphs_and_stops_on_chunk_error() {
+        let text = compose("Hello\n\nworld", "en", "ru", echo).unwrap();
+        assert_eq!(text, "en>ru:Hello\n\nen>ru:world");
+        let err = compose("Hello", "en", "ru", |_, _, _| Err("сеть".into())).unwrap_err();
+        assert_eq!(err, "сеть");
+    }
+
+    #[test]
+    fn reads_google_segments() {
+        let body = serde_json::json!([[["Раз ", "One"], ["два", "two"]]]);
+        assert_eq!(parse_google(&body).as_deref(), Some("Раз два"));
+        assert!(parse_google(&serde_json::json!([])).is_none());
+        assert!(parse_google(&serde_json::json!([[["   "]]])).is_none());
+    }
+
+    #[test]
+    fn reads_mymemory_and_rejects_the_quota_warning() {
+        let ok = serde_json::json!({"responseData": {"translatedText": " Привет "}});
+        assert_eq!(parse_mymemory(&ok).unwrap(), "Привет");
+        let warning = serde_json::json!({
+            "responseData": {"translatedText": "MYMEMORY WARNING: YOU USED ALL"}
+        });
+        assert!(parse_mymemory(&warning).is_err());
+        assert!(parse_mymemory(&serde_json::json!({})).is_err());
+    }
+
+    #[test]
+    fn blank_chunk_does_not_call_the_network() {
+        assert_eq!(translate_chunk("   ", "en", "ru").unwrap(), "");
+    }
 }

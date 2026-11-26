@@ -116,6 +116,11 @@ fn scanning() -> &'static AtomicBool {
     &FLAG
 }
 
+/// Снимок заряда для панели (без нового скана).
+pub fn peek(root: &Path) -> Vec<DeviceBattery> {
+    read_cached(root)
+}
+
 fn read_cached(root: &Path) -> Vec<DeviceBattery> {
     if let Ok(guard) = live_cache().lock() {
         if let Some(entry) = guard.as_ref() {

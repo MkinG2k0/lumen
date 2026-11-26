@@ -70,6 +70,9 @@ void setup() {
     stats.weatherHum = NAN;
     stats.weatherFeels = NAN;
     stats.weatherWind = NAN;
+    stats.weatherUv = NAN;
+    stats.topCpu = NAN;
+    stats.gpuTop = NAN;
     stats.grokPercent = NAN;
     layoutDefault(layout);
     linkBegin();

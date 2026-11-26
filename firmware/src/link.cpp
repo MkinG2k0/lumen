@@ -147,11 +147,20 @@ static void apply(HostStats &stats, char *body) {
             else if (strcmp(key, "wh") == 0) stats.weatherHum = parseFloat(value);
             else if (strcmp(key, "wf") == 0) stats.weatherFeels = parseFloat(value);
             else if (strcmp(key, "ww") == 0) stats.weatherWind = parseFloat(value);
+            else if (strcmp(key, "wu") == 0) stats.weatherUv = parseFloat(value);
+            else if (strcmp(key, "tn") == 0) copyToken(stats.topName, sizeof(stats.topName), value);
+            else if (strcmp(key, "tp") == 0) stats.topCpu = parseFloat(value);
+            else if (strcmp(key, "gn") == 0) copyToken(stats.gpuTopName, sizeof(stats.gpuTopName), value);
+            else if (strcmp(key, "gtp") == 0) stats.gpuTop = parseFloat(value);
+            else if (strcmp(key, "dv") == 0) copyToken(stats.devices, sizeof(stats.devices), value);
             else if (strcmp(key, "pz") == 0) copyToken(stats.prayer, sizeof(stats.prayer), value);
             else if (strcmp(key, "pp") == 0) stats.printPct = parseFloat(value);
             else if (strcmp(key, "pl") == 0) stats.printLeft = strcmp(value, "na") == 0 ? -1 : atoi(value);
             else if (strcmp(key, "pn") == 0) copyToken(stats.printName, sizeof(stats.printName), value);
             else if (strcmp(key, "ps") == 0) copyToken(stats.printState, sizeof(stats.printState), value);
+            else if (strcmp(key, "pnt") == 0) stats.printNozzle = parseFloat(value);
+            else if (strcmp(key, "pbt") == 0) stats.printBed = parseFloat(value);
+            else if (strcmp(key, "pe") == 0) stats.printError = strcmp(value, "1") == 0;
             else if (strcmp(key, "gp") == 0) stats.grokPercent = parseFloat(value);
             else if (strcmp(key, "ge") == 0) copyToken(stats.grokEnd, sizeof(stats.grokEnd), value);
         }
@@ -220,6 +229,9 @@ static void optsDefault(WidgetOpts &opts, WidgetKind kind) {
     opts.place = true;
     opts.condition = true;
     opts.humidity = true;
+    opts.feels = true;
+    opts.wind = true;
+    opts.uv = true;
     opts.detail = true;
     opts.temp = true;
     opts.watts = true;
@@ -279,6 +291,9 @@ static void pushOpts(char *body) {
             else if (strcmp(token, "pl") == 0) widget.opts.place = flagOf(value, true);
             else if (strcmp(token, "cd") == 0) widget.opts.condition = flagOf(value, true);
             else if (strcmp(token, "hu") == 0) widget.opts.humidity = flagOf(value, true);
+            else if (strcmp(token, "fl") == 0) widget.opts.feels = flagOf(value, true);
+            else if (strcmp(token, "wn") == 0) widget.opts.wind = flagOf(value, true);
+            else if (strcmp(token, "uv") == 0) widget.opts.uv = flagOf(value, true);
             else if (strcmp(token, "dt") == 0) widget.opts.detail = flagOf(value, true);
             else if (strcmp(token, "tp") == 0) widget.opts.temp = flagOf(value, true);
             else if (strcmp(token, "wt") == 0) widget.opts.watts = flagOf(value, true);
@@ -334,6 +349,8 @@ static WidgetKind kindOf(const char *name) {
     if (strcmp(name, "board") == 0) return WidgetKind::Board;
     if (strcmp(name, "prayer") == 0) return WidgetKind::Prayer;
     if (strcmp(name, "print") == 0) return WidgetKind::Print;
+    if (strcmp(name, "devices") == 0) return WidgetKind::Devices;
+    if (strcmp(name, "top") == 0) return WidgetKind::Top;
     return WidgetKind::Text;
 }
 

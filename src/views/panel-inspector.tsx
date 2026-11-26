@@ -41,12 +41,12 @@ function PrintLink() {
       <p className="px-1 text-[11px] leading-relaxed text-faint">
         P1S в локальной сети. На принтере открой сеть: IP, серийный номер и код доступа.
       </p>
-      <input className="field" placeholder="IP" value={host} onChange={(event) => setHost(event.target.value)} />
-      <input className="field" placeholder="Серийный номер" value={serial} onChange={(event) => setSerial(event.target.value)} />
-      <input className="field" placeholder="Код доступа" value={code} onChange={(event) => setCode(event.target.value)} />
+      <input className="w-full rounded-xl border border-line bg-surface px-[13px] py-[11px] text-[14px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]" placeholder="IP" value={host} onChange={(event) => setHost(event.target.value)} />
+      <input className="w-full rounded-xl border border-line bg-surface px-[13px] py-[11px] text-[14px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]" placeholder="Серийный номер" value={serial} onChange={(event) => setSerial(event.target.value)} />
+      <input className="w-full rounded-xl border border-line bg-surface px-[13px] py-[11px] text-[14px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]" placeholder="Код доступа" value={code} onChange={(event) => setCode(event.target.value)} />
       <button
         type="button"
-        className="chip self-start"
+        className="group-data-[dragging]:cursor-grabbing max-w-[200px] cursor-grab truncate rounded-full border-0 bg-transparent px-3 py-[7px] text-[13px] text-muted hover:bg-white/[0.06] hover:text-ink aria-selected:bg-white/[0.06] aria-selected:text-ink self-start"
         onClick={() => {
           void api
             .bambuSave(host, serial, code)
@@ -79,7 +79,7 @@ function DigitPick({
   return (
     <button
       type="button"
-      className="font-choice"
+      className="grid h-14 min-w-0 place-items-center rounded-xl border border-transparent p-0 text-[34px] leading-none tracking-[-0.04em] aria-pressed:border-line aria-pressed:shadow-[inset_0_0_0_1px_var(--color-line)]"
       aria-pressed={pressed}
       aria-label={label}
       title={label}
@@ -181,26 +181,26 @@ export function PanelInspector({ layout, page, selected, onLayout, onRemovePage,
   const city = layout.city.trim() || "Москва";
 
   return (
-    <aside className="studio-rail right">
-      <div className="seg inspector-tabs">
-        <button type="button" aria-pressed={tab === "board"} onClick={() => setTab("board")}>
+    <aside className="flex min-h-0 flex-col gap-[22px] overflow-auto border-l border-line px-3.5 pt-4 pr-3.5 pb-[18px]">
+      <div className="flex gap-0.5 rounded-[10px] bg-surface p-0.5 w-full">
+        <button type="button" className="rounded-lg border-0 bg-transparent px-3 py-[7px] text-[13px] text-muted aria-pressed:bg-raised aria-pressed:text-ink" aria-pressed={tab === "board"} onClick={() => setTab("board")}>
           Плата
         </button>
-        <button type="button" aria-pressed={tab === "page"} onClick={() => setTab("page")}>
+        <button type="button" className="rounded-lg border-0 bg-transparent px-3 py-[7px] text-[13px] text-muted aria-pressed:bg-raised aria-pressed:text-ink" aria-pressed={tab === "page"} onClick={() => setTab("page")}>
           Страница
         </button>
-        <button type="button" aria-pressed={tab === "card"} onClick={() => setTab("card")}>
+        <button type="button" className="rounded-lg border-0 bg-transparent px-3 py-[7px] text-[13px] text-muted aria-pressed:bg-raised aria-pressed:text-ink" aria-pressed={tab === "card"} onClick={() => setTab("card")}>
           Карточка
         </button>
       </div>
 
       {tab === "board" && (
-        <div className="inspector-pane">
+        <div className="flex flex-col gap-[18px]">
           <ChromeFields layout={layout} onLayout={onLayout} />
           <ThemeFields layout={layout} onLayout={onLayout} />
           <label className="flex flex-col gap-1">
             <span className="px-1 text-[13px] text-muted">Город для погоды</span>
-            <select className="field" value={city} onChange={(event) => onLayout({ ...layout, city: event.target.value })}>
+            <select className="w-full rounded-xl border border-line bg-surface px-[13px] py-[11px] text-[14px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]" value={city} onChange={(event) => onLayout({ ...layout, city: event.target.value })}>
               {weatherCities(city).map((name) => (
                 <option key={name} value={name}>
                   {name}
@@ -212,13 +212,13 @@ export function PanelInspector({ layout, page, selected, onLayout, onRemovePage,
       )}
 
       {tab === "page" && (
-        <div className="inspector-pane">
+        <div className="flex flex-col gap-[18px]">
           <PageFields layout={layout} page={page} onLayout={onLayout} onRemovePage={onRemovePage} />
         </div>
       )}
 
       {tab === "card" && (
-        <div className="inspector-pane">
+        <div className="flex flex-col gap-[18px]">
           <WidgetFields
             layout={layout}
             page={page}
@@ -245,7 +245,7 @@ function Toggle({
   onChange: (value: boolean) => void;
 }) {
   return (
-    <button type="button" className="row" aria-pressed={on} onClick={() => onChange(!on)}>
+    <button type="button" className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-2.5 py-[9px] text-left transition-[background-color] duration-150 hover:bg-[var(--color-hover)] aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)] hover:aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)]" aria-pressed={on} onClick={() => onChange(!on)}>
       <span className="min-w-0">
         <span className="block text-[13px] text-ink">{label}</span>
         {hint ? <span className="mt-0.5 block text-[11px] leading-relaxed text-faint">{hint}</span> : null}
@@ -294,7 +294,7 @@ function PageFields({
     <div className="flex flex-col gap-2">
       <span className="px-1 text-[13px] text-muted">Название</span>
       <input
-        className="field"
+        className="w-full rounded-xl border border-line bg-surface px-[13px] py-[11px] text-[14px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
         value={current?.title ?? ""}
         maxLength={18}
         onChange={(event) =>
@@ -305,7 +305,7 @@ function PageFields({
         }
       />
       <p className="px-1 text-[12px] text-faint">Плиток: {current?.widgets.length ?? 0}</p>
-      <button type="button" className="danger self-start" disabled={layout.pages.length < 2} onClick={onRemovePage}>
+      <button type="button" className="rounded-lg border border-[color-mix(in_srgb,#c45c5c_55%,var(--color-line))] bg-[color-mix(in_srgb,#c45c5c_14%,var(--color-raised))] px-3 py-2 text-[13px] text-[color-mix(in_srgb,#e8a0a0_70%,var(--color-ink))] transition-[background-color,border-color] duration-150 enabled:hover:border-[color-mix(in_srgb,#c45c5c_75%,var(--color-line))] enabled:hover:bg-[color-mix(in_srgb,#c45c5c_22%,var(--color-raised))] self-start" disabled={layout.pages.length < 2} onClick={onRemovePage}>
         Удалить страницу
       </button>
     </div>
@@ -358,14 +358,14 @@ function WidgetFields({
       )}
 
       <span className="px-1 text-[12px] text-faint">Размер</span>
-      <div className="size-presets">
+      <div className="flex flex-wrap gap-1.5">
         {SIZE_PRESETS.map((preset) => {
           const on = widget.w === preset.w && widget.h === preset.h;
           return (
             <button
               key={preset.id}
               type="button"
-              className="chip"
+              className="group-data-[dragging]:cursor-grabbing max-w-[200px] cursor-grab truncate rounded-full border-0 bg-transparent px-3 py-[7px] text-[13px] text-muted hover:bg-white/[0.06] hover:text-ink aria-selected:bg-white/[0.06] aria-selected:text-ink"
               aria-pressed={on}
               onClick={() => onLayout(patchWidget(layout, page, index, { w: preset.w, h: preset.h }))}
             >
@@ -378,7 +378,7 @@ function WidgetFields({
         <label className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="px-1 text-[11px] text-faint">W</span>
           <input
-            className="field"
+            className="w-full rounded-xl border border-line bg-surface px-[13px] py-[11px] text-[14px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
             type="number"
             min={1}
             max={4}
@@ -389,7 +389,7 @@ function WidgetFields({
         <label className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="px-1 text-[11px] text-faint">H</span>
           <input
-            className="field"
+            className="w-full rounded-xl border border-line bg-surface px-[13px] py-[11px] text-[14px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
             type="number"
             min={1}
             max={6}
@@ -401,7 +401,7 @@ function WidgetFields({
 
       {widget.kind === "text" && (
         <input
-          className="field"
+          className="w-full rounded-xl border border-line bg-surface px-[13px] py-[11px] text-[14px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
           maxLength={28}
           placeholder="Текст надписи"
           value={widget.label}
@@ -410,7 +410,7 @@ function WidgetFields({
       )}
 
       <span className="px-1 text-[12px] text-faint">Шрифт цифр</span>
-      <div className="font-row is-wide">
+      <div className="grid grid-cols-4 gap-1.5">
         <DigitPick
           pressed={opts.font === "inherit"}
           family={digitFaceCss(resolvedFont(layout.theme.font, "inherit"))}
@@ -434,7 +434,7 @@ function WidgetFields({
       <label className="flex min-w-0 flex-col gap-1">
         <span className="px-1 text-[11px] text-faint">Размер, px · 0 — авто</span>
         <input
-          className="field"
+          className="w-full rounded-xl border border-line bg-surface px-[13px] py-[11px] text-[14px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
           type="number"
           min={0}
           max={96}
@@ -450,7 +450,7 @@ function WidgetFields({
       {METER_KINDS.has(widget.kind) && (
         <>
           <span className="px-1 text-[12px] text-faint">Вид</span>
-          <div className="size-presets">
+          <div className="flex flex-wrap gap-1.5">
             {(
               [
                 ["bar", "загрузка"],
@@ -461,7 +461,7 @@ function WidgetFields({
               <button
                 key={id}
                 type="button"
-                className="chip"
+                className="group-data-[dragging]:cursor-grabbing max-w-[200px] cursor-grab truncate rounded-full border-0 bg-transparent px-3 py-[7px] text-[13px] text-muted hover:bg-white/[0.06] hover:text-ink aria-selected:bg-white/[0.06] aria-selected:text-ink"
                 aria-pressed={opts.shape === id}
                 onClick={() => setOpts({ shape: id satisfies CardShape, bar: id === "bar" })}
               >
@@ -487,7 +487,18 @@ function WidgetFields({
             <Toggle label="Город" on={opts.place} onChange={(place) => setOpts({ place })} />
             <Toggle label="Условие" hint="ясно / дождь / снег" on={opts.condition} onChange={(condition) => setOpts({ condition })} />
             <Toggle label="Влажность" on={opts.humidity} onChange={(humidity) => setOpts({ humidity })} />
+            <Toggle label="Ощущается" on={opts.feels} onChange={(feels) => setOpts({ feels })} />
+            <Toggle label="Ветер" on={opts.wind} onChange={(wind) => setOpts({ wind })} />
+            <Toggle label="UV" on={opts.uv} onChange={(uv) => setOpts({ uv })} />
           </>
+        )}
+        {widget.kind === "top" && (
+          <Toggle label="Топ GPU" hint="вторая строка" on={opts.detail} onChange={(detail) => setOpts({ detail })} />
+        )}
+        {widget.kind === "devices" && (
+          <p className="px-1 text-[11px] leading-relaxed text-faint">
+            До трёх устройств: сначала подключённые с низким зарядом. AirPods — L / R / кейс.
+          </p>
         )}
         {(widget.kind === "cpu" || widget.kind === "gpu") && (
           <>
@@ -505,7 +516,7 @@ function WidgetFields({
         )}
       </div>
 
-      <button type="button" className="danger self-start" disabled={current.widgets.length < 2} onClick={onRemoveWidget}>
+      <button type="button" className="rounded-lg border border-[color-mix(in_srgb,#c45c5c_55%,var(--color-line))] bg-[color-mix(in_srgb,#c45c5c_14%,var(--color-raised))] px-3 py-2 text-[13px] text-[color-mix(in_srgb,#e8a0a0_70%,var(--color-ink))] transition-[background-color,border-color] duration-150 enabled:hover:border-[color-mix(in_srgb,#c45c5c_75%,var(--color-line))] enabled:hover:bg-[color-mix(in_srgb,#c45c5c_22%,var(--color-raised))] self-start" disabled={current.widgets.length < 2} onClick={onRemoveWidget}>
         Удалить виджет
       </button>
     </div>
@@ -519,7 +530,7 @@ function ThemeFields({ layout, onLayout }: { layout: PanelLayout; onLayout: (lay
     <div className="flex flex-col gap-3">
       <span className="px-1 text-[13px] text-muted">Шрифт цифр</span>
       <p className="px-1 text-[11px] leading-relaxed text-faint">Общий для чисел. У карточки можно выбрать свой.</p>
-      <div className="font-row">
+      <div className="grid grid-cols-3 gap-1.5">
         {DIGIT_FACES.map((item) => (
           <DigitPick
             key={item.id}
@@ -540,7 +551,7 @@ function ThemeFields({ layout, onLayout }: { layout: PanelLayout; onLayout: (lay
             <button
               key={item.id}
               type="button"
-              className="palette-dot"
+              className="inline-flex items-center gap-1.5 rounded-full border-0 bg-transparent py-0.5 pr-2 pl-0.5 text-[12px] text-muted aria-pressed:bg-white/[0.06] aria-pressed:text-ink [&_i]:block [&_i]:size-[18px] [&_i]:rounded-full"
               aria-pressed={on}
               onClick={() => paint({ ink: item.ink, bg: item.bg, card: item.card, accent: item.accent })}
             >
@@ -550,7 +561,7 @@ function ThemeFields({ layout, onLayout }: { layout: PanelLayout; onLayout: (lay
           );
         })}
       </div>
-      <div className="wells">
+      <div className="grid grid-cols-2 gap-2">
         <Well label="Фон" value={theme.bg} onChange={(bg) => paint({ bg })} />
         <Well label="Карточка" value={theme.card} onChange={(card) => paint({ card })} />
         <Well label="Текст" value={theme.ink} onChange={(ink) => paint({ ink })} />
@@ -562,7 +573,7 @@ function ThemeFields({ layout, onLayout }: { layout: PanelLayout; onLayout: (lay
 
 function Well({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
   return (
-    <label className="well">
+    <label className="flex items-center gap-2 text-[12px] text-muted [&_input]:h-7 [&_input]:w-9 [&_input]:shrink-0 [&_input]:rounded-lg [&_input]:border-0 [&_input]:bg-transparent [&_input]:p-0">
       <input type="color" value={cssHex(value)} onChange={(event) => onChange(hexOf(event.target.value, value))} />
       <span>{label}</span>
     </label>

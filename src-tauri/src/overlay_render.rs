@@ -33,6 +33,7 @@ struct TextStyle {
     foreground: Rgb,
     complexity: f64,
     bold: bool,
+    flat: bool,
 }
 
 fn segoe() -> &'static Font {
@@ -126,35 +127,129 @@ pub fn render(source: &RgbaImage, lines: &[OcrLineInfo]) -> RgbaImage {
 
 fn render_block(source: &RgbaImage, result: &mut RgbaImage, line: &OcrLineInfo) {
     let bounds = image_bounds(source);
-    let max_line_height = line
-        .line_bounds
-        .iter()
-        .map(|item| item.h)
-        .max()
-        .unwrap_or(line.bounds.h.max(8));
-    let region = line
-        .bounds
-        .inflate(max_line_height.max(7), (max_line_height / 3).max(5))
-        .intersect(bounds);
+    // Маленький отступ, чтобы закрыть ореол букв и не задеть рамку карточки.
+    let region = line.bounds.inflate(4, 3).intersect(bounds);
     if region.w < 2 || region.h < 2 {
         return;
     }
 
-    for y in region.top()..region.bottom() {
-        for x in region.left()..region.right() {
-            let px = source.get_pixel(x as u32, y as u32);
-            result.put_pixel(x as u32, y as u32, Rgba([px[0], px[1], px[2], 255]));
-        }
-    }
-
+    let (background, flat) = plate_color(source, line.bounds.intersect(bounds));
     let words = if line.word_bounds.is_empty() {
         vec![line.bounds]
     } else {
         line.word_bounds.clone()
     };
-    let (mask, style) = build_mask(source, region, &words, &line.line_bounds);
-    restore_text_pixels(source, result, region, &mask);
+    let (mask, mut style) = build_mask(source, region, &words, &line.line_bounds);
+    style.flat = flat || style.complexity < 22.0;
+    if style.flat {
+        fill_plate(source, result, region, line.bounds, background);
+        style.foreground = if luminance(background) > 140.0 {
+            Rgb::new(22, 24, 28)
+        } else {
+            Rgb::new(248, 248, 248)
+        };
+    } else {
+        for y in region.top()..region.bottom() {
+            for x in region.left()..region.right() {
+                let px = source.get_pixel(x as u32, y as u32);
+                result.put_pixel(x as u32, y as u32, Rgba([px[0], px[1], px[2], 255]));
+            }
+        }
+        restore_text_pixels(source, result, region, &mask);
+    }
     draw_translation(result, source, line, &style, region);
+}
+
+fn plate_color(source: &RgbaImage, rect: RectI) -> (Rgb, bool) {
+    let mut buckets: std::collections::HashMap<(u8, u8, u8), Vec<Rgb>> =
+        std::collections::HashMap::new();
+    let step_x = (rect.w / 40).max(1);
+    let step_y = (rect.h / 40).max(1);
+    let mut y = rect.top();
+    while y < rect.bottom() {
+        let mut x = rect.left();
+        while x < rect.right() {
+            let pixel = get_px(source, x, y);
+            buckets
+                .entry((pixel.r / 12, pixel.g / 12, pixel.b / 12))
+                .or_default()
+                .push(pixel);
+            x += step_x;
+        }
+        y += step_y;
+    }
+    let Some(mode) = buckets.values().max_by_key(|items| items.len()) else {
+        return (Rgb::new(255, 255, 255), false);
+    };
+    let total = buckets.values().map(|items| items.len()).sum::<usize>().max(1);
+    (median_color(mode), mode.len() * 100 / total >= 55)
+}
+
+fn fill_plate(source: &RgbaImage, image: &mut RgbaImage, rect: RectI, text: RectI, color: Rgb) {
+    let pixel = color.to_rgba(255);
+    for y in rect.top()..rect.bottom() {
+        for x in rect.left()..rect.right() {
+            if x < 0 || y < 0 || x as u32 >= image.width() || y as u32 >= image.height() {
+                continue;
+            }
+            image.put_pixel(x as u32, y as u32, pixel);
+        }
+    }
+    // Сплошную рамку в отступе возвращаем экрану. Отдельные цветные пиксели — это края букв.
+    restore_border_strip(source, image, rect, text, color);
+}
+
+fn restore_border_strip(
+    source: &RgbaImage,
+    image: &mut RgbaImage,
+    rect: RectI,
+    text: RectI,
+    background: Rgb,
+) {
+    let bands = [
+        (rect.left(), rect.right(), rect.top(), text.top()),
+        (rect.left(), rect.right(), text.bottom(), rect.bottom()),
+        (rect.left(), text.left(), text.top(), text.bottom()),
+        (text.right(), rect.right(), text.top(), text.bottom()),
+    ];
+    for (x0, x1, y0, y1) in bands {
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        if strip_is_frame(source, x0, x1, y0, y1, background) {
+            clear_rect(image, x0, x1, y0, y1);
+        }
+    }
+}
+
+fn clear_rect(image: &mut RgbaImage, x0: i32, x1: i32, y0: i32, y1: i32) {
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if x >= 0 && y >= 0 && (x as u32) < image.width() && (y as u32) < image.height() {
+                image.put_pixel(x as u32, y as u32, Rgba([0, 0, 0, 0]));
+            }
+        }
+    }
+}
+
+fn strip_is_frame(source: &RgbaImage, x0: i32, x1: i32, y0: i32, y1: i32, background: Rgb) -> bool {
+    let mut saturated = 0i32;
+    let mut total = 0i32;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            total += 1;
+            if frame_pixel(get_px(source, x, y), background) {
+                saturated += 1;
+            }
+        }
+    }
+    total > 0 && saturated * 100 / total > 35
+}
+
+fn frame_pixel(sample: Rgb, background: Rgb) -> bool {
+    let max = sample.r.max(sample.g).max(sample.b);
+    let min = sample.r.min(sample.g).min(sample.b);
+    u16::from(max - min) > 36 && color_distance(sample, background) > 42.0
 }
 
 fn build_mask(
@@ -248,6 +343,7 @@ fn build_mask(
         foreground,
         complexity: average_complexity,
         bold: word_area > 0 && (candidate_count as f64 / word_area as f64) > 0.19,
+        flat: average_complexity < 22.0,
     };
     (mask, style)
 }
@@ -466,7 +562,7 @@ fn draw_translation(
     };
     let max_size = (source_line_height as f32 * 1.05).min(64.0);
     let font_size = fit_font(font, &line.translation, text_area, max_size);
-    if style.complexity > 18.0 {
+    if style.complexity > 18.0 && !style.flat {
         let outline = if luminance(style.foreground) > 140.0 {
             Rgba([0, 0, 0, 155])
         } else {
@@ -620,4 +716,277 @@ fn blend(dst: Rgba<u8>, src: Rgba<u8>) -> Rgba<u8> {
         (((f32::from(s) * sa + f32::from(d) * da * (1.0 - sa)) / out_a).round()).clamp(0.0, 255.0) as u8
     };
     Rgba([mix(src[0], dst[0]), mix(src[1], dst[1]), mix(src[2], dst[2]), (out_a * 255.0).round() as u8])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(translation: &str) -> (RgbaImage, OcrLineInfo) {
+        let mut source = RgbaImage::from_pixel(220, 80, Rgba([245, 245, 245, 255]));
+        for y in 20..48 {
+            for x in 16..180 {
+                if (x / 4) % 2 == 0 {
+                    source.put_pixel(x, y, Rgba([12, 12, 12, 255]));
+                }
+            }
+        }
+        let bounds = RectI {
+            x: 12,
+            y: 16,
+            w: 176,
+            h: 40,
+        };
+        let line = OcrLineInfo {
+            text: "Hello".into(),
+            translation: translation.into(),
+            bounds,
+            word_bounds: vec![bounds],
+            line_bounds: vec![bounds],
+        };
+        (source, line)
+    }
+
+    #[test]
+    fn paints_translation_over_the_source_block() {
+        let (source, line) = sample("Привет");
+        let out = render(&source, &[line]);
+        assert_eq!(out.dimensions(), source.dimensions());
+        assert_eq!(out.get_pixel(0, 0)[3], 0);
+        assert_eq!(out.get_pixel(40, 30)[3], 255);
+        let mut changed = 0;
+        for (px, src) in out.pixels().zip(source.pixels()) {
+            if px[3] > 0 && (px[0] != src[0] || px[1] != src[1] || px[2] != src[2]) {
+                changed += 1;
+            }
+        }
+        assert!(changed > 10, "glyphs were not drawn");
+    }
+
+    #[test]
+    fn skips_a_block_without_translation() {
+        let (source, line) = sample("   ");
+        let out = render(&source, &[line]);
+        assert!(out.pixels().all(|px| px[3] == 0));
+    }
+
+    fn is_orange(px: &Rgba<u8>) -> bool {
+        px[0] > 180 && px[1] > 70 && px[1] < 210 && px[2] < 90 && px[0] > px[1] + 30
+    }
+
+    #[test]
+    fn flat_card_keeps_the_frame_and_drops_old_ink() {
+        let mut source = RgbaImage::from_pixel(240, 160, Rgba([24, 24, 28, 255]));
+        for y in 18..142 {
+            for x in 16..224 {
+                source.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        for y in 12..148 {
+            for x in 10..230 {
+                let edge = x < 16 || x >= 224 || y < 18 || y >= 142;
+                if edge {
+                    source.put_pixel(x, y, Rgba([255, 140, 40, 255]));
+                }
+            }
+        }
+        for y in 40..52 {
+            for x in 36..190 {
+                if (x / 3) % 2 == 0 {
+                    source.put_pixel(x, y, Rgba([20, 20, 20, 255]));
+                }
+            }
+        }
+        let bounds = RectI { x: 28, y: 32, w: 180, h: 96 };
+        let line = OcrLineInfo {
+            text: "Hello! My name is Max.".into(),
+            translation: "Привет! Меня зовут Макс. У меня большая семья.".into(),
+            bounds,
+            word_bounds: vec![bounds],
+            line_bounds: vec![bounds],
+        };
+        let out = render(&source, &[line]);
+        let mut orange_inside = 0;
+        let mut dark = 0;
+        for y in 36..120 {
+            for x in 36..200 {
+                let px = out.get_pixel(x, y);
+                if is_orange(px) {
+                    orange_inside += 1;
+                }
+                if px[3] == 255 && px[0] < 40 && px[1] < 40 && px[2] < 40 {
+                    dark += 1;
+                }
+            }
+        }
+        assert_eq!(orange_inside, 0, "orange frame leaked into the text");
+        assert!(dark > 30, "translation glyphs are missing");
+        assert_eq!(out.get_pixel(12, 20)[3], 0, "frame must stay outside the overlay");
+        let paper = out.get_pixel(40, 90);
+        assert!(paper[0] > 230 && paper[1] > 230 && paper[2] > 230);
+    }
+
+    #[test]
+    fn screenshot_card_renders_without_smears() {
+        let path = r"C:\Users\mk\.cursor\projects\c-Users-mk-Projects-lumen\assets\c__Users_mk_AppData_Roaming_Cursor_User_workspaceStorage_926066b99c08a249ae7b2a1502acbfbc_images_image-68b74e6f-685a-4470-9b2d-ba96e741e38d.png";
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
+        let Ok(decoded) = image::load_from_memory(&bytes) else {
+            return;
+        };
+        let source = decoded.to_rgba8();
+        let card = white_card(&source);
+        let lines = ink_lines(&source, card);
+        assert!(lines.len() >= 3, "text lines not found");
+        let text = lines.iter().copied().fold(lines[0], |acc, item| acc.union(item));
+        let line = OcrLineInfo {
+            text: "My Family".into(),
+            translation: "Моя семья. Привет! Меня зовут Макс. У меня большая семья. Я живу с мамой, папой, сестрой и братом. Сестре пять лет.".into(),
+            bounds: text,
+            word_bounds: lines.clone(),
+            line_bounds: lines,
+        };
+        let overlay = render(&source, &[line]);
+        let mut orange = 0;
+        let mut gray = 0;
+        let mut seen = 0;
+        for y in text.top()..text.bottom() {
+            for x in text.left()..text.right() {
+                let px = overlay.get_pixel(x as u32, y as u32);
+                if px[3] == 0 {
+                    continue;
+                }
+                seen += 1;
+                if is_orange(px) {
+                    orange += 1;
+                }
+                let spread = px[0].abs_diff(px[1]).max(px[0].abs_diff(px[2]));
+                let mid = px[0] > 70 && px[0] < 210 && spread < 18;
+                if mid {
+                    gray += 1;
+                }
+            }
+        }
+        let mut preview = source.clone();
+        for (dst, src) in preview.pixels_mut().zip(overlay.pixels()) {
+            if src[3] > 0 {
+                *dst = *src;
+            }
+        }
+        let preview_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/overlay-render-card.png");
+        preview
+            .save(&preview_path)
+            .unwrap_or_else(|err| panic!("save {}: {err}", preview_path.display()));
+        assert!(seen > 100, "plate was not painted");
+        assert_eq!(orange, 0, "orange smears inside the card");
+        assert!(gray * 100 / seen.max(1) < 8, "gray smudges {gray}/{seen}");
+    }
+
+    fn ink_lines(image: &RgbaImage, card: RectI) -> Vec<RectI> {
+        let inner = card.inflate(-8, -8);
+        if inner.w < 8 || inner.h < 8 {
+            return Vec::new();
+        }
+        let mut rows = vec![0i32; inner.h as usize];
+        for y in 0..inner.h {
+            for x in 0..inner.w {
+                let px = image.get_pixel((inner.x + x) as u32, (inner.y + y) as u32);
+                if !nearly_white(px) {
+                    rows[y as usize] += 1;
+                }
+            }
+        }
+        let mut lines = Vec::new();
+        let mut start: Option<i32> = None;
+        for (index, count) in rows.iter().copied().enumerate() {
+            let on = count > inner.w / 12;
+            if on && start.is_none() {
+                start = Some(index as i32);
+            }
+            if !on {
+                if let Some(from) = start.take() {
+                    push_ink_line(image, inner, from, index as i32, &mut lines);
+                }
+            }
+        }
+        if let Some(from) = start {
+            push_ink_line(image, inner, from, inner.h, &mut lines);
+        }
+        lines
+    }
+
+    fn push_ink_line(image: &RgbaImage, inner: RectI, from: i32, to: i32, lines: &mut Vec<RectI>) {
+        if to - from < 6 {
+            return;
+        }
+        let mut left = inner.right();
+        let mut right = inner.left();
+        for y in from..to {
+            for x in 0..inner.w {
+                let px = image.get_pixel((inner.x + x) as u32, (inner.y + y) as u32);
+                if nearly_white(px) {
+                    continue;
+                }
+                left = left.min(inner.x + x);
+                right = right.max(inner.x + x + 1);
+            }
+        }
+        if right - left < 8 {
+            return;
+        }
+        lines.push(RectI {
+            x: left,
+            y: inner.y + from,
+            w: right - left,
+            h: to - from,
+        });
+    }
+
+    fn white_card(image: &RgbaImage) -> RectI {
+        let mut best = RectI { x: 0, y: 0, w: 0, h: 0 };
+        let step = 4;
+        let mut y = 0i32;
+        while y < image.height() as i32 {
+            let mut x = 0i32;
+            while x < image.width() as i32 {
+                if !nearly_white(image.get_pixel(x as u32, y as u32)) {
+                    x += step;
+                    continue;
+                }
+                let mut right = x;
+                while right < image.width() as i32
+                    && nearly_white(image.get_pixel(right as u32, y as u32))
+                {
+                    right += step;
+                }
+                let width = right - x;
+                if width > best.w {
+                    let mut top = y;
+                    while top >= step && nearly_white(image.get_pixel(x as u32, (top - step) as u32)) {
+                        top -= step;
+                    }
+                    let mut bottom = y;
+                    while bottom < image.height() as i32
+                        && nearly_white(image.get_pixel(x as u32, bottom as u32))
+                    {
+                        bottom += step;
+                    }
+                    best = RectI {
+                        x,
+                        y: top,
+                        w: width,
+                        h: bottom - top,
+                    };
+                }
+                x = right + step;
+            }
+            y += step;
+        }
+        best
+    }
+
+    fn nearly_white(px: &Rgba<u8>) -> bool {
+        px[0] > 248 && px[1] > 248 && px[2] > 248
+    }
 }

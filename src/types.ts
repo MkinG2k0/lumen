@@ -301,11 +301,16 @@ export type WindowPrefs = {
   pinned: boolean;
   autostart: boolean;
   hotkeyHints: boolean;
+  /** При открытии панели — последний выбранный раздел. По умолчанию выкл. */
+  rememberLastMode?: boolean;
+  lastMode?: string;
   w?: number | null;
   h?: number | null;
   features: Features;
   obsidianPath?: string;
   obsidianAppendLast?: boolean;
+  /** Нагрузка: цвет приложений на полосе. Нет поля = выкл, полоса белая. */
+  loadColorApps?: boolean;
   theme?: string;
   clipboardLayout?: string;
   /** actionId → "ctrl+shift+t" или "" (выкл). Отсутствует = дефолт. */

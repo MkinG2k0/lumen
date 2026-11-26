@@ -47,7 +47,10 @@ struct CardView {
     lv_obj_t *prayTime;
     lv_obj_t *prayMark[5];
     lv_obj_t *praySlot[5];
+    lv_obj_t *devName[3];
+    lv_obj_t *devPct[3];
     uint8_t cubeCount;
+    uint8_t deviceRows;
     WidgetKind kind;
     uint8_t index;
     int16_t w;
@@ -301,6 +304,8 @@ static const char *labelOf(WidgetKind kind) {
     case WidgetKind::Weather: return "погода";
     case WidgetKind::Prayer: return "намаз";
     case WidgetKind::Print: return "печать";
+    case WidgetKind::Devices: return "устройства";
+    case WidgetKind::Top: return "топ процесс";
     case WidgetKind::Cpu: return "процессор";
     case WidgetKind::Gpu: return "видеокарта";
     case WidgetKind::Ram: return "память";
@@ -324,6 +329,8 @@ static const char *iconOf(WidgetKind kind) {
     case WidgetKind::Weather: return LV_SYMBOL_TINT;
     case WidgetKind::Prayer: return LV_SYMBOL_BELL;
     case WidgetKind::Print: return LV_SYMBOL_DOWNLOAD;
+    case WidgetKind::Devices: return LV_SYMBOL_USB;
+    case WidgetKind::Top: return LV_SYMBOL_BARS;
     case WidgetKind::Cpu: return LV_SYMBOL_SETTINGS;
     case WidgetKind::Gpu: return LV_SYMBOL_IMAGE;
     case WidgetKind::Ram: return LV_SYMBOL_SD_CARD;
@@ -343,8 +350,7 @@ static const char *iconOf(WidgetKind kind) {
 static bool percentKind(WidgetKind kind) {
     return kind == WidgetKind::Cpu || kind == WidgetKind::Gpu || kind == WidgetKind::Ram ||
            kind == WidgetKind::Vram || kind == WidgetKind::Disk || kind == WidgetKind::Grok ||
-           kind == WidgetKind::Print ||
-           kind == WidgetKind::Cursor;
+           kind == WidgetKind::Print || kind == WidgetKind::Top || kind == WidgetKind::Cursor;
 }
 
 static int pack(const PanelPage &page, Cell *cells, bool header) {
@@ -646,7 +652,7 @@ static void paintCard(CardView &card, const PanelWidget &widget, const HostStats
         }
         setSub(card, sub);
         break;
-    case WidgetKind::Weather:
+    case WidgetKind::Weather: {
         setMeter(card, NAN, false);
         if (!live || isnan(stats.weatherTemp)) {
             for (lv_obj_t *label : card.chip) {
@@ -661,33 +667,58 @@ static void paintCard(CardView &card, const PanelWidget &widget, const HostStats
         }
         snprintf(num, sizeof(num), card.split ? "%.0f" : "%.0f C", stats.weatherTemp);
         setMain(card, num, true);
-        a[0] = b[0] = c[0] = 0;
+        char lines[6][28];
+        int lineCount = 0;
         if (opts.place) {
             show(a, sizeof(a), stats.weatherPlace);
+            if (a[0] && lineCount < 6) {
+                snprintf(lines[lineCount++], sizeof(lines[0]), "%s", a);
+            }
         }
         if (opts.condition) {
             show(b, sizeof(b), stats.weatherText);
+            if (b[0] && lineCount < 6) {
+                snprintf(lines[lineCount++], sizeof(lines[0]), "%s", b);
+            }
         }
-        if (opts.humidity && !isnan(stats.weatherHum)) {
-            snprintf(c, sizeof(c), "%.0f%%", stats.weatherHum);
+        if (opts.humidity && !isnan(stats.weatherHum) && lineCount < 6) {
+            snprintf(lines[lineCount++], sizeof(lines[0]), "%.0f%%", stats.weatherHum);
+        }
+        if (opts.feels && !isnan(stats.weatherFeels) && lineCount < 6) {
+            snprintf(lines[lineCount++], sizeof(lines[0]), "ощущ. %.0f", stats.weatherFeels);
+        }
+        if (opts.wind && !isnan(stats.weatherWind) && lineCount < 6) {
+            snprintf(lines[lineCount++], sizeof(lines[0]), "%.0f м/с", stats.weatherWind);
+        }
+        if (opts.uv && !isnan(stats.weatherUv) && lineCount < 6) {
+            snprintf(lines[lineCount++], sizeof(lines[0]), "UV %.0f", stats.weatherUv);
         }
         if (card.split && card.chip[0]) {
-            const char *lines[3] = {a, b, c};
             for (int i = 0; i < 3; i++) {
                 lv_obj_t *label = card.chip[i];
                 if (!label) {
                     continue;
                 }
-                bool on = lines[i][0] != 0;
+                bool on = i < lineCount && lines[i][0];
                 lv_label_set_text(label, on ? lines[i] : "");
                 showObj(lv_obj_get_parent(label), on);
             }
             setSub(card, "");
             break;
         }
-        joined(sub, sizeof(sub), a, b, c);
+        sub[0] = 0;
+        for (int i = 0; i < lineCount && i < 3; i++) {
+            size_t used = strlen(sub);
+            if (used && used + 2 < sizeof(sub)) {
+                sub[used] = ' ';
+                sub[used + 1] = ' ';
+                sub[used + 2] = 0;
+            }
+            snprintf(sub + strlen(sub), sizeof(sub) - strlen(sub), "%s", lines[i]);
+        }
         setSub(card, sub);
         break;
+    }
     case WidgetKind::Cpu:
         pct(num, sizeof(num), live ? stats.cpu : NAN);
         setMeter(card, live ? stats.cpu : NAN, live && !isnan(stats.cpu));
@@ -879,6 +910,18 @@ static void paintCard(CardView &card, const PanelWidget &widget, const HostStats
     case WidgetKind::Print: {
         bool off = !stats.printState[0] || strcmp(stats.printState, "na") == 0 || strcmp(stats.printState, "off") == 0;
         bool idle = strcmp(stats.printState, "idle") == 0;
+        bool fail = strcmp(stats.printState, "fail") == 0;
+        char temps[24] = "";
+        if (!isnan(stats.printNozzle) || !isnan(stats.printBed)) {
+            if (!isnan(stats.printNozzle) && !isnan(stats.printBed)) {
+                snprintf(temps, sizeof(temps), "%.0f°/%.0f°", stats.printNozzle, stats.printBed);
+            } else if (!isnan(stats.printNozzle)) {
+                snprintf(temps, sizeof(temps), "%.0f°/—", stats.printNozzle);
+            } else {
+                snprintf(temps, sizeof(temps), "—/%.0f°", stats.printBed);
+            }
+        }
+        const char *err = (stats.printError || fail) ? "Ошибки" : "";
         if (!live || off) {
             setMeter(card, NAN, false);
             setMain(card, "нет принтера", false);
@@ -888,7 +931,8 @@ static void paintCard(CardView &card, const PanelWidget &widget, const HostStats
         if (idle) {
             setMeter(card, 0, false);
             setMain(card, "принтер в сети", false);
-            setSub(card, "нет печати");
+            joined(sub, sizeof(sub), temps[0] ? temps : "нет печати", err, "");
+            setSub(card, sub);
             break;
         }
         setMeter(card, stats.printPct, !isnan(stats.printPct));
@@ -905,15 +949,21 @@ static void paintCard(CardView &card, const PanelWidget &widget, const HostStats
             } else {
                 snprintf(left, sizeof(left), "%dм", mins);
             }
-        } else if (stats.printLeft == 0) {
-            snprintf(left, sizeof(left), "скоро");
         }
         const char *mark = "";
-        if (strcmp(stats.printState, "pause") == 0) mark = "пауза";
+        if (err[0]) mark = err;
+        else if (strcmp(stats.printState, "pause") == 0) mark = "пауза";
         else if (strcmp(stats.printState, "done") == 0) mark = "готово";
-        else if (strcmp(stats.printState, "fail") == 0) mark = "сбой";
         else if (strcmp(stats.printState, "prep") == 0) mark = "готовится";
-        joined(sub, sizeof(sub), name, left, mark);
+        char mid[40] = "";
+        if (left[0] && temps[0]) {
+            snprintf(mid, sizeof(mid), "%s  %s", left, temps);
+        } else if (left[0]) {
+            snprintf(mid, sizeof(mid), "%s", left);
+        } else {
+            snprintf(mid, sizeof(mid), "%s", temps);
+        }
+        joined(sub, sizeof(sub), name, mid, mark);
         setSub(card, sub);
         break;
     }
@@ -949,6 +999,84 @@ static void paintCard(CardView &card, const PanelWidget &widget, const HostStats
                  static_cast<unsigned>(ESP.getFreePsram() / 1024));
         setSub(card, sub);
         break;
+    case WidgetKind::Top:
+        if (!live || !stats.topName[0] || strcmp(stats.topName, "na") == 0 || isnan(stats.topCpu)) {
+            setMeter(card, 0, false);
+            setMain(card, "--", true);
+            setSub(card, "тихо");
+            break;
+        }
+        pct(num, sizeof(num), stats.topCpu);
+        setMeter(card, stats.topCpu, true);
+        setMain(card, num, true);
+        show(a, sizeof(a), stats.topName);
+        b[0] = 0;
+        if (opts.detail && stats.gpuTopName[0] && strcmp(stats.gpuTopName, "na") != 0 && !isnan(stats.gpuTop)) {
+            snprintf(b, sizeof(b), "GPU %.0f", stats.gpuTop);
+        }
+        joined(sub, sizeof(sub), a, b, "");
+        setSub(card, sub);
+        break;
+    case WidgetKind::Devices: {
+        setMeter(card, NAN, false);
+        showObj(card.value, false);
+        showObj(card.sub, false);
+        char raw[96];
+        show(raw, sizeof(raw), stats.devices);
+        bool empty = !live || !raw[0] || strcmp(raw, "na") == 0;
+        for (uint8_t i = 0; i < 3; i++) {
+            if (!card.devName[i] || !card.devPct[i]) {
+                continue;
+            }
+            bool on = !empty && i < card.deviceRows;
+            showObj(lv_obj_get_parent(card.devName[i]), on);
+            if (!on) {
+                continue;
+            }
+            char slot[40] = "";
+            uint8_t at = 0;
+            const char *cursor = raw;
+            while (*cursor && at < i) {
+                if (*cursor == ',') {
+                    at += 1;
+                }
+                cursor += 1;
+            }
+            if (at == i && *cursor) {
+                size_t n = 0;
+                while (cursor[n] && cursor[n] != ',' && n + 1 < sizeof(slot)) {
+                    slot[n] = cursor[n];
+                    n += 1;
+                }
+                slot[n] = 0;
+            }
+            char *sep = strchr(slot, ':');
+            if (!sep) {
+                lv_label_set_text(card.devName[i], slot[0] ? slot : "--");
+                lv_label_set_text(card.devPct[i], "—");
+                continue;
+            }
+            *sep = 0;
+            char *body = sep + 1;
+            size_t bodyLen = strlen(body);
+            if (bodyLen && (body[bodyLen - 1] == '+' || body[bodyLen - 1] == '!')) {
+                body[bodyLen - 1] = 0;
+            }
+            lv_label_set_text(card.devName[i], slot[0] ? slot : "--");
+            lv_label_set_text(card.devPct[i], body[0] ? body : "—");
+        }
+        if (empty && card.devName[0]) {
+            showObj(lv_obj_get_parent(card.devName[0]), true);
+            lv_label_set_text(card.devName[0], "нет устройств");
+            lv_label_set_text(card.devPct[0], "");
+            for (uint8_t i = 1; i < 3; i++) {
+                if (card.devName[i]) {
+                    showObj(lv_obj_get_parent(card.devName[i]), false);
+                }
+            }
+        }
+        break;
+    }
     }
 }
 
@@ -1194,6 +1322,35 @@ static void makeCard(CardView &card, const Cell &cell, const PanelWidget &widget
         lv_obj_t *minMark = addLabel(row, &font_ui_20, pal.muted);
         lv_label_set_text(minMark, "м");
         showObj(card.value, false);
+    }
+
+    if (widget.kind == WidgetKind::Devices) {
+        card.deviceRows = cell.h < 88 ? 1 : (cell.h < 130 ? 2 : 3);
+        lv_obj_t *list = lv_obj_create(root);
+        plain(list);
+        lv_obj_set_size(list, cell.w - 28, cell.h - (showLabel ? 46 : 24));
+        lv_obj_align(list, LV_ALIGN_BOTTOM_MID, 0, -10);
+        lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
+        lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(list, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_row(list, 4, 0);
+        for (uint8_t i = 0; i < 3; i++) {
+            lv_obj_t *row = lv_obj_create(list);
+            plain(row);
+            lv_obj_set_size(row, cell.w - 28, LV_SIZE_CONTENT);
+            lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+            lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+            lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+            card.devName[i] = addLabel(row, bodyFont(), pal.muted);
+            lv_label_set_long_mode(card.devName[i], LV_LABEL_LONG_DOT);
+            lv_obj_set_width(card.devName[i], cell.w - 110);
+            lv_label_set_text(card.devName[i], "");
+            card.devPct[i] = addLabel(row, digitSmall(), pal.ink);
+            lv_label_set_text(card.devPct[i], "");
+            showObj(row, i < card.deviceRows);
+        }
+        showObj(card.value, false);
+        showObj(card.sub, false);
     }
 
     if (widget.kind == WidgetKind::Prayer && cell.w >= 280) {

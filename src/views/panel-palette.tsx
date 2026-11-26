@@ -16,7 +16,18 @@ type Props = {
 
 function unitOf(kind: WidgetKind) {
   if (kind === "weather") return "C";
-  if (kind === "cpu" || kind === "gpu" || kind === "ram" || kind === "vram" || kind === "disk" || kind === "cursor" || kind === "grok") return "%";
+  if (
+    kind === "cpu" ||
+    kind === "gpu" ||
+    kind === "ram" ||
+    kind === "vram" ||
+    kind === "disk" ||
+    kind === "cursor" ||
+    kind === "grok" ||
+    kind === "top"
+  ) {
+    return "%";
+  }
   return "";
 }
 
@@ -43,10 +54,10 @@ function Thumb({
   const unit = unitOf(kind);
   const numeric = /^-?\d+$/.test(shown.main);
   return (
-    <div className="thumb" style={themeVars(theme)}>
+    <div className="pointer-events-none flex h-[120px] flex-col justify-between overflow-hidden rounded-xl border border-line bg-void px-3 py-2.5 text-ink" style={themeVars(theme)}>
       <span className="text-[11px] text-faint">{widgetMeta(kind).label.toLowerCase()}</span>
       {kind === "cores" ? (
-        <span className="thumb-cores">
+        <span className="grid grid-cols-[repeat(4,14px)] gap-1 [&_i]:block [&_i]:size-3.5 [&_i]:rounded-[3px]">
           {cores.map((load, index) => (
             <i
               key={index}
@@ -58,16 +69,16 @@ function Thumb({
         </span>
       ) : (
         <>
-          <span className={kind === "clock" ? "thumb-clock" : "thumb-value"}>
+          <span className={kind === "clock" ? "font-mono text-[30px] leading-none tracking-[-0.04em] [&_small]:ml-[0.5em] [&_small]:text-[14px] [&_small]:text-faint" : "font-mono text-[32px] leading-none tracking-[-0.04em] [&_small]:ml-[0.5em] [&_small]:text-[14px] [&_small]:text-faint"}>
             {shown.main}
             {unit && numeric && <small>{unit}</small>}
           </span>
           {shown.bar != null && (
-            <span className="thumb-bar">
+            <span className="block h-1 overflow-hidden rounded-full bg-raised [&_b]:block [&_b]:h-full [&_b]:bg-signal">
               <b style={{ width: `${Math.max(0, Math.min(100, shown.bar))}%` }} />
             </span>
           )}
-          {shown.sub && <span className="thumb-sub">{shown.sub}</span>}
+          {shown.sub && <span className="truncate text-[12px] text-muted">{shown.sub}</span>}
         </>
       )}
     </div>
@@ -90,18 +101,18 @@ export function PanelPalette({ theme, stats, cursor, grok, live, onStart }: Prop
   }, []);
 
   return (
-    <aside className="studio-rail left">
+    <aside className="flex min-h-0 flex-col gap-4 overflow-auto border-r border-line px-3.5 pt-4 pr-3.5 pb-[18px]">
       <p className="px-1 text-[13px] text-muted">Компоненты</p>
       {CATEGORIES.map((category) => (
         <section key={category.id} className="flex flex-col gap-1.5">
           <h2 className="px-1 text-[13px] text-muted">{category.label}</h2>
           {category.kinds.map((kind) =>
             isWidgetKind(kind) ? (
-              <button key={kind} type="button" className="palette-card" onPointerDown={(event) => onStart(event, { type: "kind", kind })}>
+              <button key={kind} type="button" className="group-data-[dragging]:cursor-grabbing flex w-full cursor-grab flex-col gap-1.5 rounded-[14px] border-0 bg-transparent p-1.5 text-left hover:bg-white/[0.04]" onPointerDown={(event) => onStart(event, { type: "kind", kind })}>
                 <Thumb kind={kind} theme={theme} stats={stats} cursor={cursor} grok={grok} live={live} now={now} />
                 <span className="flex items-baseline justify-between gap-3 px-1">
                   <span className="text-[14px]">{widgetMeta(kind).label}</span>
-                  <span className="hint truncate">{widgetMeta(kind).hint}</span>
+                  <span className="font-mono text-[12px] text-faint truncate">{widgetMeta(kind).hint}</span>
                 </span>
               </button>
             ) : null,

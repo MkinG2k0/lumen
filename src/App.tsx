@@ -166,6 +166,7 @@ export default function App() {
   const [shortcutError, setShortcutError] = useState<string | null>(null);
   const [pinned, setPinned] = useState(false);
   const [closeOutside, setCloseOutside] = useState(false);
+  const [rememberLastMode, setRememberLastMode] = useState(false);
   const [hotkeyHints, setHotkeyHints] = useState(() => readHotkeyHints());
   const [hotkeys, setHotkeys] = useState<Hotkeys>({});
   const [theme, setTheme] = useState<UiTheme>(() => readStoredTheme());
@@ -175,6 +176,7 @@ export default function App() {
   const [windowHeight, setWindowHeight] = useState(640);
   const [obsidianPath, setObsidianPath] = useState(String.raw`D:\Data\Obsidian Vault`);
   const [obsidianAppendLast, setObsidianAppendLast] = useState(true);
+  const [loadColorApps, setLoadColorApps] = useState(false);
   const [obsidianNotes, setObsidianNotes] = useState<ObsidianNote[]>([]);
   const [obsidianBusy, setObsidianBusy] = useState(false);
   const [obsidianError, setObsidianError] = useState("");
@@ -188,9 +190,9 @@ export default function App() {
   });
   const alarmed = useRef(false);
 
-  const say = useCallback((text: string) => {
+  const say = useCallback((text: string, ms = 1400) => {
     setToast(text);
-    window.setTimeout(() => setToast((current) => (current === text ? "" : current)), 1400);
+    window.setTimeout(() => setToast((current) => (current === text ? "" : current)), ms);
   }, []);
 
   const copyText = useCallback(
@@ -258,6 +260,7 @@ export default function App() {
       .then((prefs) => {
         setPinned(prefs.pinned);
         setCloseOutside(prefs.closeOutside);
+        setRememberLastMode(Boolean(prefs.rememberLastMode));
         setAutostart(prefs.autostart);
         setWindowWidth(typeof prefs.w === "number" ? prefs.w : 460);
         setWindowHeight(typeof prefs.h === "number" ? prefs.h : 640);
@@ -265,6 +268,7 @@ export default function App() {
         if (typeof prefs.obsidianAppendLast === "boolean") {
           setObsidianAppendLast(prefs.obsidianAppendLast);
         }
+        setLoadColorApps(prefs.loadColorApps === true);
         setFeatures({ ...defaultFeatures(), ...prefs.features });
         let hints = readHotkeyHints();
         try {
@@ -301,7 +305,7 @@ export default function App() {
   }, [refreshCursor, refreshGrok]);
 
   useEffect(() => {
-    if (!desktop()) return;
+    if (!desktop() || studio || clipboardWin) return;
     const subs = [
       listen<string>("visor-open", (event) => {
         if (isString(event.payload) && isMode(event.payload)) setMode(event.payload);
@@ -319,7 +323,7 @@ export default function App() {
         setCaptureError("");
       }),
       listen<string>("screen-toast", (event) => {
-        if (isString(event.payload) && event.payload) say(event.payload);
+        if (isString(event.payload) && event.payload) say(event.payload, 4200);
       }),
       listen<DeviceBattery[]>("devices-updated", (event) => {
         setDevices(event.payload);
@@ -336,7 +340,7 @@ export default function App() {
     return () => {
       void Promise.all(subs).then((stops) => stops.forEach((stop) => stop()));
     };
-  }, [say]);
+  }, [say, studio, clipboardWin]);
 
   useEffect(() => {
     if (!timer.running || timer.endsAt == null) {
@@ -373,6 +377,17 @@ export default function App() {
     if (modeAllowed(mode, features)) return;
     setMode("home");
   }, [features, mode]);
+
+  const skipLastModeWrite = useRef(true);
+  useEffect(() => {
+    if (!desktop() || studio || clipboardWin) return;
+    // Первый проход — стартовый home; не затирать сохранённый раздел.
+    if (skipLastModeWrite.current) {
+      skipLastModeWrite.current = false;
+      return;
+    }
+    void api.setLastMode(mode).catch(() => undefined);
+  }, [clipboardWin, mode, studio]);
 
   useEffect(() => {
     if (mode !== "devices" || !features.devices) return;
@@ -623,6 +638,7 @@ export default function App() {
       {mode === "load" && (
         <LoadView
           stats={stats}
+          colorApps={loadColorApps}
           onKillProgram={(name) => api.killProgram(name)}
           onToast={say}
         />
@@ -772,6 +788,7 @@ export default function App() {
           aiStatus={aiStatus}
           aiBusy={aiBusy}
           closeOutside={closeOutside}
+          rememberLastMode={rememberLastMode}
           hotkeyHints={hotkeyHints}
           hotkeys={hotkeys}
           theme={theme}
@@ -782,6 +799,7 @@ export default function App() {
           features={features}
           obsidianPath={obsidianPath}
           obsidianAppendLast={obsidianAppendLast}
+          loadColorApps={loadColorApps}
           onHotkey={async (action, value) => {
             if (!desktop()) {
               setHotkeys((current) => ({ ...current, [action]: value }));
@@ -844,6 +862,14 @@ export default function App() {
               typeof next.obsidianAppendLast === "boolean" ? next.obsidianAppendLast : value,
             );
           }}
+          onLoadColorApps={async (value) => {
+            if (!desktop()) {
+              setLoadColorApps(value);
+              return;
+            }
+            const next = await api.setLoadColorApps(value);
+            setLoadColorApps(next.loadColorApps === true);
+          }}
           onFeature={async (id, value) => {
             if (!desktop()) {
               setFeatures((current) => ({ ...current, [id]: value }));
@@ -859,6 +885,14 @@ export default function App() {
             }
             const next = await api.setCloseOutside(value);
             setCloseOutside(next.closeOutside);
+          }}
+          onRememberLastMode={async (value) => {
+            if (!desktop()) {
+              setRememberLastMode(value);
+              return;
+            }
+            const next = await api.setRememberLastMode(value);
+            setRememberLastMode(Boolean(next.rememberLastMode));
           }}
           onHotkeyHints={async (value) => {
             setHotkeyHints(value);

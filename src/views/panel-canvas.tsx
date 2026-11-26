@@ -97,7 +97,7 @@ function GridOverlay({
       cells.push(
         <div
           key={`${col}:${row}`}
-          className="grid-cell"
+          className="pointer-events-none absolute z-[2] rounded-[10px] border border-dashed border-[color-mix(in_srgb,var(--color-line)_70%,transparent)]"
           style={{
             left: GRID_X + col * (GRID_CELL_W + gap),
             top: metrics.rowY[row],
@@ -145,7 +145,7 @@ function GridOverlay({
   return (
     <>
       {cells}
-      {preview ? <div className={`grid-footprint${blocked ? " is-busy" : " is-hot"}`} style={preview} /> : null}
+      {preview ? <div className={blocked ? "pointer-events-none absolute z-[3] rounded-[14px] bg-[color-mix(in_srgb,#c45c5c_22%,transparent)] shadow-[inset_0_0_0_2px_color-mix(in_srgb,#c45c5c_80%,var(--color-ink))]" : "pointer-events-none absolute z-[3] rounded-[14px] bg-[color-mix(in_srgb,var(--color-signal)_18%,transparent)] shadow-[inset_0_0_0_2px_var(--color-signal)]"} style={preview} /> : null}
     </>
   );
 }
@@ -197,8 +197,8 @@ export function PanelCanvas({
   }, []);
 
   return (
-    <div className="glass-slot">
-      <div ref={frame} className="glass-frame">
+    <div className="flex min-h-0 min-w-0 flex-1 basis-0 items-center justify-center overflow-hidden">
+      <div ref={frame} className="relative shrink-0 overflow-hidden leading-none">
         <div
           className="glass"
           data-header={headerOn ? "1" : "0"}
@@ -232,7 +232,7 @@ export function PanelCanvas({
               <button
                 key={cell.index}
                 type="button"
-                className={`glass-card${showLabel ? "" : " is-bare"}${picked ? " is-picked" : ""}`}
+                className={["absolute flex min-w-0 flex-col overflow-hidden rounded-2xl border border-line bg-panel text-left", showLabel ? "px-3.5 py-2.5" : "p-3.5", picked ? "shadow-[inset_0_0_0_2px_var(--color-signal)]" : "", drag ? "pointer-events-none cursor-grabbing" : "cursor-grab"].filter(Boolean).join(" ")}
                 style={{ left: cell.x, top: cell.y, width: cell.w, height: cell.h }}
                 onPointerDown={(event) => onStart(event, { type: "widget", index: cell.index })}
               >
@@ -247,21 +247,21 @@ export function PanelCanvas({
                 {picked ? (
                   <>
                     <i
-                      className="resize-handle is-e"
+                      className="pointer-events-auto absolute top-[20%] -right-[3px] z-[4] h-[60%] w-1.5 cursor-ew-resize rounded-full bg-signal"
                       onPointerDown={(event) => {
                         event.stopPropagation();
                         onStart(event, { type: "resize", index: cell.index, edge: "e" });
                       }}
                     />
                     <i
-                      className="resize-handle is-s"
+                      className="pointer-events-auto absolute -bottom-[3px] left-[20%] z-[4] h-1.5 w-[60%] cursor-ns-resize rounded-full bg-signal"
                       onPointerDown={(event) => {
                         event.stopPropagation();
                         onStart(event, { type: "resize", index: cell.index, edge: "s" });
                       }}
                     />
                     <i
-                      className="resize-handle is-se"
+                      className="pointer-events-auto absolute -right-1 -bottom-1 z-[4] size-3 cursor-nwse-resize rounded-[3px] bg-signal"
                       onPointerDown={(event) => {
                         event.stopPropagation();
                         onStart(event, { type: "resize", index: cell.index, edge: "se" });

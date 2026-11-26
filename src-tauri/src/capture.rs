@@ -1,6 +1,6 @@
 use std::io::Cursor;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
@@ -10,6 +10,8 @@ use windows::core::HSTRING;
 use windows::Graphics::Imaging::{BitmapDecoder, BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
+use windows::Win32::Foundation::POINT;
+use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use crate::models::{CaptureSession, OcrResult, RegionArgs};
 use crate::state::{guard, AppState};
@@ -119,14 +121,25 @@ fn jpeg_preview(image: &RgbaImage) -> Result<String, String> {
     ))
 }
 
+fn cursor_screen_pos(window: &tauri::WebviewWindow) -> Result<(i32, i32), String> {
+    if let Ok(cursor) = window.cursor_position() {
+        return Ok((cursor.x.round() as i32, cursor.y.round() as i32));
+    }
+    let mut point = POINT::default();
+    unsafe {
+        GetCursorPos(&mut point).map_err(|err| err.to_string())?;
+    }
+    Ok((point.x, point.y))
+}
+
 #[tauri::command]
 pub fn capture_begin(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let window = app
         .get_webview_window("main")
         .ok_or("Окно Lumen не найдено")?;
     window::remember(&app);
-    let cursor = window.cursor_position().map_err(|err| err.to_string())?;
-    let (_, info) = monitor_under(cursor.x.round() as i32, cursor.y.round() as i32)?;
+    let (cx, cy) = cursor_screen_pos(&window)?;
+    let (_, info) = monitor_under(cx, cy)?;
     *guard(&state.capture) = Some(CaptureSession {
         origin_x: info.x,
         origin_y: info.y,
@@ -134,17 +147,46 @@ pub fn capture_begin(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         height: info.height,
         scale: info.scale,
     });
+    // Не дать blur спрятать окно, пока идёт выделение.
+    *guard(&state.blur_after) = Instant::now() + Duration::from_secs(120);
+    *guard(&state.dismiss_on_blur) = false;
+    // Прячем до слоя выделения: иначе карточка Lumen на кадр растягивается на весь монитор.
+    let _ = window.hide();
     window
         .set_position(PhysicalPosition::new(info.x, info.y))
         .map_err(|err| err.to_string())?;
     window
+        .set_size(LogicalSize::new(1.0, 1.0))
+        .map_err(|err| err.to_string())?;
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_ignore_cursor_events(false);
+    window::fit_shape(&window, false);
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn capture_reveal(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let session = guard(&state.capture)
+        .clone()
+        .ok_or("Сначала выделите область")?;
+    let window = app
+        .get_webview_window("main")
+        .ok_or("Окно Lumen не найдено")?;
+    window
+        .set_position(PhysicalPosition::new(session.origin_x, session.origin_y))
+        .map_err(|err| err.to_string())?;
+    window
         .set_size(LogicalSize::new(
-            info.width as f64 / info.scale,
-            info.height as f64 / info.scale,
+            session.width as f64 / session.scale,
+            session.height as f64 / session.scale,
         ))
         .map_err(|err| err.to_string())?;
     let _ = window.set_always_on_top(true);
     window::fit_shape(&window, false);
+    let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
     Ok(())

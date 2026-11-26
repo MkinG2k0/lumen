@@ -75,7 +75,7 @@ export function Home({ features, onMode, onCopy }: Props) {
   return (
     <div className="flex h-full flex-col gap-3">
       <input
-        className="field"
+        className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-[13px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
         autoFocus
         aria-label="Команда"
         placeholder="Команда или выражение"
@@ -94,22 +94,22 @@ export function Home({ features, onMode, onCopy }: Props) {
           }
         }}
       />
-      <div className="view-summary">
+      <div className="flex items-baseline justify-between gap-3 px-0.5 pb-0.5 text-[11px] tracking-[0.01em] text-muted">
         <span>{query.trim() ? "результаты" : "команды"}</span>
         <span className="text-faint">{rows.length}</span>
       </div>
       <div className="flex flex-col gap-0.5">
-        {rows.length === 0 && <p className="empty">Ничего не нашлось.</p>}
+        {rows.length === 0 && <p className="px-1 pt-[22px] pb-2 text-[13px] leading-normal text-muted">Ничего не нашлось.</p>}
         {rows.map((row, index) => (
           <button
             key={row.key}
-            className="row"
+            className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-2.5 py-[9px] text-left transition-[background-color] duration-150 hover:bg-[var(--color-hover)] aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)] hover:aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)]"
             aria-selected={index === selected}
             onMouseEnter={() => setActive(index)}
             onClick={row.run}
           >
             <span className="truncate text-[13px] tracking-tight text-ink">{row.title}</span>
-            <span className="hint truncate">{row.hint}</span>
+            <span className="font-mono text-[11px] text-faint truncate">{row.hint}</span>
           </button>
         ))}
       </div>

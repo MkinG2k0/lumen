@@ -1,15 +1,19 @@
+import type { DeviceBattery } from "./types";
+
 export const WIDGETS = [
   { kind: "clock", label: "Время", hint: "крупные часы" },
   { kind: "date", label: "Дата", hint: "число и день" },
-  { kind: "weather", label: "Погода", hint: "город, температура" },
+  { kind: "weather", label: "Погода", hint: "город, температура, ощущ., ветер, UV" },
   { kind: "prayer", label: "Намаз", hint: "следующий намаз и все пять" },
   { kind: "print", label: "Печать", hint: "прогресс Bambu Lab" },
+  { kind: "devices", label: "Устройства", hint: "заряд мыши и наушников" },
   { kind: "cpu", label: "Процессор", hint: "загрузка" },
   { kind: "gpu", label: "Видеокарта", hint: "загрузка" },
   { kind: "ram", label: "Память", hint: "полоса" },
   { kind: "vram", label: "Видеопамять", hint: "полоса" },
   { kind: "disk", label: "Диски", hint: "сколько занято" },
   { kind: "cores", label: "Ядра", hint: "сетка" },
+  { kind: "top", label: "Топ процесс", hint: "кто жрёт CPU" },
   { kind: "uptime", label: "Включён", hint: "сколько включён" },
   { kind: "host", label: "Компьютер", hint: "имя машины" },
   { kind: "cursor", label: "Лимит Cursor", hint: "период, Auto, API" },
@@ -44,6 +48,9 @@ export type WidgetOpts = {
   place: boolean;
   condition: boolean;
   humidity: boolean;
+  feels: boolean;
+  wind: boolean;
+  uv: boolean;
   detail: boolean;
   temp: boolean;
   watts: boolean;
@@ -114,6 +121,9 @@ export type PanelLive = {
   humidity: number | null;
   feels: number | null;
   wind: number | null;
+  uv: number | null;
+  /** Заряд устройств для карточки «Устройства». */
+  devices: DeviceBattery[];
   /** «HH:MM,HH:MM,HH:MM,HH:MM,HH:MM» — фаджр, зухр, аср, магриб, иша. */
   prayer: string;
   printPct: number | null;
@@ -121,6 +131,9 @@ export type PanelLive = {
   printName: string;
   /** off, idle, run, pause, done, fail, prep. */
   printState: string;
+  printNozzle?: number | null;
+  printBed?: number | null;
+  printError?: boolean;
   diskUsed: number;
   diskTotal: number;
   host: string;
@@ -184,9 +197,9 @@ export function widgetMeta(kind: WidgetKind) {
 export function defaultSize(kind: WidgetKind): { w: number; h: number } {
   if (kind === "cores") return { w: 4, h: 4 };
   if (kind === "clock") return { w: 4, h: 2 };
-  if (kind === "weather" || kind === "prayer" || kind === "cursor" || kind === "grok") return { w: 4, h: 2 };
+  if (kind === "weather" || kind === "prayer" || kind === "cursor" || kind === "grok" || kind === "devices") return { w: 4, h: 2 };
   if (kind === "print") return { w: 4, h: 1 };
-  if (kind === "cpu" || kind === "gpu" || kind === "ram" || kind === "vram" || kind === "disk") return { w: 2, h: 2 };
+  if (kind === "cpu" || kind === "gpu" || kind === "ram" || kind === "vram" || kind === "disk" || kind === "top") return { w: 2, h: 2 };
   return { w: 2, h: 1 };
 }
 
@@ -226,8 +239,8 @@ export const CATEGORIES = [
   { id: "time", label: "Время", kinds: ["clock", "date", "uptime", "prayer"] },
   { id: "print", label: "Печать", kinds: ["print"] },
   { id: "place", label: "Место", kinds: ["weather"] },
-  { id: "load", label: "Нагрузка", kinds: ["cpu", "gpu", "ram", "vram", "cores"] },
-  { id: "machine", label: "Машина", kinds: ["disk", "host", "board"] },
+  { id: "load", label: "Нагрузка", kinds: ["cpu", "gpu", "ram", "vram", "cores", "top"] },
+  { id: "machine", label: "Машина", kinds: ["disk", "host", "board", "devices"] },
   { id: "limits", label: "Лимиты", kinds: ["cursor", "grok"] },
   { id: "own", label: "Своё", kinds: ["text"] },
 ] as const;
@@ -249,6 +262,9 @@ export function defaultOpts(kind: WidgetKind = "text"): WidgetOpts {
     place: true,
     condition: true,
     humidity: true,
+    feels: true,
+    wind: true,
+    uv: true,
     detail: true,
     temp: true,
     watts: true,
@@ -277,6 +293,9 @@ export function normalizeOpts(kind: WidgetKind, opts: Partial<WidgetOpts> | unde
     place: opts.place ?? base.place,
     condition: opts.condition ?? base.condition,
     humidity: opts.humidity ?? base.humidity,
+    feels: opts.feels ?? base.feels,
+    wind: opts.wind ?? base.wind,
+    uv: opts.uv ?? base.uv,
     detail: opts.detail ?? base.detail,
     temp: opts.temp ?? base.temp,
     watts: opts.watts ?? base.watts,

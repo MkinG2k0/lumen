@@ -49,14 +49,14 @@ export function ToolsView({ timer, showTimer, showDropper, showUnits, onTimer, o
     timer.total > 0 ? Math.max(0, Math.min(100, ((timer.total - timer.remaining) / timer.total) * 100)) : 0;
 
   return (
-    <div className="view-stack">
+    <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
       {showTimer && (
-        <section className="surface">
-          <div className="view-summary !px-0">
+        <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
+          <div className="flex items-baseline justify-between gap-3 px-0.5 pb-0.5 text-[11px] tracking-[0.01em] text-muted !px-0">
             <span>таймер</span>
             <span className="text-faint">{timer.label}</span>
           </div>
-          <p className="stat text-[40px]">{clock(timer.remaining)}</p>
+          <p className="m-0 font-mono text-[48px] font-[420] leading-[0.92] tracking-[-0.05em] text-ink tabular-nums">{clock(timer.remaining)}</p>
           <div className="meter mt-3">
             <i style={{ width: `${progress}%` }} />
           </div>
@@ -68,7 +68,7 @@ export function ToolsView({ timer, showTimer, showDropper, showUnits, onTimer, o
             ].map(([minutes, label]) => (
               <button
                 key={label}
-                className="soft-btn is-ghost"
+                className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-transparent bg-transparent px-3 py-[7px] text-[12px] tracking-[0.01em] text-muted shadow-none transition-[border-color,background-color,color] duration-150 enabled:hover:bg-[var(--color-hover)] enabled:hover:text-ink"
                 onClick={() =>
                   onTimer({
                     running: false,
@@ -85,7 +85,7 @@ export function ToolsView({ timer, showTimer, showDropper, showUnits, onTimer, o
           </div>
           <div className="mt-3 flex gap-2">
             <button
-              className="soft-btn"
+              className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-glyph-edge bg-gradient-to-b from-soft-btn to-glyph px-3 py-[7px] text-[12px] tracking-[0.01em] text-ink shadow-[inset_0_1px_0_var(--color-sheen)] transition-[border-color,background-color,color] duration-150 enabled:hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
               onClick={() => {
                 if (timer.running) {
                   onTimer({ ...timer, running: false, endsAt: null });
@@ -101,7 +101,7 @@ export function ToolsView({ timer, showTimer, showDropper, showUnits, onTimer, o
               {timer.running ? "Пауза" : "Старт"}
             </button>
             <button
-              className="soft-btn is-ghost"
+              className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-transparent bg-transparent px-3 py-[7px] text-[12px] tracking-[0.01em] text-muted shadow-none transition-[border-color,background-color,color] duration-150 enabled:hover:bg-[var(--color-hover)] enabled:hover:text-ink"
               onClick={() => onTimer({ ...timer, running: false, endsAt: null, remaining: timer.total })}
             >
               Сброс
@@ -111,7 +111,7 @@ export function ToolsView({ timer, showTimer, showDropper, showUnits, onTimer, o
       )}
 
       {showDropper && (
-        <section className="surface">
+        <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
           <h2 className="m-0 text-[13px] tracking-tight text-ink">Пипетка</h2>
           <div className="mt-3 flex items-center gap-3">
             <span
@@ -120,7 +120,7 @@ export function ToolsView({ timer, showTimer, showDropper, showUnits, onTimer, o
             />
             <span className="font-mono text-[13px] text-ink">{color}</span>
             <button
-              className="soft-btn ml-auto"
+              className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-glyph-edge bg-gradient-to-b from-soft-btn to-glyph px-3 py-[7px] text-[12px] tracking-[0.01em] text-ink shadow-[inset_0_1px_0_var(--color-sheen)] transition-[border-color,background-color,color] duration-150 enabled:hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))] ml-auto"
               onClick={() => {
                 setColorError("");
                 void onPick()
@@ -140,9 +140,9 @@ export function ToolsView({ timer, showTimer, showDropper, showUnits, onTimer, o
       )}
 
       {showUnits && (
-        <section className="surface">
+        <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
           <h2 className="m-0 mb-3 text-[13px] tracking-tight text-ink">Единицы</h2>
-          <div className="seg mb-3 w-full">
+          <div className="flex gap-0.5 rounded-[10px] bg-surface p-0.5 mb-3 w-full">
             {(
               [
                 ["length", "длина"],
@@ -153,7 +153,7 @@ export function ToolsView({ timer, showTimer, showDropper, showUnits, onTimer, o
             ).map(([id, label]) => (
               <button
                 key={id}
-                className="flex-1"
+                className="flex-1 rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-[12px] text-muted aria-pressed:bg-raised aria-pressed:text-ink"
                 aria-pressed={group === id}
                 onClick={() => {
                   setGroup(id);
@@ -178,7 +178,7 @@ export function ToolsView({ timer, showTimer, showDropper, showUnits, onTimer, o
           </div>
           <div className="flex items-center gap-2">
             <input
-              className="field"
+              className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-[13px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
               inputMode="decimal"
               value={amount}
               onChange={(event) => setAmount(event.target.value)}
@@ -212,7 +212,7 @@ function UnitSelect({
   onChange: (value: string) => void;
 }) {
   return (
-    <select className="field" value={value} onChange={(event) => onChange(event.target.value)}>
+    <select className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-[13px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]" value={value} onChange={(event) => onChange(event.target.value)}>
       {options.map(([id, label]) => (
         <option key={id} value={id}>
           {label}

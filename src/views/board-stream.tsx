@@ -23,11 +23,16 @@ const emptyLive: PanelLive = {
   humidity: null,
   feels: null,
   wind: null,
+  uv: null,
+  devices: [],
   prayer: "",
   printPct: null,
   printLeft: null,
   printName: "",
   printState: "off",
+  printNozzle: null,
+  printBed: null,
+  printError: false,
   diskUsed: 0,
   diskTotal: 0,
   host: "",
@@ -131,7 +136,7 @@ export function BoardStream({ stats, cursor, grok }: Props) {
           return (
             <div
               key={cell.index}
-              className={`glass-card${showLabel ? "" : " is-bare"}`}
+              className={`absolute flex min-w-0 flex-col overflow-hidden rounded-2xl border border-line bg-panel text-left ${showLabel ? "px-3.5 py-2.5" : "p-3.5"}`}
               style={{ left: cell.x, top: cell.y, width: cell.w, height: cell.h }}
             >
               <Face

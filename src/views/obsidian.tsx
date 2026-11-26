@@ -62,11 +62,11 @@ export function ObsidianView({
 
   if (!vaultPath.trim()) {
     return (
-      <div className="view-stack">
-        <section className="surface">
-          <p className="empty-title">Vault не выбран</p>
-          <p className="empty-copy">Укажи путь к локальному vault Obsidian в настройках.</p>
-          <button type="button" className="soft-btn mt-3" onClick={onOpenSettings}>
+      <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
+        <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
+          <p className="m-0 mb-1.5 text-[13px] text-ink">Vault не выбран</p>
+          <p className="m-0 text-[12px] leading-[1.55] text-faint">Укажи путь к локальному vault Obsidian в настройках.</p>
+          <button type="button" className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-glyph-edge bg-gradient-to-b from-soft-btn to-glyph px-3 py-[7px] text-[12px] tracking-[0.01em] text-ink shadow-[inset_0_1px_0_var(--color-sheen)] transition-[border-color,background-color,color] duration-150 enabled:hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))] mt-3" onClick={onOpenSettings}>
             Открыть настройки
           </button>
         </section>
@@ -84,7 +84,7 @@ export function ObsidianView({
     return (
       <div className="flex h-full flex-col gap-3">
         <div className="flex items-center gap-3">
-          <button type="button" className="soft-btn is-ghost shrink-0" onClick={() => setSelected(null)}>
+          <button type="button" className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-transparent bg-transparent px-3 py-[7px] text-[12px] tracking-[0.01em] text-muted shadow-none transition-[border-color,background-color,color] duration-150 enabled:hover:bg-[var(--color-hover)] enabled:hover:text-ink shrink-0" onClick={() => setSelected(null)}>
             Назад
           </button>
           <div className="min-w-0 flex-1">
@@ -92,15 +92,15 @@ export function ObsidianView({
             <p className="m-0 truncate font-mono text-[11px] text-faint">{selected}</p>
           </div>
         </div>
-        {reading && <p className="empty">Читаю…</p>}
-        {readError ? <p className="empty">{readError}</p> : null}
+        {reading && <p className="px-1 pt-[22px] pb-2 text-[13px] leading-normal text-muted">Читаю…</p>}
+        {readError ? <p className="px-1 pt-[22px] pb-2 text-[13px] leading-normal text-muted">{readError}</p> : null}
         {!reading && !readError ? (
           content.trim() ? (
-            <div className="obsidian-preview surface">
+            <div className="min-h-0 flex-1 overflow-auto rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] px-0.5 pt-0.5 pb-3">
               <Markdown source={content} resolveAsset={resolveAsset} />
             </div>
           ) : (
-            <p className="empty">Заметка пустая.</p>
+            <p className="px-1 pt-[22px] pb-2 text-[13px] leading-normal text-muted">Заметка пустая.</p>
           )
         ) : null}
       </div>
@@ -108,40 +108,40 @@ export function ObsidianView({
   }
 
   return (
-    <div className="view-stack">
+    <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
       <div className="flex items-center gap-3">
         <input
-          className="field"
+          className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-[13px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
           aria-label="Поиск по заметкам"
           placeholder="Поиск по заметкам"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
-        <button type="button" className="soft-btn shrink-0" onClick={onRefresh} disabled={busy}>
+        <button type="button" className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-glyph-edge bg-gradient-to-b from-soft-btn to-glyph px-3 py-[7px] text-[12px] tracking-[0.01em] text-ink shadow-[inset_0_1px_0_var(--color-sheen)] transition-[border-color,background-color,color] duration-150 enabled:hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))] shrink-0" onClick={onRefresh} disabled={busy}>
           Обновить
         </button>
       </div>
-      <div className="view-summary">
+      <div className="flex items-baseline justify-between gap-3 px-0.5 pb-0.5 text-[11px] tracking-[0.01em] text-muted">
         <span className="truncate font-mono" title={vaultPath}>
           {vaultPath}
         </span>
         <span className="shrink-0 text-faint">{visible.length}</span>
       </div>
       {error ? (
-        <section className="surface is-warn">
+        <section className="rounded-[14px] border border-[color-mix(in_srgb,var(--color-warn)_28%,transparent)] bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
           <p className="m-0 text-[13px] text-muted">{error}</p>
         </section>
       ) : null}
-      {busy && notes.length === 0 ? <p className="empty">Загрузка…</p> : null}
+      {busy && notes.length === 0 ? <p className="px-1 pt-[22px] pb-2 text-[13px] leading-normal text-muted">Загрузка…</p> : null}
       {!busy && !error && visible.length === 0 ? (
-        <p className="empty">{notes.length === 0 ? "В vault нет .md заметок." : "Ничего не нашлось."}</p>
+        <p className="px-1 pt-[22px] pb-2 text-[13px] leading-normal text-muted">{notes.length === 0 ? "В vault нет .md заметок." : "Ничего не нашлось."}</p>
       ) : null}
-      <div className="surface !p-1.5">
+      <div className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3 !p-1.5">
         {visible.map((note) => (
           <button
             key={note.path}
             type="button"
-            className="row"
+            className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-2.5 py-[9px] text-left transition-[background-color] duration-150 hover:bg-[var(--color-hover)] aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)] hover:aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)]"
             onClick={() => openNote(note.path)}
           >
             <span className="min-w-0 flex-1 truncate text-left">
@@ -150,7 +150,7 @@ export function ObsidianView({
                 {note.path}
               </span>
             </span>
-            <span className="hint shrink-0">{ago(note.modifiedAt)}</span>
+            <span className="font-mono text-[11px] text-faint shrink-0">{ago(note.modifiedAt)}</span>
           </button>
         ))}
       </div>

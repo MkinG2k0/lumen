@@ -41,7 +41,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if !autostart::from_args(&args) {
-                window::open(app, "home");
+                window::open_menu(app);
             }
         }))
         .setup(|app| {
@@ -93,6 +93,17 @@ pub fn run() {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
                         window::hide_studio(&handle);
+                    }
+                });
+            }
+
+            if let Some(copied) = app.get_webview_window("copied") {
+                let handle = app.handle().clone();
+                window::fit_shape(&copied, true);
+                copied.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        window::hide_copied(&handle);
                     }
                 });
             }
@@ -180,6 +191,7 @@ pub fn run() {
             obsidian::obsidian_from_clip,
             translate::translate_text,
             capture::capture_begin,
+            capture::capture_reveal,
             capture::capture_recognize,
             capture::capture_cancel,
             screen_translate::screen_translate_begin,
@@ -235,6 +247,8 @@ pub fn run() {
             window::close_panel_studio,
             window::window_prefs,
             window::set_close_outside,
+            window::set_remember_last_mode,
+            window::set_last_mode,
             window::set_hotkey_hints,
             window::set_hotkey,
             window::set_theme,
@@ -245,6 +259,7 @@ pub fn run() {
             window::set_feature,
             window::set_obsidian_path,
             window::set_obsidian_append_last,
+            window::set_load_color_apps,
             window::app_status,
         ])
         .run(tauri::generate_context!())

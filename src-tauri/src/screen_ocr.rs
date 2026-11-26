@@ -1,9 +1,12 @@
 use image::{ImageFormat, RgbaImage};
+use std::cell::Cell;
 use std::io::Cursor;
 use windows::core::HSTRING;
 use windows::Graphics::Imaging::{BitmapDecoder, BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
+use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 #[derive(Debug, Clone, Copy)]
 pub struct RectI {
@@ -101,7 +104,24 @@ fn png_bytes(image: &RgbaImage) -> Result<Vec<u8>, String> {
     Ok(png.into_inner())
 }
 
+fn ensure_com() {
+    thread_local! {
+        static READY: Cell<bool> = const { Cell::new(false) };
+    }
+    READY.with(|ready| {
+        if ready.get() {
+            return;
+        }
+        let started = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let ok = started.is_ok() || started == RPC_E_CHANGED_MODE;
+        if ok {
+            ready.set(true);
+        }
+    });
+}
+
 pub fn recognize_lines(image: &RgbaImage) -> Result<Vec<OcrLineInfo>, String> {
+    ensure_com();
     let png = png_bytes(image)?;
     let stream = InMemoryRandomAccessStream::new().map_err(|err| err.to_string())?;
     let writer = DataWriter::CreateDataWriter(&stream).map_err(|err| err.to_string())?;

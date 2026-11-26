@@ -8,7 +8,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use crate::models::LoadHit;
 use crate::sensors::GpuProc;
 
-const TOP: usize = 2;
+const TOP: usize = 4;
 const CPU_MIN: f32 = 1.0;
 const RAM_MIN: u64 = 64 * 1024 * 1024;
 const NODE_MIN: u64 = 8 * 1024 * 1024;

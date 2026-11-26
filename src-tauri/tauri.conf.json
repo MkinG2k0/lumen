@@ -48,6 +48,21 @@
         "dragDropEnabled": false
       },
       {
+        "label": "copied",
+        "title": "Скопировано",
+        "width": 280,
+        "height": 112,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "shadow": false,
+        "center": false,
+        "dragDropEnabled": false
+      },
+      {
         "label": "studio",
         "title": "Кастомизация экрана",
         "url": "index.html",

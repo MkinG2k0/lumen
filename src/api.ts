@@ -62,18 +62,26 @@ const sampleStats: MachineStats = {
   nodeTop: [
     { name: "Vite", cpu: 0, memory: 920_000_000, gpu: 0, gpuMem: 0 },
     { name: "TypeScript", cpu: 0, memory: 640_000_000, gpu: 0, gpuMem: 0 },
+    { name: "ESLint", cpu: 0, memory: 180_000_000, gpu: 0, gpuMem: 0 },
+    { name: "Playwright", cpu: 0, memory: 96_000_000, gpu: 0, gpuMem: 0 },
   ],
   cpuTop: [
     { name: "Cursor", cpu: 11, memory: 0, gpu: 0, gpuMem: 0 },
     { name: "Chrome", cpu: 6, memory: 0, gpu: 0, gpuMem: 0 },
+    { name: "Signalrgb", cpu: 3, memory: 0, gpu: 0, gpuMem: 0 },
+    { name: "Discord", cpu: 2, memory: 0, gpu: 0, gpuMem: 0 },
   ],
   ramTop: [
     { name: "Chrome", cpu: 0, memory: 4_200_000_000, gpu: 0, gpuMem: 0 },
     { name: "Cursor", cpu: 0, memory: 2_100_000_000, gpu: 0, gpuMem: 0 },
+    { name: "Browser", cpu: 0, memory: 1_400_000_000, gpu: 0, gpuMem: 0 },
+    { name: "Telegram", cpu: 0, memory: 680_000_000, gpu: 0, gpuMem: 0 },
   ],
   gpuTop: [
     { name: "Chrome", cpu: 0, memory: 0, gpu: 14, gpuMem: 980_000_000 },
     { name: "Cursor", cpu: 0, memory: 0, gpu: 8, gpuMem: 420_000_000 },
+    { name: "Nvidia overlay", cpu: 0, memory: 0, gpu: 0, gpuMem: 260_000_000 },
+    { name: "Рабочий стол", cpu: 0, memory: 0, gpu: 16, gpuMem: 120_000_000 },
   ],
 };
 
@@ -325,6 +333,7 @@ export const api = {
   translate: (text: string, source: string, target: string) =>
     call<string>("translate_text", { text, source, target }),
   beginCapture: () => call<void>("capture_begin"),
+  captureReveal: () => call<void>("capture_reveal"),
   recognize: (region: { x: number; y: number; width: number; height: number }) =>
     call<OcrResult>("capture_recognize", { region }),
   cancelCapture: () => call<void>("capture_cancel"),
@@ -414,11 +423,16 @@ export const api = {
           humidity: 70,
           feels: -1,
           wind: 4,
+          uv: 2,
+          devices: [],
           prayer: "05:26,11:37,14:37,16:19,17:42",
           printPct: 42,
           printLeft: 95,
           printName: "крышка",
           printState: "run",
+          printNozzle: 215,
+          printBed: 58,
+          printError: false,
           diskUsed: 400_000_000_000,
           diskTotal: 1_000_000_000_000,
           host: "ПК",
@@ -477,16 +491,21 @@ export const api = {
           pinned: false,
           autostart: false,
           hotkeyHints: true,
+          rememberLastMode: false,
+          lastMode: "home",
           w: 460,
           h: 640,
           features: defaultFeatures(),
           obsidianPath: String.raw`D:\Data\Obsidian Vault`,
           obsidianAppendLast: true,
+          loadColorApps: false,
           theme: defaultUiTheme(),
           clipboardLayout: "grid",
           hotkeys: {},
         }),
   setCloseOutside: (value: boolean) => call<WindowPrefs>("set_close_outside", { value }),
+  setRememberLastMode: (value: boolean) => call<WindowPrefs>("set_remember_last_mode", { value }),
+  setLastMode: (mode: string) => call<WindowPrefs>("set_last_mode", { mode }),
   setHotkeyHints: (value: boolean) => call<WindowPrefs>("set_hotkey_hints", { value }),
   setHotkey: (action: string, value: string) => call<WindowPrefs>("set_hotkey", { action, value }),
   setTheme: (value: UiTheme) => call<WindowPrefs>("set_theme", { value }),
@@ -500,6 +519,8 @@ export const api = {
   setObsidianPath: (path: string) => call<WindowPrefs>("set_obsidian_path", { path }),
   setObsidianAppendLast: (value: boolean) =>
     call<WindowPrefs>("set_obsidian_append_last", { value }),
+  setLoadColorApps: (value: boolean) =>
+    call<WindowPrefs>("set_load_color_apps", { value }),
   status: () =>
     desktop()
       ? call<{ shortcutError: string | null }>("app_status")

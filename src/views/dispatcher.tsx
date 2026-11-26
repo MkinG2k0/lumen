@@ -43,17 +43,17 @@ export function DispatcherView({ stats, onKillNode, onKillPort, onKillProgram, o
   };
 
   return (
-    <div className="view-stack">
-      <div className="view-summary">
+    <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
+      <div className="flex items-baseline justify-between gap-3 px-0.5 pb-0.5 text-[11px] tracking-[0.01em] text-muted">
         <span>диспетчер</span>
         {(status || error) && (
-          <span className={error ? "view-summary-warn" : "text-faint"}>
+          <span className={error ? "text-warn-soft" : "text-faint"}>
             {error || status}
           </span>
         )}
       </div>
 
-      <section className="surface">
+      <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
         <h2 className="m-0 text-[13px] tracking-tight text-ink">Node.js</h2>
         <p className="mt-1.5 mb-0 text-[12px] leading-relaxed text-faint">
           Завершает все процессы node.exe на этой машине — Vite, скрипты, локальные серверы.
@@ -66,7 +66,7 @@ export function DispatcherView({ stats, onKillNode, onKillPort, onKillProgram, o
         </div>
         <TopRows items={memItems(stats.nodeTop ?? [])} busy={busy} onClose={(name) => run(name, () => onKillProgram(name))} />
         <button
-          className="soft-btn mt-3"
+          className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-glyph-edge bg-gradient-to-b from-soft-btn to-glyph px-3 py-[7px] text-[12px] tracking-[0.01em] text-ink shadow-[inset_0_1px_0_var(--color-sheen)] transition-[border-color,background-color,color] duration-150 enabled:hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))] mt-3"
           disabled={busy != null}
           onClick={() => run("node", onKillNode)}
         >
@@ -74,14 +74,14 @@ export function DispatcherView({ stats, onKillNode, onKillPort, onKillProgram, o
         </button>
       </section>
 
-      <section className="surface">
+      <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
         <h2 className="m-0 text-[13px] tracking-tight text-ink">Порт</h2>
         <p className="mt-1.5 mb-3 text-[12px] leading-relaxed text-faint">
           Находит процесс, который слушает указанный TCP-порт, и завершает его.
         </p>
         <div className="flex items-center gap-2">
           <input
-            className="field w-28"
+            className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-[13px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))] w-28"
             inputMode="numeric"
             placeholder="3000"
             aria-label="Порт"
@@ -93,7 +93,7 @@ export function DispatcherView({ stats, onKillNode, onKillPort, onKillProgram, o
               closePort();
             }}
           />
-          <button className="soft-btn" disabled={busy != null || !port} onClick={closePort}>
+          <button className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-glyph-edge bg-gradient-to-b from-soft-btn to-glyph px-3 py-[7px] text-[12px] tracking-[0.01em] text-ink shadow-[inset_0_1px_0_var(--color-sheen)] transition-[border-color,background-color,color] duration-150 enabled:hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]" disabled={busy != null || !port} onClick={closePort}>
             {busy === "port" ? "Закрываю…" : "Закрыть"}
           </button>
         </div>

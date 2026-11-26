@@ -130,8 +130,8 @@ export function ChatView({
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-2">
-      <div className="chat-tabs">
-        <button className="soft-btn is-ghost shrink-0" onClick={create}>
+      <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+        <button className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-transparent bg-transparent px-3 py-[7px] text-[12px] tracking-[0.01em] text-muted shadow-none transition-[border-color,background-color,color] duration-150 enabled:hover:bg-[var(--color-hover)] enabled:hover:text-ink shrink-0" onClick={create}>
           новый
         </button>
         {chats.map((chat) => {
@@ -139,7 +139,7 @@ export function ChatView({
           return (
             <button
               key={chat.id}
-              className="chat-tab"
+              className="inline-flex max-w-36 shrink-0 items-center gap-1 rounded-full border border-transparent bg-transparent px-2.5 py-[5px] text-[12px] text-muted aria-[current=true]:border-line aria-[current=true]:bg-white/[0.06] aria-[current=true]:text-ink"
               title={chat.title}
               aria-current={on ? "true" : undefined}
               onClick={() => setActiveId(chat.id)}
@@ -161,10 +161,10 @@ export function ChatView({
           );
         })}
       </div>
-      <div ref={scroller} className="chat-thread min-h-0 flex-1 overflow-auto pr-1">
+      <div ref={scroller} className="flex flex-col gap-2 pt-0.5 pb-2 min-h-0 flex-1 overflow-auto pr-1">
         {active && active.messages.length === 0 && !shownPending && (
-          <div className="surface is-quiet">
-            <p className="empty-copy">
+          <div className="rounded-[14px] border border-line bg-[color-mix(in_srgb,var(--color-void)_70%,var(--color-surface))] p-3">
+            <p className="m-0 text-[12px] leading-[1.55] text-faint">
               Напиши или вставь фото. Enter отправляет, Shift+Enter переносит строку.
             </p>
           </div>
@@ -183,10 +183,10 @@ export function ChatView({
             }}
           />
         )}
-        {shownPending && <p className="hint px-1 py-1">думает…</p>}
+        {shownPending && <p className="font-mono text-[11px] text-faint px-1 py-1">думает…</p>}
       </div>
       {keyKnown && !keySaved && (
-        <button className="soft-btn self-start" onClick={onSettings}>
+        <button className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-glyph-edge bg-gradient-to-b from-soft-btn to-glyph px-3 py-[7px] text-[12px] tracking-[0.01em] text-ink shadow-[inset_0_1px_0_var(--color-sheen)] transition-[border-color,background-color,color] duration-150 enabled:hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))] self-start" onClick={onSettings}>
           Нужен ключ Grok в настройках
         </button>
       )}
@@ -206,7 +206,7 @@ export function ChatView({
       )}
       <textarea
         ref={fieldRef}
-        className="field min-h-16 resize-none"
+        className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-[13px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))] min-h-16 resize-none"
         placeholder="Сообщение"
         value={text}
         readOnly={busy}
@@ -231,11 +231,11 @@ export function ChatView({
         }}
       />
       <div className="flex items-center gap-2">
-        <button className="soft-btn is-ghost" disabled={busy} onClick={() => fileRef.current?.click()}>
+        <button className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-transparent bg-transparent px-3 py-[7px] text-[12px] tracking-[0.01em] text-muted shadow-none transition-[border-color,background-color,color] duration-150 enabled:hover:bg-[var(--color-hover)] enabled:hover:text-ink" disabled={busy} onClick={() => fileRef.current?.click()}>
           Фото
         </button>
         <button
-          className="soft-btn"
+          className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-glyph-edge bg-gradient-to-b from-soft-btn to-glyph px-3 py-[7px] text-[12px] tracking-[0.01em] text-ink shadow-[inset_0_1px_0_var(--color-sheen)] transition-[border-color,background-color,color] duration-150 enabled:hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
           disabled={busy || (!text.trim() && images.length === 0)}
           onClick={send}
         >
@@ -266,8 +266,8 @@ export function ChatView({
 function Message({ message }: { message: ChatMessage }) {
   const mine = message.role === "user";
   return (
-    <article className={`chat-msg${mine ? " is-mine" : ""}`}>
-      <p className="chat-msg-role">{mine ? "ты" : "grok"}</p>
+    <article className={mine ? "rounded-[14px] border border-[color-mix(in_srgb,var(--color-ink)_12%,var(--color-line))] bg-[linear-gradient(180deg,var(--color-sheen),transparent_50%),var(--color-glyph)] px-3 py-2.5" : "rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_50%),var(--color-surface)] px-3 py-2.5"}>
+      <p className="m-0 mb-1 font-mono text-[11px] text-faint">{mine ? "ты" : "grok"}</p>
       {message.images.length > 0 && (
         <div className="mt-1 flex flex-wrap gap-1">
           {message.images.map((image, index) => (

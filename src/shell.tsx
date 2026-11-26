@@ -61,12 +61,12 @@ export function Shell({
 
   return (
     <section
-      className="visor"
+      className="fixed inset-0 overflow-hidden rounded-[18px] border-0 bg-panel motion-safe:animate-[rise_180ms_ease-out]"
       onMouseDown={() => {
         if (desktop()) void api.focusWindow();
       }}
     >
-      <div className="visor-face">
+      <div className="absolute inset-0 flex min-h-0 flex-col overflow-hidden rounded-[inherit] bg-panel">
       <header className="flex items-center gap-3 px-4 pt-3.5 pb-2">
         <button
           className="text-[13px] font-medium tracking-tight text-ink"
@@ -75,7 +75,7 @@ export function Shell({
           Lumen
         </button>
         <div
-          className={`drag-fill flex items-center gap-3${pinned ? "" : " is-locked"}`}
+          className={`min-w-0 flex-1 select-none flex items-center gap-3 ${pinned ? "cursor-grab" : "cursor-default"}`}
           onMouseDown={(event) => {
             if (!pinned || event.button !== 0) return;
             onDrag();
@@ -86,7 +86,7 @@ export function Shell({
         </div>
         <div className="flex items-center gap-0.5">
           <button
-            className="icon-btn"
+            className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
             title={pinned ? "Открепить" : "Закрепить"}
             aria-label={pinned ? "Открепить" : "Закрепить"}
             aria-pressed={pinned}
@@ -94,17 +94,17 @@ export function Shell({
           >
             <PinIcon filled={pinned} />
           </button>
-          <button className="icon-btn" title="Скрыть" aria-label="Скрыть" onClick={onHide}>
+          <button className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink" title="Скрыть" aria-label="Скрыть" onClick={onHide}>
             <HideIcon />
           </button>
         </div>
       </header>
-      <div className={mode === "chat" ? "stage stage-lock" : "stage"}>{children}</div>
+      <div className={mode === "chat" ? "flex min-h-0 flex-1 flex-col overflow-hidden px-[14px] pt-1 pb-3 [&>*]:min-h-0 [&>*]:flex-1" : "min-h-0 flex-1 overflow-auto px-[14px] pt-1 pb-3"}>{children}</div>
       <nav className={`flex items-center justify-between px-2.5${hotkeyHints ? " pb-1" : " pb-2.5"}`}>
         {NAV.filter((item) => modeAllowed(item.id, features)).map((item) => (
           <button
             key={item.id}
-            className="nav-btn"
+            className="inline-flex h-9 w-10 items-center justify-center rounded-[10px] border-0 bg-transparent p-0 text-muted [&_svg]:size-5 aria-[current=page]:bg-[var(--color-hover-strong)] aria-[current=page]:text-ink"
             title={item.label}
             aria-label={item.label}
             aria-current={mode === item.id ? "page" : undefined}
@@ -155,7 +155,7 @@ function HotkeyHint({
     <>
       {prefix ? <span className="mx-1 text-faint">{prefix}</span> : null}
       {parts.map((part) => (
-        <span key={`${label}-${part}`} className="keycap">
+        <span key={`${label}-${part}`} className="inline-flex min-w-4 items-center justify-center rounded-[5px] border border-[#34343a] bg-gradient-to-b from-[#222226] to-[#161618] px-[5px] py-px font-mono text-[10px] tracking-[0.04em] text-[#d4d4d8] shadow-[inset_0_-1px_0_rgba(0,0,0,0.55),0_1px_0_rgba(255,255,255,0.04)]">
           {part.toLowerCase()}
         </span>
       ))}

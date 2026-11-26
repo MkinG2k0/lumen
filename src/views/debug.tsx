@@ -49,15 +49,15 @@ export function DebugView({ onToast }: { onToast: (text: string) => void }) {
   };
 
   if (!snap && !error) {
-    return <p className="empty">Собираю диагностику…</p>;
+    return <p className="px-1 pt-[22px] pb-2 text-[13px] leading-normal text-muted">Собираю диагностику…</p>;
   }
 
   const mem = snap ? formatBytes(snap.lumenMemory) : "—";
   const cpu = snap ? Math.round(snap.lumenCpu) : 0;
 
   return (
-    <div className="view-stack">
-      <div className="view-summary">
+    <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
+      <div className="flex items-baseline justify-between gap-3 px-0.5 pb-0.5 text-[11px] tracking-[0.01em] text-muted">
         <span>диагностика</span>
         <span className="text-faint">
           {busy ? "обновляю…" : snap ? `v${snap.version}` : "—"}
@@ -65,7 +65,7 @@ export function DebugView({ onToast }: { onToast: (text: string) => void }) {
       </div>
 
       {(error || snap?.shortcutError) && (
-        <section className="surface is-warn">
+        <section className="rounded-[14px] border border-[color-mix(in_srgb,var(--color-warn)_28%,transparent)] bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
           <p className="m-0 text-[12px] text-faint">проблемы</p>
           <p className="mt-1.5 mb-0 text-[13px] leading-relaxed text-ink">
             {error || snap?.shortcutError}
@@ -74,26 +74,26 @@ export function DebugView({ onToast }: { onToast: (text: string) => void }) {
       )}
 
       <div className="flex flex-wrap gap-2">
-        <button className="soft-btn" disabled={busy} onClick={refresh}>
+        <button className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-glyph-edge bg-gradient-to-b from-soft-btn to-glyph px-3 py-[7px] text-[12px] tracking-[0.01em] text-ink shadow-[inset_0_1px_0_var(--color-sheen)] transition-[border-color,background-color,color] duration-150 enabled:hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]" disabled={busy} onClick={refresh}>
           Обновить
         </button>
-        <button className="soft-btn" onClick={copyReport}>
+        <button className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-glyph-edge bg-gradient-to-b from-soft-btn to-glyph px-3 py-[7px] text-[12px] tracking-[0.01em] text-ink shadow-[inset_0_1px_0_var(--color-sheen)] transition-[border-color,background-color,color] duration-150 enabled:hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]" onClick={copyReport}>
           Копировать отчёт
         </button>
-        <button className="soft-btn" onClick={clearLogs}>
+        <button className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-glyph-edge bg-gradient-to-b from-soft-btn to-glyph px-3 py-[7px] text-[12px] tracking-[0.01em] text-ink shadow-[inset_0_1px_0_var(--color-sheen)] transition-[border-color,background-color,color] duration-150 enabled:hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]" onClick={clearLogs}>
           Очистить логи
         </button>
       </div>
 
       {snap && (
         <>
-          <section className="surface">
+          <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="text-[12px] text-faint">Lumen</p>
-                <p className={`stat mt-1 text-[40px]${cpu >= 40 ? " is-mid" : ""}`}>
+                <p className={`m-0 font-mono text-[48px] font-[420] leading-[0.92] tracking-[-0.05em] text-ink tabular-nums mt-1${cpu >= 40 ? " !text-mid" : ""}`}>
                   {cpu}
-                  <span>%</span>
+                  <span className="ml-[0.5em] text-[16px] font-[450] tracking-normal text-faint">%</span>
                 </p>
               </div>
               <div className="text-right">
@@ -109,7 +109,7 @@ export function DebugView({ onToast }: { onToast: (text: string) => void }) {
             </div>
           </section>
 
-          <section className="surface">
+          <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
             <h2 className="m-0 text-[13px] tracking-tight text-ink">Приложение</h2>
             <div className="mt-3 flex flex-col gap-2">
               <Row label="ОС" value={`${snap.os}/${snap.arch}`} />
@@ -134,7 +134,7 @@ export function DebugView({ onToast }: { onToast: (text: string) => void }) {
             </div>
           </section>
 
-          <section className="surface">
+          <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
             <h2 className="m-0 text-[13px] tracking-tight text-ink">Состояние</h2>
             <div className="mt-3 grid grid-cols-3 gap-2">
               <Cell label="клипы" value={String(snap.clips)} />
@@ -154,13 +154,13 @@ export function DebugView({ onToast }: { onToast: (text: string) => void }) {
             </div>
           </section>
 
-          <section className="surface">
+          <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
             <h2 className="m-0 mb-3 text-[13px] tracking-tight text-ink">Фичи</h2>
-            <div className="debug-flags">
+            <div className="flex flex-wrap gap-1.5">
               {snap.features.map((feature) => (
                 <span
                   key={feature.id}
-                  className={`debug-flag${feature.on ? " is-on" : ""}`}
+                  className={feature.on ? "rounded-full border border-[color-mix(in_srgb,var(--color-ink)_28%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] px-2 py-[3px] font-mono text-[10px] text-ink" : "rounded-full border border-line px-2 py-[3px] font-mono text-[10px] text-faint"}
                 >
                   {feature.id}
                 </span>
@@ -168,17 +168,17 @@ export function DebugView({ onToast }: { onToast: (text: string) => void }) {
             </div>
           </section>
 
-          <section className="surface">
+          <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
             <div className="mb-3 flex items-center justify-between gap-3">
               <h2 className="m-0 text-[13px] tracking-tight text-ink">Процессы</h2>
               <span className="text-[11px] text-faint">{snap.processes.length}</span>
             </div>
-            <div className="debug-procs">
+            <div className="flex max-h-[220px] flex-col gap-2 overflow-auto">
               {snap.processes.length === 0 && (
-                <p className="empty">Процессы Lumen не найдены.</p>
+                <p className="px-1 pt-[22px] pb-2 text-[13px] leading-normal text-muted">Процессы Lumen не найдены.</p>
               )}
               {snap.processes.map((proc) => (
-                <div key={`${proc.pid}-${proc.name}`} className="debug-proc">
+                <div key={`${proc.pid}-${proc.name}`} className="border-b border-line pb-2 last:border-b-0 last:pb-0">
                   <div className="flex items-baseline justify-between gap-2">
                     <span className="truncate text-[13px] text-ink">
                       {proc.name}
@@ -198,7 +198,7 @@ export function DebugView({ onToast }: { onToast: (text: string) => void }) {
           </section>
 
           {snap.system.memTotal > 0 && (
-            <section className="surface">
+            <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
               <h2 className="m-0 text-[13px] tracking-tight text-ink">Система</h2>
               <div className="mt-3 grid grid-cols-2 gap-2">
                 <Cell label="CPU" value={`${Math.round(snap.system.cpu)}%`} />
@@ -219,18 +219,18 @@ export function DebugView({ onToast }: { onToast: (text: string) => void }) {
             </section>
           )}
 
-          <section className="surface">
+          <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
             <div className="mb-3 flex items-center justify-between gap-3">
               <h2 className="m-0 text-[13px] tracking-tight text-ink">Логи</h2>
               <span className="text-[11px] text-faint">{snap.logs.length}</span>
             </div>
-            <div className="debug-logs">
-              {snap.logs.length === 0 && <p className="empty">Пока пусто.</p>}
+            <div className="flex max-h-[220px] flex-col gap-2 overflow-auto">
+              {snap.logs.length === 0 && <p className="px-1 pt-[22px] pb-2 text-[13px] leading-normal text-muted">Пока пусто.</p>}
               {[...snap.logs].reverse().map((line, index) => (
-                <div key={`${line.at}-${index}`} className={`debug-log is-${line.level}`}>
-                  <span className="debug-log-time">{formatLogTime(line.at)}</span>
-                  <span className="debug-log-level">{line.level}</span>
-                  <span className="debug-log-msg">{line.message}</span>
+                <div key={`${line.at}-${index}`} className="grid grid-cols-[auto_auto_1fr] items-start gap-2 font-mono text-[10px] leading-[1.4]">
+                  <span className="whitespace-nowrap text-faint">{formatLogTime(line.at)}</span>
+                  <span className={line.level === "warn" || line.level === "error" ? "text-[color-mix(in_srgb,#e8a0a0_80%,var(--color-ink))] uppercase" : "text-muted uppercase"}>{line.level}</span>
+                  <span className="text-ink [overflow-wrap:anywhere]">{line.message}</span>
                 </div>
               ))}
             </div>
@@ -243,9 +243,9 @@ export function DebugView({ onToast }: { onToast: (text: string) => void }) {
 
 function Cell({ label, value }: { label: string; value: string }) {
   return (
-    <div className="metric-cell">
-      <div className="metric-cell-label">{label}</div>
-      <div className="metric-cell-value truncate" title={value}>
+    <div className="rounded-xl border border-line bg-[var(--color-sheen)] px-2.5 py-2">
+      <div className="text-[11px] text-faint">{label}</div>
+      <div className="mt-1 font-mono text-[12px] text-ink tabular-nums truncate" title={value}>
         {value}
       </div>
     </div>

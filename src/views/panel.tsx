@@ -10,11 +10,16 @@ const emptyLive: PanelLive = {
   humidity: null,
   feels: null,
   wind: null,
+  uv: null,
+  devices: [],
   prayer: "",
   printPct: null,
   printLeft: null,
   printName: "",
   printState: "off",
+  printNozzle: null,
+  printBed: null,
+  printError: false,
   diskUsed: 0,
   diskTotal: 0,
   host: "",
@@ -117,7 +122,7 @@ export function PanelView() {
       <label className="flex flex-col gap-1 px-1">
         <span className="text-[13px] text-muted">COM-порт</span>
         <select
-          className="field"
+          className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-[13px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
           value={pref}
           disabled={resyncing}
           onChange={(event) => setPort(event.target.value)}
@@ -130,12 +135,12 @@ export function PanelView() {
           ))}
         </select>
       </label>
-      <button type="button" className="row" disabled={resyncing} onClick={resync}>
+      <button type="button" className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-2.5 py-[9px] text-left transition-[background-color] duration-150 hover:bg-[var(--color-hover)] aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)] hover:aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)]" disabled={resyncing} onClick={resync}>
         <span className="text-[13px]">{resyncing ? "Ищем плату…" : "Ресинк платы"}</span>
       </button>
       <button
         type="button"
-        className="row"
+        className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-2.5 py-[9px] text-left transition-[background-color] duration-150 hover:bg-[var(--color-hover)] aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)] hover:aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)]"
         onClick={() => {
           setError("");
           void api.openPanelStudio().catch((reason: unknown) => {

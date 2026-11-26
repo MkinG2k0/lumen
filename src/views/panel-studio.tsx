@@ -16,11 +16,16 @@ const emptyLive: PanelLive = {
   humidity: null,
   feels: null,
   wind: null,
+  uv: null,
+  devices: [],
   prayer: "",
   printPct: null,
   printLeft: null,
   printName: "",
   printState: "off",
+  printNozzle: null,
+  printBed: null,
+  printError: false,
   diskUsed: 0,
   diskTotal: 0,
   host: "",
@@ -147,14 +152,14 @@ export function PanelStudio({ stats, cursor, grok }: Props) {
   const ghost = drag ? ghostLabel(layout, page, drag) : "";
 
   return (
-    <div className={drag ? "studio is-dragging" : "studio"}>
+    <div className={`group grid h-full min-h-0 grid-cols-[minmax(280px,320px)_minmax(0,1fr)_minmax(280px,320px)] bg-panel text-[14px] text-ink${drag ? " select-none" : ""}`} data-dragging={drag ? "" : undefined}>
       <PanelPalette theme={layout.theme} stats={stats} cursor={cursor} grok={grok} live={live} onStart={start} />
-      <section className="studio-stage">
+      <section className="flex h-full min-h-0 min-w-0 flex-col gap-3 px-[18px] pt-4 pb-3.5">
         <div className="flex items-center justify-between gap-3">
           <p className="text-[13px] text-muted">Превью платы · сетка 4×N · 800×480</p>
           <div className="flex min-w-0 items-center gap-3">
             <p className="truncate text-[12px] text-muted">{note || link}</p>
-            <button type="button" className="quiet shrink-0" onClick={() => void api.closePanelStudio()}>
+            <button type="button" className="border-0 bg-transparent p-0 text-[12px] text-muted transition-colors duration-150 hover:text-ink shrink-0" onClick={() => void api.closePanelStudio()}>
               закрыть
             </button>
           </div>
@@ -165,7 +170,7 @@ export function PanelStudio({ stats, cursor, grok }: Props) {
             <button
               key={item.id}
               type="button"
-              className="chip"
+              className="group-data-[dragging]:cursor-grabbing max-w-[200px] cursor-grab truncate rounded-full border-0 bg-transparent px-3 py-[7px] text-[13px] text-muted hover:bg-white/[0.06] hover:text-ink aria-selected:bg-white/[0.06] aria-selected:text-ink"
               aria-selected={item.id === profiles.active}
               onClick={() => useProfile(item.id)}
             >
@@ -173,7 +178,7 @@ export function PanelStudio({ stats, cursor, grok }: Props) {
             </button>
           ))}
           <input
-            className="profile-name"
+            className="w-[148px] rounded-full border border-line bg-transparent px-3 py-1.5 text-[12px] text-ink outline-none focus:border-[color-mix(in_srgb,var(--color-ink)_28%,var(--color-line))]"
             value={profileName}
             placeholder="новый профиль"
             onChange={(event) => setProfileName(event.target.value)}
@@ -181,7 +186,7 @@ export function PanelStudio({ stats, cursor, grok }: Props) {
               if (event.key === "Enter") createProfile();
             }}
           />
-          <button type="button" className="chip" onClick={createProfile}>
+          <button type="button" className="group-data-[dragging]:cursor-grabbing max-w-[200px] cursor-grab truncate rounded-full border-0 bg-transparent px-3 py-[7px] text-[13px] text-muted hover:bg-white/[0.06] hover:text-ink aria-selected:bg-white/[0.06] aria-selected:text-ink" onClick={createProfile}>
             создать
           </button>
         </div>
@@ -190,7 +195,7 @@ export function PanelStudio({ stats, cursor, grok }: Props) {
             <button
               key={index}
               type="button"
-              className="chip"
+              className="group-data-[dragging]:cursor-grabbing max-w-[200px] cursor-grab truncate rounded-full border-0 bg-transparent px-3 py-[7px] text-[13px] text-muted hover:bg-white/[0.06] hover:text-ink aria-selected:bg-white/[0.06] aria-selected:text-ink"
               data-slot={`p:${index}`}
               aria-selected={index === page}
               onPointerDown={(event) => start(event, { type: "page", index })}
@@ -202,7 +207,7 @@ export function PanelStudio({ stats, cursor, grok }: Props) {
               {item.title || "страница"}
             </button>
           ))}
-          <button type="button" className="chip chip-add" title="Добавить страницу" onClick={() => take(addPage(layout))}>
+          <button type="button" className="group-data-[dragging]:cursor-grabbing max-w-[200px] cursor-pointer truncate rounded-full border border-dashed border-[color-mix(in_srgb,var(--color-ink)_22%,transparent)] bg-transparent px-3 py-[7px] text-[13px] text-ink hover:bg-white/[0.08]" title="Добавить страницу" onClick={() => take(addPage(layout))}>
             новая
           </button>
         </div>
@@ -265,16 +270,16 @@ function BoardShot({ live }: { live: PanelLive }) {
       : "ждём кадр с платы…";
 
   return (
-    <div className="board-shot">
+    <div className="flex min-h-0 min-w-0 flex-1 basis-0 flex-col gap-1.5">
       <div className="flex items-center justify-between gap-2">
         <p className="text-[13px] text-muted">Кадр с платы</p>
         <p className="truncate text-[12px] text-muted">{label}</p>
       </div>
-      <div className="board-shot-frame">
+      <div className="flex min-h-0 w-full flex-1 basis-auto items-center justify-center overflow-hidden rounded-xl border border-line bg-[#050506]">
         {live.frameJpeg ? (
-          <img src={live.frameJpeg} alt="кадр с платы" draggable={false} />
+          <img src={live.frameJpeg} alt="кадр с платы" className="h-full w-full object-contain" draggable={false} />
         ) : (
-          <span className="board-shot-empty">ждём кадр с платы…</span>
+          <span className="p-2.5 text-center text-[12px] text-faint">ждём кадр с платы…</span>
         )}
       </div>
     </div>

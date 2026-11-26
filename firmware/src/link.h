@@ -47,13 +47,22 @@ struct HostStats {
     float weatherHum;
     float weatherFeels;
     float weatherWind;
+    float weatherUv;
     char prayer[40];
     float printPct;
     int printLeft;
     char printName[48];
     char printState[8];
+    float printNozzle;
+    float printBed;
+    bool printError;
     float grokPercent;
     char grokEnd[12];
+    char topName[24];
+    float topCpu;
+    char gpuTopName[24];
+    float gpuTop;
+    char devices[96];
 };
 
 enum class WidgetKind : uint8_t {
@@ -74,6 +83,8 @@ enum class WidgetKind : uint8_t {
     Board,
     Prayer,
     Print,
+    Devices,
+    Top,
 };
 
 struct WidgetOpts {
@@ -83,6 +94,9 @@ struct WidgetOpts {
     bool place;
     bool condition;
     bool humidity;
+    bool feels;
+    bool wind;
+    bool uv;
     bool detail;
     bool temp;
     bool watts;

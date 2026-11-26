@@ -43,6 +43,7 @@ export function SettingsView({
   aiStatus,
   aiBusy,
   closeOutside,
+  rememberLastMode,
   hotkeyHints,
   hotkeys,
   theme,
@@ -53,7 +54,9 @@ export function SettingsView({
   features,
   obsidianPath,
   obsidianAppendLast,
+  loadColorApps,
   onCloseOutside,
+  onRememberLastMode,
   onHotkeyHints,
   onHotkey,
   onTheme,
@@ -63,6 +66,7 @@ export function SettingsView({
   onFeature,
   onObsidianPath,
   onObsidianAppendLast,
+  onLoadColorApps,
   onSave,
   onImport,
   onClear,
@@ -74,6 +78,7 @@ export function SettingsView({
   aiStatus: AiConfigStatus | null;
   aiBusy: boolean;
   closeOutside: boolean;
+  rememberLastMode: boolean;
   hotkeyHints: boolean;
   hotkeys: Hotkeys;
   theme: UiTheme;
@@ -84,7 +89,9 @@ export function SettingsView({
   features: Features;
   obsidianPath: string;
   obsidianAppendLast: boolean;
+  loadColorApps: boolean;
   onCloseOutside: (value: boolean) => Promise<void>;
+  onRememberLastMode: (value: boolean) => Promise<void>;
   onHotkeyHints: (value: boolean) => Promise<void>;
   onHotkey: (action: HotkeyActionId, value: string) => Promise<void>;
   onTheme: (value: UiTheme) => Promise<void>;
@@ -94,6 +101,7 @@ export function SettingsView({
   onFeature: (id: FeatureId, value: boolean) => Promise<void>;
   onObsidianPath: (path: string) => Promise<void>;
   onObsidianAppendLast: (value: boolean) => Promise<void>;
+  onLoadColorApps: (value: boolean) => Promise<void>;
   onSave: (key: string) => Promise<void>;
   onImport: () => Promise<void>;
   onClear: () => Promise<void>;
@@ -149,46 +157,46 @@ export function SettingsView({
   };
 
   return (
-    <div className="view-stack">
+    <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
       {error ? (
-        <section className="surface is-warn">
+        <section className="rounded-[14px] border border-[color-mix(in_srgb,var(--color-warn)_28%,transparent)] bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
           <p className="m-0 text-[12px] leading-relaxed text-muted">{error}</p>
         </section>
       ) : null}
 
-      <section className="surface">
-        <div className="view-summary !px-0">
+      <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
+        <div className="flex items-baseline justify-between gap-3 px-0.5 pb-0.5 text-[11px] tracking-[0.01em] text-muted !px-0">
           <span>тема</span>
           <span className="text-faint">{UI_THEMES.find((item) => item.id === theme)?.label}</span>
         </div>
-        <div className="theme-grid mt-1">
+        <div className="grid grid-cols-2 gap-2 mt-1">
           {UI_THEMES.map((item) => {
             const [panel, line, signal] = THEME_SWATCHES[item.id];
             return (
               <button
                 key={item.id}
                 type="button"
-                className="theme-card"
+                className="flex flex-col gap-2 rounded-xl border border-line bg-surface p-2.5 text-left transition-[border-color,background-color] duration-150 hover:border-[color-mix(in_srgb,var(--color-ink)_18%,var(--color-line))] aria-pressed:border-[color-mix(in_srgb,var(--color-signal)_55%,var(--color-line))] aria-pressed:bg-[linear-gradient(180deg,var(--color-sheen),transparent_50%),var(--color-surface)] aria-pressed:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-signal)_25%,transparent)] hover:aria-pressed:border-[color-mix(in_srgb,var(--color-signal)_55%,var(--color-line))]"
                 aria-pressed={theme === item.id}
                 onClick={() => run(() => onTheme(item.id))}
               >
-                <span className="theme-swatch" aria-hidden="true">
+                <span className="grid h-9 grid-cols-[1.4fr_1fr_0.7fr] overflow-hidden rounded-lg border border-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] [&_i]:block" aria-hidden="true">
                   <i style={{ background: panel }} />
                   <i style={{ background: line }} />
                   <i style={{ background: signal }} />
                 </span>
-                <span className="theme-card-label">{item.label}</span>
-                <span className="theme-card-hint">{item.hint}</span>
+                <span className="text-[12px] tracking-[-0.01em] text-ink">{item.label}</span>
+                <span className="text-[11px] text-faint">{item.hint}</span>
               </button>
             );
           })}
         </div>
       </section>
 
-      <section className="surface !p-1.5">
+      <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3 !p-1.5">
         <button
           type="button"
-          className="row"
+          className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-2.5 py-[9px] text-left transition-[background-color] duration-150 hover:bg-[var(--color-hover)] aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)] hover:aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)]"
           aria-pressed={autostart}
           onClick={() => run(() => onAutostart(!autostart))}
         >
@@ -198,13 +206,13 @@ export function SettingsView({
               Стартует вместе с Windows и остаётся в трее, не открывая панель.
             </span>
           </span>
-          <span className={`device-chip shrink-0 ${autostart ? "is-charge" : "is-off"}`}>
+          <span className={`inline-flex items-center rounded-full px-[7px] py-px text-[10px] tracking-[0.01em] shrink-0 ${autostart ? "bg-[color-mix(in_srgb,var(--color-signal)_14%,transparent)] text-signal" : "bg-[var(--color-hover)] text-muted"}`}>
             {autostart ? "вкл" : "выкл"}
           </span>
         </button>
         <button
           type="button"
-          className="row"
+          className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-2.5 py-[9px] text-left transition-[background-color] duration-150 hover:bg-[var(--color-hover)] aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)] hover:aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)]"
           aria-pressed={closeOutside}
           onClick={() => run(() => onCloseOutside(!closeOutside))}
         >
@@ -215,13 +223,29 @@ export function SettingsView({
               остаётся на месте.
             </span>
           </span>
-          <span className={`device-chip shrink-0 ${closeOutside ? "is-charge" : "is-off"}`}>
+          <span className={`inline-flex items-center rounded-full px-[7px] py-px text-[10px] tracking-[0.01em] shrink-0 ${closeOutside ? "bg-[color-mix(in_srgb,var(--color-signal)_14%,transparent)] text-signal" : "bg-[var(--color-hover)] text-muted"}`}>
             {closeOutside ? "вкл" : "выкл"}
           </span>
         </button>
         <button
           type="button"
-          className="row"
+          className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-2.5 py-[9px] text-left transition-[background-color] duration-150 hover:bg-[var(--color-hover)] aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)] hover:aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)]"
+          aria-pressed={rememberLastMode}
+          onClick={() => run(() => onRememberLastMode(!rememberLastMode))}
+        >
+          <span className="min-w-0">
+            <span className="block text-[13px] text-ink">Открывать последний раздел</span>
+            <span className="mt-1 block text-[12px] leading-relaxed text-faint">
+              Alt+X и трей возвращают к тому экрану, где была панель. Выкл — всегда на Главной.
+            </span>
+          </span>
+          <span className={`inline-flex items-center rounded-full px-[7px] py-px text-[10px] tracking-[0.01em] shrink-0 ${rememberLastMode ? "bg-[color-mix(in_srgb,var(--color-signal)_14%,transparent)] text-signal" : "bg-[var(--color-hover)] text-muted"}`}>
+            {rememberLastMode ? "вкл" : "выкл"}
+          </span>
+        </button>
+        <button
+          type="button"
+          className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-2.5 py-[9px] text-left transition-[background-color] duration-150 hover:bg-[var(--color-hover)] aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)] hover:aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)]"
           aria-pressed={hotkeyHints}
           onClick={() => run(() => onHotkeyHints(!hotkeyHints))}
         >
@@ -231,21 +255,22 @@ export function SettingsView({
               Строка внизу с текущими сочетаниями панели и буфера. Выключи, если уже помнишь.
             </span>
           </span>
-          <span className={`device-chip shrink-0 ${hotkeyHints ? "is-charge" : "is-off"}`}>
+          <span className={`inline-flex items-center rounded-full px-[7px] py-px text-[10px] tracking-[0.01em] shrink-0 ${hotkeyHints ? "bg-[color-mix(in_srgb,var(--color-signal)_14%,transparent)] text-signal" : "bg-[var(--color-hover)] text-muted"}`}>
             {hotkeyHints ? "вкл" : "выкл"}
           </span>
         </button>
-        <div className="row !items-start">
+        <div className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-2.5 py-[9px] text-left transition-[background-color] duration-150 hover:bg-[var(--color-hover)] aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)] hover:aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)] !items-start">
           <span className="min-w-0">
             <span className="block text-[13px] text-ink">Вид буфера</span>
             <span className="mt-1 block text-[12px] leading-relaxed text-faint">
               Сетка показывает больше записей сразу. Список — как раньше, на всю ширину.
             </span>
-            <div className="seg mt-3" role="group" aria-label="Вид буфера">
+            <div className="flex gap-0.5 rounded-[10px] bg-surface p-0.5 mt-3" role="group" aria-label="Вид буфера">
               {CLIPBOARD_LAYOUTS.map((item) => (
                 <button
                   key={item.id}
                   type="button"
+                  className="rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-[12px] text-muted aria-pressed:bg-raised aria-pressed:text-ink"
                   aria-pressed={clipboardLayout === item.id}
                   title={item.hint}
                   onClick={() => {
@@ -261,7 +286,7 @@ export function SettingsView({
         </div>
       </section>
 
-      <section className="surface">
+      <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
         <span className="block text-[13px] tracking-tight text-ink">Размер окна</span>
         <span className="mt-1 block text-[12px] leading-relaxed text-faint">
           Фиксированная ширина и высота. Без закрепа Alt+X ставит окно по центру монитора курсора; для своей точки — закрепи.
@@ -270,7 +295,7 @@ export function SettingsView({
           <label className="flex min-w-0 flex-1 flex-col gap-1">
             <span className="font-mono text-[11px] text-muted">ширина</span>
             <input
-              className="field"
+              className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-[13px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
               type="number"
               inputMode="numeric"
               min={MIN_W}
@@ -289,7 +314,7 @@ export function SettingsView({
           <label className="flex min-w-0 flex-1 flex-col gap-1">
             <span className="font-mono text-[11px] text-muted">высота</span>
             <input
-              className="field"
+              className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-[13px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
               type="number"
               inputMode="numeric"
               min={MIN_H}
@@ -311,10 +336,10 @@ export function SettingsView({
         </span>
       </section>
 
-      <section className="surface !p-1.5">
+      <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3 !p-1.5">
         <button
           type="button"
-          className="row"
+          className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-2.5 py-[9px] text-left transition-[background-color] duration-150 hover:bg-[var(--color-hover)] aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)] hover:aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)]"
           aria-expanded={featuresOpen}
           onClick={() =>
             setFeaturesOpen((open) => {
@@ -328,29 +353,29 @@ export function SettingsView({
         </button>
         {featuresOpen ? (
           <>
-            <div className="feature-grid">
+            <div className="grid grid-cols-3 gap-2 px-1.5 pt-0.5 pb-2.5">
               {FEATURES.map((feature) => {
                 const on = features[feature.id];
                 const settingsOpen = featureSettings === feature.id;
                 return (
-                  <div key={feature.id} className={`feature-card ${on ? "is-on" : "is-off"}`}>
+                  <div key={feature.id} className={on ? "relative min-w-0 rounded-xl border border-[color-mix(in_srgb,var(--color-signal)_40%,var(--color-line))] bg-[linear-gradient(180deg,var(--color-sheen),transparent_55%),var(--color-surface)] transition-[border-color,background-color,opacity] duration-150 hover:border-[color-mix(in_srgb,var(--color-ink)_18%,var(--color-line))] hover:opacity-100" : "relative min-w-0 rounded-xl border border-line bg-surface opacity-[0.72] transition-[border-color,background-color,opacity] duration-150 hover:border-[color-mix(in_srgb,var(--color-ink)_18%,var(--color-line))] hover:opacity-100"}>
                     <button
                       type="button"
-                      className="feature-card-toggle"
+                      className="flex min-h-[92px] w-full flex-col items-start gap-2 border-0 bg-transparent p-2.5 text-left text-inherit"
                       aria-pressed={on}
                       onClick={() => run(() => onFeature(feature.id, !on))}
                     >
-                      <span className="feature-card-icon">
+                      <span className={on ? "inline-flex text-ink" : "inline-flex text-muted"}>
                         <FeatureIcon id={feature.id} />
                       </span>
-                      <span className="feature-card-label">{feature.label}</span>
-                      <span className={`device-chip shrink-0 ${on ? "is-charge" : "is-off"}`}>
+                      <span className="flex-1 text-[12px] leading-[1.25] tracking-[-0.01em] text-ink">{feature.label}</span>
+                      <span className={`inline-flex items-center rounded-full px-[7px] py-px text-[10px] tracking-[0.01em] shrink-0 ${on ? "bg-[color-mix(in_srgb,var(--color-signal)_14%,transparent)] text-signal" : "bg-[var(--color-hover)] text-muted"}`}>
                         {on ? "вкл" : "выкл"}
                       </span>
                     </button>
                     <button
                       type="button"
-                      className="feature-card-gear icon-btn"
+                      className="absolute top-1 right-1 inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
                       title={`Настройки: ${feature.label}`}
                       aria-label={`Настройки: ${feature.label}`}
                       aria-expanded={settingsOpen}
@@ -374,27 +399,29 @@ export function SettingsView({
                 obsidianPath={obsidianPath}
                 obsidianDraft={obsidianDraft}
                 obsidianAppendLast={obsidianAppendLast}
+                loadColorApps={loadColorApps}
                 onObsidianDraft={setObsidianDraft}
                 onClose={() => setFeatureSettings(null)}
                 onHotkey={(action, value) => run(() => onHotkey(action, value))}
                 onObsidianPath={(path) => run(() => onObsidianPath(path))}
                 onObsidianAppendLast={(value) => run(() => onObsidianAppendLast(value))}
+                onLoadColorApps={(value) => run(() => onLoadColorApps(value))}
               />
             ) : null}
           </>
         ) : null}
       </section>
 
-      <section className="surface !p-1.5">
+      <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3 !p-1.5">
         <button
           type="button"
-          className="row"
+          className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-2.5 py-[9px] text-left transition-[background-color] duration-150 hover:bg-[var(--color-hover)] aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)] hover:aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)]"
           aria-expanded={keyOpen}
           onClick={() => setKeyOpen((open) => !open)}
         >
           <span className="text-[13px] tracking-tight text-ink">Ключ входа Grok</span>
           <span className="flex shrink-0 items-center gap-2">
-            <span className={`device-chip ${status?.saved ? "is-charge" : "is-off"}`}>
+            <span className={`inline-flex items-center rounded-full px-[7px] py-px text-[10px] tracking-[0.01em] ${status?.saved ? "bg-[color-mix(in_srgb,var(--color-signal)_14%,transparent)] text-signal" : "bg-[var(--color-hover)] text-muted"}`}>
               {status?.saved ? status.hint : "нет"}
             </span>
             <ExpandIcon open={keyOpen} />
@@ -409,7 +436,7 @@ export function SettingsView({
               на этом компьютере.
             </p>
             <input
-              className="field"
+              className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-[13px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
               type="password"
               autoComplete="off"
               spellCheck={false}
@@ -419,7 +446,7 @@ export function SettingsView({
             />
             <div className="flex flex-wrap gap-2">
               <button
-                className="soft-btn"
+                className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-glyph-edge bg-gradient-to-b from-soft-btn to-glyph px-3 py-[7px] text-[12px] tracking-[0.01em] text-ink shadow-[inset_0_1px_0_var(--color-sheen)] transition-[border-color,background-color,color] duration-150 enabled:hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
                 disabled={busy || key.trim().length === 0}
                 onClick={() =>
                   run(async () => {
@@ -430,11 +457,11 @@ export function SettingsView({
               >
                 Сохранить
               </button>
-              <button className="soft-btn is-ghost" disabled={busy} onClick={() => run(onImport)}>
+              <button className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-transparent bg-transparent px-3 py-[7px] text-[12px] tracking-[0.01em] text-muted shadow-none transition-[border-color,background-color,color] duration-150 enabled:hover:bg-[var(--color-hover)] enabled:hover:text-ink" disabled={busy} onClick={() => run(onImport)}>
                 Взять из grok login
               </button>
               {status?.saved && (
-                <button className="soft-btn is-ghost" disabled={busy} onClick={() => run(onClear)}>
+                <button className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-transparent bg-transparent px-3 py-[7px] text-[12px] tracking-[0.01em] text-muted shadow-none transition-[border-color,background-color,color] duration-150 enabled:hover:bg-[var(--color-hover)] enabled:hover:text-ink" disabled={busy} onClick={() => run(onClear)}>
                   Удалить
                 </button>
               )}
@@ -443,16 +470,16 @@ export function SettingsView({
         )}
       </section>
 
-      <section className="surface !p-1.5">
+      <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3 !p-1.5">
         <button
           type="button"
-          className="row"
+          className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-2.5 py-[9px] text-left transition-[background-color] duration-150 hover:bg-[var(--color-hover)] aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)] hover:aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)]"
           aria-expanded={aiOpen}
           onClick={() => setAiOpen((open) => !open)}
         >
           <span className="text-[13px] tracking-tight text-ink">ИИ API</span>
           <span className="flex shrink-0 items-center gap-2">
-            <span className={`device-chip ${aiStatus?.saved ? "is-charge" : "is-off"}`}>
+            <span className={`inline-flex items-center rounded-full px-[7px] py-px text-[10px] tracking-[0.01em] ${aiStatus?.saved ? "bg-[color-mix(in_srgb,var(--color-signal)_14%,transparent)] text-signal" : "bg-[var(--color-hover)] text-muted"}`}>
               {aiStatus?.saved ? aiStatus.hint : "нет"}
             </span>
             <ExpandIcon open={aiOpen} />
@@ -467,7 +494,7 @@ export function SettingsView({
             <label className="flex flex-col gap-1">
               <span className="font-mono text-[11px] text-muted">эндпоинт</span>
               <input
-                className="field"
+                className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-[13px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
                 type="url"
                 autoComplete="off"
                 spellCheck={false}
@@ -479,7 +506,7 @@ export function SettingsView({
             <label className="flex flex-col gap-1">
               <span className="font-mono text-[11px] text-muted">API-ключ</span>
               <input
-                className="field"
+                className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-[13px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
                 type="password"
                 autoComplete="off"
                 spellCheck={false}
@@ -490,7 +517,7 @@ export function SettingsView({
             </label>
             <div className="flex flex-wrap gap-2">
               <button
-                className="soft-btn"
+                className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-glyph-edge bg-gradient-to-b from-soft-btn to-glyph px-3 py-[7px] text-[12px] tracking-[0.01em] text-ink shadow-[inset_0_1px_0_var(--color-sheen)] transition-[border-color,background-color,color] duration-150 enabled:hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
                 disabled={aiBusy || (aiKey.trim().length === 0 && !aiStatus?.saved)}
                 onClick={() =>
                   run(async () => {
@@ -502,7 +529,7 @@ export function SettingsView({
                 Сохранить
               </button>
               {aiStatus?.saved && (
-                <button className="soft-btn is-ghost" disabled={aiBusy} onClick={() => run(onClearAi)}>
+                <button className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-transparent bg-transparent px-3 py-[7px] text-[12px] tracking-[0.01em] text-muted shadow-none transition-[border-color,background-color,color] duration-150 enabled:hover:bg-[var(--color-hover)] enabled:hover:text-ink" disabled={aiBusy} onClick={() => run(onClearAi)}>
                   Удалить
                 </button>
               )}
@@ -520,22 +547,26 @@ function FeatureSettingsModal({
   obsidianPath,
   obsidianDraft,
   obsidianAppendLast,
+  loadColorApps,
   onObsidianDraft,
   onClose,
   onHotkey,
   onObsidianPath,
   onObsidianAppendLast,
+  onLoadColorApps,
 }: {
   featureId: FeatureId;
   hotkeys: Hotkeys;
   obsidianPath: string;
   obsidianDraft: string;
   obsidianAppendLast: boolean;
+  loadColorApps: boolean;
   onObsidianDraft: (value: string) => void;
   onClose: () => void;
   onHotkey: (action: HotkeyActionId, value: string) => void;
   onObsidianPath: (path: string) => void;
   onObsidianAppendLast: (value: boolean) => void;
+  onLoadColorApps: (value: boolean) => void;
 }) {
   const slots = featureHotkeys(featureId);
   const [localError, setLocalError] = useState("");
@@ -549,25 +580,25 @@ function FeatureSettingsModal({
   }, [onClose]);
 
   return (
-    <div className="feature-modal" role="presentation">
-      <button type="button" className="feature-modal-backdrop" aria-label="Закрыть" onClick={onClose} />
+    <div className="fixed inset-0 z-40 flex items-center justify-center p-[18px]" role="presentation">
+      <button type="button" className="absolute inset-0 cursor-default border-0 bg-[color-mix(in_srgb,var(--color-void)_72%,transparent)]" aria-label="Закрыть" onClick={onClose} />
       <div
-        className="feature-modal-card"
+        className="relative z-[1] flex max-h-[min(78vh,640px)] w-full max-w-[420px] flex-col overflow-hidden rounded-2xl border-2 border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_40%),var(--color-surface)] shadow-[0_18px_48px_color-mix(in_srgb,#000_45%,transparent)]"
         role="dialog"
         aria-modal="true"
         aria-label={`Настройки: ${featureLabel(featureId)}`}
       >
-        <div className="feature-modal-head">
+        <div className="flex items-center justify-between gap-2 border-b border-line px-3 pt-3 pb-2.5">
           <span className="flex items-center gap-2 text-[13px] text-ink">
             <FeatureIcon id={featureId} />
             {featureLabel(featureId)}
           </span>
-          <button type="button" className="icon-btn" title="Закрыть" aria-label="Закрыть" onClick={onClose}>
+          <button type="button" className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink" title="Закрыть" aria-label="Закрыть" onClick={onClose}>
             ×
           </button>
         </div>
 
-        <div className="feature-modal-body">
+        <div className="flex flex-col gap-3 overflow-auto p-3">
           <span className="block text-[12px] leading-relaxed text-faint">
             Сочетание клавиш для быстрого вызова. Нельзя назначить одно и то же разным действиям.
           </span>
@@ -576,7 +607,7 @@ function FeatureSettingsModal({
             <p className="m-0 text-[12px] leading-relaxed text-[color:var(--color-warn,#e8a0a0)]">{localError}</p>
           ) : null}
 
-          <div className="feature-hotkey-list">
+          <div className="flex flex-col gap-2">
             {slots.map((slot) => (
               <HotkeyField
                 key={slot.id}
@@ -599,15 +630,37 @@ function FeatureSettingsModal({
             ))}
           </div>
 
+          {featureId === "load" ? (
+            <div className="flex flex-col gap-0.5 border-t border-line pt-3">
+              <button
+                type="button"
+                className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-2.5 py-[9px] text-left transition-[background-color] duration-150 hover:bg-[var(--color-hover)] aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)] hover:aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)] !px-0"
+                aria-pressed={loadColorApps}
+                onClick={() => onLoadColorApps(!loadColorApps)}
+              >
+                <span className="min-w-0">
+                  <span className="block text-[13px] text-ink">Цвет приложений</span>
+                  <span className="mt-1 block text-[12px] leading-relaxed text-faint">
+                    У каждого приложения свой цвет: кружок слева от названия и его доля на полосе.
+                    Полоса по умолчанию белая.
+                  </span>
+                </span>
+                <span className={`inline-flex items-center rounded-full px-[7px] py-px text-[10px] tracking-[0.01em] shrink-0 ${loadColorApps ? "bg-[color-mix(in_srgb,var(--color-signal)_14%,transparent)] text-signal" : "bg-[var(--color-hover)] text-muted"}`}>
+                  {loadColorApps ? "вкл" : "выкл"}
+                </span>
+              </button>
+            </div>
+          ) : null}
+
           {featureId === "obsidian" ? (
-            <div className="feature-modal-extra">
+            <div className="flex flex-col gap-0.5 border-t border-line pt-3">
               <span className="block text-[13px] text-ink">Путь к vault Obsidian</span>
               <span className="mt-1 block text-[12px] leading-relaxed text-faint">
                 Локальная папка с заметками. Из буфера можно создать новую заметку (текст или фото) и
                 дописать в последнюю.
               </span>
               <input
-                className="field mt-2"
+                className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-[13px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))] mt-2"
                 spellCheck={false}
                 placeholder={String.raw`D:\Data\Obsidian Vault`}
                 value={obsidianDraft}
@@ -623,7 +676,7 @@ function FeatureSettingsModal({
               />
               <button
                 type="button"
-                className="row mt-1 !px-0"
+                className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-2.5 py-[9px] text-left transition-[background-color] duration-150 hover:bg-[var(--color-hover)] aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)] hover:aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)] mt-1 !px-0"
                 aria-pressed={obsidianAppendLast}
                 onClick={() => onObsidianAppendLast(!obsidianAppendLast)}
               >
@@ -634,7 +687,7 @@ function FeatureSettingsModal({
                   </span>
                 </span>
                 <span
-                  className={`device-chip shrink-0 ${obsidianAppendLast ? "is-charge" : "is-off"}`}
+                  className={`inline-flex items-center rounded-full px-[7px] py-px text-[10px] tracking-[0.01em] shrink-0 ${obsidianAppendLast ? "bg-[color-mix(in_srgb,var(--color-signal)_14%,transparent)] text-signal" : "bg-[var(--color-hover)] text-muted"}`}
                 >
                   {obsidianAppendLast ? "вкл" : "выкл"}
                 </span>
@@ -659,12 +712,12 @@ function HotkeyField({
   const [listening, setListening] = useState(false);
 
   return (
-    <div className="feature-hotkey-row">
+    <div className="flex items-center justify-between gap-2.5">
       <span className="min-w-0 text-[12px] text-ink">{label}</span>
       <div className="flex items-center gap-1">
         <button
           type="button"
-          className={`hotkey-capture${listening ? " is-listen" : ""}`}
+          className={`min-w-[132px] rounded-lg border bg-surface px-2.5 py-1.5 text-center font-mono text-[11px] ${listening ? "border-[color-mix(in_srgb,var(--color-signal)_55%,var(--color-line))] text-muted" : "border-line text-ink"}`}
           aria-pressed={listening}
           onBlur={() => setListening(false)}
           onClick={() => setListening(true)}
@@ -692,7 +745,7 @@ function HotkeyField({
         {value ? (
           <button
             type="button"
-            className="soft-btn is-ghost !px-2 !py-1 !text-[11px]"
+            className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-transparent bg-transparent px-3 py-[7px] text-[12px] tracking-[0.01em] text-muted shadow-none transition-[border-color,background-color,color] duration-150 enabled:hover:bg-[var(--color-hover)] enabled:hover:text-ink !px-2 !py-1 !text-[11px]"
             title="Сбросить"
             onClick={() => onChange("")}
           >

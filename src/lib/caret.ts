@@ -24,12 +24,20 @@ export function bindCaret() {
   const caret = document.createElement("div");
   caret.className = "lumen-caret";
   caret.hidden = true;
-  document.body.append(caret);
   document.documentElement.classList.add("caret-owned");
 
+  const mount = () => {
+    const host = document.querySelector(".visor") ?? document.body;
+    if (caret.parentElement !== host) host.append(caret);
+  };
+  mount();
+  const observer = new MutationObserver(mount);
+  observer.observe(document.body, { childList: true, subtree: true });
+
   const place = () => {
+    mount();
     const field = activeField();
-    if (!field || field.selectionStart == null || field.selectionStart !== field.selectionEnd) {
+    if (!field || field.selectionStart == null || field.selectionStart !== field.selectionEnd || field.getAttribute("aria-busy") === "true") {
       caret.hidden = true;
       return;
     }

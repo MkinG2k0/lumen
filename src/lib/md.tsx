@@ -12,7 +12,7 @@ export function Markdown({
 }) {
   const blocks = splitBlocks(source);
   return (
-    <div className="md-body">
+    <div className="text-[13px] leading-[1.55] text-ink">
       {blocks.map((block, index) => (
         <Block key={index} block={block} resolveAsset={resolveAsset} />
       ))}
@@ -150,17 +150,17 @@ function Block({
 }) {
   if (block.kind === "heading") {
     const text = inline(block.text, resolveAsset);
-    if (block.level <= 1) return <h1 className="md-h1">{text}</h1>;
-    if (block.level === 2) return <h2 className="md-h2">{text}</h2>;
-    if (block.level === 3) return <h3 className="md-h3">{text}</h3>;
-    return <h4 className="md-h4">{text}</h4>;
+    if (block.level <= 1) return <h1 className="m-0 mb-2 text-[18px] font-semibold tracking-[-0.02em]">{text}</h1>;
+    if (block.level === 2) return <h2 className="m-0 mb-2 text-[16px] font-semibold tracking-[-0.02em]">{text}</h2>;
+    if (block.level === 3) return <h3 className="m-0 mb-2 text-[14px] font-semibold tracking-[-0.02em]">{text}</h3>;
+    return <h4 className="m-0 mb-2 text-[14px] font-semibold tracking-[-0.02em]">{text}</h4>;
   }
   if (block.kind === "code") {
-    return <pre className="md-code">{block.text}</pre>;
+    return <pre className="m-0 mb-2.5 overflow-auto rounded-[10px] border border-line bg-[#0c0c0e] px-3 py-2.5 font-mono text-[12px] leading-[1.45] whitespace-pre-wrap">{block.text}</pre>;
   }
   if (block.kind === "quote") {
     return (
-      <blockquote className="md-quote">
+      <blockquote className="m-0 mb-2.5 border-l-2 border-[#3f3f46] pl-2.5 text-muted [&_p]:m-0 [&_p]:mb-1">
         {block.lines.map((line, index) => (
           <p key={index}>{inline(line, resolveAsset)}</p>
         ))}
@@ -170,18 +170,18 @@ function Block({
   if (block.kind === "list") {
     const Tag = block.ordered ? "ol" : "ul";
     return (
-      <Tag className="md-list">
+      <Tag className="m-0 mb-2.5 pl-[1.2rem] [&_li]:mb-1">
         {block.items.map((item, index) => (
           <li key={index}>{inline(item, resolveAsset)}</li>
         ))}
       </Tag>
     );
   }
-  if (block.kind === "hr") return <hr className="md-hr" />;
+  if (block.kind === "hr") return <hr className="my-3 border-0 border-t border-line" />;
   if (block.kind === "embed") {
     return <VaultImage embed={block.embed} resolveAsset={resolveAsset} />;
   }
-  return <p className="md-p">{inline(block.text, resolveAsset)}</p>;
+  return <p className="m-0 mb-2.5 whitespace-pre-wrap">{inline(block.text, resolveAsset)}</p>;
 }
 
 function VaultImage({
@@ -218,14 +218,14 @@ function VaultImage({
   }, [embed.name]);
 
   if (failed) {
-    return <p className="md-missing">[{embed.name}]</p>;
+    return <p className="m-0 mb-2.5 font-mono text-[12px] text-faint">[{embed.name}]</p>;
   }
   if (!src) {
-    return <p className="md-missing">…</p>;
+    return <p className="m-0 mb-2.5 font-mono text-[12px] text-faint">…</p>;
   }
   return (
     <img
-      className="md-img"
+      className="mb-3 block rounded-[10px] bg-[#0c0c0e] object-contain"
       src={src}
       alt={embed.name}
       style={{
@@ -274,7 +274,7 @@ function inline(text: string, resolveAsset?: AssetResolver): ReactNode[] {
       }
     } else if (token.startsWith("`")) {
       nodes.push(
-        <code key={key++} className="md-inline-code">
+        <code key={key++} className="rounded-[5px] bg-white/[0.06] px-[5px] py-px font-mono text-[12px]">
           {token.slice(1, -1)}
         </code>,
       );
@@ -286,7 +286,7 @@ function inline(text: string, resolveAsset?: AssetResolver): ReactNode[] {
       const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
       if (link) {
         nodes.push(
-          <span key={key++} className="md-link" title={link[2]}>
+          <span key={key++} className="text-muted underline underline-offset-2" title={link[2]}>
             {link[1]}
           </span>,
         );

@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use tauri::{
@@ -12,8 +12,11 @@ use tauri::{
 use crate::models::{Features, WindowPrefs};
 use crate::paste::{input_anchor, remember_paste_target};
 use crate::state::{guard, AppState};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, HGDIOBJ, SetWindowRgn};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, HGDIOBJ, MONITORINFO, MonitorFromPoint,
+    SetWindowRgn, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER, SWP_NOSIZE, WM_ENTERSIZEMOVE,
@@ -32,6 +35,9 @@ const MAX_H: f64 = 1200.0;
 /// Компактный буфер как Win+V — отдельное окно, не main.
 const CLIP_W: f64 = 360.0;
 const CLIP_H: f64 = 480.0;
+const COPIED_W: f64 = 280.0;
+const COPIED_H: f64 = 112.0;
+static COPIED_GEN: AtomicU64 = AtomicU64::new(0);
 /// После первого show WebView2/DPI на Windows могут сбросить позицию — добиваем отложенно.
 static MAIN_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
 static CLIP_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
@@ -665,6 +671,98 @@ pub fn hide_clipboard(app: &AppHandle) {
     }
 }
 
+pub fn show_copied(app: &AppHandle, text: &str) {
+    present_copied(app, text, true);
+}
+
+pub fn show_copied_error(app: &AppHandle, text: &str) {
+    present_copied(app, text, false);
+}
+
+fn present_copied(app: &AppHandle, text: &str, ok: bool) {
+    let Some(window) = app.get_webview_window("copied") else {
+        return;
+    };
+    let gen = COPIED_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let _ = window.set_size(LogicalSize::new(COPIED_W, COPIED_H));
+    place_copied(&window);
+    fit_shape(&window, true);
+    let _ = app.emit(
+        "copied-show",
+        serde_json::json!({
+            "text": preview_copied(text),
+            "ok": ok,
+        }),
+    );
+    let _ = window.unminimize();
+    let _ = window.set_always_on_top(true);
+    let _ = window.show();
+    place_copied(&window);
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        if COPIED_GEN.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        hide_copied(&handle);
+    });
+}
+
+fn preview_copied(text: &str) -> String {
+    let trimmed = text.trim();
+    let mut out: String = trimmed.chars().take(280).collect();
+    if trimmed.chars().count() > 280 {
+        out.push('…');
+    }
+    out
+}
+
+fn place_copied(window: &WebviewWindow) {
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let width = (COPIED_W * scale).round() as i32;
+    let height = (COPIED_H * scale).round() as i32;
+    let margin = (16.0 * scale).round() as i32;
+    let cursor = window
+        .cursor_position()
+        .ok()
+        .map(|point| POINT {
+            x: point.x.round() as i32,
+            y: point.y.round() as i32,
+        })
+        .unwrap_or(POINT { x: 0, y: 0 });
+    let Some((x, y)) = work_corner(cursor, width, height, margin) else {
+        return;
+    };
+    set_outer_pos(window, x, y);
+}
+
+fn work_corner(cursor: POINT, width: i32, height: i32, margin: i32) -> Option<(i32, i32)> {
+    unsafe {
+        let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        if monitor.is_invalid() {
+            return None;
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..MONITORINFO::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return None;
+        }
+        let work = info.rcWork;
+        Some((
+            work.right - width - margin,
+            work.bottom - height - margin,
+        ))
+    }
+}
+
+pub fn hide_copied(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("copied") {
+        let _ = window.hide();
+    }
+}
+
 fn show_clip_window(window: &WebviewWindow) {
     let _ = window.unminimize();
     let _ = window.set_always_on_top(true);
@@ -775,6 +873,65 @@ pub fn open(app: &AppHandle, mode: &str) {
     let _ = app.emit("visor-open", mode);
 }
 
+fn mode_allowed(mode: &str, features: &Features) -> bool {
+    match mode {
+        "home" | "settings" | "panel" => true,
+        "tools" => features.timer || features.dropper || features.units,
+        "clipboard" => features.clipboard,
+        "load" => features.load,
+        "devices" => features.devices,
+        "dispatcher" => features.dispatcher,
+        "translate" => features.translate,
+        "capture" => features.capture,
+        "notes" => features.notes,
+        "obsidian" => features.obsidian,
+        "chat" => features.chat,
+        "debug" => features.debug,
+        "cursor" => features.cursor,
+        _ => false,
+    }
+}
+
+fn is_known_mode(mode: &str) -> bool {
+    matches!(
+        mode,
+        "home"
+            | "clipboard"
+            | "load"
+            | "devices"
+            | "dispatcher"
+            | "translate"
+            | "capture"
+            | "notes"
+            | "obsidian"
+            | "tools"
+            | "cursor"
+            | "chat"
+            | "debug"
+            | "panel"
+            | "settings"
+    )
+}
+
+/// Открытие панели без явного раздела: home или последний, если настройка включена.
+pub fn open_menu(app: &AppHandle) {
+    let mode = app
+        .try_state::<AppState>()
+        .map(|state| {
+            let prefs = guard(&state.prefs);
+            if prefs.remember_last_mode
+                && is_known_mode(&prefs.last_mode)
+                && mode_allowed(&prefs.last_mode, &prefs.features)
+            {
+                prefs.last_mode.clone()
+            } else {
+                "home".into()
+            }
+        })
+        .unwrap_or_else(|| "home".into());
+    open(app, &mode);
+}
+
 pub fn toggle(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
@@ -782,7 +939,7 @@ pub fn toggle(app: &AppHandle) {
     if window.is_visible().unwrap_or(false) {
         hide_main(app);
     } else {
-        open(app, "home");
+        open_menu(app);
     }
 }
 
@@ -798,7 +955,7 @@ pub fn install_tray(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => open(app, "home"),
+            "show" => open_menu(app),
             "clipboard" => open(app, "clipboard"),
             "quit" => app.exit(0),
             _ => {}
@@ -829,6 +986,7 @@ pub fn hold_dismiss(state: tauri::State<'_, AppState>, hold: bool) {
 pub fn hide_window(app: AppHandle, label: Option<String>) {
     match label.as_deref() {
         Some("clipboard") => hide_clipboard(&app),
+        Some("copied") => hide_copied(&app),
         _ => hide_main(&app),
     }
 }
@@ -897,6 +1055,36 @@ pub fn set_close_outside(
         snapshot
     };
     arm_dismiss(&state);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_remember_last_mode(
+    state: tauri::State<'_, AppState>,
+    value: bool,
+) -> Result<WindowPrefs, String> {
+    let mut prefs = guard(&state.prefs);
+    prefs.remember_last_mode = value;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_last_mode(
+    state: tauri::State<'_, AppState>,
+    mode: String,
+) -> Result<WindowPrefs, String> {
+    if !is_known_mode(&mode) {
+        return Err(format!("Неизвестный раздел: {mode}"));
+    }
+    let mut prefs = guard(&state.prefs);
+    if prefs.last_mode == mode {
+        return Ok(prefs.clone());
+    }
+    prefs.last_mode = mode;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
     Ok(snapshot)
 }
 
@@ -1074,6 +1262,18 @@ pub fn set_obsidian_append_last(
 ) -> Result<WindowPrefs, String> {
     let mut prefs = guard(&state.prefs);
     prefs.obsidian_append_last = value;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_load_color_apps(
+    state: tauri::State<'_, AppState>,
+    value: bool,
+) -> Result<WindowPrefs, String> {
+    let mut prefs = guard(&state.prefs);
+    prefs.load_color_apps = value;
     let snapshot = prefs.clone();
     write_prefs(&state.root, &snapshot)?;
     Ok(snapshot)

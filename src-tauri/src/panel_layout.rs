@@ -7,8 +7,8 @@ use crate::models::{PanelChrome, PanelLayout, PanelLive, PanelPage, PanelTheme, 
 use crate::state::{guard, AppState};
 
 const KINDS: &[&str] = &[
-    "clock", "date", "weather", "prayer", "print", "cpu", "gpu", "ram", "vram", "disk", "cores", "uptime", "host",
-    "cursor", "grok", "text", "board",
+    "clock", "date", "weather", "prayer", "print", "devices", "cpu", "gpu", "ram", "vram", "disk", "cores", "top",
+    "uptime", "host", "cursor", "grok", "text", "board",
 ];
 
 const GRID_COLS: u8 = 4;
@@ -19,9 +19,9 @@ fn default_size(kind: &str) -> (u8, u8) {
     match kind {
         "clock" => (4, 2),
         "cores" => (4, 4),
-        "weather" | "prayer" | "cursor" | "grok" => (4, 2),
+        "weather" | "prayer" | "cursor" | "grok" | "devices" => (4, 2),
         "print" => (4, 1),
-        "cpu" | "gpu" | "ram" | "vram" | "disk" => (2, 2),
+        "cpu" | "gpu" | "ram" | "vram" | "disk" | "top" => (2, 2),
         _ => (2, 1),
     }
 }
@@ -45,13 +45,16 @@ fn flag(value: bool) -> u8 {
 
 fn opts_line(opts: &WidgetOpts) -> String {
     format!(
-        "O L={} S={} wd={} pl={} cd={} hu={} dt={} tp={} wt={} br={} by={} sh={} fn={} fs={} pe={}\n",
+        "O L={} S={} wd={} pl={} cd={} hu={} fl={} wn={} uv={} dt={} tp={} wt={} br={} by={} sh={} fn={} fs={} pe={}\n",
         flag(opts.show_label),
         flag(opts.seconds),
         flag(opts.weekday),
         flag(opts.place),
         flag(opts.condition),
         flag(opts.humidity),
+        flag(opts.feels),
+        flag(opts.wind),
+        flag(opts.uv),
         flag(opts.detail),
         flag(opts.temp),
         flag(opts.watts),
@@ -244,6 +247,17 @@ pub fn showcase_layout(base: &PanelLayout) -> PanelLayout {
                     },
                     look(widget_at("date", 0, 5, 2, 1), "bar", "display"),
                     look(widget_at("host", 2, 5, 2, 1), "bar", "plain"),
+                ],
+            ),
+            page(
+                "Живое",
+                vec![
+                    look(widget_at("devices", 0, 0, 4, 2), "bar", "plain"),
+                    look(widget_at("top", 0, 2, 2, 2), "bar", "plain"),
+                    look(widget_at("top", 2, 2, 2, 2), "donut", "compact"),
+                    look(widget_at("devices", 0, 4, 2, 2), "value", "plain"),
+                    look(widget_at("host", 2, 4, 2, 1), "bar", "plain"),
+                    look(widget_at("uptime", 2, 5, 2, 1), "bar", "compact"),
                 ],
             ),
         ],
@@ -517,6 +531,7 @@ pub struct WeatherHit {
     pub humidity: Option<u8>,
     pub feels: Option<f32>,
     pub wind: Option<f32>,
+    pub uv: Option<f32>,
 }
 
 fn condition_text(code: i64) -> &'static str {
@@ -601,6 +616,7 @@ pub fn fetch_weather(city: &str) -> Result<WeatherHit, String> {
                 humidity: None,
                 feels: None,
                 wind: None,
+                uv: None,
             });
         }
         Err(err) => return Err(err),
@@ -615,7 +631,7 @@ pub fn fetch_weather(city: &str) -> Result<WeatherHit, String> {
             ("longitude", lon_s.as_str()),
             (
                 "current",
-                "temperature_2m,relative_humidity_2m,weather_code,apparent_temperature,wind_speed_10m",
+                "temperature_2m,relative_humidity_2m,weather_code,apparent_temperature,wind_speed_10m,uv_index",
             ),
             ("timezone", "auto"),
         ])
@@ -644,6 +660,10 @@ pub fn fetch_weather(city: &str) -> Result<WeatherHit, String> {
         .get("wind_speed_10m")
         .and_then(|item| item.as_f64())
         .map(|item| item as f32);
+    let uv = current
+        .get("uv_index")
+        .and_then(|item| item.as_f64())
+        .map(|item| item as f32);
     Ok(WeatherHit {
         temp,
         condition: condition_text(code).into(),
@@ -651,6 +671,7 @@ pub fn fetch_weather(city: &str) -> Result<WeatherHit, String> {
         humidity,
         feels,
         wind,
+        uv,
     })
 }
 
@@ -687,6 +708,7 @@ pub fn apply_weather(live: &mut PanelLive, hit: WeatherHit) {
     live.humidity = hit.humidity;
     live.feels = hit.feels;
     live.wind = hit.wind;
+    live.uv = hit.uv;
 }
 
 pub fn apply_prayer(live: &mut PanelLive, times: String) {
@@ -737,7 +759,7 @@ mod tests {
     #[test]
     fn showcase_covers_every_kind_without_overlap() {
         let layout = super::showcase_layout(&super::default_layout());
-        assert_eq!(layout.pages.len(), 6);
+        assert_eq!(layout.pages.len(), 7);
         let mut kinds = std::collections::BTreeSet::new();
         let mut shapes = std::collections::BTreeSet::new();
         for page in &layout.pages {

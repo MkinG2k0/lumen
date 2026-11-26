@@ -344,6 +344,10 @@ pub fn normalize_clipboard_layout(value: &str) -> String {
     }
 }
 
+fn default_last_mode() -> String {
+    "home".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WindowPrefs {
@@ -352,6 +356,11 @@ pub struct WindowPrefs {
     pub autostart: bool,
     #[serde(default = "default_hotkey_hints")]
     pub hotkey_hints: bool,
+    /// При открытии панели (Alt+X / трей) — последний выбранный раздел.
+    #[serde(default)]
+    pub remember_last_mode: bool,
+    #[serde(default = "default_last_mode")]
+    pub last_mode: String,
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub w: Option<f64>,
@@ -362,6 +371,9 @@ pub struct WindowPrefs {
     /// Кнопка «в последнюю заметку» в буфере.
     #[serde(default = "default_true")]
     pub obsidian_append_last: bool,
+    /// Нагрузка: цвет каждого приложения на полосе. По умолчанию выкл, полоса белая.
+    #[serde(default)]
+    pub load_color_apps: bool,
     #[serde(default = "default_theme")]
     pub theme: String,
     /// Вид буфера: `grid` или `list`.
@@ -379,6 +391,8 @@ impl Default for WindowPrefs {
             pinned: false,
             autostart: false,
             hotkey_hints: true,
+            remember_last_mode: false,
+            last_mode: default_last_mode(),
             x: None,
             y: None,
             w: None,
@@ -386,6 +400,7 @@ impl Default for WindowPrefs {
             features: Features::default(),
             obsidian_path: default_obsidian_path(),
             obsidian_append_last: true,
+            load_color_apps: false,
             theme: default_theme(),
             clipboard_layout: default_clipboard_layout(),
             hotkeys: std::collections::HashMap::new(),
@@ -432,6 +447,12 @@ pub struct WidgetOpts {
     #[serde(default = "default_true")]
     pub humidity: bool,
     #[serde(default = "default_true")]
+    pub feels: bool,
+    #[serde(default = "default_true")]
+    pub wind: bool,
+    #[serde(default = "default_true")]
+    pub uv: bool,
+    #[serde(default = "default_true")]
     pub detail: bool,
     #[serde(default = "default_true")]
     pub temp: bool,
@@ -473,6 +494,9 @@ impl Default for WidgetOpts {
             place: true,
             condition: true,
             humidity: true,
+            feels: true,
+            wind: true,
+            uv: true,
             detail: true,
             temp: true,
             watts: true,
@@ -601,6 +625,9 @@ pub struct PanelLive {
     pub humidity: Option<u8>,
     pub feels: Option<f32>,
     pub wind: Option<f32>,
+    pub uv: Option<f32>,
+    #[serde(default)]
+    pub devices: Vec<crate::devices::DeviceBattery>,
     /// «HH:MM,HH:MM,HH:MM,HH:MM,HH:MM» — фаджр, зухр, аср, магриб, иша.
     pub prayer: String,
     pub print_pct: Option<u8>,
@@ -608,6 +635,9 @@ pub struct PanelLive {
     pub print_name: String,
     /// off, idle, run, pause, done, fail, prep.
     pub print_state: String,
+    pub print_nozzle: Option<f32>,
+    pub print_bed: Option<f32>,
+    pub print_error: bool,
     pub disk_used: u64,
     pub disk_total: u64,
     pub host: String,

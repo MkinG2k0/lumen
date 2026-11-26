@@ -8,9 +8,46 @@ import {
   type PanelWidget,
   type WidgetOpts,
 } from "../panel";
-import type { CursorStatus, GrokUsage, MachineStats } from "../types";
+import type { CursorStatus, DeviceBattery, GrokUsage, MachineStats } from "../types";
 
 const PRAYER_NAMES = ["фаджр", "зухр", "аср", "магриб", "иша"] as const;
+
+function chipBudget(gw: number, gh: number, h: number) {
+  if (h < 72 || (gw <= 1 && gh <= 1)) return 0;
+  if (h < 96 || gh <= 1) return 1;
+  if (h < 130 || gw < 4) return 2;
+  if (h < 180) return 3;
+  return 4;
+}
+
+function deviceShort(device: DeviceBattery) {
+  const lower = device.name.toLowerCase();
+  if (lower.includes("airpods")) return "AirPods";
+  if (lower.includes("mx master") || lower.includes("mx ")) return "MX";
+  if (lower.includes("pro x")) return "PRO X";
+  if (device.kind === "mouse") return "мышь";
+  if (device.kind === "headset" || device.kind === "headphones") return "наушники";
+  return device.name.split(/\s+/)[0] || device.name;
+}
+
+function deviceRows(devices: DeviceBattery[], limit: number) {
+  const ranked = [...devices].sort((a, b) => {
+    if (a.connected !== b.connected) return a.connected ? -1 : 1;
+    const ap = a.percent ?? 255;
+    const bp = b.percent ?? 255;
+    return ap - bp || a.name.localeCompare(b.name);
+  });
+  return ranked.slice(0, Math.max(0, limit));
+}
+
+function devicePct(device: DeviceBattery) {
+  if (device.leftPercent != null || device.rightPercent != null || device.casePercent != null) {
+    return [device.leftPercent, device.rightPercent, device.casePercent]
+      .map((value) => (value == null ? "—" : String(value)))
+      .join("/");
+  }
+  return device.percent == null ? "—" : String(device.percent);
+}
 
 function prayerTimes(raw: string) {
   const parts = raw.split(",").map((item) => item.trim());
@@ -35,6 +72,13 @@ function leftLabel(mins: number) {
   const hours = Math.floor(mins / 60);
   const rest = mins % 60;
   return hours > 0 ? `${hours}ч ${rest}м` : `${rest}м`;
+}
+
+function printTemps(nozzle?: number | null, bed?: number | null) {
+  if (nozzle == null && bed == null) return "";
+  const n = nozzle == null ? "—" : `${Math.round(nozzle)}`;
+  const b = bed == null ? "—" : `${Math.round(bed)}`;
+  return `${n}°/${b}°`;
 }
 
 function optsOf(widget: PanelWidget): WidgetOpts {
@@ -85,13 +129,45 @@ export function shownOf(
       opts.place ? live.place : "",
       opts.condition ? live.condition : "",
       opts.humidity && live.humidity != null ? `${live.humidity}%` : "",
-      live.feels != null ? `ощущ. ${Math.round(live.feels)}` : "",
-      live.wind != null ? `ветер ${Math.round(live.wind)}` : "",
+      opts.feels && live.feels != null ? `ощущ. ${Math.round(live.feels)}` : "",
+      opts.wind && live.wind != null ? `${Math.round(live.wind)} м/с` : "",
+      opts.uv && live.uv != null ? `UV ${Math.round(live.uv)}` : "",
     ].filter(Boolean);
     return {
       main: live.temp == null ? "нет данных" : `${Math.round(live.temp)}`,
       sub: chips.join("  "),
       chips,
+    };
+  }
+  if (widget.kind === "devices") {
+    const rows = deviceRows(live.devices ?? [], 3);
+    if (!rows.length) {
+      return { main: "нет устройств", sub: "мышь / наушники" };
+    }
+    const first = rows[0];
+    const chips = rows.map((device) => {
+      const mark = !device.connected ? "·" : device.charging ? "+" : "";
+      return `${deviceShort(device)} ${devicePct(device)}${mark}`;
+    });
+    return {
+      main: devicePct(first),
+      sub: chips.join("  "),
+      chips,
+      bar: first.percent ?? undefined,
+    };
+  }
+  if (widget.kind === "top") {
+    const cpu = stats.cpuTop?.[0];
+    const gpu = stats.gpuTop?.[0];
+    if (!cpu) {
+      return { main: "--", sub: "тихо", bar: 0 };
+    }
+    const chips = opts.detail && gpu ? [`GPU ${gpu.name} ${Math.round(gpu.gpu)}%`] : [];
+    return {
+      main: `${Math.round(cpu.cpu)}`,
+      sub: cpu.name,
+      chips,
+      bar: cpu.cpu,
     };
   }
   if (widget.kind === "cpu") {
@@ -149,11 +225,16 @@ export function shownOf(
     if (!live.printState || live.printState === "off") {
       return { main: "нет принтера", sub: "IP, серийник и код в карточке" };
     }
-    if (live.printState === "idle") return { main: "принтер в сети", sub: "нет печати", bar: 0 };
-    const left = live.printLeft == null ? "" : live.printLeft <= 0 ? "скоро" : leftLabel(live.printLeft);
+    const temps = printTemps(live.printNozzle, live.printBed);
+    const err = live.printError || live.printState === "fail" ? "Ошибки" : "";
+    if (live.printState === "idle") {
+      const chips = [temps || "нет печати", err].filter(Boolean);
+      return { main: "принтер в сети", sub: chips.join("  "), chips, bar: 0 };
+    }
+    const left = live.printLeft == null || live.printLeft <= 0 ? "" : leftLabel(live.printLeft);
     const mark =
-      live.printState === "pause" ? "пауза" : live.printState === "done" ? "готово" : live.printState === "fail" ? "сбой" : live.printState === "prep" ? "готовится" : "";
-    const chips = [live.printName, left, mark].filter(Boolean);
+      live.printState === "pause" ? "пауза" : live.printState === "done" ? "готово" : live.printState === "prep" ? "готовится" : "";
+    const chips = [live.printName, left, temps, err || mark].filter(Boolean);
     return {
       main: live.printPct == null ? "--" : `${live.printPct}`,
       sub: chips.join("  "),
@@ -197,6 +278,8 @@ const UNIT: Partial<Record<PanelWidget["kind"], string>> = {
   grok: "%",
   print: "%",
   board: "C",
+  top: "%",
+  devices: "%",
 };
 
 export function Face({
@@ -234,24 +317,68 @@ export function Face({
     });
     const next = slots.findIndex((slot) => slot.name === shown.sub);
     return (
-      <div className="face face-pray">
+      <div className="flex h-full min-h-0 min-w-0 flex-col gap-2 overflow-hidden">
         {zones.label ? <FaceTitle widget={widget} /> : null}
-        <div className="face-pray-now">
-          <span className="face-caption">{shown.sub || "намаз"}</span>
-          <span className="face-hero" style={{ fontSize: px(Math.min(48, hero)), fontFamily: digitFont }}>
+        <div className="flex flex-col gap-0.5">
+          <span className="leading-[1.2] text-muted">{shown.sub || "намаз"}</span>
+          <span className="block min-w-0 overflow-hidden leading-none tracking-[-0.03em] text-clip whitespace-nowrap" style={{ fontSize: px(Math.min(48, hero)), fontFamily: digitFont }}>
             {shown.main}
           </span>
         </div>
         {cell.w >= 280 && slots.length === 5 ? (
-          <div className="face-pray-row">
+          <div className="mt-auto grid grid-cols-5 gap-1.5">
             {slots.map((slot, index) => (
-              <span key={slot.name} className={index === next ? "face-pray-slot is-next" : "face-pray-slot"}>
-                <b>{slot.name}</b>
-                <i style={{ fontFamily: digitFont }}>{slot.time}</i>
+              <span key={slot.name} className={index === next ? "flex min-w-0 flex-col gap-0.5 rounded-lg bg-[color-mix(in_srgb,var(--color-signal)_18%,var(--color-raised))] px-1.5 py-1 text-signal" : "flex min-w-0 flex-col gap-0.5 rounded-lg px-1.5 py-1 text-muted"}>
+                <b className="text-[11px] font-[450]">{slot.name}</b>
+                <i className={index === next ? "text-[13px] not-italic text-signal tabular-nums" : "text-[13px] not-italic text-ink tabular-nums"} style={{ fontFamily: digitFont }}>{slot.time}</i>
               </span>
             ))}
           </div>
         ) : null}
+      </div>
+    );
+  }
+
+  if (widget.kind === "devices") {
+    const maxRows = cell.h < 88 ? 1 : cell.h < 130 ? 2 : 3;
+    const chips = (shown.chips ?? []).slice(0, maxRows);
+    if (!chips.length) {
+      return (
+        <div className="flex h-full min-h-0 min-w-0 flex-col gap-1.5 overflow-hidden">
+          {zones.label ? <FaceTitle widget={widget} /> : null}
+          <span className="leading-[1.2] text-muted">нет устройств</span>
+        </div>
+      );
+    }
+    if (cell.h < 72 || (cell.gw <= 1 && cell.gh <= 1)) {
+      return (
+        <div className="flex h-full min-h-0 min-w-0 flex-col gap-1.5 overflow-hidden">
+          <span className="block min-w-0 overflow-hidden leading-none tracking-[-0.03em] text-clip whitespace-nowrap" style={{ fontSize: px(Math.min(28, hero)), fontFamily: digitFont }}>
+            {shown.main}
+            {numeric(shown.main) ? <small className="ml-[0.5em] text-[0.42em] text-faint">%</small> : null}
+          </span>
+        </div>
+      );
+    }
+    return (
+      <div className="flex h-full min-h-0 min-w-0 flex-col gap-2 overflow-hidden">
+        {zones.label ? <FaceTitle widget={widget} /> : null}
+        <div className="flex min-h-0 flex-1 flex-col justify-center gap-1.5">
+          {chips.map((chip) => {
+            const cut = chip.lastIndexOf(" ");
+            const name = cut > 0 ? chip.slice(0, cut) : chip;
+            const value = cut > 0 ? chip.slice(cut + 1) : "";
+            return (
+              <div key={chip} className="flex min-w-0 items-baseline justify-between gap-2.5">
+                <span className="min-w-0 truncate text-[13px] leading-[1.2] text-muted">{name}</span>
+                <span className="shrink-0 text-[18px] leading-none tracking-[-0.02em] text-ink" style={{ fontFamily: digitFont }}>
+                  {value}
+                  {/^\d+$/.test(value) ? <small className="ml-[0.5em] text-[0.55em] text-faint">%</small> : null}
+                </span>
+              </div>
+            );
+          })}
+        </div>
       </div>
     );
   }
@@ -263,18 +390,18 @@ export function Face({
         ? opts.fontSize
         : Math.min(density === "xl" ? 84 : 64, Math.floor(cell.h * 0.55), Math.floor(cell.w * 0.28));
     return (
-      <div className="face face-clock">
+      <div className="flex h-full min-h-0 min-w-0 flex-col items-center justify-center gap-1.5 overflow-hidden">
         {zones.label ? <FaceTitle widget={widget} /> : null}
-        <div className="face-clock-row" style={{ fontSize: px(clockSize), fontFamily: digitFont }}>
+        <div className="flex items-center gap-3.5 leading-none tracking-[-0.03em]" style={{ fontSize: px(clockSize), fontFamily: digitFont }}>
           <span>{hh}</span>
-          <span className="face-clock-dots">
-            <i />
-            <i />
+          <span className="flex flex-col gap-2.5">
+            <i className="block size-1.5 rounded-full bg-ink" />
+            <i className="block size-1.5 rounded-full bg-ink" />
           </span>
           <span>{mm}</span>
         </div>
         {zones.caption && opts.seconds && shown.sub ? (
-          <span className="face-caption" style={{ fontSize: px(14), fontFamily: digitFont }}>
+          <span className="leading-[1.2] text-muted" style={{ fontSize: px(14), fontFamily: digitFont }}>
             {shown.sub}
           </span>
         ) : null}
@@ -286,9 +413,9 @@ export function Face({
     const cores = stats.cores;
     if (!cores.length) {
       return (
-        <div className="face">
+        <div className="flex h-full min-h-0 min-w-0 flex-col gap-1.5 overflow-hidden">
           {zones.label ? <FaceTitle widget={widget} /> : null}
-          <span className="face-caption">нет данных</span>
+          <span className="leading-[1.2] text-muted">нет данных</span>
         </div>
       );
     }
@@ -297,7 +424,7 @@ export function Face({
     const gap = 6;
     const kinds = stats.coreKinds ?? [];
     const split = opts.pe && kinds.some((kind) => kind === 1) && kinds.some((kind) => kind === 2);
-    // Без хедера — inset 14 как у боков (.glass-card.is-bare), сетка сверху а не по центру
+    // Без хедера — inset 14 как у боков карточки, сетка сверху а не по центру
     const inset = 14;
     const top = zones.label ? 28 : inset;
     const bottom = zones.label ? 16 : inset;
@@ -312,9 +439,9 @@ export function Face({
       ),
     );
     return (
-      <div className="face">
+      <div className="flex h-full min-h-0 min-w-0 flex-col gap-1.5 overflow-hidden">
         {zones.label ? <FaceTitle widget={widget} /> : null}
-        <div className="face-cores" style={{ gridTemplateColumns: `repeat(${cols}, ${side}px)`, gap }}>
+        <div className={showLabel ? "grid min-h-0 flex-1 content-center justify-center" : "grid min-h-0 flex-1 content-start justify-start"} style={{ gridTemplateColumns: `repeat(${cols}, ${side}px)`, gap }}>
           {cores.map((load, index) => {
             const kind = split ? kinds[index] : 0;
             const hue = kind === 2 ? "#6e9ae0" : "var(--color-signal)";
@@ -322,7 +449,7 @@ export function Face({
             return (
               <i
                 key={index}
-                className="face-cube"
+                className="block rounded-md shadow-[inset_0_1px_0_rgb(255_255_255/0.14)]"
                 style={{
                   width: side,
                   height: side,
@@ -333,10 +460,10 @@ export function Face({
           })}
         </div>
         {split ? (
-          <span className="face-core-key">
-            <i />
+          <span className="flex items-center justify-center gap-1.5 text-[11px] leading-none text-faint">
+            <i className="size-2 rounded-[2px] bg-signal" />
             P
-            <b />
+            <b className="size-2 rounded-[2px] bg-[#6e9ae0]" />
             E
           </span>
         ) : null}
@@ -345,36 +472,41 @@ export function Face({
   }
 
   const unit = UNIT[widget.kind] ?? "";
-  const chips = (shown.chips ?? []).filter(Boolean);
+  const budget = chipBudget(cell.gw, cell.gh, cell.h);
+  const chips = (shown.chips ?? []).filter(Boolean).slice(0, budget);
   const shape = opts.shape === "donut" || opts.shape === "value" ? opts.shape : "bar";
   const showBar = shape === "bar" && zones.bar && shown.bar != null;
   const showDonut = shape === "donut" && shown.bar != null && cell.w >= 150 && cell.h >= 110;
-  const showMeta = zones.meta || zones.split;
-  const showCaption = zones.caption && !showMeta;
+  const showMeta = (zones.meta || zones.split) && chips.length > 0;
+  const showCaption = zones.caption && !showMeta && Boolean(shown.sub);
+  const heroSize =
+    widget.kind === "top" && cell.w < 220
+      ? Math.min(hero, Math.floor(cell.h * (zones.label ? 0.34 : 0.42)))
+      : hero;
 
   if (zones.split && chips.length) {
     return (
-      <div className="face">
+      <div className="flex h-full min-h-0 min-w-0 flex-col gap-1.5 overflow-hidden">
         {zones.label ? <FaceTitle widget={widget} /> : null}
-        <div className="face-split">
-          <span className="face-hero-row">
-            <span className="face-hero" style={{ fontSize: px(hero), fontFamily: digitFont }}>
+        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] items-center gap-3">
+          <span className="flex min-w-0 items-center justify-between gap-2">
+            <span className="block min-w-0 overflow-hidden leading-none tracking-[-0.03em] text-clip whitespace-nowrap" style={{ fontSize: px(heroSize), fontFamily: digitFont }}>
               {shown.main}
-              {unit && numeric(shown.main) ? <small>{unit}</small> : null}
+              {unit && numeric(shown.main) ? <small className="ml-[0.5em] text-[0.42em] text-faint">{unit}</small> : null}
             </span>
             {showDonut ? <Donut value={shown.bar ?? 0} /> : null}
           </span>
-          <div className="face-chips">
-            {chips.slice(0, 4).map((chip) => (
-              <span key={chip} className="face-chip">
+          <div className="flex min-w-0 flex-col gap-1">
+            {chips.map((chip) => (
+              <span key={chip} className="max-w-full truncate rounded-md bg-raised px-[7px] py-[3px] text-[11px] leading-[1.2] text-muted">
                 {chip}
               </span>
             ))}
           </div>
         </div>
         {showBar ? (
-          <span className="face-bar">
-            <b style={{ width: `${Math.max(0, Math.min(100, shown.bar ?? 0))}%` }} />
+          <span className="block h-2 overflow-hidden rounded-full bg-raised">
+            <b className="block h-full bg-signal" style={{ width: `${Math.max(0, Math.min(100, shown.bar ?? 0))}%` }} />
           </span>
         ) : null}
       </div>
@@ -382,32 +514,37 @@ export function Face({
   }
 
   return (
-    <div className="face">
+    <div className="flex h-full min-h-0 min-w-0 flex-col gap-1.5 overflow-hidden">
       {zones.label ? <FaceTitle widget={widget} /> : null}
-      <span className="face-hero-row">
-        <span className="face-hero" style={{ fontSize: px(hero), fontFamily: digitFont }}>
+      <span className="flex min-w-0 items-center justify-between gap-2">
+        <span className="block min-w-0 overflow-hidden leading-none tracking-[-0.03em] text-clip whitespace-nowrap" style={{ fontSize: px(heroSize), fontFamily: digitFont }}>
           {shown.main}
-          {unit && numeric(shown.main) ? <small>{unit}</small> : null}
+          {unit && numeric(shown.main) ? <small className="ml-[0.5em] text-[0.42em] text-faint">{unit}</small> : null}
         </span>
         {showDonut ? <Donut value={shown.bar ?? 0} /> : null}
       </span>
-      <div className="face-foot">
+      <div className="mt-auto flex min-w-0 flex-col gap-1.5">
         {showBar ? (
-          <span className="face-bar">
-            <b style={{ width: `${Math.max(0, Math.min(100, shown.bar ?? 0))}%` }} />
+          <span className="block h-2 overflow-hidden rounded-full bg-raised">
+            <b className="block h-full bg-signal" style={{ width: `${Math.max(0, Math.min(100, shown.bar ?? 0))}%` }} />
           </span>
         ) : null}
-        {showMeta && chips.length ? (
-          <div className="face-chips is-row">
-            {chips.slice(0, 3).map((chip) => (
-              <span key={chip} className="face-chip">
+        {widget.kind === "top" && zones.caption && shown.sub ? (
+          <span className="truncate leading-[1.2] text-muted" style={{ fontSize: px(13) }}>
+            {shown.sub}
+          </span>
+        ) : null}
+        {showMeta ? (
+          <div className="flex min-w-0 flex-row flex-wrap gap-1.5">
+            {chips.slice(0, Math.min(3, budget)).map((chip) => (
+              <span key={chip} className="max-w-full truncate rounded-md bg-raised px-[7px] py-[3px] text-[11px] leading-[1.2] text-muted">
                 {chip}
               </span>
             ))}
           </div>
         ) : null}
-        {showCaption && shown.sub ? (
-          <span className="face-caption truncate" style={{ fontSize: px(13) }}>
+        {showCaption && widget.kind !== "top" ? (
+          <span className="truncate leading-[1.2] text-muted" style={{ fontSize: px(13) }}>
             {shown.sub}
           </span>
         ) : null}
@@ -427,9 +564,9 @@ function FaceTitle({ widget }: { widget: PanelWidget }) {
   const text = labelOf(widget);
   if (!text) return null;
   return (
-    <span className="face-title">
+    <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-faint [&>svg]:block [&>svg]:shrink-0">
       <CardIcon kind={widget.kind} />
-      <span className="face-label">{text}</span>
+      <span className="shrink-0 text-[12px] leading-[14px]">{text}</span>
     </span>
   );
 }
@@ -437,8 +574,8 @@ function FaceTitle({ widget }: { widget: PanelWidget }) {
 function Donut({ value }: { value: number }) {
   const turn = Math.max(0, Math.min(100, value)) * 3.6;
   return (
-    <span className="face-donut" style={{ background: `conic-gradient(var(--color-signal) ${turn}deg, var(--color-raised) 0deg)` }}>
-      <i />
+    <span className="grid size-[52px] shrink-0 place-items-center rounded-full" style={{ background: `conic-gradient(var(--color-signal) ${turn}deg, var(--color-raised) 0deg)` }}>
+      <i className="size-9 rounded-full bg-panel" />
     </span>
   );
 }
@@ -511,6 +648,21 @@ function CardIcon({ kind }: { kind: PanelWidget["kind"] }) {
       </svg>
     );
   }
+  if (kind === "devices") {
+    return (
+      <svg {...props}>
+        <path d="M8 4h8v16H8z" />
+        <path d="M11 18h2M4 9h3M17 9h3M4 13h3M17 13h3" />
+      </svg>
+    );
+  }
+  if (kind === "top") {
+    return (
+      <svg {...props}>
+        <path d="M4 18V8l4 4 4-8 4 6 4-2v10z" />
+      </svg>
+    );
+  }
   return (
     <svg {...props}>
       <rect x="5" y="4" width="14" height="16" rx="2" />
@@ -526,12 +678,14 @@ function labelOf(widget: PanelWidget) {
     weather: "погода",
     prayer: "намаз",
     print: "печать",
+    devices: "устройства",
     cpu: "процессор",
     gpu: "видеокарта",
     ram: "память",
     vram: "видеопамять",
     disk: "диски",
     cores: "ядра",
+    top: "топ процесс",
     uptime: "включён",
     host: "компьютер",
     cursor: "лимит Cursor",

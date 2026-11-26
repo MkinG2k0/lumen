@@ -7,6 +7,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import App from "./App";
 import { desktop } from "./api";
+import { CopyToast } from "./views/copy-toast";
 import { bindCaret } from "./lib/caret";
 import { applyTheme, readStoredTheme } from "./lib/theme";
 import "./styles.css";
@@ -24,9 +25,9 @@ if (browserStudio || (desktop() && getCurrentWindow().label === "studio")) {
 if (browserClipboard || (desktop() && getCurrentWindow().label === "clipboard")) {
   document.documentElement.classList.add("clipboard-win");
 }
+const copiedWin = desktop() && getCurrentWindow().label === "copied";
+if (copiedWin) document.documentElement.classList.add("copied-win");
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
+  <React.StrictMode>{copiedWin ? <CopyToast /> : <App />}</React.StrictMode>,
 );

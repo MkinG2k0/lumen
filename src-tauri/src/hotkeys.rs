@@ -179,17 +179,21 @@ pub fn apply(app: &AppHandle) {
         return;
     }
 
+    let mut errors = Vec::new();
     for action in ACTIONS {
         let value = resolve(&prefs, action);
         if value.is_empty() {
             continue;
         }
         if let Err(err) = app.global_shortcut().register(value.as_str()) {
-            *guard(&state.shortcut_error) = Some(format!(
-                "Сочетание занято ({value}): {err}. Закройте ScreenLingo, если он запущен."
-            ));
-            break;
+            errors.push(format!("{value} ({action}): {err}"));
         }
+    }
+    if !errors.is_empty() {
+        *guard(&state.shortcut_error) = Some(format!(
+            "Часть хоткеев не зарегистрировалась: {}. Закройте ScreenLingo или смените сочетания в настройках.",
+            errors.join("; ")
+        ));
     }
 }
 
@@ -251,7 +255,7 @@ fn dispatch(app: &AppHandle, action: &str) {
         }
         "translate.repeat" => {
             if feature_on(app, "translate") {
-                crate::screen_translate::repeat_last();
+                crate::screen_translate::repeat_last(app);
             }
         }
         "translate.watch" => {

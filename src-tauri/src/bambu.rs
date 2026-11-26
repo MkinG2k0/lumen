@@ -33,6 +33,9 @@ struct PrintNow {
     left: Option<u32>,
     name: String,
     state: String,
+    nozzle: Option<f32>,
+    bed: Option<f32>,
+    error: bool,
 }
 
 pub fn spawn(app: AppHandle) {
@@ -73,12 +76,18 @@ fn publish(app: &AppHandle, now: &PrintNow, linked: bool) {
         live.print_left = None;
         live.print_name.clear();
         live.print_state = "off".into();
+        live.print_nozzle = None;
+        live.print_bed = None;
+        live.print_error = false;
         return;
     }
     live.print_pct = now.pct;
     live.print_left = now.left;
     live.print_name = now.name.clone();
     live.print_state = now.state.clone();
+    live.print_nozzle = now.nozzle;
+    live.print_bed = now.bed;
+    live.print_error = now.error || now.state == "fail";
 }
 
 fn session(app: &AppHandle, cfg: &BambuConfig, now: &mut PrintNow) -> Result<(), ()> {
@@ -152,6 +161,24 @@ fn merge(now: &mut PrintNow, root: &Value) -> bool {
             changed = true;
         }
     }
+    if let Some(value) = temp_field(print, "nozzle_temper") {
+        if now.nozzle.map(|item| (item - value).abs() > 0.4).unwrap_or(true) {
+            now.nozzle = Some(value);
+            changed = true;
+        }
+    }
+    if let Some(value) = temp_field(print, "bed_temper") {
+        if now.bed.map(|item| (item - value).abs() > 0.4).unwrap_or(true) {
+            now.bed = Some(value);
+            changed = true;
+        }
+    }
+    if let Some(flag) = error_flag(print) {
+        if now.error != flag {
+            now.error = flag;
+            changed = true;
+        }
+    }
     if let Some(raw) = print.get("gcode_state").and_then(Value::as_str) {
         let state = map_state(raw);
         if state == "idle" {
@@ -165,6 +192,39 @@ fn merge(now: &mut PrintNow, root: &Value) -> bool {
         }
     }
     changed
+}
+
+fn temp_field(print: &Value, key: &str) -> Option<f32> {
+    print.get(key).and_then(|value| match value {
+        Value::Number(number) => number.as_f64().map(|item| item as f32),
+        Value::String(text) => text.parse::<f32>().ok(),
+        _ => None,
+    })
+    .filter(|item| item.is_finite() && *item >= 0.0 && *item < 400.0)
+}
+
+fn error_flag(print: &Value) -> Option<bool> {
+    let mut seen = false;
+    let mut bad = false;
+    if let Some(value) = print.get("print_error") {
+        seen = true;
+        bad |= match value {
+            Value::Number(number) => number.as_u64().unwrap_or(0) != 0,
+            Value::String(text) => {
+                let text = text.trim();
+                !text.is_empty()
+                    && text != "0"
+                    && !text.eq_ignore_ascii_case("0x0")
+                    && !text.eq_ignore_ascii_case("0x00000000")
+            }
+            _ => false,
+        };
+    }
+    if let Some(list) = print.get("hms").and_then(Value::as_array) {
+        seen = true;
+        bad |= !list.is_empty();
+    }
+    seen.then_some(bad)
 }
 
 fn text_field(print: &Value, key: &str) -> Option<String> {
@@ -315,13 +375,16 @@ mod tests {
         let mut now = PrintNow::default();
         assert!(merge(
             &mut now,
-            &json!({"print": {"gcode_state": "RUNNING", "subtask_name": "lid", "mc_percent": 12, "mc_remaining_time": 90}})
+            &json!({"print": {"gcode_state": "RUNNING", "subtask_name": "lid", "mc_percent": 12, "mc_remaining_time": 90, "nozzle_temper": 215.2, "bed_temper": 58.0}})
         ));
         assert!(merge(&mut now, &json!({"print": {"mc_percent": 40}})));
         assert_eq!(now.pct, Some(40));
         assert_eq!(now.name, "lid");
         assert_eq!(now.left, Some(90));
         assert_eq!(now.state, "run");
+        assert_eq!(now.nozzle, Some(215.2));
+        assert_eq!(now.bed, Some(58.0));
+        assert!(!now.error);
     }
 
     #[test]
@@ -331,11 +394,30 @@ mod tests {
             left: Some(5),
             name: "lid".into(),
             state: "run".into(),
+            nozzle: Some(200.0),
+            bed: Some(60.0),
+            error: false,
         };
         merge(&mut now, &json!({"print": {"gcode_state": "IDLE"}}));
         assert_eq!(now.state, "idle");
         assert!(now.name.is_empty());
         assert_eq!(now.pct, Some(0));
         assert!(now.left.is_none());
+        assert_eq!(now.nozzle, Some(200.0));
+        assert_eq!(now.bed, Some(60.0));
+    }
+
+    #[test]
+    fn hms_and_print_error_toggle() {
+        let mut now = PrintNow::default();
+        assert!(merge(
+            &mut now,
+            &json!({"print": {"print_error": 0, "hms": [{"attr": 1, "code": 2}]}})
+        ));
+        assert!(now.error);
+        assert!(merge(&mut now, &json!({"print": {"hms": [], "print_error": "0"}})));
+        assert!(!now.error);
+        assert!(merge(&mut now, &json!({"print": {"print_error": "0x0500C010"}})));
+        assert!(now.error);
     }
 }
