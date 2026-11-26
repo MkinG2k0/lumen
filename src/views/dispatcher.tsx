@@ -1,20 +1,24 @@
 import { useState } from "react";
 
-import type { KillResult } from "../types";
+import { formatBytes } from "../lib/format";
+import type { KillResult, MachineStats } from "../types";
+import { memItems, TopRows } from "./top-load";
 
 type Props = {
+  stats: MachineStats;
   onKillNode: () => Promise<KillResult>;
   onKillPort: (port: number) => Promise<KillResult>;
+  onKillProgram: (name: string) => Promise<KillResult>;
   onToast: (text: string) => void;
 };
 
-export function DispatcherView({ onKillNode, onKillPort, onToast }: Props) {
+export function DispatcherView({ stats, onKillNode, onKillPort, onKillProgram, onToast }: Props) {
   const [port, setPort] = useState("");
-  const [busy, setBusy] = useState<"node" | "port" | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
 
-  const run = (kind: "node" | "port", action: () => Promise<KillResult>) => {
+  const run = (kind: string, action: () => Promise<KillResult>) => {
     setBusy(kind);
     setError("");
     setStatus("");
@@ -51,11 +55,18 @@ export function DispatcherView({ onKillNode, onKillPort, onToast }: Props) {
 
       <section className="surface">
         <h2 className="m-0 text-[13px] tracking-tight text-ink">Node.js</h2>
-        <p className="mt-1.5 mb-3 text-[12px] leading-relaxed text-faint">
+        <p className="mt-1.5 mb-0 text-[12px] leading-relaxed text-faint">
           Завершает все процессы node.exe на этой машине — Vite, скрипты, локальные серверы.
         </p>
+        <div className="mt-3 flex items-baseline justify-between gap-3 text-[12px]">
+          <span className="text-ink">ОЗУ Node.js</span>
+          <span className="font-mono text-[12px] tabular-nums text-muted">
+            {(stats.nodeMem ?? 0) > 0 ? formatBytes(stats.nodeMem) : "не запущено"}
+          </span>
+        </div>
+        <TopRows items={memItems(stats.nodeTop ?? [])} busy={busy} onClose={(name) => run(name, () => onKillProgram(name))} />
         <button
-          className="soft-btn"
+          className="soft-btn mt-3"
           disabled={busy != null}
           onClick={() => run("node", onKillNode)}
         >

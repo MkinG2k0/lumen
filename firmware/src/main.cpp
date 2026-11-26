@@ -8,8 +8,6 @@
 
 static constexpr int PIN_BL = 2;
 
-extern "C" int Cache_WriteBack_Addr(uint32_t addr, uint32_t size);
-
 static Arduino_ESP32RGBPanel *bus = nullptr;
 static Arduino_RGB_Display *panel = nullptr;
 static Arduino_GFX *gfx = nullptr;
@@ -38,17 +36,6 @@ static void backlightOn() {
     ledcSetup(0, 4000, 8);
     ledcAttachPin(PIN_BL, 0);
     ledcWrite(0, 255);
-}
-
-static void canaryFill(uint16_t color) {
-    if (!panel) return;
-    uint16_t *fb = panel->getFramebuffer();
-    if (!fb) return;
-    const size_t n = 800u * 480u;
-    for (size_t i = 0; i < n; i++) {
-        fb[i] = color;
-    }
-    Cache_WriteBack_Addr(reinterpret_cast<uint32_t>(fb), static_cast<uint32_t>(n * 2u));
 }
 
 static bool displayBegin() {
@@ -100,10 +87,6 @@ void setup() {
     if (gfx) {
         gfx->setUTF8Print(true);
         gfx->setTextWrap(false);
-        // Как port-test: сначала сырой FB, потом виджеты.
-        canaryFill(static_cast<uint16_t>(RGB565(0, 220, 40)));
-        Serial.println("canary green");
-        delay(300);
         uiDraw(gfx, layout, page, stats);
         painted = true;
         lastDraw = millis();
@@ -113,6 +96,7 @@ void setup() {
 
 void loop() {
     linkPoll(stats, layout);
+    uiPump();
     int side = touchSide();
     uint8_t count = layout.count == 0 ? 1 : layout.count;
     if (page >= count) {

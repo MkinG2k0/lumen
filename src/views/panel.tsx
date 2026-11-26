@@ -10,6 +10,11 @@ const emptyLive: PanelLive = {
   humidity: null,
   feels: null,
   wind: null,
+  prayer: "",
+  printPct: null,
+  printLeft: null,
+  printName: "",
+  printState: "off",
   diskUsed: 0,
   diskTotal: 0,
   host: "",
@@ -28,8 +33,7 @@ function pagesLabel(count: number) {
 }
 
 function portLabel(info: PanelPortInfo) {
-  if (info.product) return `${info.name} · ${info.product}`;
-  if (info.ch340) return `${info.name} · CH340`;
+  if (info.product === "сохранённый") return `${info.name} · сохранённый`;
   return info.name;
 }
 
@@ -39,28 +43,16 @@ export function PanelView() {
   const [ports, setPorts] = useState<PanelPortInfo[]>([]);
   const [error, setError] = useState("");
   const [resyncing, setResyncing] = useState(false);
-  const [ssid, setSsid] = useState("");
-  const [pass, setPass] = useState("");
-  const [streamUrl, setStreamUrl] = useState("");
-  const [wifiNote, setWifiNote] = useState("");
 
   useEffect(() => {
     if (!desktop()) return;
     const pullLive = () => {
       void api.panelLive().then(setLive).catch(() => undefined);
       void api.panelLayout().then(setLayout).catch(() => undefined);
-      void api
-        .panelStreamStatus()
-        .then((s) => setStreamUrl(s.url))
-        .catch(() => undefined);
     };
     const pullPorts = () => {
       void api.panelPorts().then(setPorts).catch(() => undefined);
     };
-    void api.panelWifiGet().then((w) => {
-      setSsid(w.ssid);
-      setPass(w.pass);
-    });
     pullLive();
     pullPorts();
     const liveTimer = window.setInterval(pullLive, resyncing ? 1000 : 4000);
@@ -110,67 +102,17 @@ export function PanelView() {
       });
   };
 
-  const saveWifi = () => {
-    if (!desktop()) return;
-    setWifiNote("");
-    void api
-      .panelWifiSet(ssid, pass)
-      .then(() => {
-        setWifiNote(live.linked ? "сохранено · уйдёт на плату по USB" : "сохранено · подключи плату для провижна");
-        if (live.linked) void api.panelResync();
-      })
-      .catch((reason: unknown) => {
-        setWifiNote(reason instanceof Error ? reason.message : "не сохранилось");
-      });
-  };
-
   return (
     <div className="flex flex-col gap-6 px-1 pt-2">
-      <div className="px-1">
-        <p className="text-[12px] text-faint">Экран</p>
-        <p className="mt-1 text-[20px] tracking-tight">800×480</p>
-        <p className="mt-1 text-[13px] leading-relaxed text-muted">
-          {pagesLabel(layout.pages.length)} · {city}
-        </p>
-      </div>
       <div className="px-1">
         <p className="text-[12px] text-faint">Плата</p>
         <p className="mt-1 flex items-center gap-2 text-[20px] tracking-tight">
           <span className={`size-1.5 rounded-full ${live.linked ? "bg-signal" : "bg-faint"}`} />
-          {resyncing ? "подключаем…" : live.linked ? "на связи" : "нет на USB"}
+          {resyncing ? "подключаем…" : live.linked ? "на связи" : "не подключена"}
         </p>
         <p className="mt-1 text-[13px] leading-relaxed text-muted">
-          {live.linked
-            ? `Guition JC8048W550C · ${live.port || "CH340"} · JPEG по Wi‑Fi`
-            : pref
-              ? `Ждём ${pref}: после перетыкания USB выбери новый COM, если номер сменился.`
-              : "USB нужен для провижна Wi‑Fi; картинка идёт по сети."}
+          {pagesLabel(layout.pages.length)} · {city}
         </p>
-      </div>
-      <div className="flex flex-col gap-2 px-1">
-        <p className="text-[12px] text-faint">Wi‑Fi панели</p>
-        <label className="flex flex-col gap-1">
-          <span className="text-[13px] text-muted">SSID</span>
-          <input className="field" value={ssid} onChange={(e) => setSsid(e.target.value)} placeholder="домашняя сеть" />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-[13px] text-muted">Пароль</span>
-          <input
-            className="field"
-            type="password"
-            value={pass}
-            onChange={(e) => setPass(e.target.value)}
-            placeholder="••••••••"
-          />
-        </label>
-        <button type="button" className="row" onClick={saveWifi}>
-          <span className="text-[13px]">Сохранить Wi‑Fi</span>
-          <span className="hint">NVS</span>
-        </button>
-        {wifiNote ? <p className="text-[12px] text-muted">{wifiNote}</p> : null}
-        {streamUrl ? (
-          <p className="text-[11px] leading-relaxed text-faint break-all">Стрим: {streamUrl}</p>
-        ) : null}
       </div>
       <label className="flex flex-col gap-1 px-1">
         <span className="text-[13px] text-muted">COM-порт</span>
@@ -180,20 +122,16 @@ export function PanelView() {
           disabled={resyncing}
           onChange={(event) => setPort(event.target.value)}
         >
-          <option value="">Авто · CH340 + LUMEN-PANEL</option>
+          <option value="">Авто</option>
           {options.map((item) => (
             <option key={item.name} value={item.name}>
               {portLabel(item)}
             </option>
           ))}
         </select>
-        <span className="text-[11px] leading-relaxed text-faint">
-          Если переткнул кабель и Windows дал другой COM — выбери его здесь. Сохраняется между запусками.
-        </span>
       </label>
       <button type="button" className="row" disabled={resyncing} onClick={resync}>
         <span className="text-[13px]">{resyncing ? "Ищем плату…" : "Ресинк платы"}</span>
-        <span className="hint">USB</span>
       </button>
       <button
         type="button"
@@ -206,7 +144,6 @@ export function PanelView() {
         }}
       >
         <span className="text-[13px]">Кастомизация экрана</span>
-        <span className="hint">окно</span>
       </button>
       {error && <p className="px-1 text-[12px] text-muted">{error}</p>}
     </div>

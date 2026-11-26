@@ -4,7 +4,8 @@ import { api, desktop } from "../api";
 import { captureJpeg } from "../lib/glass-capture";
 import {
   defaultLayout,
-  fontScale,
+  digitFaceCss,
+  resolvedFont,
   packGlass,
   pageMaxRow,
   themeVars,
@@ -22,6 +23,11 @@ const emptyLive: PanelLive = {
   humidity: null,
   feels: null,
   wind: null,
+  prayer: "",
+  printPct: null,
+  printLeft: null,
+  printName: "",
+  printState: "off",
   diskUsed: 0,
   diskTotal: 0,
   host: "",
@@ -125,7 +131,7 @@ export function BoardStream({ stats, cursor, grok }: Props) {
           return (
             <div
               key={cell.index}
-              className="glass-card"
+              className={`glass-card${showLabel ? "" : " is-bare"}`}
               style={{ left: cell.x, top: cell.y, width: cell.w, height: cell.h }}
             >
               <Face
@@ -133,7 +139,7 @@ export function BoardStream({ stats, cursor, grok }: Props) {
                 cell={cell}
                 shown={shown}
                 stats={stats}
-                scale={fontScale(layout.theme.font)}
+                digitFont={digitFaceCss(resolvedFont(layout.theme.font, widget.opts.font))}
                 showLabel={showLabel}
               />
             </div>

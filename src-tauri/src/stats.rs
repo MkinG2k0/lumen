@@ -2,7 +2,7 @@ use std::mem::size_of;
 use std::thread;
 use std::time::Duration;
 
-use sysinfo::System;
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::models::MachineStats;
@@ -35,9 +35,10 @@ struct ProcessorTimes {
 pub fn spawn(app: AppHandle) {
     thread::spawn(move || {
         let mut system = System::new();
-        let sensors = Sensors::open();
+        let mut sensors = Sensors::open();
         let mut previous = read_processors();
         system.refresh_memory();
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, proc_kind());
         loop {
             thread::sleep(Duration::from_millis(1500));
             system.refresh_memory();
@@ -53,11 +54,15 @@ pub fn spawn(app: AppHandle) {
             }
             let cpu_mhz = system.cpus().iter().map(|cpu| cpu.frequency()).max().unwrap_or(0);
             let gpu = sensors.gpu();
+            system.refresh_processes_specifics(ProcessesToUpdate::All, true, proc_kind());
+            let gpu_procs = sensors.gpu_processes();
+            let tops = crate::tops::collect(&mut system, &gpu_procs);
             let stats = MachineStats {
                 cpu,
                 cpu_temp: sensors.cpu_temp(),
                 cpu_watts: sensors.cpu_watts(),
                 cpu_mhz,
+                core_kinds: core_kinds(cores.len()),
                 cores,
                 mem_used: system.used_memory(),
                 mem_total: system.total_memory(),
@@ -69,6 +74,11 @@ pub fn spawn(app: AppHandle) {
                 gpu_mem_total: gpu.mem_total,
                 gpu_mhz: gpu.mhz,
                 uptime_secs: System::uptime(),
+                node_mem: tops.node_mem,
+                node_top: tops.node_top,
+                cpu_top: tops.cpu_top,
+                ram_top: tops.ram_top,
+                gpu_top: tops.gpu_top,
             };
             if let Some(state) = app.try_state::<AppState>() {
                 *guard(&state.stats) = stats.clone();
@@ -76,6 +86,10 @@ pub fn spawn(app: AppHandle) {
             let _ = app.emit("stats-tick", stats);
         }
     });
+}
+
+fn proc_kind() -> ProcessRefreshKind {
+    ProcessRefreshKind::nothing().with_cpu().with_memory()
 }
 
 fn read_processors() -> Option<Vec<ProcessorTimes>> {
@@ -122,6 +136,92 @@ fn cpu_usage(before: &[ProcessorTimes], after: &[ProcessorTimes]) -> Option<(f32
 
 fn ticks(value: i64) -> u64 {
     value.max(0) as u64
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetLogicalProcessorInformationEx(
+        relationship: u32,
+        buffer: *mut u8,
+        returned: *mut u32,
+    ) -> i32;
+}
+
+/// 0 — нет деления, 1 — P (выше класс), 2 — E. Кэш на весь процесс: топология не меняется.
+fn core_kinds(count: usize) -> Vec<u8> {
+    use std::sync::OnceLock;
+    static KINDS: OnceLock<Vec<u8>> = OnceLock::new();
+    let all = KINDS.get_or_init(read_core_kinds);
+    let mut out = vec![0u8; count];
+    for (slot, kind) in out.iter_mut().zip(all.iter()) {
+        *slot = *kind;
+    }
+    if out.iter().any(|kind| *kind == 1) && out.iter().any(|kind| *kind == 2) {
+        out
+    } else {
+        vec![0u8; count]
+    }
+}
+
+fn read_core_kinds() -> Vec<u8> {
+    let mut len = 0u32;
+    unsafe { GetLogicalProcessorInformationEx(0, std::ptr::null_mut(), &mut len) };
+    if len == 0 {
+        return Vec::new();
+    }
+    let mut buf = vec![0u8; len as usize];
+    let ok = unsafe { GetLogicalProcessorInformationEx(0, buf.as_mut_ptr(), &mut len) };
+    if ok == 0 {
+        return Vec::new();
+    }
+    let mut classes: Vec<Option<u8>> = Vec::new();
+    let bytes = (len as usize).min(buf.len());
+    let mut offset = 0usize;
+    while offset + 32 <= bytes {
+        let size = u32::from_le_bytes(buf[offset + 4..offset + 8].try_into().unwrap_or([0; 4])) as usize;
+        if size < 32 || offset + size > bytes {
+            break;
+        }
+        let relation = u32::from_le_bytes(buf[offset..offset + 4].try_into().unwrap_or([0; 4]));
+        if relation == 0 {
+            let efficiency = buf[offset + 9];
+            let group_count = u16::from_le_bytes(buf[offset + 30..offset + 32].try_into().unwrap_or([0; 2])) as usize;
+            let mut mask_at = offset + 32;
+            for _ in 0..group_count {
+                if mask_at + 10 > offset + size {
+                    break;
+                }
+                let mask = u64::from_le_bytes(buf[mask_at..mask_at + 8].try_into().unwrap_or([0; 8]));
+                let group = u16::from_le_bytes(buf[mask_at + 8..mask_at + 10].try_into().unwrap_or([0; 2]));
+                for bit in 0..64 {
+                    if mask & (1u64 << bit) == 0 {
+                        continue;
+                    }
+                    let index = group as usize * 64 + bit;
+                    if classes.len() <= index {
+                        classes.resize(index + 1, None);
+                    }
+                    classes[index] = Some(efficiency);
+                }
+                mask_at += 16;
+            }
+        }
+        offset += size.max(1);
+    }
+    let max = classes.iter().filter_map(|item| *item).max();
+    let min = classes.iter().filter_map(|item| *item).min();
+    if max.is_none() || max == min {
+        return vec![0u8; classes.len()];
+    }
+    let top = max.unwrap_or(0);
+    classes
+        .into_iter()
+        .map(|item| match item {
+            Some(value) if value == top => 1,
+            Some(_) => 2,
+            None => 0,
+        })
+        .collect()
 }
 
 fn share(busy: u64, total: u64) -> f32 {

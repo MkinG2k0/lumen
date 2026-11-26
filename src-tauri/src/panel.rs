@@ -13,7 +13,7 @@ use tauri::{AppHandle, Manager, State};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
 use crate::models::{CursorStatus, GrokUsage, MachineStats, PanelLive, PanelPortInfo};
-use crate::panel_layout::{self, apply_weather};
+use crate::panel_layout::{self, apply_prayer, apply_weather};
 use crate::state::{guard, AppState};
 
 const PORTS_CACHE_FOR: Duration = Duration::from_secs(8);
@@ -163,6 +163,7 @@ fn serial_loop(app: AppHandle) {
     let mut force_lay = false;
     let mut stream_fp = String::new();
     let mut force_stream = false;
+    let mut snap_tick = 0u8;
     loop {
         if app
             .try_state::<AppState>()
@@ -227,7 +228,19 @@ fn serial_loop(app: AppHandle) {
             if !failed {
                 drain_touch(&app, &mut **link);
             }
-            // UART SNAP отключён: пиксели идут хост→плата по Wi‑Fi JPEG.
+            if !failed {
+                snap_tick = snap_tick.wrapping_add(1);
+                if snap_tick % 3 == 0 {
+                    match pull_snap(&mut **link, 2) {
+                        Ok((w, h, jpeg)) => remember_frame(&app, Some(jpeg), Some(w), Some(h), None),
+                        Err(err) => {
+                            let _ = link.set_timeout(Duration::from_millis(80));
+                            remember_frame(&app, None, None, None, Some(err));
+                        }
+                    }
+                    let _ = link.set_timeout(Duration::from_millis(80));
+                }
+            }
             if failed {
                 port = None;
                 force_lay = true;
@@ -554,8 +567,10 @@ fn rgb565_jpeg(w: u32, h: u32, data: &[u8]) -> Result<String, String> {
 
 fn feeds_loop(app: AppHandle) {
     let mut weather_at = Instant::now() - Duration::from_secs(10);
+    let mut prayer_at = Instant::now() - Duration::from_secs(10);
     let mut grok_at = Instant::now() - Duration::from_secs(10);
     let mut weather_city = String::new();
+    let mut prayer_city = String::new();
     loop {
         let city = current_city(&app);
         let city_changed = city != weather_city;
@@ -565,11 +580,25 @@ fn feeds_loop(app: AppHandle) {
                     if let Some(state) = app.try_state::<AppState>() {
                         apply_weather(&mut guard(&state.panel_live), hit);
                     }
-                    weather_city = city;
+                    weather_city = city.clone();
                     weather_at = Instant::now() + Duration::from_secs(15 * 60);
                 }
                 Err(_) => {
                     weather_at = Instant::now() + Duration::from_secs(120);
+                }
+            }
+        }
+        if !city.is_empty() && (city != prayer_city || Instant::now() >= prayer_at) {
+            match panel_layout::fetch_prayer(&city) {
+                Ok(times) => {
+                    if let Some(state) = app.try_state::<AppState>() {
+                        apply_prayer(&mut guard(&state.panel_live), times);
+                    }
+                    prayer_city = city;
+                    prayer_at = Instant::now() + Duration::from_secs(6 * 60 * 60);
+                }
+                Err(_) => {
+                    prayer_at = Instant::now() + Duration::from_secs(120);
                 }
             }
         }
@@ -755,9 +784,24 @@ fn encode(stats: &MachineStats, cursor: Option<&CursorStatus>, grok: Option<&Gro
         .map(|load| format!("{load:.0}"))
         .collect::<Vec<_>>()
         .join(",");
+    let kinds = if stats.core_kinds.iter().any(|kind| *kind == 1) && stats.core_kinds.iter().any(|kind| *kind == 2)
+    {
+        stats
+            .core_kinds
+            .iter()
+            .take(stats.cores.len())
+            .map(|kind| match *kind {
+                1 => "1",
+                2 => "2",
+                _ => "0",
+            })
+            .collect::<String>()
+    } else {
+        "na".into()
+    };
     let (hour, minute, second, day, wday) = local_time();
     format!(
-        "STAT cpu={cpu} ct={ct} cw={cw} mhz={mhz} mu={mu} mt={mt} gl={gl} gt={gt} gw={gw} gmu={gmu} gmt={gmt} gmhz={gmhz} up={up} cores={cores} gpu={gpu} host={host} clk={clk} sec={sec} day={day} wday={wday} cr={cr} cm={cm} cn={cn} cpl={cpl} ca={ca} ci={ci} cto={cto} cu={cu} ce={ce} du={du} dt={dt} wt={wt} wc={wc} wp={wp} wh={wh} wf={wf} ww={ww} gp={gp} ge={ge}\n",
+        "STAT cpu={cpu} ct={ct} cw={cw} mhz={mhz} mu={mu} mt={mt} gl={gl} gt={gt} gw={gw} gmu={gmu} gmt={gmt} gmhz={gmhz} up={up} cores={cores} ck={ck} gpu={gpu} host={host} clk={clk} sec={sec} day={day} wday={wday} cr={cr} cm={cm} cn={cn} cpl={cpl} ca={ca} ci={ci} cto={cto} cu={cu} ce={ce} du={du} dt={dt} wt={wt} wc={wc} wp={wp} wh={wh} wf={wf} ww={ww} gp={gp} ge={ge} pz={pz} pp={pp} pl={pl} pn={pn} ps={ps}\n",
         cpu = one(stats.cpu),
         ct = opt(stats.cpu_temp),
         cw = opt(stats.cpu_watts),
@@ -771,6 +815,7 @@ fn encode(stats: &MachineStats, cursor: Option<&CursorStatus>, grok: Option<&Gro
         gmt = stats.gpu_mem_total,
         gmhz = stats.gpu_mhz,
         up = stats.uptime_secs,
+        ck = kinds,
         gpu = word(&stats.gpu_name, 32),
         host = word(&live.host, 18),
         clk = format!("{hour:02}:{minute:02}"),
@@ -796,6 +841,11 @@ fn encode(stats: &MachineStats, cursor: Option<&CursorStatus>, grok: Option<&Gro
         ww = live.wind.map(one).unwrap_or_else(|| "na".into()),
         gp = grok.map(|item| format!("{:.0}", item.used_percent)).unwrap_or_else(|| "na".into()),
         ge = date10(grok.and_then(|item| item.period_end.as_deref()).unwrap_or("")),
+        pz = if live.prayer.len() >= 29 { live.prayer.as_str() } else { "na" },
+        pp = live.print_pct.map(|item| item.to_string()).unwrap_or_else(|| "na".into()),
+        pl = live.print_left.map(|item| item.to_string()).unwrap_or_else(|| "na".into()),
+        pn = word(&live.print_name, 28),
+        ps = if live.print_state.is_empty() { "na".into() } else { word(&live.print_state, 8) },
     )
 }
 

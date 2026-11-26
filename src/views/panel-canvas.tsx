@@ -2,9 +2,11 @@ import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as R
 
 import type { DragPayload, DropHit } from "../lib/drag";
 import {
+  defaultOpts,
   defaultSize,
   fitsOnGrid,
-  fontScale,
+  digitFaceCss,
+  resolvedFont,
   GRID_COLS,
   GRID_GAP,
   GRID_CELL_W,
@@ -121,19 +123,7 @@ function GridOverlay({
         w: resized.w,
         h: resized.h,
         label: "",
-        opts: page.widgets[0]?.opts ?? {
-          showLabel: true,
-          seconds: true,
-          weekday: true,
-          place: true,
-          condition: true,
-          humidity: true,
-          detail: true,
-          temp: true,
-          watts: true,
-          bar: true,
-          bytes: true,
-        },
+        opts: page.widgets[0]?.opts ?? defaultOpts("text"),
       };
       const ignore = drag.type === "resize" || drag.type === "widget" ? drag.index : -1;
       blocked = !fitsOnGrid(page.widgets, candidate, ignore);
@@ -146,19 +136,7 @@ function GridOverlay({
         kind: drag.type === "kind" ? drag.kind : page.widgets[drag.type === "widget" ? drag.index : 0]?.kind ?? "text",
         ...rect,
         label: "",
-        opts: {
-          showLabel: true,
-          seconds: true,
-          weekday: true,
-          place: true,
-          condition: true,
-          humidity: true,
-          detail: true,
-          temp: true,
-          watts: true,
-          bar: true,
-          bytes: true,
-        },
+          opts: defaultOpts(drag.type === "kind" ? drag.kind : "text"),
       };
       blocked = !fitsOnGrid(page.widgets, candidate, foot.ignore);
     }
@@ -254,7 +232,7 @@ export function PanelCanvas({
               <button
                 key={cell.index}
                 type="button"
-                className={picked ? "glass-card is-picked" : "glass-card"}
+                className={`glass-card${showLabel ? "" : " is-bare"}${picked ? " is-picked" : ""}`}
                 style={{ left: cell.x, top: cell.y, width: cell.w, height: cell.h }}
                 onPointerDown={(event) => onStart(event, { type: "widget", index: cell.index })}
               >
@@ -263,7 +241,7 @@ export function PanelCanvas({
                   cell={cell}
                   shown={shown}
                   stats={stats}
-                  scale={fontScale(theme.font)}
+                  digitFont={digitFaceCss(resolvedFont(theme.font, widget.opts.font))}
                   showLabel={showLabel}
                 />
                 {picked ? (

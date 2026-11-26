@@ -1,7 +1,30 @@
-import { formatBytes, percent } from "../lib/format";
-import type { MachineStats } from "../types";
+import { useState } from "react";
 
-export function LoadView({ stats }: { stats: MachineStats }) {
+import { formatBytes, percent } from "../lib/format";
+import type { KillResult, MachineStats } from "../types";
+import { cpuItems, gpuItems, memItems, TopRows } from "./top-load";
+
+export function LoadView({
+  stats,
+  onKillProgram,
+  onToast,
+}: {
+  stats: MachineStats;
+  onKillProgram: (name: string) => Promise<KillResult>;
+  onToast: (text: string) => void;
+}) {
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const closeProgram = (name: string) => {
+    setBusy(name);
+    void onKillProgram(name)
+      .then((result) => onToast(result.message))
+      .catch((reason: unknown) => {
+        onToast(reason instanceof Error ? reason.message : "Не закрылось");
+      })
+      .finally(() => setBusy(null));
+  };
+
   if (stats.memTotal === 0) {
     return <p className="empty">Считаю нагрузку…</p>;
   }
@@ -51,6 +74,7 @@ export function LoadView({ stats }: { stats: MachineStats }) {
             </div>
           </div>
         )}
+        <TopRows items={cpuItems(stats.cpuTop ?? [])} busy={busy} onClose={closeProgram} />
       </section>
 
       <section className="surface">
@@ -59,6 +83,7 @@ export function LoadView({ stats }: { stats: MachineStats }) {
           value={memPct}
           text={`${formatBytes(stats.memUsed)} из ${formatBytes(stats.memTotal)}`}
         />
+        <TopRows items={memItems(stats.ramTop ?? [])} busy={busy} onClose={closeProgram} />
       </section>
 
       <section className="surface">
@@ -86,6 +111,7 @@ export function LoadView({ stats }: { stats: MachineStats }) {
             </div>
           </>
         )}
+        <TopRows items={gpuItems(stats.gpuTop ?? [])} busy={busy} onClose={closeProgram} />
       </section>
     </div>
   );

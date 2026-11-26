@@ -606,6 +606,78 @@ html.preview #root {
   font-variant-numeric: tabular-nums;
 }
 
+.top-load {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  column-gap: 12px;
+  row-gap: 2px;
+  margin: 10px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--color-line);
+  list-style: none;
+}
+
+.top-load.is-closable {
+  grid-template-columns: minmax(0, 1fr) max-content 16px;
+}
+
+.top-load > li {
+  display: contents;
+}
+
+.top-load-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+  min-width: 0;
+  padding: 3px 0;
+}
+
+button.top-load-row {
+  width: auto;
+  margin: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  padding: 3px 0;
+  text-align: left;
+}
+
+button.top-load-row:hover:not(:disabled) {
+  background: var(--color-hover);
+}
+
+button.top-load-row:hover:not(:disabled) .top-load-x {
+  color: var(--color-ink);
+}
+
+.top-load-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-ink);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.top-load-value {
+  justify-self: end;
+  color: var(--color-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.top-load-x {
+  justify-self: center;
+  width: 16px;
+  color: var(--color-faint);
+  font-size: 13px;
+  line-height: 1;
+  text-align: center;
+}
+
 .row {
   display: flex;
   width: 100%;
@@ -1642,6 +1714,11 @@ html.caret-owned textarea {
   cursor: grab;
 }
 
+/* Без хедера — одинаковый inset со всех сторон, без «пустой полки» сверху */
+.glass-card.is-bare {
+  padding: 14px;
+}
+
 .glass-card.is-picked {
   box-shadow: inset 0 0 0 2px var(--color-signal);
 }
@@ -1693,11 +1770,49 @@ div.studio.is-dragging .glass-card {
   overflow: hidden;
 }
 
+.face-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--color-faint);
+}
+
+.face-title svg {
+  display: block;
+  flex: none;
+}
+
 .face-label {
   flex-shrink: 0;
-  color: var(--color-faint);
+  color: inherit;
   font-size: 12px;
-  line-height: 1;
+  line-height: 14px;
+}
+
+.face-hero-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.face-donut {
+  display: grid;
+  width: 52px;
+  height: 52px;
+  flex: none;
+  place-items: center;
+  border-radius: 50%;
+}
+
+.face-donut > i {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--color-card);
 }
 
 .face-hero {
@@ -1778,6 +1893,54 @@ div.studio.is-dragging .glass-card {
   align-items: center;
 }
 
+.face-pray {
+  gap: 8px;
+}
+
+.face-pray-now {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.face-pray-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: auto;
+}
+
+.face-pray-slot {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  color: var(--color-muted);
+}
+
+.face-pray-slot b {
+  font-weight: 450;
+  font-size: 11px;
+}
+
+.face-pray-slot i {
+  font-style: normal;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink);
+}
+
+.face-pray-slot.is-next {
+  color: var(--color-signal);
+  background: color-mix(in srgb, var(--color-signal) 18%, var(--color-raised));
+}
+
+.face-pray-slot.is-next i {
+  color: var(--color-signal);
+}
+
 .face-clock {
   align-items: center;
   justify-content: center;
@@ -1787,7 +1950,6 @@ div.studio.is-dragging .glass-card {
   display: flex;
   align-items: center;
   gap: 14px;
-  font-family: var(--font-mono);
   line-height: 1;
   letter-spacing: -0.03em;
 }
@@ -1810,32 +1972,44 @@ div.studio.is-dragging .glass-card {
   display: grid;
   min-height: 0;
   flex: 1;
-  gap: 6px;
-  padding-top: 4px;
+  align-content: center;
+  justify-content: center;
 }
 
-.face-core {
+.glass-card.is-bare .face-cores {
+  align-content: start;
+  justify-content: start;
+}
+
+.face-cube {
+  display: block;
+  border-radius: 6px;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14);
+}
+
+.face-core-key {
   display: flex;
-  min-height: 0;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--color-faint);
+  font-size: 11px;
+  line-height: 1;
 }
 
-.face-core-bar {
-  position: relative;
-  min-height: 0;
-  flex: 1;
-  overflow: hidden;
-  border-radius: 4px;
-  background: var(--color-raised);
+.face-core-key i,
+.face-core-key b {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
 }
 
-.face-core-bar > b {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
+.face-core-key i {
   background: var(--color-signal);
+}
+
+.face-core-key b {
+  background: #6e9ae0;
 }
 
 .resize-handle {
@@ -1946,25 +2120,30 @@ div.studio.is-dragging .glass-card {
 
 .thumb-cores {
   display: grid;
-  height: 68px;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-columns: repeat(4, 14px);
   gap: 4px;
-  align-items: end;
 }
 
 .thumb-cores i {
-  display: flex;
-  height: 100%;
-  align-items: flex-end;
+  display: block;
+  width: 14px;
+  height: 14px;
   border-radius: 3px;
-  background: var(--color-raised);
 }
 
-.thumb-cores b {
-  display: block;
-  width: 100%;
-  border-radius: 3px;
-  background: var(--color-signal);
+.profile-name {
+  width: 148px;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: transparent;
+  padding: 6px 12px;
+  color: var(--color-ink);
+  font-size: 12px;
+  outline: none;
+}
+
+.profile-name:focus {
+  border-color: color-mix(in srgb, var(--color-ink) 28%, var(--color-line));
 }
 
 .chip {
@@ -1985,6 +2164,16 @@ div.studio.is-dragging .glass-card {
 .chip:hover {
   background: rgba(255, 255, 255, 0.06);
   color: var(--color-ink);
+}
+
+.chip-add {
+  cursor: pointer;
+  color: var(--color-ink);
+  border: 1px dashed color-mix(in srgb, var(--color-ink) 22%, transparent);
+}
+
+.chip-add:hover {
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .seg {
@@ -2015,31 +2204,26 @@ div.studio.is-dragging .glass-card {
   gap: 6px;
 }
 
-.font-choice {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid transparent;
-  border-radius: 12px;
-  background: transparent;
-  padding: 6px 4px 8px;
-  color: var(--color-muted);
-  font-size: 11px;
+.font-row.is-wide {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
-.font-choice span:first-child {
+.font-choice {
   display: grid;
-  width: 100%;
-  height: 42px;
+  min-width: 0;
+  height: 56px;
   place-items: center;
-  border-radius: 8px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  padding: 0;
+  font-size: 34px;
+  line-height: 1;
+  letter-spacing: -0.04em;
 }
 
 .font-choice[aria-pressed="true"] {
   border-color: var(--color-line);
-  color: var(--color-ink);
+  box-shadow: inset 0 0 0 1px var(--color-line);
 }
 
 .palette-dot {

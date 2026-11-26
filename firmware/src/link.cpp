@@ -85,6 +85,20 @@ static void parseCores(HostStats &stats, const char *value) {
     }
 }
 
+static void parseKinds(HostStats &stats, const char *value) {
+    memset(stats.coreKind, 0, sizeof(stats.coreKind));
+    if (!value || !value[0] || strcmp(value, "na") == 0) {
+        return;
+    }
+    for (int i = 0; value[i] && i < HOST_CORES; i++) {
+        if (value[i] == '1') {
+            stats.coreKind[i] = 1;
+        } else if (value[i] == '2') {
+            stats.coreKind[i] = 2;
+        }
+    }
+}
+
 static void apply(HostStats &stats, char *body) {
     char *token = strtok(body, " ");
     while (token) {
@@ -113,6 +127,7 @@ static void apply(HostStats &stats, char *body) {
             else if (strcmp(key, "day") == 0) copyToken(stats.day, sizeof(stats.day), value);
             else if (strcmp(key, "wday") == 0) copyToken(stats.wday, sizeof(stats.wday), value);
             else if (strcmp(key, "cores") == 0) parseCores(stats, value);
+            else if (strcmp(key, "ck") == 0) parseKinds(stats, value);
             else if (strcmp(key, "cr") == 0) {
                 stats.cursorKnown = strcmp(value, "na") != 0;
                 stats.cursorRun = strcmp(value, "1") == 0;
@@ -132,6 +147,11 @@ static void apply(HostStats &stats, char *body) {
             else if (strcmp(key, "wh") == 0) stats.weatherHum = parseFloat(value);
             else if (strcmp(key, "wf") == 0) stats.weatherFeels = parseFloat(value);
             else if (strcmp(key, "ww") == 0) stats.weatherWind = parseFloat(value);
+            else if (strcmp(key, "pz") == 0) copyToken(stats.prayer, sizeof(stats.prayer), value);
+            else if (strcmp(key, "pp") == 0) stats.printPct = parseFloat(value);
+            else if (strcmp(key, "pl") == 0) stats.printLeft = strcmp(value, "na") == 0 ? -1 : atoi(value);
+            else if (strcmp(key, "pn") == 0) copyToken(stats.printName, sizeof(stats.printName), value);
+            else if (strcmp(key, "ps") == 0) copyToken(stats.printState, sizeof(stats.printState), value);
             else if (strcmp(key, "gp") == 0) stats.grokPercent = parseFloat(value);
             else if (strcmp(key, "ge") == 0) copyToken(stats.grokEnd, sizeof(stats.grokEnd), value);
         }
@@ -205,6 +225,10 @@ static void optsDefault(WidgetOpts &opts, WidgetKind kind) {
     opts.watts = true;
     opts.bar = true;
     opts.bytes = true;
+    opts.shape = 0;
+    opts.font = 255;
+    opts.fontSize = 0;
+    opts.pe = true;
 }
 
 static void chromeDefault(PanelChrome &chrome) {
@@ -260,6 +284,10 @@ static void pushOpts(char *body) {
             else if (strcmp(token, "wt") == 0) widget.opts.watts = flagOf(value, true);
             else if (strcmp(token, "br") == 0) widget.opts.bar = flagOf(value, true);
             else if (strcmp(token, "by") == 0) widget.opts.bytes = flagOf(value, true);
+            else if (strcmp(token, "sh") == 0) widget.opts.shape = static_cast<uint8_t>(atoi(value));
+            else if (strcmp(token, "fn") == 0) widget.opts.font = static_cast<uint8_t>(atoi(value));
+            else if (strcmp(token, "fs") == 0) widget.opts.fontSize = static_cast<uint8_t>(atoi(value));
+            else if (strcmp(token, "pe") == 0) widget.opts.pe = flagOf(value, true);
         }
         token = strtok(nullptr, " ");
     }
@@ -304,6 +332,8 @@ static WidgetKind kindOf(const char *name) {
     if (strcmp(name, "cursor") == 0) return WidgetKind::Cursor;
     if (strcmp(name, "grok") == 0) return WidgetKind::Grok;
     if (strcmp(name, "board") == 0) return WidgetKind::Board;
+    if (strcmp(name, "prayer") == 0) return WidgetKind::Prayer;
+    if (strcmp(name, "print") == 0) return WidgetKind::Print;
     return WidgetKind::Text;
 }
 
@@ -363,7 +393,7 @@ static void pushWidget(char *body) {
 }
 
 static void pushPage(const char *title) {
-    if (scratch.count >= 6) {
+    if (scratch.count >= PANEL_MAX_PAGES) {
         return;
     }
     PanelPage &page = scratch.pages[scratch.count++];
@@ -411,17 +441,20 @@ void layoutDefault(PanelLayout &layout) {
     copyToken(layout.pages[0].title, sizeof(layout.pages[0].title), "Время");
     put(layout.pages[0], WidgetKind::Clock, 0, 0, 4, 2);
     put(layout.pages[0], WidgetKind::Date, 0, 2, 2, 1);
-    put(layout.pages[0], WidgetKind::Weather, 2, 2, 2, 2);
+    put(layout.pages[0], WidgetKind::Uptime, 2, 2, 2, 1);
+    put(layout.pages[0], WidgetKind::Weather, 0, 3, 4, 1);
     copyToken(layout.pages[1].title, sizeof(layout.pages[1].title), "Нагрузка");
     put(layout.pages[1], WidgetKind::Cpu, 0, 0, 2, 2);
     put(layout.pages[1], WidgetKind::Gpu, 2, 0, 2, 2);
     put(layout.pages[1], WidgetKind::Ram, 0, 2, 2, 2);
-    put(layout.pages[1], WidgetKind::Disk, 2, 2, 2, 2);
-    copyToken(layout.pages[2].title, sizeof(layout.pages[2].title), "Лимиты");
-    put(layout.pages[2], WidgetKind::Cursor, 0, 0, 4, 2);
-    put(layout.pages[2], WidgetKind::Grok, 0, 2, 4, 2);
-    copyToken(layout.pages[3].title, sizeof(layout.pages[3].title), "Ядра");
-    put(layout.pages[3], WidgetKind::Cores, 0, 0, 4, 2);
+    put(layout.pages[1], WidgetKind::Vram, 2, 2, 2, 2);
+    put(layout.pages[1], WidgetKind::Disk, 0, 4, 2, 2);
+    put(layout.pages[1], WidgetKind::Board, 2, 4, 2, 2);
+    copyToken(layout.pages[2].title, sizeof(layout.pages[2].title), "Ядра");
+    put(layout.pages[2], WidgetKind::Cores, 0, 0, 4, 4);
+    copyToken(layout.pages[3].title, sizeof(layout.pages[3].title), "Лимиты");
+    put(layout.pages[3], WidgetKind::Cursor, 0, 0, 4, 2);
+    put(layout.pages[3], WidgetKind::Grok, 0, 2, 4, 2);
     layout.count = 4;
     themeDefault(layout.theme);
     chromeDefault(layout.chrome);

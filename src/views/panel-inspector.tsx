@@ -2,9 +2,12 @@ import { useEffect, useState } from "react";
 
 import {
   cssHex,
-  FONTS,
+  DIGIT_FACES,
+  digitFaceCss,
   hexOf,
   normalizeOpts,
+  resolvedFont,
+  type CardShape,
   PALETTES,
   SIZE_PRESETS,
   widgetMeta,
@@ -13,7 +16,80 @@ import {
   type PanelWidget,
   type WidgetOpts,
 } from "../panel";
+import { api } from "../api";
 import { patchWidget } from "../lib/layout-edit";
+
+const METER_KINDS = new Set(["cpu", "gpu", "ram", "vram", "disk", "cursor", "grok", "print"]);
+
+function PrintLink() {
+  const [host, setHost] = useState("");
+  const [serial, setSerial] = useState("");
+  const [code, setCode] = useState("");
+  const [note, setNote] = useState("");
+  useEffect(() => {
+    void api
+      .bambuGet()
+      .then((cfg) => {
+        setHost(cfg.host);
+        setSerial(cfg.serial);
+        setCode(cfg.code);
+      })
+      .catch(() => undefined);
+  }, []);
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="px-1 text-[11px] leading-relaxed text-faint">
+        P1S в локальной сети. На принтере открой сеть: IP, серийный номер и код доступа.
+      </p>
+      <input className="field" placeholder="IP" value={host} onChange={(event) => setHost(event.target.value)} />
+      <input className="field" placeholder="Серийный номер" value={serial} onChange={(event) => setSerial(event.target.value)} />
+      <input className="field" placeholder="Код доступа" value={code} onChange={(event) => setCode(event.target.value)} />
+      <button
+        type="button"
+        className="chip self-start"
+        onClick={() => {
+          void api
+            .bambuSave(host, serial, code)
+            .then(() => setNote("запомнил"))
+            .catch(() => setNote("не сохранилось"));
+        }}
+      >
+        Запомнить
+      </button>
+      {note ? <p className="px-1 text-[11px] text-faint">{note}</p> : null}
+    </div>
+  );
+}
+
+function DigitPick({
+  pressed,
+  family,
+  label,
+  ink,
+  bg,
+  onClick,
+}: {
+  pressed: boolean;
+  family: string;
+  label: string;
+  ink?: string;
+  bg?: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="font-choice"
+      aria-pressed={pressed}
+      aria-label={label}
+      title={label}
+      style={{ fontFamily: family, color: ink, background: bg }}
+      onClick={onClick}
+    >
+      28
+    </button>
+  );
+}
 
 const WEATHER_CITIES = [
   "Москва",
@@ -263,6 +339,24 @@ function WidgetFields({
     <div className="flex flex-col gap-2">
       <span className="px-1 text-[13px] text-muted">{widgetMeta(widget.kind).label}</span>
 
+      {widget.kind === "cores" && (
+        <Toggle
+          label="P и E ядра"
+          hint="Разный цвет, если процессор гибридный. P — акцент, E — холодный"
+          on={opts.pe}
+          onChange={(pe) => setOpts({ pe })}
+        />
+      )}
+
+      {widget.kind !== "text" && (
+        <Toggle
+          label="Хедер"
+          hint="Иконка и название сверху карточки"
+          on={opts.showLabel}
+          onChange={(showLabel) => setOpts({ showLabel })}
+        />
+      )}
+
       <span className="px-1 text-[12px] text-faint">Размер</span>
       <div className="size-presets">
         {SIZE_PRESETS.map((preset) => {
@@ -315,12 +409,78 @@ function WidgetFields({
         />
       )}
 
+      <span className="px-1 text-[12px] text-faint">Шрифт цифр</span>
+      <div className="font-row is-wide">
+        <DigitPick
+          pressed={opts.font === "inherit"}
+          family={digitFaceCss(resolvedFont(layout.theme.font, "inherit"))}
+          label="как на плате"
+          ink={cssHex(layout.theme.ink)}
+          bg={cssHex(layout.theme.bg)}
+          onClick={() => setOpts({ font: "inherit" })}
+        />
+        {DIGIT_FACES.map((item) => (
+          <DigitPick
+            key={item.id}
+            pressed={opts.font === item.id}
+            family={item.css}
+            label={item.label}
+            ink={cssHex(layout.theme.ink)}
+            bg={cssHex(layout.theme.bg)}
+            onClick={() => setOpts({ font: item.id })}
+          />
+        ))}
+      </div>
+      <label className="flex min-w-0 flex-col gap-1">
+        <span className="px-1 text-[11px] text-faint">Размер, px · 0 — авто</span>
+        <input
+          className="field"
+          type="number"
+          min={0}
+          max={96}
+          step={1}
+          value={opts.fontSize}
+          onChange={(event) => {
+            const raw = Number(event.target.value);
+            setOpts({ fontSize: Number.isFinite(raw) ? Math.max(0, Math.min(96, Math.round(raw))) : 0 });
+          }}
+        />
+      </label>
+
+      {METER_KINDS.has(widget.kind) && (
+        <>
+          <span className="px-1 text-[12px] text-faint">Вид</span>
+          <div className="size-presets">
+            {(
+              [
+                ["bar", "загрузка"],
+                ["donut", "донат"],
+                ["value", "число"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className="chip"
+                aria-pressed={opts.shape === id}
+                onClick={() => setOpts({ shape: id satisfies CardShape, bar: id === "bar" })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+
       <div className="flex flex-col gap-1 pt-1">
         <span className="px-1 text-[12px] text-faint">Содержимое</span>
-        {widget.kind !== "text" && (
-          <Toggle label="Подпись карточки" hint="Слово сверху: погода, процессор…" on={opts.showLabel} onChange={(showLabel) => setOpts({ showLabel })} />
-        )}
         {widget.kind === "clock" && <Toggle label="Секунды" on={opts.seconds} onChange={(seconds) => setOpts({ seconds })} />}
+        {widget.kind === "print" && <PrintLink />}
+        {widget.kind === "prayer" && (
+          <p className="px-1 text-[11px] leading-relaxed text-faint">
+            Фаджр, зухр, аср, магриб и иша. Координаты берутся из города внизу панели.
+          </p>
+        )}
         {widget.kind === "date" && <Toggle label="День недели" on={opts.weekday} onChange={(weekday) => setOpts({ weekday })} />}
         {widget.kind === "weather" && (
           <>
@@ -341,13 +501,7 @@ function WidgetFields({
           </>
         )}
         {(widget.kind === "ram" || widget.kind === "vram" || widget.kind === "disk") && (
-          <>
-            <Toggle label="Полоса" on={opts.bar} onChange={(bar) => setOpts({ bar })} />
-            <Toggle label="Объём used / total" on={opts.bytes} onChange={(bytes) => setOpts({ bytes })} />
-          </>
-        )}
-        {(widget.kind === "cursor" || widget.kind === "grok") && (
-          <Toggle label="Полоса лимита" on={opts.bar} onChange={(bar) => setOpts({ bar })} />
+          <Toggle label="Объём used / total" on={opts.bytes} onChange={(bytes) => setOpts({ bytes })} />
         )}
       </div>
 
@@ -363,15 +517,19 @@ function ThemeFields({ layout, onLayout }: { layout: PanelLayout; onLayout: (lay
   const paint = (patch: Partial<typeof theme>) => onLayout({ ...layout, theme: { ...theme, ...patch } });
   return (
     <div className="flex flex-col gap-3">
-      <span className="px-1 text-[13px] text-muted">Шрифт платы</span>
+      <span className="px-1 text-[13px] text-muted">Шрифт цифр</span>
+      <p className="px-1 text-[11px] leading-relaxed text-faint">Общий для чисел. У карточки можно выбрать свой.</p>
       <div className="font-row">
-        {FONTS.map((item) => (
-          <button key={item.id} type="button" className="font-choice" aria-pressed={theme.font === item.id} onClick={() => paint({ font: item.id })}>
-            <span className="font-mono leading-none" style={{ fontSize: item.sample, color: cssHex(theme.ink), background: cssHex(theme.bg) }}>
-              12
-            </span>
-            <span>{item.label}</span>
-          </button>
+        {DIGIT_FACES.map((item) => (
+          <DigitPick
+            key={item.id}
+            pressed={theme.font === item.id}
+            family={item.css}
+            label={item.label}
+            ink={cssHex(theme.ink)}
+            bg={cssHex(theme.bg)}
+            onClick={() => paint({ font: item.id })}
+          />
         ))}
       </div>
       <span className="px-1 text-[13px] text-muted">Палитра платы</span>

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::models::PanelLive;
 use crate::state::{guard, AppState};
@@ -114,7 +114,7 @@ pub fn start(app: AppHandle) {
     thread::spawn(move || serve(h, app));
 }
 
-fn serve(h: Arc<Hub>, _app: AppHandle) {
+fn serve(h: Arc<Hub>, app: AppHandle) {
     let bind = format!("0.0.0.0:{STREAM_PORT}");
     let listener = match TcpListener::bind(&bind) {
         Ok(l) => l,
@@ -130,11 +130,12 @@ fn serve(h: Arc<Hub>, _app: AppHandle) {
             continue;
         };
         let h2 = h.clone();
-        thread::spawn(move || handle_client(stream, h2));
+        let app2 = app.clone();
+        thread::spawn(move || handle_client(stream, h2, app2));
     }
 }
 
-fn handle_client(mut stream: TcpStream, h: Arc<Hub>) {
+fn handle_client(mut stream: TcpStream, h: Arc<Hub>, app: AppHandle) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let mut buf = [0u8; 1024];
@@ -193,7 +194,11 @@ fn handle_client(mut stream: TcpStream, h: Arc<Hub>) {
             .and_then(|c| c.to_digit(10))
             .unwrap_or(1) as i8;
         let dir = if side == 0 { -1 } else { 1 };
-        let _ = bump_page(dir, 6);
+        let count = app
+            .try_state::<AppState>()
+            .map(|s| guard(&s.panel).pages.len().min(255) as u8)
+            .unwrap_or(1);
+        let _ = bump_page(dir, count);
         let body = b"ok";
         let _ = write!(
             stream,

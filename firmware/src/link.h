@@ -27,6 +27,7 @@ struct HostStats {
     char day[8];
     char wday[16];
     float cores[HOST_CORES];
+    uint8_t coreKind[HOST_CORES];
     uint8_t coreCount;
     bool cursorKnown;
     bool cursorRun;
@@ -46,6 +47,11 @@ struct HostStats {
     float weatherHum;
     float weatherFeels;
     float weatherWind;
+    char prayer[40];
+    float printPct;
+    int printLeft;
+    char printName[48];
+    char printState[8];
     float grokPercent;
     char grokEnd[12];
 };
@@ -66,6 +72,8 @@ enum class WidgetKind : uint8_t {
     Grok,
     Text,
     Board,
+    Prayer,
+    Print,
 };
 
 struct WidgetOpts {
@@ -80,6 +88,11 @@ struct WidgetOpts {
     bool watts;
     bool bar;
     bool bytes;
+    uint8_t shape;
+    uint8_t font;
+    /** 0 = auto; иначе целевой px (на плате → large/small). */
+    uint8_t fontSize;
+    bool pe;
 };
 
 struct PanelWidget {
@@ -117,8 +130,10 @@ struct PanelChrome {
     bool clock;
 };
 
+static constexpr uint8_t PANEL_MAX_PAGES = 64;
+
 struct PanelLayout {
-    PanelPage pages[6];
+    PanelPage pages[PANEL_MAX_PAGES];
     uint8_t count;
     bool changed;
     PanelTheme theme;

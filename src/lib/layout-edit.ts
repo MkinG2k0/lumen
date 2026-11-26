@@ -95,7 +95,6 @@ function movePage(layout: PanelLayout, from: number, to: number): EditResult | n
 }
 
 export function addPage(layout: PanelLayout): EditResult | null {
-  if (layout.pages.length >= 6) return null;
   const pages = [
     ...layout.pages,
     { title: "Страница", widgets: [makeWidget("clock")] },

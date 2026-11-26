@@ -39,12 +39,24 @@ pub struct ClipStore {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LoadHit {
+    pub name: String,
+    pub cpu: f32,
+    pub memory: u64,
+    pub gpu: f32,
+    pub gpu_mem: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MachineStats {
     pub cpu: f32,
     pub cpu_temp: Option<f32>,
     pub cpu_watts: Option<f32>,
     pub cpu_mhz: u64,
     pub cores: Vec<f32>,
+    /// 0 — нет деления, 1 — P, 2 — E. Пусто, если процессор не гибридный.
+    pub core_kinds: Vec<u8>,
     pub mem_used: u64,
     pub mem_total: u64,
     pub gpu_name: String,
@@ -55,6 +67,11 @@ pub struct MachineStats {
     pub gpu_mem_total: u64,
     pub gpu_mhz: u64,
     pub uptime_secs: u64,
+    pub node_mem: u64,
+    pub node_top: Vec<LoadHit>,
+    pub cpu_top: Vec<LoadHit>,
+    pub ram_top: Vec<LoadHit>,
+    pub gpu_top: Vec<LoadHit>,
 }
 
 impl MachineStats {
@@ -65,6 +82,7 @@ impl MachineStats {
             cpu_watts: None,
             cpu_mhz: 0,
             cores: Vec::new(),
+            core_kinds: Vec::new(),
             mem_used: 0,
             mem_total: 0,
             gpu_name: String::new(),
@@ -75,6 +93,11 @@ impl MachineStats {
             gpu_mem_total: 0,
             gpu_mhz: 0,
             uptime_secs: 0,
+            node_mem: 0,
+            node_top: Vec::new(),
+            cpu_top: Vec::new(),
+            ram_top: Vec::new(),
+            gpu_top: Vec::new(),
         }
     }
 }
@@ -418,10 +441,27 @@ pub struct WidgetOpts {
     pub bar: bool,
     #[serde(default = "default_true")]
     pub bytes: bool,
+    #[serde(default = "default_shape")]
+    pub shape: String,
+    #[serde(default = "default_card_font")]
+    pub font: String,
+    /// Размер цифр в px. 0 — авто по ячейке.
+    #[serde(default)]
+    pub font_size: u8,
+    #[serde(default = "default_true")]
+    pub pe: bool,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_shape() -> String {
+    "bar".into()
+}
+
+fn default_card_font() -> String {
+    "inherit".into()
 }
 
 impl Default for WidgetOpts {
@@ -438,6 +478,10 @@ impl Default for WidgetOpts {
             watts: true,
             bar: true,
             bytes: true,
+            shape: "bar".into(),
+            font: "inherit".into(),
+            font_size: 0,
+            pe: true,
         }
     }
 }
@@ -528,7 +572,7 @@ pub struct PanelTheme {
 impl Default for PanelTheme {
     fn default() -> Self {
         Self {
-            font: "plain".into(),
+            font: "consola".into(),
             ink: "F4F4F5".into(),
             bg: "09090B".into(),
             card: "101012".into(),
@@ -557,6 +601,13 @@ pub struct PanelLive {
     pub humidity: Option<u8>,
     pub feels: Option<f32>,
     pub wind: Option<f32>,
+    /// «HH:MM,HH:MM,HH:MM,HH:MM,HH:MM» — фаджр, зухр, аср, магриб, иша.
+    pub prayer: String,
+    pub print_pct: Option<u8>,
+    pub print_left: Option<u32>,
+    pub print_name: String,
+    /// off, idle, run, pause, done, fail, prep.
+    pub print_state: String,
     pub disk_used: u64,
     pub disk_total: u64,
     pub host: String,

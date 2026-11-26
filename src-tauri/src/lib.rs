@@ -1,4 +1,5 @@
 mod ai;
+mod bambu;
 mod airpods;
 mod autostart;
 mod chat;
@@ -12,11 +13,13 @@ mod grok;
 mod models;
 mod panel;
 mod panel_layout;
+mod panel_profiles;
 mod panel_stream;
 mod paste;
 mod sensors;
 mod state;
 mod stats;
+mod tops;
 mod translate;
 mod screen_ocr;
 mod hotkeys;
@@ -52,6 +55,7 @@ pub fn run() {
             let chats = chat::load(&root);
             let prefs = window::load_prefs(&root);
             let panel = panel_layout::load(&root);
+            panel_profiles::ensure(&root, &panel);
             let panel_port = panel::load_port_pref(&root);
             let _ = autostart::apply(prefs.autostart);
             app.manage(AppState {
@@ -151,6 +155,7 @@ pub fn run() {
             clipboard::spawn(app.handle().clone());
             stats::spawn(app.handle().clone());
             panel::spawn(app.handle().clone());
+            bambu::spawn(app.handle().clone());
             panel_stream::start(app.handle().clone());
             if let Some(state) = app.try_state::<AppState>() {
                 devices::spawn(app.handle().clone(), state.root.clone());
@@ -185,12 +190,15 @@ pub fn run() {
             screen_translate::screen_translate_hotkey_hint,
             cursorinfo::cursor_status,
             dispatcher::kill_node_processes,
+            dispatcher::kill_program,
             dispatcher::kill_port,
             grok::grok_key_status,
             grok::grok_key_save,
             grok::grok_key_clear,
             grok::grok_key_import,
             grok::grok_usage,
+            bambu::bambu_get,
+            bambu::bambu_save,
             ai::ai_config_status,
             ai::ai_config_save,
             ai::ai_config_clear,
@@ -208,6 +216,9 @@ pub fn run() {
             panel_layout::panel_layout,
             panel_layout::panel_save,
             panel_layout::panel_live,
+            panel_profiles::panel_profiles,
+            panel_profiles::panel_profile_use,
+            panel_profiles::panel_profile_create,
             panel::panel_resync,
             panel::panel_goto_page,
             panel::panel_ports,

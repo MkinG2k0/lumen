@@ -5,6 +5,8 @@ use std::process::Command;
 use serde::Serialize;
 use sysinfo::{Pid, ProcessesToUpdate, Signal, System};
 
+use crate::tops::{process_label, protected_label, refresh_node_commands};
+
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Serialize)]
@@ -17,6 +19,54 @@ pub struct KillResult {
 fn is_node_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower == "node.exe" || lower == "node"
+}
+
+#[tauri::command]
+pub fn kill_program(name: String) -> Result<KillResult, String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 64 {
+        return Err("Не понял, какую программу закрыть".into());
+    }
+    if protected_label(name) {
+        return Err(format!("{name} не закрываю"));
+    }
+
+    let killed = kill_labeled(name);
+    Ok(KillResult {
+        killed,
+        message: if killed == 0 {
+            format!("{name} уже не запущен")
+        } else if killed == 1 {
+            format!("Закрыт {name}")
+        } else {
+            format!("Закрыто {name}: {killed}")
+        },
+    })
+}
+
+fn kill_labeled(name: &str) -> u32 {
+    let mut system = System::new();
+    system.refresh_processes(ProcessesToUpdate::All, true);
+    refresh_node_commands(&mut system);
+
+    let self_pid = sysinfo::get_current_pid().ok();
+    let mut killed = 0u32;
+    for (pid, process) in system.processes() {
+        if self_pid == Some(*pid) {
+            continue;
+        }
+        let raw = process.name().to_string_lossy();
+        let Some(label) = process_label(&raw, process.cmd()) else {
+            continue;
+        };
+        if label != name {
+            continue;
+        }
+        if process.kill_with(Signal::Kill).unwrap_or(false) || process.kill() {
+            killed = killed.saturating_add(1);
+        }
+    }
+    killed
 }
 
 #[tauri::command]

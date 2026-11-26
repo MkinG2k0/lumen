@@ -7,7 +7,7 @@ use crate::models::{PanelChrome, PanelLayout, PanelLive, PanelPage, PanelTheme, 
 use crate::state::{guard, AppState};
 
 const KINDS: &[&str] = &[
-    "clock", "date", "weather", "cpu", "gpu", "ram", "vram", "disk", "cores", "uptime", "host",
+    "clock", "date", "weather", "prayer", "print", "cpu", "gpu", "ram", "vram", "disk", "cores", "uptime", "host",
     "cursor", "grok", "text", "board",
 ];
 
@@ -17,8 +17,10 @@ const MAX_WIDGETS: usize = 8;
 
 fn default_size(kind: &str) -> (u8, u8) {
     match kind {
-        "clock" | "cores" => (4, 2),
-        "weather" | "cursor" | "grok" => (4, 2),
+        "clock" => (4, 2),
+        "cores" => (4, 4),
+        "weather" | "prayer" | "cursor" | "grok" => (4, 2),
+        "print" => (4, 1),
         "cpu" | "gpu" | "ram" | "vram" | "disk" => (2, 2),
         _ => (2, 1),
     }
@@ -43,7 +45,7 @@ fn flag(value: bool) -> u8 {
 
 fn opts_line(opts: &WidgetOpts) -> String {
     format!(
-        "O L={} S={} wd={} pl={} cd={} hu={} dt={} tp={} wt={} br={} by={}\n",
+        "O L={} S={} wd={} pl={} cd={} hu={} dt={} tp={} wt={} br={} by={} sh={} fn={} fs={} pe={}\n",
         flag(opts.show_label),
         flag(opts.seconds),
         flag(opts.weekday),
@@ -55,7 +57,36 @@ fn opts_line(opts: &WidgetOpts) -> String {
         flag(opts.watts),
         flag(opts.bar),
         flag(opts.bytes),
+        shape_code(&opts.shape),
+        card_font_code(&opts.font),
+        clamp_font_size(opts.font_size),
+        flag(opts.pe),
     )
+}
+
+fn shape_code(value: &str) -> u8 {
+    match value {
+        "donut" => 1,
+        "value" => 2,
+        _ => 0,
+    }
+}
+
+fn card_font_code(value: &str) -> u8 {
+    match value {
+        "consola" => 0,
+        "segoe" => 1,
+        "bahn" => 2,
+        _ => 3,
+    }
+}
+
+fn clamp_font_size(value: u8) -> u8 {
+    if value == 0 {
+        0
+    } else {
+        value.clamp(12, 96)
+    }
 }
 
 fn page(title: &str, widgets: Vec<PanelWidget>) -> PanelPage {
@@ -77,17 +108,17 @@ fn hex_color(value: &str, fallback: &str) -> String {
 
 fn font_name(value: &str) -> String {
     match value {
-        "compact" => "compact".into(),
-        "display" => "display".into(),
-        _ => "plain".into(),
+        "segoe" => "segoe".into(),
+        "bahn" => "bahn".into(),
+        _ => "consola".into(),
     }
 }
 
 fn font_code(value: &str) -> u8 {
     match value {
-        "compact" => 0,
-        "display" => 2,
-        _ => 1,
+        "segoe" => 1,
+        "bahn" => 2,
+        _ => 0,
     }
 }
 
@@ -102,7 +133,9 @@ pub fn default_layout() -> PanelLayout {
                 vec![
                     widget_at("clock", 0, 0, 4, 2),
                     widget_at("date", 0, 2, 2, 1),
-                    widget_at("weather", 2, 2, 2, 2),
+                    widget_at("uptime", 2, 2, 2, 1),
+                    widget_at("weather", 0, 3, 4, 1),
+                    widget_at("prayer", 0, 4, 4, 2),
                 ],
             ),
             page(
@@ -111,14 +144,108 @@ pub fn default_layout() -> PanelLayout {
                     widget_at("cpu", 0, 0, 2, 2),
                     widget_at("gpu", 2, 0, 2, 2),
                     widget_at("ram", 0, 2, 2, 2),
-                    widget_at("disk", 2, 2, 2, 2),
+                    widget_at("vram", 2, 2, 2, 2),
+                    widget_at("disk", 0, 4, 2, 2),
+                    widget_at("board", 2, 4, 2, 2),
                 ],
             ),
+            page("Ядра", vec![widget_at("cores", 0, 0, 4, 4)]),
             page(
                 "Лимиты",
                 vec![widget_at("cursor", 0, 0, 4, 2), widget_at("grok", 0, 2, 4, 2)],
             ),
-            page("Ядра", vec![widget_at("cores", 0, 0, 4, 2)]),
+        ],
+    }
+}
+
+fn look(mut widget: PanelWidget, shape: &str, font: &str) -> PanelWidget {
+    widget.opts.shape = shape.into();
+    widget.opts.font = font.into();
+    widget
+}
+
+fn text_at(col: u8, row: u8, w: u8, h: u8, label: &str) -> PanelWidget {
+    let mut widget = widget_at("text", col, row, w, h);
+    widget.label = label.into();
+    widget
+}
+
+/// Все виды карточек: размеры, полоса, донат, число, шрифты. Тема берётся с текущего лаяута.
+pub fn showcase_layout(base: &PanelLayout) -> PanelLayout {
+    PanelLayout {
+        city: base.city.clone(),
+        theme: base.theme.clone(),
+        chrome: base.chrome.clone(),
+        pages: vec![
+            page(
+                "Время",
+                vec![
+                    look(widget_at("clock", 0, 0, 4, 2), "bar", "display"),
+                    look(widget_at("date", 0, 2, 2, 1), "bar", "plain"),
+                    look(widget_at("uptime", 2, 2, 2, 1), "bar", "compact"),
+                    look(widget_at("weather", 0, 3, 4, 1), "bar", "plain"),
+                    look(widget_at("prayer", 0, 4, 4, 2), "bar", "plain"),
+                ],
+            ),
+            page(
+                "Процессор",
+                vec![
+                    look(widget_at("cpu", 0, 0, 2, 2), "bar", "plain"),
+                    look(widget_at("cpu", 2, 0, 2, 2), "donut", "display"),
+                    look(widget_at("cpu", 0, 2, 4, 1), "value", "compact"),
+                    look(widget_at("cores", 0, 3, 4, 3), "bar", "plain"),
+                ],
+            ),
+            page(
+                "Память",
+                vec![
+                    look(widget_at("gpu", 0, 0, 2, 2), "bar", "plain"),
+                    look(widget_at("gpu", 2, 0, 2, 2), "donut", "display"),
+                    look(widget_at("ram", 0, 2, 2, 2), "bar", "plain"),
+                    look(widget_at("vram", 2, 2, 2, 2), "donut", "compact"),
+                    look(widget_at("disk", 0, 4, 4, 1), "bar", "plain"),
+                    look(widget_at("board", 0, 5, 4, 1), "value", "compact"),
+                ],
+            ),
+            page(
+                "Мелкие",
+                vec![
+                    look(widget_at("cpu", 0, 0, 1, 2), "bar", "compact"),
+                    look(widget_at("date", 1, 0, 1, 1), "bar", "plain"),
+                    look(widget_at("uptime", 1, 1, 1, 1), "bar", "plain"),
+                    look(widget_at("clock", 2, 0, 2, 2), "bar", "display"),
+                    look(widget_at("ram", 0, 2, 1, 2), "bar", "compact"),
+                    look(widget_at("weather", 1, 2, 2, 2), "bar", "plain"),
+                    text_at(0, 4, 4, 1, "короткая надпись"),
+                    look(widget_at("disk", 0, 5, 4, 1), "value", "compact"),
+                ],
+            ),
+            page(
+                "Лимиты",
+                vec![
+                    look(widget_at("cursor", 0, 0, 4, 2), "bar", "display"),
+                    look(widget_at("grok", 0, 2, 4, 2), "donut", "compact"),
+                    look(widget_at("cursor", 0, 4, 2, 1), "value", "plain"),
+                    look(widget_at("grok", 2, 4, 2, 1), "bar", "plain"),
+                    look(widget_at("print", 0, 5, 4, 1), "bar", "plain"),
+                ],
+            ),
+            page(
+                "Ещё",
+                vec![
+                    look(widget_at("disk", 0, 0, 2, 2), "bar", "plain"),
+                    look(widget_at("vram", 2, 0, 2, 2), "bar", "display"),
+                    look(widget_at("ram", 0, 2, 2, 2), "donut", "plain"),
+                    look(widget_at("gpu", 2, 2, 2, 2), "value", "compact"),
+                    {
+                        let mut clock = look(widget_at("clock", 0, 4, 4, 1), "bar", "compact");
+                        clock.opts.seconds = false;
+                        clock
+                    },
+                    look(widget_at("date", 0, 5, 2, 1), "bar", "display"),
+                    look(widget_at("host", 2, 5, 2, 1), "bar", "plain"),
+                ],
+            ),
         ],
     }
 }
@@ -264,6 +391,7 @@ fn normalize_widgets(source: Vec<PanelWidget>) -> Result<Vec<PanelWidget>, Strin
             if item.h == 0 { dh } else { item.h },
         );
         let mut opts = item.opts;
+        opts.font_size = clamp_font_size(opts.font_size);
         if item.kind == "text" {
             opts.show_label = false;
         }
@@ -293,9 +421,6 @@ fn normalize_widgets(source: Vec<PanelWidget>) -> Result<Vec<PanelWidget>, Strin
 pub fn normalize(layout: PanelLayout) -> Result<PanelLayout, String> {
     if layout.pages.is_empty() {
         return Err("Нужна хотя бы одна страница".into());
-    }
-    if layout.pages.len() > 6 {
-        return Err("Не больше шести страниц".into());
     }
     let mut pages = Vec::new();
     for source in layout.pages {
@@ -408,12 +533,22 @@ fn condition_text(code: i64) -> &'static str {
     }
 }
 
-pub fn fetch_weather(city: &str) -> Result<WeatherHit, String> {
-    let client = reqwest::blocking::Client::builder()
+struct Geo {
+    lat: f64,
+    lon: f64,
+    name: String,
+    timezone: String,
+}
+
+fn http_client() -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(8))
         .user_agent("lumen-panel")
         .build()
-        .map_err(|err| err.to_string())?;
+        .map_err(|err| err.to_string())
+}
+
+fn locate(client: &reqwest::blocking::Client, city: &str) -> Result<Geo, String> {
     let geo: Value = client
         .get("https://geocoding-api.open-meteo.com/v1/search")
         .query(&[("name", city), ("count", "1"), ("language", "ru")])
@@ -422,30 +557,57 @@ pub fn fetch_weather(city: &str) -> Result<WeatherHit, String> {
         .json()
         .map_err(|_| "Геокодер ответил не json".to_string())?;
     let Some(place) = geo.get("results").and_then(|item| item.get(0)) else {
-        return Ok(WeatherHit {
-            temp: None,
-            condition: "город не найден".into(),
-            place: city.into(),
-            humidity: None,
-            feels: None,
-            wind: None,
-        });
+        return Err("город не найден".into());
     };
-    let lat = place
-        .get("latitude")
-        .and_then(|item| item.as_f64())
-        .ok_or("Нет широты")?;
-    let lon = place
-        .get("longitude")
-        .and_then(|item| item.as_f64())
-        .ok_or("Нет долготы")?;
-    let name = place
-        .get("name")
+    let lat = place.get("latitude").and_then(|item| item.as_f64()).ok_or("Нет широты")?;
+    let lon = place.get("longitude").and_then(|item| item.as_f64()).ok_or("Нет долготы")?;
+    let name = place.get("name").and_then(|item| item.as_str()).unwrap_or(city).to_string();
+    let timezone = place
+        .get("timezone")
         .and_then(|item| item.as_str())
-        .unwrap_or(city)
+        .unwrap_or("")
         .to_string();
-    let lat_s = lat.to_string();
-    let lon_s = lon.to_string();
+    Ok(Geo { lat, lon, name, timezone })
+}
+
+fn hhmm(value: &str) -> Option<String> {
+    let head = value.trim().get(..5)?;
+    let bytes = head.as_bytes();
+    if bytes.len() == 5 && bytes[2] == b':' && bytes.iter().enumerate().all(|(i, byte)| i == 2 || byte.is_ascii_digit()) {
+        Some(head.to_string())
+    } else {
+        None
+    }
+}
+
+fn prayer_line(timings: &Value) -> Option<String> {
+    let keys = ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"];
+    let mut parts = Vec::with_capacity(5);
+    for key in keys {
+        parts.push(hhmm(timings.get(key)?.as_str()?)?);
+    }
+    Some(parts.join(","))
+}
+
+pub fn fetch_weather(city: &str) -> Result<WeatherHit, String> {
+    let client = http_client()?;
+    let geo = match locate(&client, city) {
+        Ok(geo) => geo,
+        Err(err) if err == "город не найден" => {
+            return Ok(WeatherHit {
+                temp: None,
+                condition: "город не найден".into(),
+                place: city.into(),
+                humidity: None,
+                feels: None,
+                wind: None,
+            });
+        }
+        Err(err) => return Err(err),
+    };
+    let lat_s = geo.lat.to_string();
+    let lon_s = geo.lon.to_string();
+    let name = geo.name;
     let forecast: Value = client
         .get("https://api.open-meteo.com/v1/forecast")
         .query(&[
@@ -492,6 +654,32 @@ pub fn fetch_weather(city: &str) -> Result<WeatherHit, String> {
     })
 }
 
+/// Пять намазов по координатам города. Aladhan, метод ДУМ России, ханафитский аср.
+pub fn fetch_prayer(city: &str) -> Result<String, String> {
+    let client = http_client()?;
+    let geo = locate(&client, city)?;
+    let lat = geo.lat.to_string();
+    let lon = geo.lon.to_string();
+    let mut pairs = vec![
+        ("latitude", lat.as_str()),
+        ("longitude", lon.as_str()),
+        ("method", "14"),
+        ("school", "1"),
+    ];
+    if geo.timezone.contains('/') {
+        pairs.push(("timezonestring", geo.timezone.as_str()));
+    }
+    let body: Value = client
+        .get("https://api.aladhan.com/v1/timings")
+        .query(&pairs)
+        .send()
+        .map_err(|_| "Времена намаза не ответили".to_string())?
+        .json()
+        .map_err(|_| "Времена намаза не json".to_string())?;
+    let timings = body.get("data").and_then(|item| item.get("timings")).ok_or("Нет timings")?;
+    prayer_line(timings).ok_or_else(|| "Нет пяти времён".into())
+}
+
 pub fn apply_weather(live: &mut PanelLive, hit: WeatherHit) {
     live.temp = hit.temp;
     live.condition = hit.condition;
@@ -499,6 +687,10 @@ pub fn apply_weather(live: &mut PanelLive, hit: WeatherHit) {
     live.humidity = hit.humidity;
     live.feels = hit.feels;
     live.wind = hit.wind;
+}
+
+pub fn apply_prayer(live: &mut PanelLive, times: String) {
+    live.prayer = times;
 }
 
 #[tauri::command]
@@ -513,6 +705,7 @@ pub fn panel_save(state: State<'_, AppState>, layout: PanelLayout) -> Result<Pan
     *guard(&state.panel) = layout.clone();
     let mut rev = guard(&state.panel_rev);
     *rev = rev.saturating_add(1);
+    crate::panel_profiles::remember(&state.root, &layout);
     Ok(layout)
 }
 
@@ -542,17 +735,46 @@ mod tests {
     }
 
     #[test]
+    fn showcase_covers_every_kind_without_overlap() {
+        let layout = super::showcase_layout(&super::default_layout());
+        assert_eq!(layout.pages.len(), 6);
+        let mut kinds = std::collections::BTreeSet::new();
+        let mut shapes = std::collections::BTreeSet::new();
+        for page in &layout.pages {
+            assert!(page.widgets.len() <= 8, "{}", page.title);
+            for (i, widget) in page.widgets.iter().enumerate() {
+                assert!(widget.col + widget.w <= 4 && widget.row + widget.h <= 6, "{}", widget.kind);
+                kinds.insert(widget.kind.clone());
+                shapes.insert(widget.opts.shape.clone());
+                for other in &page.widgets[i + 1..] {
+                    assert!(
+                        !super::overlaps(widget, other),
+                        "{} overlaps {} on {}",
+                        widget.kind, other.kind, page.title
+                    );
+                }
+            }
+        }
+        for kind in super::KINDS {
+            assert!(kinds.contains(*kind), "missing {kind}");
+        }
+        assert!(shapes.contains("bar") && shapes.contains("donut") && shapes.contains("value"));
+    }
+
+    #[test]
     fn default_has_four_pages() {
         let layout = default_layout();
         assert_eq!(layout.pages.len(), 4);
         assert_eq!(layout.city, "Москва");
         assert_eq!(layout.pages[0].title, "Время");
-        assert_eq!(layout.pages[3].widgets[0].kind, "cores");
+        assert_eq!(layout.pages[2].widgets[0].kind, "cores");
+        assert_eq!(layout.pages[2].widgets[0].h, 4);
+        assert_eq!(layout.pages[3].widgets[0].kind, "cursor");
         assert_eq!(layout.pages[0].widgets[0].w, 4);
     }
 
     #[test]
-    fn normalize_rejects_empty_and_too_many_pages() {
+    fn normalize_rejects_empty_pages() {
         let empty = PanelLayout {
             city: "x".into(),
             theme: PanelTheme::default(),
@@ -560,12 +782,16 @@ mod tests {
             pages: vec![],
         };
         assert!(normalize(empty).is_err());
+    }
 
+    #[test]
+    fn normalize_allows_many_pages() {
         let mut many = default_layout();
-        while many.pages.len() <= 6 {
+        while many.pages.len() < 12 {
             many.pages.push(many.pages[0].clone());
         }
-        assert!(normalize(many).is_err());
+        let ok = normalize(many).expect("many pages");
+        assert_eq!(ok.pages.len(), 12);
     }
 
     #[test]
@@ -647,18 +873,33 @@ mod tests {
     fn theme_helpers() {
         assert_eq!(hex_color("#a1b2c3", "000000"), "A1B2C3");
         assert_eq!(hex_color("bad", "09090B"), "09090B");
-        assert_eq!(font_name("compact"), "compact");
-        assert_eq!(font_name("weird"), "plain");
-        assert_eq!(font_code("compact"), 0);
-        assert_eq!(font_code("display"), 2);
-        assert_eq!(font_code("plain"), 1);
+        assert_eq!(font_name("segoe"), "segoe");
+        assert_eq!(font_name("weird"), "consola");
+        assert_eq!(font_code("consola"), 0);
+        assert_eq!(font_code("bahn"), 2);
+        assert_eq!(font_code("plain"), 0);
+    }
+
+    #[test]
+    fn prayer_line_keeps_five_clocks() {
+        let value = serde_json::json!({
+            "Fajr": "05:26",
+            "Dhuhr": "11:37",
+            "Asr": "14:37",
+            "Maghrib": "16:19",
+            "Isha": "17:42 (MSK)"
+        });
+        assert_eq!(
+            super::prayer_line(&value).as_deref(),
+            Some("05:26,11:37,14:37,16:19,17:42")
+        );
     }
 
     #[test]
     fn lay_protocol_shape() {
         let text = lay(&default_layout());
         assert!(text.starts_with("LAY 4\n"));
-        assert!(text.contains("TH f=1 i=F4F4F5 b=09090B c=101012 a=D5DDD0\n"));
+        assert!(text.contains("TH f=0 i=F4F4F5 b=09090B c=101012 a=D5DDD0\n"));
         assert!(text.contains("CH h=1 t=1 d=1 k=1\n"));
         assert!(text.contains("P Время\n"));
         assert!(text.contains("W clock 0 0 4 2\n"));

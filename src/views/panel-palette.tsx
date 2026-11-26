@@ -48,9 +48,12 @@ function Thumb({
       {kind === "cores" ? (
         <span className="thumb-cores">
           {cores.map((load, index) => (
-            <i key={index}>
-              <b style={{ height: `${Math.max(8, Math.min(100, load))}%` }} />
-            </i>
+            <i
+              key={index}
+              style={{
+                background: `color-mix(in srgb, var(--color-signal) ${Math.max(8, Math.min(100, Math.round(load)))}%, var(--color-raised))`,
+              }}
+            />
           ))}
         </span>
       ) : (

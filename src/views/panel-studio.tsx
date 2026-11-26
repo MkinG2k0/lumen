@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { api, desktop } from "../api";
-import { defaultLayout, widgetMeta, withTheme, type PanelLayout, type PanelLive } from "../panel";
+import { defaultLayout, widgetMeta, withTheme, type PanelLayout, type PanelLive, type ProfileIndex } from "../panel";
 import type { CursorStatus, GrokUsage, MachineStats } from "../types";
 import { usePointerDrag, type DragPayload } from "../lib/drag";
 import { addPage, applyDrop, removePage, removeWidget, type EditResult } from "../lib/layout-edit";
@@ -16,6 +16,11 @@ const emptyLive: PanelLive = {
   humidity: null,
   feels: null,
   wind: null,
+  prayer: "",
+  printPct: null,
+  printLeft: null,
+  printName: "",
+  printState: "off",
   diskUsed: 0,
   diskTotal: 0,
   host: "",
@@ -35,6 +40,8 @@ export function PanelStudio({ stats, cursor, grok }: Props) {
   const [live, setLive] = useState<PanelLive>(emptyLive);
   const [ready, setReady] = useState(false);
   const [note, setNote] = useState("");
+  const [profiles, setProfiles] = useState<ProfileIndex>({ active: "", items: [] });
+  const [profileName, setProfileName] = useState("");
   const touched = useRef(false);
 
   useEffect(() => {
@@ -49,6 +56,7 @@ export function PanelStudio({ stats, cursor, grok }: Props) {
         setReady(true);
       })
       .catch(() => setReady(true));
+    void api.panelProfiles().then(setProfiles).catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -82,6 +90,39 @@ export function PanelStudio({ stats, cursor, grok }: Props) {
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
+
+  const applyRemote = (next: PanelLayout) => {
+    touched.current = false;
+    setLayout(withTheme(next));
+    setPage(0);
+    setSelected(0);
+    void api.panelGotoPage(0);
+  };
+
+  const useProfile = (id: string) => {
+    void api
+      .panelProfileUse(id)
+      .then((next) => {
+        applyRemote(next);
+        setProfiles((current) => ({ ...current, active: id }));
+        setNote("профиль на панели");
+      })
+      .catch((reason: unknown) => setNote(reason instanceof Error ? reason.message : "Профиль не открылся"));
+  };
+
+  const createProfile = () => {
+    const name = profileName.trim();
+    void api
+      .panelProfileCreate(name, layout)
+      .then((bundle) => {
+        touched.current = false;
+        setProfiles({ active: bundle.active, items: bundle.items });
+        setLayout(withTheme(bundle.layout));
+        setProfileName("");
+        setNote("профиль создан");
+      })
+      .catch((reason: unknown) => setNote(reason instanceof Error ? reason.message : "Профиль не создался"));
+  };
 
   const commit = (next: PanelLayout) => {
     touched.current = true;
@@ -119,6 +160,32 @@ export function PanelStudio({ stats, cursor, grok }: Props) {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1">
+          <span className="px-1 text-[12px] text-faint">Профиль</span>
+          {profiles.items.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="chip"
+              aria-selected={item.id === profiles.active}
+              onClick={() => useProfile(item.id)}
+            >
+              {item.name}
+            </button>
+          ))}
+          <input
+            className="profile-name"
+            value={profileName}
+            placeholder="новый профиль"
+            onChange={(event) => setProfileName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") createProfile();
+            }}
+          />
+          <button type="button" className="chip" onClick={createProfile}>
+            создать
+          </button>
+        </div>
+        <div className="flex flex-wrap items-center gap-1">
           {layout.pages.map((item, index) => (
             <button
               key={index}
@@ -135,7 +202,7 @@ export function PanelStudio({ stats, cursor, grok }: Props) {
               {item.title || "страница"}
             </button>
           ))}
-          <button type="button" className="chip" disabled={layout.pages.length >= 6} onClick={() => take(addPage(layout))}>
+          <button type="button" className="chip chip-add" title="Добавить страницу" onClick={() => take(addPage(layout))}>
             новая
           </button>
         </div>
@@ -194,20 +261,20 @@ function BoardShot({ live }: { live: PanelLive }) {
   const label = live.frameErr
     ? live.frameErr
     : live.frameJpeg
-      ? `стрим ПК → Wi‑Fi${age != null ? ` · ${age} с` : ""}${live.streamSeq != null ? ` · #${live.streamSeq}` : ""}`
-      : "ждём кадр хоста…";
+      ? `кадр с платы${age != null ? ` · ${age} с` : ""}`
+      : "ждём кадр с платы…";
 
   return (
     <div className="board-shot">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-[13px] text-muted">Кадр на плату</p>
+        <p className="text-[13px] text-muted">Кадр с платы</p>
         <p className="truncate text-[12px] text-muted">{label}</p>
       </div>
       <div className="board-shot-frame">
         {live.frameJpeg ? (
-          <img src={live.frameJpeg} alt="кадр стрима" draggable={false} />
+          <img src={live.frameJpeg} alt="кадр с платы" draggable={false} />
         ) : (
-          <span className="board-shot-empty">хост рисует HTML → JPEG ~2 FPS</span>
+          <span className="board-shot-empty">ждём кадр с платы…</span>
         )}
       </div>
     </div>

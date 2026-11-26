@@ -6,6 +6,8 @@ import {
   defaultLayout,
   type PanelLayout,
   type PanelLive,
+  type ProfileBundle,
+  type ProfileIndex,
   type PanelPortInfo,
   type PanelStreamStatus,
   type PanelWifiConfig,
@@ -43,8 +45,9 @@ const sampleStats: MachineStats = {
   cpuWatts: 36,
   cpuMhz: 4800,
   cores: [
-    22, 18, 40, 12, 9, 15, 11, 8, 30, 6, 14, 20, 4, 28, 10, 16, 12, 8, 6, 18, 5, 9, 11, 7, 14, 3, 8, 22,
+    22, 18, 40, 12, 9, 15, 11, 8, 30, 6, 14, 20, 4, 28, 10, 16, 12, 8, 6, 18, 5, 9, 11, 7,     14, 3, 8, 22,
   ],
+  coreKinds: [],
   memUsed: 12_400_000_000,
   memTotal: 32_000_000_000,
   gpuName: "NVIDIA GeForce RTX 4080 SUPER",
@@ -55,6 +58,23 @@ const sampleStats: MachineStats = {
   gpuMemTotal: 16_000_000_000,
   gpuMhz: 1005,
   uptimeSecs: 36_000,
+  nodeMem: 1_840_000_000,
+  nodeTop: [
+    { name: "Vite", cpu: 0, memory: 920_000_000, gpu: 0, gpuMem: 0 },
+    { name: "TypeScript", cpu: 0, memory: 640_000_000, gpu: 0, gpuMem: 0 },
+  ],
+  cpuTop: [
+    { name: "Cursor", cpu: 11, memory: 0, gpu: 0, gpuMem: 0 },
+    { name: "Chrome", cpu: 6, memory: 0, gpu: 0, gpuMem: 0 },
+  ],
+  ramTop: [
+    { name: "Chrome", cpu: 0, memory: 4_200_000_000, gpu: 0, gpuMem: 0 },
+    { name: "Cursor", cpu: 0, memory: 2_100_000_000, gpu: 0, gpuMem: 0 },
+  ],
+  gpuTop: [
+    { name: "Chrome", cpu: 0, memory: 0, gpu: 14, gpuMem: 980_000_000 },
+    { name: "Cursor", cpu: 0, memory: 0, gpu: 8, gpuMem: 420_000_000 },
+  ],
 };
 
 const sampleUsage: GrokUsage = {
@@ -353,14 +373,34 @@ export const api = {
     desktop()
       ? call<KillResult>("kill_port", { port })
       : Promise.resolve({ killed: 0, message: "В браузере порты не закрываются" }),
+  killProgram: (name: string) =>
+    desktop()
+      ? call<KillResult>("kill_program", { name })
+      : Promise.resolve({ killed: 1, message: `Закрыт ${name}` }),
   devices: () => (desktop() ? call<DeviceBattery[]>("devices_battery") : Promise.resolve(sampleDevices)),
   removeDevice: (id: string) =>
     desktop()
       ? call<DeviceBattery[]>("devices_remove", { id })
       : Promise.resolve(sampleDevices.filter((device) => device.id !== id)),
+  bambuGet: () =>
+    desktop()
+      ? call<{ host: string; serial: string; code: string }>("bambu_get")
+      : Promise.resolve({ host: "", serial: "", code: "" }),
+  bambuSave: (host: string, serial: string, code: string) =>
+    desktop() ? call<void>("bambu_save", { host, serial, code }) : Promise.resolve(),
   panelLayout: () => (desktop() ? call<PanelLayout>("panel_layout") : Promise.resolve(defaultLayout())),
   panelSave: (layout: PanelLayout) =>
     desktop() ? call<PanelLayout>("panel_save", { layout }) : Promise.resolve(layout),
+  panelProfiles: () =>
+    desktop()
+      ? call<ProfileIndex>("panel_profiles")
+      : Promise.resolve({ active: "desk", items: [{ id: "desk", name: "Стол" }] }),
+  panelProfileUse: (id: string) =>
+    desktop() ? call<PanelLayout>("panel_profile_use", { id }) : Promise.resolve(defaultLayout()),
+  panelProfileCreate: (name: string, layout: PanelLayout) =>
+    desktop()
+      ? call<ProfileBundle>("panel_profile_create", { name, layout })
+      : Promise.resolve({ active: "local", items: [{ id: "local", name }], layout }),
   openPanelStudio: () => call<void>("open_panel_studio"),
   closePanelStudio: () =>
     desktop() ? call<void>("close_panel_studio") : Promise.resolve(),
@@ -374,6 +414,11 @@ export const api = {
           humidity: 70,
           feels: -1,
           wind: 4,
+          prayer: "05:26,11:37,14:37,16:19,17:42",
+          printPct: 42,
+          printLeft: 95,
+          printName: "крышка",
+          printState: "run",
           diskUsed: 400_000_000_000,
           diskTotal: 1_000_000_000_000,
           host: "ПК",

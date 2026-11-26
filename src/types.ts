@@ -45,6 +45,8 @@ export type MachineStats = {
   cpuWatts: number | null;
   cpuMhz: number;
   cores: number[];
+  /** 1 — P-ядро, 2 — E-ядро, 0 — без деления. */
+  coreKinds: number[];
   memUsed: number;
   memTotal: number;
   gpuName: string;
@@ -55,6 +57,19 @@ export type MachineStats = {
   gpuMemTotal: number;
   gpuMhz: number;
   uptimeSecs: number;
+  nodeMem: number;
+  nodeTop: LoadHit[];
+  cpuTop: LoadHit[];
+  ramTop: LoadHit[];
+  gpuTop: LoadHit[];
+};
+
+export type LoadHit = {
+  name: string;
+  cpu: number;
+  memory: number;
+  gpu: number;
+  gpuMem: number;
 };
 
 export type DeviceBattery = {

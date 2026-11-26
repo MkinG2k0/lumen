@@ -2,6 +2,8 @@ export const WIDGETS = [
   { kind: "clock", label: "Время", hint: "крупные часы" },
   { kind: "date", label: "Дата", hint: "число и день" },
   { kind: "weather", label: "Погода", hint: "город, температура" },
+  { kind: "prayer", label: "Намаз", hint: "следующий намаз и все пять" },
+  { kind: "print", label: "Печать", hint: "прогресс Bambu Lab" },
   { kind: "cpu", label: "Процессор", hint: "загрузка" },
   { kind: "gpu", label: "Видеокарта", hint: "загрузка" },
   { kind: "ram", label: "Память", hint: "полоса" },
@@ -27,6 +29,13 @@ export const GRID_CELL_W = (GRID_CONTENT_W - (GRID_COLS - 1) * GRID_GAP) / GRID_
 export const MAX_WIDGETS = 8;
 export const MAX_GRID_ROWS = 6;
 
+/** Как рисовать процент: полоса, донат или только число. */
+export type CardShape = "bar" | "donut" | "value";
+
+/** Шрифт карточки. inherit — как у платы. */
+export type DigitFace = "consola" | "segoe" | "bahn";
+export type CardFont = "inherit" | DigitFace;
+
 /** Настройки карточки — что показывать внутри виджета. */
 export type WidgetOpts = {
   showLabel: boolean;
@@ -40,6 +49,12 @@ export type WidgetOpts = {
   watts: boolean;
   bar: boolean;
   bytes: boolean;
+  shape: CardShape;
+  font: CardFont;
+  /** Размер цифр в px. 0 — подобрать по ячейке. */
+  fontSize: number;
+  /** Красить P- и E-ядра разным цветом, если процессор гибридный. */
+  pe: boolean;
 };
 
 /** Верхняя полоса экрана панели. */
@@ -64,7 +79,7 @@ export type PanelWidget = {
   opts: WidgetOpts;
 };
 
-export type PanelFont = "compact" | "plain" | "display";
+export type PanelFont = DigitFace;
 
 export type PanelTheme = {
   font: PanelFont;
@@ -78,6 +93,12 @@ export type PanelPage = {
   title: string;
   widgets: PanelWidget[];
 };
+
+export type ProfileEntry = { id: string; name: string };
+
+export type ProfileIndex = { active: string; items: ProfileEntry[] };
+
+export type ProfileBundle = ProfileIndex & { layout: PanelLayout };
 
 export type PanelLayout = {
   city: string;
@@ -93,6 +114,13 @@ export type PanelLive = {
   humidity: number | null;
   feels: number | null;
   wind: number | null;
+  /** «HH:MM,HH:MM,HH:MM,HH:MM,HH:MM» — фаджр, зухр, аср, магриб, иша. */
+  prayer: string;
+  printPct: number | null;
+  printLeft: number | null;
+  printName: string;
+  /** off, idle, run, pause, done, fail, prep. */
+  printState: string;
   diskUsed: number;
   diskTotal: number;
   host: string;
@@ -145,6 +173,7 @@ export const SIZE_PRESETS: SizePreset[] = [
   { id: "2x2", label: "2×2", w: 2, h: 2 },
   { id: "4x1", label: "4×1", w: 4, h: 1 },
   { id: "4x2", label: "4×2", w: 4, h: 2 },
+  { id: "4x4", label: "4×4", w: 4, h: 4 },
 ];
 
 export function widgetMeta(kind: WidgetKind) {
@@ -153,14 +182,22 @@ export function widgetMeta(kind: WidgetKind) {
 
 /** Дефолтный размер по kind. */
 export function defaultSize(kind: WidgetKind): { w: number; h: number } {
-  if (kind === "clock" || kind === "cores") return { w: 4, h: 2 };
-  if (kind === "weather" || kind === "cursor" || kind === "grok") return { w: 4, h: 2 };
+  if (kind === "cores") return { w: 4, h: 4 };
+  if (kind === "clock") return { w: 4, h: 2 };
+  if (kind === "weather" || kind === "prayer" || kind === "cursor" || kind === "grok") return { w: 4, h: 2 };
+  if (kind === "print") return { w: 4, h: 1 };
   if (kind === "cpu" || kind === "gpu" || kind === "ram" || kind === "vram" || kind === "disk") return { w: 2, h: 2 };
   return { w: 2, h: 1 };
 }
 
 export function clampGrid(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+/** 0 = авто; иначе 12…96 px. */
+export function clampFontSize(value: number | undefined | null) {
+  if (value == null || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.max(12, Math.min(96, Math.round(value)));
 }
 
 export function normalizeRect(col: number, row: number, w: number, h: number) {
@@ -171,11 +208,11 @@ export function normalizeRect(col: number, row: number, w: number, h: number) {
   return { col: gc, row: gr, w: gw, h: gh };
 }
 
-export const FONTS = [
-  { id: "compact", label: "Плотный", sample: 18 },
-  { id: "plain", label: "Обычный", sample: 26 },
-  { id: "display", label: "Крупный", sample: 34 },
-] as const;
+export const DIGIT_FACES = [
+  { id: "consola", label: "Consolas", css: "Consolas, ui-monospace, monospace" },
+  { id: "segoe", label: "Segoe", css: '"Segoe UI", sans-serif' },
+  { id: "bahn", label: "Bahnschrift", css: "Bahnschrift, sans-serif" },
+] as const satisfies ReadonlyArray<{ id: DigitFace; label: string; css: string }>;
 
 export const PALETTES = [
   { id: "night", label: "Ночь", ink: "F4F4F5", bg: "09090B", card: "101012", accent: "D5DDD0" },
@@ -186,7 +223,8 @@ export const PALETTES = [
 ] as const;
 
 export const CATEGORIES = [
-  { id: "time", label: "Время", kinds: ["clock", "date", "uptime"] },
+  { id: "time", label: "Время", kinds: ["clock", "date", "uptime", "prayer"] },
+  { id: "print", label: "Печать", kinds: ["print"] },
   { id: "place", label: "Место", kinds: ["weather"] },
   { id: "load", label: "Нагрузка", kinds: ["cpu", "gpu", "ram", "vram", "cores"] },
   { id: "machine", label: "Машина", kinds: ["disk", "host", "board"] },
@@ -196,7 +234,7 @@ export const CATEGORIES = [
 
 export function defaultTheme(): PanelTheme {
   const night = PALETTES[0];
-  return { font: "plain", ink: night.ink, bg: night.bg, card: night.card, accent: night.accent };
+  return { font: "consola", ink: night.ink, bg: night.bg, card: night.card, accent: night.accent };
 }
 
 export function defaultChrome(): PanelChrome {
@@ -216,6 +254,10 @@ export function defaultOpts(kind: WidgetKind = "text"): WidgetOpts {
     watts: true,
     bar: true,
     bytes: true,
+    shape: "bar",
+    font: "inherit",
+    fontSize: 0,
+    pe: true,
   };
 }
 
@@ -240,7 +282,24 @@ export function normalizeOpts(kind: WidgetKind, opts: Partial<WidgetOpts> | unde
     watts: opts.watts ?? base.watts,
     bar: opts.bar ?? base.bar,
     bytes: opts.bytes ?? base.bytes,
+    shape: opts.shape === "donut" || opts.shape === "value" ? opts.shape : opts.bar === false ? "value" : "bar",
+    font: opts.font && isDigitFace(opts.font) ? opts.font : "inherit",
+    fontSize: clampFontSize(opts.fontSize),
+    pe: opts.pe ?? true,
   };
+}
+
+export function isDigitFace(value: string): value is DigitFace {
+  return DIGIT_FACES.some((item) => item.id === value);
+}
+
+export function digitFaceCss(face: DigitFace) {
+  return DIGIT_FACES.find((item) => item.id === face)?.css ?? DIGIT_FACES[0].css;
+}
+
+export function resolvedFont(theme: PanelFont, font: string | undefined): DigitFace {
+  if (font && isDigitFace(font)) return font;
+  return isDigitFace(theme) ? theme : "consola";
 }
 
 export function normalizeChrome(chrome: Partial<PanelChrome> | undefined): PanelChrome {
@@ -376,31 +435,31 @@ export function defaultLayout(): PanelLayout {
         widgets: [
           makeWidget("clock", "", { col: 0, row: 0 }),
           { ...makeWidget("date"), col: 0, row: 2, w: 2, h: 1 },
-          { ...makeWidget("weather"), col: 2, row: 2, w: 2, h: 2 },
-          { ...makeWidget("uptime"), col: 0, row: 3, w: 2, h: 1 },
+          { ...makeWidget("uptime"), col: 2, row: 2, w: 2, h: 1 },
+          { ...makeWidget("weather"), col: 0, row: 3, w: 4, h: 1 },
+          { ...makeWidget("prayer"), col: 0, row: 4, w: 4, h: 2 },
         ],
       },
       {
         title: "Нагрузка",
         widgets: [
-          { ...makeWidget("cpu"), col: 0, row: 0 },
-          { ...makeWidget("gpu"), col: 2, row: 0 },
-          { ...makeWidget("ram"), col: 0, row: 2 },
-          { ...makeWidget("vram"), col: 2, row: 2 },
-          { ...makeWidget("disk"), col: 0, row: 4, w: 2, h: 1 },
-          { ...makeWidget("board"), col: 2, row: 4, w: 2, h: 1 },
+          { ...makeWidget("cpu"), col: 0, row: 0, w: 2, h: 2 },
+          { ...makeWidget("gpu"), col: 2, row: 0, w: 2, h: 2 },
+          { ...makeWidget("ram"), col: 0, row: 2, w: 2, h: 2 },
+          { ...makeWidget("vram"), col: 2, row: 2, w: 2, h: 2 },
+          { ...makeWidget("disk"), col: 0, row: 4, w: 2, h: 2 },
+          { ...makeWidget("board"), col: 2, row: 4, w: 2, h: 2 },
         ],
       },
       {
         title: "Ядра",
-        widgets: [makeWidget("cores", "", { col: 0, row: 0 })],
+        widgets: [{ ...makeWidget("cores"), col: 0, row: 0, w: 4, h: 4 }],
       },
       {
         title: "Лимиты",
         widgets: [
-          { ...makeWidget("cursor"), col: 0, row: 0 },
-          { ...makeWidget("grok"), col: 0, row: 2 },
-          { ...makeWidget("text", "Lumen"), col: 0, row: 4, w: 4, h: 1 },
+          { ...makeWidget("cursor"), col: 0, row: 0, w: 4, h: 2 },
+          { ...makeWidget("grok"), col: 0, row: 2, w: 4, h: 2 },
         ],
       },
     ],
@@ -408,7 +467,7 @@ export function defaultLayout(): PanelLayout {
 }
 
 export function isPanelFont(value: string): value is PanelFont {
-  return FONTS.some((item) => item.id === value);
+  return isDigitFace(value);
 }
 
 export function hexOf(value: string, fallback: string) {
@@ -459,12 +518,6 @@ export function themeVars(theme: PanelTheme): Record<string, string> {
     "--color-signal": colors.accent,
     "--color-raised": colors.raised,
   };
-}
-
-export function fontScale(font: PanelFont) {
-  if (font === "compact") return 0.84;
-  if (font === "display") return 1.18;
-  return 1;
 }
 
 export function normalizeTheme(theme: Partial<PanelTheme> | undefined): PanelTheme {
@@ -565,7 +618,7 @@ export function cardZones(cell: GlassCell, opts: WidgetOpts, showLabel: boolean)
   const density = densityOf(cell.gw, cell.gh);
   let label = showLabel && density !== "xs";
   let meta = density === "md" || density === "xl" || density === "lg";
-  let bar = opts.bar && (density === "md" || density === "xl");
+  let bar = opts.shape === "bar" && (density === "md" || density === "xl");
   let caption = density !== "xs";
   let split = density === "lg" || density === "xl";
 

@@ -78,6 +78,7 @@ const emptyStats: MachineStats = {
   cpuWatts: null,
   cpuMhz: 0,
   cores: [],
+  coreKinds: [],
   memUsed: 0,
   memTotal: 0,
   gpuName: "",
@@ -88,6 +89,11 @@ const emptyStats: MachineStats = {
   gpuMemTotal: 0,
   gpuMhz: 0,
   uptimeSecs: 0,
+  nodeMem: 0,
+  nodeTop: [],
+  cpuTop: [],
+  ramTop: [],
+  gpuTop: [],
 };
 
 function statsNearlySame(a: MachineStats, b: MachineStats) {
@@ -106,7 +112,28 @@ function statsNearlySame(a: MachineStats, b: MachineStats) {
     a.uptimeSecs === b.uptimeSecs &&
     a.gpuName === b.gpuName &&
     a.cores.length === b.cores.length &&
-    a.cores.every((value, index) => value === b.cores[index])
+    a.cores.every((value, index) => value === b.cores[index]) &&
+    a.nodeMem === b.nodeMem &&
+    hitsSame(a.nodeTop, b.nodeTop) &&
+    hitsSame(a.cpuTop, b.cpuTop) &&
+    hitsSame(a.ramTop, b.ramTop) &&
+    hitsSame(a.gpuTop, b.gpuTop)
+  );
+}
+
+function hitsSame(a: MachineStats["cpuTop"], b: MachineStats["cpuTop"]) {
+  return (
+    a.length === b.length &&
+    a.every((hit, index) => {
+      const other = b[index];
+      return (
+        hit.name === other.name &&
+        hit.cpu === other.cpu &&
+        hit.memory === other.memory &&
+        hit.gpu === other.gpu &&
+        hit.gpuMem === other.gpuMem
+      );
+    })
   );
 }
 
@@ -593,7 +620,13 @@ export default function App() {
           onClear={() => void api.clearClips().then(setClips)}
         />
       )}
-      {mode === "load" && <LoadView stats={stats} />}
+      {mode === "load" && (
+        <LoadView
+          stats={stats}
+          onKillProgram={(name) => api.killProgram(name)}
+          onToast={say}
+        />
+      )}
       {mode === "devices" && (
         <DevicesView
           devices={devices}
@@ -610,8 +643,10 @@ export default function App() {
       )}
       {mode === "dispatcher" && (
         <DispatcherView
+          stats={stats}
           onKillNode={() => api.killNode()}
           onKillPort={(port) => api.killPort(port)}
+          onKillProgram={(name) => api.killProgram(name)}
           onToast={say}
         />
       )}
