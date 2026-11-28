@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, WMSZ_BOTTOMLEFT,
-    WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOPLEFT, WMSZ_TOPRIGHT,     WM_ENTERSIZEMOVE,
+    WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WM_ENTERSIZEMOVE,
     WM_EXITSIZEMOVE, WM_NCDESTROY, WM_SIZING,
 };
 
@@ -258,15 +258,35 @@ pub fn install_center_width_resize(window: &WebviewWindow) {
     }
 }
 
+/// Раньше `features.taskbar` прятал панель Windows. Теперь это флаг экрана,
+/// а видимость панели лежит в `taskbarShown`.
+fn adopt_taskbar_screen(prefs: &mut WindowPrefs, legacy: bool) -> bool {
+    if !legacy {
+        return false;
+    }
+    prefs.taskbar_shown = prefs.features.taskbar;
+    prefs.features.taskbar = true;
+    true
+}
+
 pub fn load_prefs(root: &Path) -> WindowPrefs {
-    let mut prefs = std::fs::read(root.join("window.json"))
+    let value = std::fs::read(root.join("window.json"))
         .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let parsed = value
+        .as_ref()
+        .and_then(|item| serde_json::from_value::<WindowPrefs>(item.clone()).ok());
+    let mut prefs = parsed.clone().unwrap_or_default();
+    let legacy = parsed.is_some()
+        && value
+            .as_ref()
+            .is_some_and(|item| item.get("taskbarShown").is_none());
+    let migrated = adopt_taskbar_screen(&mut prefs, legacy);
     let (width, height) = prefs_size(&prefs);
     let theme = crate::models::normalize_theme(&prefs.theme);
     let clipboard_layout = crate::models::normalize_clipboard_layout(&prefs.clipboard_layout);
-    let mutated = prefs.w != Some(width)
+    let mutated = migrated
+        || prefs.w != Some(width)
         || prefs.h != Some(height)
         || prefs.theme != theme
         || prefs.clipboard_layout != clipboard_layout;
@@ -923,6 +943,7 @@ pub fn open(app: &AppHandle, mode: &str) {
 fn mode_allowed(mode: &str, features: &Features) -> bool {
     match mode {
         "home" | "settings" | "panel" => true,
+        "taskbar" => features.taskbar,
         "tools" => features.timer || features.dropper || features.units,
         "clipboard" => features.clipboard,
         "load" => features.load,
@@ -955,6 +976,7 @@ fn is_known_mode(mode: &str) -> bool {
             | "cursor"
             | "chat"
             | "debug"
+            | "taskbar"
             | "panel"
             | "settings"
     )
@@ -1275,28 +1297,54 @@ pub fn set_feature(
     id: String,
     value: bool,
 ) -> Result<WindowPrefs, String> {
-    let taskbar_before = guard(&state.prefs).features.taskbar;
     let snapshot = {
         let mut prefs = guard(&state.prefs);
         apply_feature(&mut prefs.features, &id, value)?;
         prefs.clone()
     };
-    if id == "taskbar" {
-        if let Err(err) = crate::taskbar::set_visible(&state.root, snapshot.features.taskbar) {
-            let mut prefs = guard(&state.prefs);
-            prefs.features.taskbar = taskbar_before;
-            return Err(err);
-        }
-    }
+    write_prefs(&state.root, &snapshot)?;
+    arm_dismiss(&state);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_taskbar_shown(
+    state: tauri::State<'_, AppState>,
+    value: bool,
+) -> Result<WindowPrefs, String> {
+    let before = guard(&state.prefs).taskbar_shown;
+    crate::taskbar::set_visible(&state.root, value)?;
+    let snapshot = {
+        let mut prefs = guard(&state.prefs);
+        prefs.taskbar_shown = value;
+        prefs.clone()
+    };
     if let Err(err) = write_prefs(&state.root, &snapshot) {
-        if id == "taskbar" {
-            let _ = crate::taskbar::set_visible(&state.root, taskbar_before);
-            let mut prefs = guard(&state.prefs);
-            prefs.features.taskbar = taskbar_before;
-        }
+        let _ = crate::taskbar::set_visible(&state.root, before);
+        guard(&state.prefs).taskbar_shown = before;
         return Err(err);
     }
-    arm_dismiss(&state);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_win_menu(state: tauri::State<'_, AppState>, value: bool) -> Result<WindowPrefs, String> {
+    let before = guard(&state.prefs).win_menu;
+    if before != value {
+        crate::winkey::set_blocked(!value)?;
+    }
+    let snapshot = {
+        let mut prefs = guard(&state.prefs);
+        prefs.win_menu = value;
+        prefs.clone()
+    };
+    if let Err(err) = write_prefs(&state.root, &snapshot) {
+        if before != value {
+            let _ = crate::winkey::set_blocked(!before);
+        }
+        guard(&state.prefs).win_menu = before;
+        return Err(err);
+    }
     Ok(snapshot)
 }
 
@@ -1353,11 +1401,23 @@ pub fn app_status(state: tauri::State<'_, AppState>) -> crate::models::AppStatus
 #[cfg(test)]
 mod tests {
     use super::{
-        center_top, clamp_in_monitor, clamp_size, decide_clipboard_place, decide_open_place,
-        dismiss_armed, near_field, prefs_size, ClipPlace, OpenPlace, CLIP_H, CLIP_W, DEFAULT_H,
-        DEFAULT_W, INPUT_GAP, MAX_H, MAX_W, MIN_H, MIN_W,
+        adopt_taskbar_screen, center_top, clamp_in_monitor, clamp_size, decide_clipboard_place,
+        decide_open_place, dismiss_armed, near_field, prefs_size, ClipPlace, OpenPlace, CLIP_H,
+        CLIP_W, DEFAULT_H, DEFAULT_W, INPUT_GAP, MAX_H, MAX_W, MIN_H, MIN_W,
     };
     use crate::models::WindowPrefs;
+
+    #[test]
+    fn legacy_taskbar_flag_becomes_screen_and_keeps_visibility() {
+        let mut prefs = WindowPrefs::default();
+        prefs.features.taskbar = false;
+        prefs.taskbar_shown = true;
+        assert!(adopt_taskbar_screen(&mut prefs, true));
+        assert!(prefs.features.taskbar);
+        assert!(!prefs.taskbar_shown);
+        assert!(!adopt_taskbar_screen(&mut prefs, false));
+        assert!(!prefs.taskbar_shown);
+    }
 
     #[test]
     fn size_clamps_to_bounds() {

@@ -12,6 +12,7 @@ export const MODES = [
   "cursor",
   "chat",
   "debug",
+  "taskbar",
   "panel",
   "settings",
 ] as const;
@@ -187,6 +188,7 @@ export function modeAllowed(mode: Mode, features: Features): boolean {
   if (mode === "obsidian") return features.obsidian;
   if (mode === "chat") return features.chat;
   if (mode === "debug") return features.debug;
+  if (mode === "taskbar") return features.taskbar;
   return features.cursor;
 }
 
@@ -313,6 +315,10 @@ export type WindowPrefs = {
   obsidianAppendLast?: boolean;
   /** Нагрузка: цвет приложений на полосе. Нет поля = выкл, полоса белая. */
   loadColorApps?: boolean;
+  /** Панель задач Windows. Нет поля у старых prefs подставляется при чтении. */
+  taskbarShown?: boolean;
+  /** Меню «Пуск» на Win. Нет поля = открывается. false — Lumen глушит, и из трея тоже. */
+  winMenu?: boolean;
   theme?: string;
   clipboardLayout?: string;
   /** actionId → "ctrl+shift+t" или "" (выкл). Отсутствует = дефолт. */

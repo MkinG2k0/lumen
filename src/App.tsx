@@ -44,6 +44,7 @@ import { NotesView } from "./views/notes";
 import { ObsidianView } from "./views/obsidian";
 import { BoardStream } from "./views/board-stream";
 import { PanelView } from "./views/panel";
+import { TaskbarView } from "./views/taskbar";
 import { PanelStudio } from "./views/panel-studio";
 import { translateHotkeyHint, type Hotkeys } from "./lib/hotkeys";
 import { applyTheme, readStoredTheme, writeStoredTheme } from "./lib/theme";
@@ -179,6 +180,10 @@ export default function App() {
   const [obsidianPath, setObsidianPath] = useState(String.raw`D:\Data\Obsidian Vault`);
   const [obsidianAppendLast, setObsidianAppendLast] = useState(true);
   const [loadColorApps, setLoadColorApps] = useState(false);
+  const [taskbarShown, setTaskbarShown] = useState(true);
+  const [taskbarBusy, setTaskbarBusy] = useState(false);
+  const [winMenu, setWinMenu] = useState(true);
+  const [winMenuBusy, setWinMenuBusy] = useState(false);
   const [obsidianNotes, setObsidianNotes] = useState<ObsidianNote[]>([]);
   const [obsidianBusy, setObsidianBusy] = useState(false);
   const [obsidianError, setObsidianError] = useState("");
@@ -273,6 +278,8 @@ export default function App() {
           setObsidianAppendLast(prefs.obsidianAppendLast);
         }
         setLoadColorApps(prefs.loadColorApps === true);
+        if (typeof prefs.taskbarShown === "boolean") setTaskbarShown(prefs.taskbarShown);
+        setWinMenu(prefs.winMenu !== false);
         setFeatures({ ...defaultFeatures(), ...prefs.features });
         let hints = readHotkeyHints();
         try {
@@ -800,6 +807,46 @@ export default function App() {
             } finally {
               await api.show("tools");
             }
+          }}
+        />
+      )}
+      {mode === "taskbar" && (
+        <TaskbarView
+          shown={taskbarShown}
+          busy={taskbarBusy}
+          menu={winMenu}
+          menuBusy={winMenuBusy}
+          onShown={(value) => {
+            if (!desktop()) {
+              setTaskbarShown(value);
+              return;
+            }
+            setTaskbarBusy(true);
+            void api
+              .setTaskbarShown(value)
+              .then((next) => {
+                setTaskbarShown(next.taskbarShown !== false);
+              })
+              .catch((reason: unknown) => {
+                say(reason instanceof Error ? reason.message : "Панель задач не переключилась");
+              })
+              .finally(() => setTaskbarBusy(false));
+          }}
+          onMenu={(value) => {
+            if (!desktop()) {
+              setWinMenu(value);
+              return;
+            }
+            setWinMenuBusy(true);
+            void api
+              .setWinMenu(value)
+              .then((next) => {
+                setWinMenu(next.winMenu !== false);
+              })
+              .catch((reason: unknown) => {
+                say(reason instanceof Error ? reason.message : "Меню Win не переключилось");
+              })
+              .finally(() => setWinMenuBusy(false));
           }}
         />
       )}

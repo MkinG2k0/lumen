@@ -17,6 +17,7 @@ const NAV: { id: Mode; label: string }[] = [
   { id: "tools", label: "Ещё" },
   { id: "cursor", label: "Cursor" },
   { id: "debug", label: "Debug" },
+  { id: "taskbar", label: "Тулбар" },
   { id: "panel", label: "Панель" },
   { id: "settings", label: "Настройки" },
 ];
@@ -138,11 +139,11 @@ export function Shell({
         </div>
       </header>
       <div className={mode === "chat" ? "flex min-h-0 flex-1 flex-col overflow-hidden px-[14px] pt-1 pb-3 [&>*]:min-h-0 [&>*]:flex-1" : "min-h-0 flex-1 overflow-auto px-[14px] pt-1 pb-3"}>{children}</div>
-      <nav className={`flex items-center justify-between px-2.5${hotkeyHints ? " pb-1" : " pb-2.5"}`}>
+      <nav className={`flex items-center justify-between overflow-x-auto px-2.5${hotkeyHints ? " pb-1" : " pb-2.5"}`}>
         {NAV.filter((item) => modeAllowed(item.id, features)).map((item) => (
           <button
             key={item.id}
-            className="inline-flex h-9 w-10 items-center justify-center rounded-[10px] border-0 bg-transparent p-0 text-muted [&_svg]:size-5 aria-[current=page]:bg-[var(--color-hover-strong)] aria-[current=page]:text-ink"
+            className="inline-flex h-9 w-10 shrink-0 items-center justify-center rounded-[10px] border-0 bg-transparent p-0 text-muted [&_svg]:size-5 aria-[current=page]:bg-[var(--color-hover-strong)] aria-[current=page]:text-ink"
             title={item.label}
             aria-label={item.label}
             aria-current={mode === item.id ? "page" : undefined}
@@ -174,6 +175,7 @@ export function Shell({
 }
 
 function gearTarget(mode: Mode, features: Features): FeatureId[] | null {
+  if (mode === "taskbar") return null;
   if (FEATURES.some((item) => item.id === mode)) return [mode as FeatureId];
   if (mode !== "tools") return null;
   const tools = (["timer", "dropper", "units"] as const).filter((id) => features[id]);

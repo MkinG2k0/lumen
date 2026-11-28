@@ -106,10 +106,10 @@ fn list_ports_uncached() -> Vec<PanelPortInfo> {
             let (ch340, product) = match info.port_type {
                 SerialPortType::UsbPort(usb) => {
                     let ch340 = usb.vid == 0x1A86;
-                    let product =
-                        usb.product
-                            .filter(|text| !text.trim().is_empty())
-                            .or_else(|| if ch340 { Some("CH340".into()) } else { None });
+                    let product = usb
+                        .product
+                        .filter(|text| !text.trim().is_empty())
+                        .or_else(|| if ch340 { Some("CH340".into()) } else { None });
                     (ch340, product)
                 }
                 _ => (false, None),

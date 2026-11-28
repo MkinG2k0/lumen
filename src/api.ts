@@ -500,6 +500,8 @@ export const api = {
           obsidianPath: String.raw`D:\Data\Obsidian Vault`,
           obsidianAppendLast: true,
           loadColorApps: false,
+          taskbarShown: true,
+          winMenu: true,
           theme: defaultUiTheme(),
           clipboardLayout: "grid",
           hotkeys: {},
@@ -517,6 +519,8 @@ export const api = {
   setAutostart: (value: boolean) => call<WindowPrefs>("set_autostart", { value }),
   setPinned: (value: boolean) => call<WindowPrefs>("set_pinned", { value }),
   setFeature: (id: FeatureId, value: boolean) => call<WindowPrefs>("set_feature", { id, value }),
+  setTaskbarShown: (value: boolean) => call<WindowPrefs>("set_taskbar_shown", { value }),
+  setWinMenu: (value: boolean) => call<WindowPrefs>("set_win_menu", { value }),
   setObsidianPath: (path: string) => call<WindowPrefs>("set_obsidian_path", { path }),
   setObsidianAppendLast: (value: boolean) =>
     call<WindowPrefs>("set_obsidian_append_last", { value }),

@@ -43,7 +43,11 @@ pub fn notes_add(state: State<'_, AppState>, text: String) -> Result<Vec<Note>, 
 }
 
 #[tauri::command]
-pub fn notes_update(state: State<'_, AppState>, id: String, text: String) -> Result<Vec<Note>, String> {
+pub fn notes_update(
+    state: State<'_, AppState>,
+    id: String,
+    text: String,
+) -> Result<Vec<Note>, String> {
     let text = text.trim().to_string();
     if text.is_empty() {
         return Err("Заметка пустая".into());

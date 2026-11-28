@@ -30,6 +30,7 @@ mod tops;
 mod translate;
 mod vault;
 mod window;
+mod winkey;
 
 use std::sync::Mutex;
 
@@ -241,6 +242,8 @@ pub fn run() {
             window::set_autostart,
             window::set_pinned,
             window::set_feature,
+            window::set_taskbar_shown,
+            window::set_win_menu,
             window::set_obsidian_path,
             window::set_obsidian_append_last,
             window::set_load_color_apps,
@@ -251,12 +254,21 @@ pub fn run() {
         .run(|app, event| match event {
             tauri::RunEvent::Ready => {
                 if let Some(state) = app.try_state::<AppState>() {
-                    let show = guard(&state.prefs).features.taskbar;
+                    let show = guard(&state.prefs).taskbar_shown;
+                    let block_menu = !guard(&state.prefs).win_menu;
                     let root = state.root.clone();
                     taskbar::boot(&root, show);
+                    if block_menu {
+                        if let Err(err) = winkey::set_blocked(true) {
+                            debug::note("error", format!("меню Win: {err}"));
+                        }
+                    }
                 }
             }
-            tauri::RunEvent::Exit => taskbar::restore_on_exit(),
+            tauri::RunEvent::Exit => {
+                winkey::shutdown();
+                taskbar::restore_on_exit();
+            }
             _ => {}
         });
 }

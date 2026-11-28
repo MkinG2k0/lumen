@@ -365,7 +365,7 @@ export function SettingsView({
                       aria-pressed={on}
                       title={
                         feature.id === "taskbar"
-                          ? "Нижняя панель Windows. Вкл — показать, выкл — спрятать"
+                          ? "Экран в нижнем меню. Панель Windows включается уже на нём"
                           : undefined
                       }
                       onClick={() => run(() => onFeature(feature.id, !on))}

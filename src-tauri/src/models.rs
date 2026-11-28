@@ -201,7 +201,7 @@ pub struct Features {
     pub dispatcher: bool,
     pub obsidian: bool,
     pub debug: bool,
-    /// Нижняя панель задач Windows. true — показана, false — спрятана.
+    /// Экран «Тулбар» в меню. Панель Windows включается отдельно, на этом экране.
     #[serde(default = "feature_on")]
     pub taskbar: bool,
 }
@@ -378,6 +378,12 @@ pub struct WindowPrefs {
     /// Нагрузка: цвет каждого приложения на полосе. По умолчанию выкл, полоса белая.
     #[serde(default)]
     pub load_color_apps: bool,
+    /// Нижняя панель Windows. true — показана. Старые prefs хранили это в features.taskbar.
+    #[serde(default = "default_true")]
+    pub taskbar_shown: bool,
+    /// Меню «Пуск» на клавишу Win. true — открывается. false — Lumen его глушит, и из трея тоже.
+    #[serde(default = "default_true")]
+    pub win_menu: bool,
     #[serde(default = "default_theme")]
     pub theme: String,
     /// Вид буфера: `grid` или `list`.
@@ -405,6 +411,8 @@ impl Default for WindowPrefs {
             obsidian_path: default_obsidian_path(),
             obsidian_append_last: true,
             load_color_apps: false,
+            taskbar_shown: true,
+            win_menu: true,
             theme: default_theme(),
             clipboard_layout: default_clipboard_layout(),
             hotkeys: std::collections::HashMap::new(),
@@ -689,4 +697,15 @@ pub fn fnv(bytes: &[u8]) -> u64 {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WindowPrefs;
+
+    #[test]
+    fn old_prefs_keep_the_win_menu() {
+        let prefs: WindowPrefs = serde_json::from_str("{}").expect("prefs");
+        assert!(prefs.win_menu);
+    }
 }

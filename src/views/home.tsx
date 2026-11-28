@@ -18,6 +18,7 @@ const COMMANDS: Command[] = [
   { title: "Таймер, пипетка, единицы", hint: "инструменты", mode: "tools" },
   { title: "Лимиты Cursor", hint: "план и расход", mode: "cursor" },
   { title: "Debug", hint: "память, процессы, логи", mode: "debug" },
+  { title: "Тулбар", hint: "панель задач Windows", mode: "taskbar" },
   { title: "Панель", hint: "экран на столе", mode: "panel" },
 ];
 

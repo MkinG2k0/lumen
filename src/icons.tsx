@@ -166,6 +166,7 @@ function modePaths(mode: Mode): ReactNode {
     case "cursor":
     case "chat":
     case "debug":
+    case "taskbar":
       return featurePaths(mode);
     case "tools":
       return (
