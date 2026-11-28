@@ -1,4 +1,7 @@
 import type { Features } from "./features/catalog";
+import type { DockPrefs } from "./features/taskbar/model";
+
+export type { DockPrefs };
 
 export const MODES = [
   "home",
@@ -274,6 +277,8 @@ export type WindowPrefs = {
   taskbarShown?: boolean;
   /** Меню «Пуск» на Win. Нет поля = открывается. false — Lumen глушит, и из трея тоже. */
   winMenu?: boolean;
+  /** Свой тулбар. На экране только когда панель Windows скрыта. */
+  dock?: DockPrefs;
   theme?: string;
   clipboardLayout?: string;
   /** actionId → "ctrl+shift+t" или "" (выкл). Отсутствует = дефолт. */

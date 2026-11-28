@@ -371,6 +371,104 @@ fn default_last_mode() -> String {
     "home".into()
 }
 
+fn default_dock_monitor() -> String {
+    "primary".into()
+}
+
+fn default_dock_accent() -> String {
+    "#EABB39".into()
+}
+
+/// Свой тулбар на месте панели Windows. Появляется, только когда панель скрыта.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DockPrefs {
+    pub enabled: bool,
+    pub height: u32,
+    pub icon: u32,
+    pub radius: u32,
+    pub opacity: u32,
+    pub blur: bool,
+    pub margin: u32,
+    pub gap: u32,
+    pub start: bool,
+    pub label: bool,
+    pub label_len: u32,
+    pub date: bool,
+    pub seconds: bool,
+    pub hour24: bool,
+    pub lang: bool,
+    pub network: bool,
+    pub volume: bool,
+    pub tray: bool,
+    pub tray_hidden: bool,
+    pub minimize_active: bool,
+    pub over_fullscreen: bool,
+    pub monitor: String,
+    pub accent_system: bool,
+    pub accent: String,
+}
+
+impl Default for DockPrefs {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            height: 52,
+            icon: 22,
+            radius: 14,
+            opacity: 92,
+            blur: true,
+            margin: 8,
+            gap: 2,
+            start: true,
+            label: true,
+            label_len: 18,
+            date: true,
+            seconds: false,
+            hour24: false,
+            lang: true,
+            network: true,
+            volume: true,
+            tray: true,
+            tray_hidden: false,
+            minimize_active: true,
+            over_fullscreen: false,
+            monitor: default_dock_monitor(),
+            accent_system: true,
+            accent: default_dock_accent(),
+        }
+    }
+}
+
+impl DockPrefs {
+    pub fn clamped(mut self) -> Self {
+        self.height = self.height.clamp(40, 72);
+        self.icon = self.icon.clamp(16, 32);
+        self.radius = self.radius.clamp(0, 36);
+        self.opacity = self.opacity.clamp(40, 100);
+        self.margin = self.margin.clamp(0, 32);
+        self.gap = self.gap.clamp(0, 16);
+        self.label_len = self.label_len.clamp(4, 36);
+        if self.monitor != "cursor" {
+            self.monitor = default_dock_monitor();
+        }
+        let accent = self.accent.trim();
+        self.accent = if is_hex_color(accent) {
+            accent.to_ascii_uppercase()
+        } else {
+            default_dock_accent()
+        };
+        self
+    }
+}
+
+fn is_hex_color(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 7
+        && bytes[0] == b'#'
+        && bytes[1..].iter().all(|byte| byte.is_ascii_hexdigit())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WindowPrefs {
@@ -403,6 +501,9 @@ pub struct WindowPrefs {
     /// Меню «Пуск» на клавишу Win. true — открывается. false — Lumen его глушит, и из трея тоже.
     #[serde(default = "default_true")]
     pub win_menu: bool,
+    /// Свой тулбар. Виден на экране, только когда `taskbar_shown == false` и `enabled`.
+    #[serde(default)]
+    pub dock: DockPrefs,
     #[serde(default = "default_theme")]
     pub theme: String,
     /// Вид буфера: `grid` или `list`.
@@ -432,6 +533,7 @@ impl Default for WindowPrefs {
             load_color_apps: false,
             taskbar_shown: true,
             win_menu: true,
+            dock: DockPrefs::default(),
             theme: default_theme(),
             clipboard_layout: default_clipboard_layout(),
             hotkeys: std::collections::HashMap::new(),

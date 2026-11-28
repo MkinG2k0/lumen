@@ -12,6 +12,7 @@ import {
   type PanelStreamStatus,
   type PanelWifiConfig,
 } from "./panel";
+import { defaultDock, type DockLive, type DockPrefs, type DockSnapshot } from "./features/taskbar/model";
 import { DEFAULT_AI_ENDPOINT, defaultFeatures, defaultUiTheme, type AiConfigStatus, type ChatThread, type ChatTurn, type Clip, type ClipboardLayout, type CursorStatus, type DebugSnapshot, type DeviceBattery, type FeatureId, type GrokUsage, type KeyStatus, type KillResult, type MachineStats, type Note, type ObsidianNote, type OcrResult, type UiTheme, type WindowPrefs } from "./types";
 
 export function desktop(): boolean {
@@ -530,6 +531,7 @@ export const api = {
           loadColorApps: false,
           taskbarShown: true,
           winMenu: true,
+          dock: defaultDock(),
           theme: defaultUiTheme(),
           clipboardLayout: "grid",
           hotkeys: {},
@@ -549,6 +551,25 @@ export const api = {
   setFeature: (id: FeatureId, value: boolean) => call<WindowPrefs>("set_feature", { id, value }),
   setTaskbarShown: (value: boolean) => call<WindowPrefs>("set_taskbar_shown", { value }),
   setWinMenu: (value: boolean) => call<WindowPrefs>("set_win_menu", { value }),
+  setDock: (value: DockPrefs) => call<WindowPrefs>("set_dock", { value }),
+  dockBoot: () => call<DockLive>("dock_boot"),
+  dockSnapshot: () =>
+    desktop()
+      ? call<DockSnapshot>("dock_snapshot")
+      : Promise.resolve({
+          apps: [],
+          tray: [],
+          lang: "РУС",
+          online: true,
+          volume: 40,
+          muted: false,
+          accent: "#EABB39",
+          fullscreen: false,
+        }),
+  dockActivate: (hwnd: string, minimize: boolean) => call<void>("dock_activate", { hwnd, minimize }),
+  dockClose: (hwnd: string) => call<void>("dock_close", { hwnd }),
+  dockStart: () => call<void>("dock_start"),
+  dockTrayClick: (id: string) => call<void>("dock_tray_click", { id }),
   setObsidianPath: (path: string) => call<WindowPrefs>("set_obsidian_path", { path }),
   setObsidianAppendLast: (value: boolean) =>
     call<WindowPrefs>("set_obsidian_append_last", { value }),

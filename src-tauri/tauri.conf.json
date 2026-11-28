@@ -63,6 +63,23 @@
         "dragDropEnabled": false
       },
       {
+        "label": "dock",
+        "title": "Тулбар",
+        "url": "index.html?dock=1",
+        "width": 720,
+        "height": 52,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focusable": false,
+        "visible": false,
+        "shadow": false,
+        "center": false,
+        "dragDropEnabled": false
+      },
+      {
         "label": "studio",
         "title": "Кастомизация экрана",
         "url": "index.html",

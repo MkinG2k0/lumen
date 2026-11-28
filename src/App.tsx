@@ -15,6 +15,7 @@ import { DispatcherScreen } from "./features/dispatcher/screen";
 import { LoadScreen } from "./features/load/screen";
 import { NotesScreen } from "./features/notes/screen";
 import { ObsidianScreen } from "./features/obsidian/screen";
+import { clampDock, defaultDock, type DockPrefs } from "./features/taskbar/model";
 import { TaskbarView } from "./features/taskbar/view";
 import { ToolsView } from "./features/tools/view";
 import { TranslateView } from "./features/translate/view";
@@ -105,6 +106,7 @@ export default function App() {
   const [taskbarBusy, setTaskbarBusy] = useState(false);
   const [winMenu, setWinMenu] = useState(true);
   const [winMenuBusy, setWinMenuBusy] = useState(false);
+  const [dock, setDock] = useState<DockPrefs>(defaultDock);
   const [features, setFeatures] = useState<Features>(defaultFeatures);
   const [timer, setTimer] = useState<TimerState>({
     running: false,
@@ -154,6 +156,7 @@ export default function App() {
         setLoadColorApps(prefs.loadColorApps === true);
         if (typeof prefs.taskbarShown === "boolean") setTaskbarShown(prefs.taskbarShown);
         setWinMenu(prefs.winMenu !== false);
+        if (prefs.dock) setDock(clampDock(prefs.dock));
         setFeatures({ ...defaultFeatures(), ...prefs.features });
         let hints = readHotkeyHints();
         try {
@@ -513,6 +516,15 @@ export default function App() {
                 say(reason instanceof Error ? reason.message : "Меню Win не переключилось");
               })
               .finally(() => setWinMenuBusy(false));
+          }}
+          dock={dock}
+          onDock={(value) => {
+            const next = clampDock(value);
+            setDock(next);
+            if (!desktop()) return;
+            void api.setDock(next).catch((reason: unknown) => {
+              say(reason instanceof Error ? reason.message : "Тулбар не сохранился");
+            });
           }}
         />
       )}

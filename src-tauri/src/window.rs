@@ -305,7 +305,7 @@ pub fn load_prefs(root: &Path) -> WindowPrefs {
     prefs
 }
 
-fn write_prefs(root: &Path, prefs: &WindowPrefs) -> Result<(), String> {
+pub(crate) fn write_prefs(root: &Path, prefs: &WindowPrefs) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(prefs).map_err(|err| err.to_string())?;
     std::fs::write(root.join("window.json"), bytes).map_err(|err| err.to_string())
 }
@@ -1280,6 +1280,7 @@ pub fn set_feature(
 
 #[tauri::command]
 pub fn set_taskbar_shown(
+    app: AppHandle,
     state: tauri::State<'_, AppState>,
     value: bool,
 ) -> Result<WindowPrefs, String> {
@@ -1295,6 +1296,7 @@ pub fn set_taskbar_shown(
         guard(&state.prefs).taskbar_shown = before;
         return Err(err);
     }
+    crate::dock::sync(&app, &snapshot);
     Ok(snapshot)
 }
 

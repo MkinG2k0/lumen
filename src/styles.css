@@ -458,4 +458,219 @@ html.caret-owned textarea {
   }
 }
 
+html.dock-win,
+html.dock-win body,
+html.dock-win #root {
+  height: auto;
+  background: transparent;
+  overflow: hidden;
+}
+
+html.dock-preview,
+html.dock-preview body,
+html.dock-preview #root {
+  height: 100%;
+  background: #000;
+}
+
+.dock-stage {
+  display: flex;
+  min-height: 100%;
+  align-items: flex-end;
+  justify-content: center;
+  background: #000;
+  padding: 0 12px 12px;
+}
+
+.dock-host {
+  display: inline-block;
+  line-height: 0;
+}
+
+.dock {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: 100%;
+  height: var(--dock-h, 52px);
+  padding: 0 8px 0 4px;
+  color: #f4f4f4;
+  font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  background: rgba(16, 16, 16, var(--dock-alpha, 0.92));
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: var(--dock-radius, 14px);
+  user-select: none;
+  line-height: normal;
+}
+
+.dock.is-blur {
+  backdrop-filter: blur(28px) saturate(1.25);
+}
+
+.dock.is-preview {
+  pointer-events: none;
+  max-width: none;
+}
+
+.dock-sep {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 6px;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.dock-start,
+.dock-app,
+.dock-tray-btn,
+.dock-sys {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+}
+
+.dock-start,
+.dock-app {
+  height: calc(var(--dock-h, 52px) - 12px);
+  min-width: calc(var(--dock-icon, 22px) + 16px);
+  border-radius: 8px;
+}
+
+.dock-start {
+  width: calc(var(--dock-icon, 22px) + 18px);
+}
+
+.dock-start:hover,
+.dock-app:hover,
+.dock-tray-btn:hover,
+.dock-sys:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.dock-apps {
+  display: flex;
+  align-items: center;
+  gap: var(--dock-gap, 2px);
+  min-width: 0;
+}
+
+.dock-app {
+  position: relative;
+  gap: 8px;
+  padding: 0 8px;
+}
+
+.dock-app.is-active {
+  background: #302720;
+  padding: 0 12px 0 8px;
+}
+
+.dock-app.is-active:hover {
+  background: #3a3129;
+}
+
+.dock-app img,
+.dock-tray-btn img,
+.dock-fallback {
+  width: var(--dock-icon, 22px);
+  height: var(--dock-icon, 22px);
+  object-fit: contain;
+  flex: none;
+}
+
+.dock-tray-btn {
+  width: 22px;
+  height: 22px;
+}
+
+.dock-tray-btn img {
+  width: 16px;
+  height: 16px;
+}
+
+.dock-label {
+  overflow: hidden;
+  color: #f3f3f3;
+  font-size: 12px;
+  line-height: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dock-accent {
+  position: absolute;
+  right: 7px;
+  bottom: 2px;
+  left: 7px;
+  height: 3px;
+  border-radius: 2px;
+}
+
+.dock-fallback,
+.dock-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: #2a2a2a;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.dock-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 99px;
+}
+
+.dock-tray {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 0 2px;
+}
+
+.dock-lang {
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.dock-clock {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  min-width: 74px;
+  padding: 0 6px 0 2px;
+  line-height: 1.15;
+}
+
+.dock-clock b {
+  color: #fff;
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.dock-clock small {
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dock-range {
+  accent-color: var(--color-signal);
+}
+
 

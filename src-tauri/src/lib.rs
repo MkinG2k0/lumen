@@ -8,6 +8,7 @@ mod chat;
 mod clipboard;
 mod cursorinfo;
 mod debug;
+mod dock;
 mod devices;
 mod dispatcher;
 mod grok;
@@ -143,6 +144,18 @@ pub fn run() {
                 });
             }
 
+            if let Some(dock) = app.get_webview_window("dock") {
+                let handle = app.handle().clone();
+                dock.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        if let Some(window) = handle.get_webview_window("dock") {
+                            let _ = window.hide();
+                        }
+                    }
+                });
+            }
+
             if let Some(win) = app.get_webview_window("main") {
                 let handle = app.handle().clone();
                 window::fit_shape(&win, true);
@@ -271,6 +284,13 @@ pub fn run() {
             window::set_feature,
             window::set_taskbar_shown,
             window::set_win_menu,
+            dock::dock_boot,
+            dock::dock_snapshot,
+            dock::dock_activate,
+            dock::dock_close,
+            dock::dock_start,
+            dock::dock_tray_click,
+            dock::set_dock,
             window::set_obsidian_path,
             window::set_obsidian_append_last,
             window::set_load_color_apps,
@@ -281,10 +301,12 @@ pub fn run() {
         .run(|app, event| match event {
             tauri::RunEvent::Ready => {
                 if let Some(state) = app.try_state::<AppState>() {
-                    let show = guard(&state.prefs).taskbar_shown;
-                    let block_menu = !guard(&state.prefs).win_menu;
+                    let prefs = guard(&state.prefs).clone();
+                    let show = prefs.taskbar_shown;
+                    let block_menu = !prefs.win_menu;
                     let root = state.root.clone();
                     taskbar::boot(&root, show);
+                    dock::sync(app, &prefs);
                     if block_menu {
                         if let Err(err) = winkey::set_blocked(true) {
                             debug::note("error", format!("меню Win: {err}"));
