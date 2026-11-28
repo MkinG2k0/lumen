@@ -2,16 +2,21 @@
 //! Окно `dock` показывается только когда панель Windows скрыта и тулбар включён.
 //! Календарь, сеть и звук здесь только значки: выезжающие панели не делаем.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use image::ImageEncoder;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State};
 use windows::core::BOOL;
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmGetColorizationColor, DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetColorizationColor, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMNCRP_DISABLED,
+    DWMWA_CLOAKED, DWMWA_NCRENDERING_POLICY, DWMWINDOWATTRIBUTE,
+};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW,
     MonitorFromWindow, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
@@ -29,21 +34,28 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
     KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LWIN, VK_MENU,
 };
-use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON};
+use windows::Win32::UI::Shell::{
+    SHDefExtractIconW, SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, DestroyIcon, DrawIconEx, EnumChildWindows, EnumWindows, FindWindowExW,
-    FindWindowW, GetClassLongPtrW, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindow,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, PostMessageW, SendMessageTimeoutW, SendNotifyMessageW,
-    SetForegroundWindow, ShowWindow, ShowWindowAsync, DI_NORMAL, GCLP_HICON, GCLP_HICONSM,
-    GWL_EXSTYLE, GW_OWNER, HICON, SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_MINIMIZE, SW_RESTORE,
-    WINDOW_EX_STYLE, WM_CLOSE, WM_GETICON, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    FindWindowW, GetAncestor, GetClassLongPtrW, GetClassNameW, GetClientRect, GetCursorPos,
+    GetForegroundWindow,
+    GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible, PostMessageW, SendMessageTimeoutW, SendNotifyMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, ShowWindowAsync, DI_NORMAL,
+    GCLP_HICON, GCLP_HICONSM, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HICON, HWND_TOPMOST,
+    SMTO_ABORTIFHUNG, SMTO_BLOCK, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE,
+    WM_CLOSE, WM_GETICON, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_STATICEDGE,
+    WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+    WS_THICKFRAME,
 };
 
 use crate::models::{DockPrefs, WindowPrefs};
 use crate::state::{guard, AppState};
 
-const ICON_PX: i32 = 32;
+const ICON_PX: i32 = 128;
 const TB_BUTTONCOUNT: u32 = 0x0418;
 const TB_GETBUTTON: u32 = 0x0417;
 const TB_GETITEMRECT: u32 = 0x041D;
@@ -89,6 +101,37 @@ pub struct DockLive {
 }
 
 static ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static PLACED: Mutex<Option<Placed>> = Mutex::new(None);
+static SHOWN: AtomicBool = AtomicBool::new(false);
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+static REVEALED: AtomicBool = AtomicBool::new(true);
+static SLIDE_GEN: AtomicU64 = AtomicU64::new(0);
+static ARMED: AtomicBool = AtomicBool::new(false);
+static PLACE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy)]
+struct Bounds {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+#[derive(Clone, Copy)]
+struct Placed {
+    logical_w: f64,
+    logical_h: f64,
+    rest_y: i32,
+    rest_h: i32,
+    margin_px: i32,
+    peek_px: i32,
+    mon_x: i32,
+    mon_y: i32,
+    mon_w: i32,
+    mon_h: i32,
+    zone_px: i32,
+    bounds: Bounds,
+}
 
 fn icon_cache() -> &'static Mutex<HashMap<String, String>> {
     static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
@@ -101,38 +144,571 @@ fn tray_slot() -> &'static Mutex<HashMap<String, (usize, u32, usize)>> {
 }
 
 pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
+    if !ARMED.swap(true, Ordering::SeqCst) && prefs.dock.auto_hide {
+        REVEALED.store(false, Ordering::SeqCst);
+    }
     let show = dock_visible(prefs.taskbar_shown, prefs.dock.enabled);
     if let Some(window) = app.get_webview_window("dock") {
         if show {
-            rough_place(&window, prefs.dock.margin, prefs.dock.height);
-            let _ = window.show();
-            let _ = window.set_always_on_top(true);
-        } else {
+            let fresh = !SHOWN.swap(true, Ordering::SeqCst);
+            let (width, _) = remembered_size(prefs.dock.height);
+            let height = prefs.dock.height as f64;
+            if place_dock(&window, &prefs.dock, width, height).is_some() {
+                show_placed(app, &window);
+            }
+            if fresh {
+                let epoch = EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
+                settle(app.clone(), epoch);
+            }
+        } else if SHOWN.swap(false, Ordering::SeqCst) {
+            EPOCH.fetch_add(1, Ordering::SeqCst);
             let _ = window.hide();
         }
     }
-    let _ = app.emit(
-        "dock-prefs",
-        &DockLive {
-            taskbar_shown: prefs.taskbar_shown,
-            dock: prefs.dock.clone(),
-        },
-    );
+    arm_hotzone(app);
+    let live = DockLive {
+        taskbar_shown: prefs.taskbar_shown,
+        dock: prefs.dock.clone(),
+    };
+    let _ = app.emit("dock-prefs", &live);
+    if let Some(dock) = app.get_webview_window("dock") {
+        let _ = dock.emit("dock-prefs", &live);
+    }
 }
 
-fn rough_place(window: &tauri::WebviewWindow, margin: u32, height: u32) {
-    let Ok(Some(monitor)) = window.primary_monitor() else {
+#[tauri::command]
+pub fn dock_place(app: AppHandle, state: State<'_, AppState>, width: f64, height: f64, seq: u64) -> f64 {
+    if !claim_place_seq(seq) {
+        return remembered_logical();
+    }
+    let prefs = guard(&state.prefs).dock.clone();
+    let Some(window) = app.get_webview_window("dock") else {
+        return 0.0;
+    };
+    // Высоту берём из сохранённых настроек: замер окна часто ещё старый и откатывал ползунок.
+    let height = prefer_saved_height(prefs.height, height);
+    let Some(logical) = place_dock(&window, &prefs, width, height) else {
+        return 0.0;
+    };
+    if SHOWN.load(Ordering::SeqCst) {
+        show_placed(&app, &window);
+    }
+    logical
+}
+
+fn claim_place_seq(seq: u64) -> bool {
+    let mut current = PLACE_SEQ.load(Ordering::SeqCst);
+    loop {
+        if seq < current {
+            return false;
+        }
+        match PLACE_SEQ.compare_exchange(current, seq, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return true,
+            Err(now) => current = now,
+        }
+    }
+}
+
+pub(crate) fn prefer_saved_height(saved: u32, measured: f64) -> f64 {
+    let saved = saved as f64;
+    if saved.is_finite() && saved >= 1.0 {
+        saved
+    } else if measured.is_finite() && measured >= 1.0 {
+        measured
+    } else {
+        1.0
+    }
+}
+
+fn remembered_logical() -> f64 {
+    PLACED
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .map(|slot| slot.logical_w)
+        .unwrap_or(0.0)
+}
+
+fn remembered_size(fallback_h: u32) -> (f64, f64) {
+    PLACED
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .map(|slot| (slot.logical_w, slot.logical_h))
+        .unwrap_or((720.0, fallback_h as f64))
+}
+
+/// Низ по центру в физических пикселях.
+/// LogicalPosition до первого show берёт scale 1 и поднимает окно вверх,
+/// а WebView2 после show иногда возвращает позицию по умолчанию.
+fn place_dock(window: &tauri::WebviewWindow, prefs: &DockPrefs, width: f64, height: f64) -> Option<f64> {
+    if !width.is_finite() || !height.is_finite() || width < 8.0 || height < 8.0 {
+        return None;
+    }
+    let Some(monitor) = dock_monitor(window, &prefs.monitor) else {
+        return None;
+    };
+    SLIDE_GEN.fetch_add(1, Ordering::SeqCst);
+    let pos = monitor.position();
+    let size = monitor.size();
+    let scale = monitor.scale_factor();
+    let scale = if scale.is_finite() { scale.max(0.5) } else { 1.0 };
+    let (x, y, w, h, logical) = dock_bounds(
+        pos.x,
+        pos.y,
+        size.width,
+        size.height,
+        scale,
+        width,
+        height,
+        prefs.margin,
+    );
+    let mon_h = size.height.max(1) as f64;
+    let height_px = (height * scale).round().clamp(1.0, mon_h);
+    let margin_px = (prefs.margin as f64 * scale)
+        .round()
+        .clamp(0.0, (mon_h - height_px).max(0.0)) as i32;
+    let peek_px = dock_peek_px(scale);
+    let revealed = !prefs.auto_hide || REVEALED.load(Ordering::SeqCst);
+    let (applied_y, applied_h) =
+        dock_applied_box(y, h, margin_px, peek_px, prefs.auto_hide, revealed);
+    let zone_px = (prefs.reveal_zone as f64 * scale)
+        .round()
+        .clamp(1.0, mon_h.max(1.0)) as i32;
+    let placed = Placed {
+        logical_w: width,
+        logical_h: height,
+        rest_y: y,
+        rest_h: h,
+        margin_px,
+        peek_px,
+        mon_x: pos.x,
+        mon_y: pos.y,
+        mon_w: size.width.max(1) as i32,
+        mon_h: size.height.max(1) as i32,
+        zone_px,
+        bounds: Bounds {
+            x,
+            y: applied_y,
+            w,
+            h: applied_h,
+        },
+    };
+    *PLACED.lock().unwrap_or_else(|err| err.into_inner()) = Some(placed);
+    apply_bounds(window, placed.bounds);
+    Some(logical)
+}
+
+/// Насколько окно уезжает за нижний край: на экране остаётся тонкая полоска.
+pub(crate) fn dock_peek_y(rest_y: i32, height: i32, margin_px: i32, peek: i32) -> i32 {
+    let peek = peek.clamp(1, height.max(1));
+    rest_y + height + margin_px - peek
+}
+
+fn dock_peek_px(scale: f64) -> i32 {
+    let scale = if scale.is_finite() { scale.max(0.5) } else { 1.0 };
+    (4.0 * scale).round().clamp(4.0, 12.0) as i32
+}
+
+/// Высота и верх окна: спрятанный тулбар — только полоска, без лишнего поля под тень.
+pub(crate) fn dock_applied_box(
+    rest_y: i32,
+    rest_h: i32,
+    margin_px: i32,
+    peek_px: i32,
+    auto_hide: bool,
+    revealed: bool,
+) -> (i32, i32) {
+    if auto_hide && !revealed {
+        (
+            dock_peek_y(rest_y, rest_h, margin_px, peek_px),
+            peek_px.clamp(1, rest_h.max(1)),
+        )
+    } else if auto_hide {
+        (rest_y, rest_h.saturating_add(margin_px.max(0)))
+    } else {
+        (rest_y, rest_h.max(1))
+    }
+}
+
+pub(crate) fn dock_ease(t: f64) -> f64 {
+    let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 1.0 };
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// Курсор в полосе у нижнего края монитора или уже над самим тулбаром.
+pub(crate) fn dock_wants_open(
+    x: i32,
+    y: i32,
+    mon_x: i32,
+    mon_y: i32,
+    mon_w: i32,
+    mon_h: i32,
+    zone_px: i32,
+    dock: (i32, i32, i32, i32),
+) -> bool {
+    let bottom = mon_y.saturating_add(mon_h);
+    let zone = zone_px.max(1);
+    let in_zone = x >= mon_x
+        && x < mon_x.saturating_add(mon_w.max(0))
+        && y >= bottom.saturating_sub(zone)
+        && y < bottom;
+    let (dx, dy, dw, dh) = dock;
+    let over = dw > 0
+        && dh > 0
+        && x >= dx
+        && x < dx.saturating_add(dw)
+        && y >= dy
+        && y < dy.saturating_add(dh);
+    in_zone || over
+}
+
+fn arm_hotzone(app: &AppHandle) {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut hide_at: Option<Instant> = None;
+        loop {
+            std::thread::sleep(Duration::from_millis(40));
+            if !SHOWN.load(Ordering::SeqCst) {
+                hide_at = None;
+                continue;
+            }
+            let Some(state) = app.try_state::<AppState>() else {
+                continue;
+            };
+            let (auto, shown, enabled) = {
+                let prefs = guard(&state.prefs);
+                (prefs.dock.auto_hide, prefs.taskbar_shown, prefs.dock.enabled)
+            };
+            if !auto || !dock_visible(shown, enabled) {
+                hide_at = None;
+                continue;
+            }
+            let Some(hot) = cursor_wants_dock() else {
+                continue;
+            };
+            if hot {
+                hide_at = None;
+                if !REVEALED.load(Ordering::SeqCst) {
+                    REVEALED.store(true, Ordering::SeqCst);
+                    post_slide(&app, true);
+                }
+            } else if REVEALED.load(Ordering::SeqCst) {
+                let due = hide_at.get_or_insert_with(|| Instant::now() + Duration::from_millis(300));
+                if Instant::now() >= *due {
+                    hide_at = None;
+                    REVEALED.store(false, Ordering::SeqCst);
+                    post_slide(&app, false);
+                }
+            } else {
+                hide_at = None;
+            }
+        }
+    });
+}
+
+fn cursor_wants_dock() -> Option<bool> {
+    let slot = (*PLACED.lock().unwrap_or_else(|err| err.into_inner()))?;
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point).ok()? };
+    Some(dock_wants_open(
+        point.x,
+        point.y,
+        slot.mon_x,
+        slot.mon_y,
+        slot.mon_w,
+        slot.mon_h,
+        slot.zone_px,
+        (slot.bounds.x, slot.bounds.y, slot.bounds.w, slot.bounds.h),
+    ))
+}
+
+fn post_slide(app: &AppHandle, open: bool) {
+    let app = app.clone();
+    let _ = app.clone().run_on_main_thread(move || {
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        let (auto, ms, shown, enabled) = {
+            let prefs = guard(&state.prefs);
+            let ms = if open { prefs.dock.show_ms } else { prefs.dock.hide_ms };
+            (prefs.dock.auto_hide, ms, prefs.taskbar_shown, prefs.dock.enabled)
+        };
+        if !SHOWN.load(Ordering::SeqCst) || !auto || !dock_visible(shown, enabled) {
+            return;
+        }
+        slide_dock(&app, open, ms.min(1500), true);
+    });
+}
+
+fn dock_monitor(window: &tauri::WebviewWindow, which: &str) -> Option<tauri::Monitor> {
+    let Ok(monitors) = window.available_monitors() else {
+        return None;
+    };
+    if which == "cursor" {
+        if let Ok(cursor) = window.cursor_position() {
+            if let Some(hit) = monitors.iter().find(|monitor| {
+                let pos = monitor.position();
+                let size = monitor.size();
+                cursor.x >= pos.x as f64
+                    && cursor.x < pos.x as f64 + size.width as f64
+                    && cursor.y >= pos.y as f64
+                    && cursor.y < pos.y as f64 + size.height as f64
+            }) {
+                return Some(hit.clone());
+            }
+        }
+    }
+    window
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| monitors.into_iter().next())
+}
+
+pub(crate) fn dock_bounds(
+    origin_x: i32,
+    origin_y: i32,
+    mon_w: u32,
+    mon_h: u32,
+    scale: f64,
+    logical_w: f64,
+    logical_h: f64,
+    margin: u32,
+) -> (i32, i32, i32, i32, f64) {
+    let scale = if scale.is_finite() { scale.max(0.5) } else { 1.0 };
+    let logical_w = if logical_w.is_finite() { logical_w.max(1.0) } else { 1.0 };
+    let logical_h = if logical_h.is_finite() { logical_h.max(1.0) } else { 1.0 };
+    let mon_w = mon_w.max(1) as f64;
+    let mon_h = mon_h.max(1) as f64;
+    let pad = (8.0 * scale).min((mon_w - 1.0).max(0.0));
+    let width = (logical_w * scale).round().clamp(1.0, (mon_w - pad).max(1.0));
+    let height = (logical_h * scale).round().clamp(1.0, mon_h);
+    let margin_px = (margin as f64 * scale)
+        .round()
+        .clamp(0.0, (mon_h - height).max(0.0));
+    let x = origin_x as f64 + (mon_w - width) / 2.0;
+    let y = origin_y as f64 + mon_h - height - margin_px;
+    (
+        x.round() as i32,
+        y.round() as i32,
+        width.round() as i32,
+        height.round() as i32,
+        width / scale,
+    )
+}
+
+fn apply_bounds(window: &tauri::WebviewWindow, bounds: Bounds) {
+    if !bounds_match(window, bounds) {
+        let _ = window.set_size(PhysicalSize::new(bounds.w.max(1) as u32, bounds.h.max(1) as u32));
+        let _ = window.set_position(PhysicalPosition::new(bounds.x, bounds.y));
+        if let Ok(foreign) = window.hwnd() {
+            unsafe {
+                let _ = SetWindowPos(
+                    HWND(foreign.0),
+                    None,
+                    bounds.x,
+                    bounds.y,
+                    bounds.w.max(1),
+                    bounds.h.max(1),
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+    if let Ok(foreign) = window.hwnd() {
+        strip_chrome(HWND(foreign.0));
+    }
+}
+
+fn bounds_match(window: &tauri::WebviewWindow, bounds: Bounds) -> bool {
+    let Ok(foreign) = window.hwnd() else {
+        return false;
+    };
+    let mut rect = RECT::default();
+    if window_rect(HWND(foreign.0), &mut rect).is_err() {
+        return false;
+    }
+    (rect.left - bounds.x).abs() <= 1
+        && (rect.top - bounds.y).abs() <= 1
+        && ((rect.right - rect.left) - bounds.w).abs() <= 1
+        && ((rect.bottom - rect.top) - bounds.h).abs() <= 1
+}
+
+fn reveal(app: &AppHandle, window: &tauri::WebviewWindow) {
+    let _ = window.set_always_on_top(true);
+    let _ = window.show();
+    present_without_focus(window);
+    let app = app.clone();
+    let window = window.clone();
+    let focus = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        present_without_focus(&window);
+        let Some(main) = focus.get_webview_window("main") else {
+            return;
+        };
+        if main.is_visible().unwrap_or(false) {
+            let _ = main.set_focus();
+        }
+    });
+}
+
+#[link(name = "uxtheme")]
+extern "system" {
+    fn SetWindowTheme(hwnd: HWND, sub_app: *const u16, sub_id: *const u16) -> i32;
+}
+
+/// Win11 рисует свернуть / развернуть / закрыть под полупрозрачным webview.
+fn strip_chrome(hwnd: HWND) {
+    unsafe {
+        let root = GetAncestor(hwnd, GA_ROOT);
+        apply_strip(if root.0.is_null() { hwnd } else { root });
+    }
+}
+
+fn apply_strip(hwnd: HWND) {
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let stripped = (style
+            & !(WS_CAPTION.0 | WS_THICKFRAME.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0))
+            | WS_POPUP.0;
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let ex_stripped = ex & !(WS_EX_WINDOWEDGE.0 | WS_EX_CLIENTEDGE.0 | WS_EX_STATICEDGE.0);
+        if stripped != style {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, stripped as isize);
+        }
+        if ex_stripped != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_stripped as isize);
+        }
+        let policy = DWMNCRP_DISABLED.0;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY,
+            &policy as *const _ as *const _,
+            std::mem::size_of_val(&policy) as u32,
+        );
+        // Угол и цвет рамки: иначе DWM оставляет кнопки заливки за прозрачным фоном.
+        dwm_i32(hwnd, 33, 1);
+        dwm_u32(hwnd, 34, 0xFFFF_FFFE);
+        dwm_u32(hwnd, 35, 0xFFFF_FFFE);
+        let changed = stripped != style || ex_stripped != ex;
+        if changed || chrome_unflushed(hwnd) {
+            let empty = [0u16];
+            let _ = SetWindowTheme(hwnd, empty.as_ptr(), empty.as_ptr());
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+fn chrome_unflushed(hwnd: HWND) -> bool {
+    static SEEN: OnceLock<Mutex<HashSet<isize>>> = OnceLock::new();
+    let seen = SEEN.get_or_init(|| Mutex::new(HashSet::new()));
+    seen.lock().unwrap_or_else(|err| err.into_inner()).insert(hwnd.0 as isize)
+}
+
+fn dwm_i32(hwnd: HWND, attr: i32, value: i32) {
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(attr),
+            &value as *const _ as *const _,
+            std::mem::size_of_val(&value) as u32,
+        );
+    }
+}
+
+fn dwm_u32(hwnd: HWND, attr: i32, value: u32) {
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(attr),
+            &value as *const _ as *const _,
+            std::mem::size_of_val(&value) as u32,
+        );
+    }
+}
+
+fn clear_native_shadow(hwnd: HWND) {
+    strip_chrome(hwnd);
+}
+
+fn present_without_focus(window: &tauri::WebviewWindow) {
+    let Ok(foreign) = window.hwnd() else {
         return;
     };
-    let scale = monitor.scale_factor().max(0.5);
-    let size = monitor.size();
-    let pos = monitor.position();
-    let width = 720.0_f64.min(size.width as f64 / scale - 16.0).max(280.0);
-    let bar = height as f64;
-    let x = pos.x as f64 / scale + (size.width as f64 / scale - width) / 2.0;
-    let y = pos.y as f64 / scale + size.height as f64 / scale - bar - margin as f64;
-    let _ = window.set_size(LogicalSize::new(width, bar));
-    let _ = window.set_position(LogicalPosition::new(x, y));
+    unsafe {
+        let hwnd = HWND(foreign.0);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        clear_native_shadow(hwnd);
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+
+fn show_placed(app: &AppHandle, window: &tauri::WebviewWindow) {
+    let Some(slot) = *PLACED.lock().unwrap_or_else(|err| err.into_inner()) else {
+        return;
+    };
+    apply_bounds(window, slot.bounds);
+    if window.is_visible().unwrap_or(false) {
+        return;
+    }
+    reveal(app, window);
+    apply_bounds(window, slot.bounds);
+}
+
+fn settle(app: AppHandle, epoch: u64) {
+    std::thread::spawn(move || {
+        for delay_ms in [16u64, 64, 160, 320] {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+            if EPOCH.load(Ordering::SeqCst) != epoch {
+                return;
+            }
+            let app = app.clone();
+            let snap = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if EPOCH.load(Ordering::SeqCst) != epoch || !SHOWN.load(Ordering::SeqCst) {
+                    return;
+                }
+                snap_back(&snap);
+            });
+        }
+    });
+}
+
+fn snap_back(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("dock") else {
+        return;
+    };
+    let known = PLACED.lock().unwrap_or_else(|err| err.into_inner()).is_some();
+    if known {
+        show_placed(app, &window);
+        return;
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        let prefs = guard(&state.prefs).dock.clone();
+        let (width, height) = remembered_size(prefs.height);
+        if place_dock(&window, &prefs, width, height).is_some() {
+            show_placed(app, &window);
+        }
+    }
 }
 
 #[tauri::command]
@@ -145,6 +721,118 @@ pub fn dock_boot(state: State<'_, AppState>) -> DockLive {
 }
 
 #[tauri::command]
+pub fn dock_reveal(app: AppHandle, state: State<'_, AppState>, open: bool, ms: u32) {
+    let auto_hide = guard(&state.prefs).dock.auto_hide;
+    let ms = ms.min(1500);
+        if !auto_hide {
+        REVEALED.store(true, Ordering::SeqCst);
+        slide_dock(&app, true, 0, false);
+        return;
+    }
+    REVEALED.store(open, Ordering::SeqCst);
+    slide_dock(&app, open, ms, true);
+}
+
+fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) {
+    let gen = SLIDE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let Some(window) = app.get_webview_window("dock") else {
+        return;
+    };
+    let Some(slot) = *PLACED.lock().unwrap_or_else(|err| err.into_inner()) else {
+        return;
+    };
+    let (to_y, to_h) = dock_applied_box(
+        slot.rest_y,
+        slot.rest_h,
+        slot.margin_px,
+        slot.peek_px,
+        auto_hide,
+        !auto_hide || open,
+    );
+    let from_y = window_top(&window).unwrap_or(slot.bounds.y);
+    let from_h = window_height(&window).unwrap_or(slot.bounds.h);
+    if ms == 0 || ((from_y - to_y).abs() <= 1 && (from_h - to_h).abs() <= 1) {
+        move_dock_box(&window, to_y, to_h);
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let start = Instant::now();
+        let dur = (ms as f64).max(1.0);
+        loop {
+            if SLIDE_GEN.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            let t = (start.elapsed().as_secs_f64() * 1000.0 / dur).clamp(0.0, 1.0);
+            let eased = dock_ease(t);
+            let y = from_y + ((to_y - from_y) as f64 * eased).round() as i32;
+            let h = from_h + ((to_h - from_h) as f64 * eased).round() as i32;
+            let step = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if SLIDE_GEN.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                let Some(window) = step.get_webview_window("dock") else {
+                    return;
+                };
+                move_dock_box(&window, y, h);
+            });
+            if t >= 1.0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+    });
+}
+
+fn window_top(window: &tauri::WebviewWindow) -> Option<i32> {
+    let rect = window_frame(window)?;
+    Some(rect.top)
+}
+
+fn window_height(window: &tauri::WebviewWindow) -> Option<i32> {
+    let rect = window_frame(window)?;
+    Some(rect.bottom - rect.top)
+}
+
+fn window_frame(window: &tauri::WebviewWindow) -> Option<RECT> {
+    let foreign = window.hwnd().ok()?;
+    let mut rect = RECT::default();
+    window_rect(HWND(foreign.0), &mut rect).ok()?;
+    Some(rect)
+}
+
+fn move_dock_box(window: &tauri::WebviewWindow, y: i32, h: i32) {
+    let bounds = {
+        let mut slot = PLACED.lock().unwrap_or_else(|err| err.into_inner());
+        let Some(placed) = slot.as_mut() else {
+            return;
+        };
+        placed.bounds.y = y;
+        placed.bounds.h = h.max(1);
+        placed.bounds
+    };
+    let _ = window.set_size(PhysicalSize::new(bounds.w.max(1) as u32, bounds.h.max(1) as u32));
+    let _ = window.set_position(PhysicalPosition::new(bounds.x, bounds.y));
+    let Ok(foreign) = window.hwnd() else {
+        return;
+    };
+    let hwnd = HWND(foreign.0);
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            bounds.x,
+            bounds.y,
+            bounds.w.max(1),
+            bounds.h.max(1),
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+    strip_chrome(hwnd);
+}
+
+#[tauri::command]
 pub fn set_dock(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -152,7 +840,13 @@ pub fn set_dock(
 ) -> Result<WindowPrefs, String> {
     let snapshot = {
         let mut prefs = guard(&state.prefs);
-        prefs.dock = value.clamped();
+        let next = value.clamped();
+        if !next.auto_hide {
+            REVEALED.store(true, Ordering::SeqCst);
+        } else if !prefs.dock.auto_hide {
+            REVEALED.store(false, Ordering::SeqCst);
+        }
+        prefs.dock = next;
         prefs.clone()
     };
     crate::window::write_prefs(&state.root, &snapshot)?;
@@ -403,43 +1097,68 @@ fn class_name(hwnd: HWND) -> String {
 }
 
 fn cached_icon(key: &str, build: impl FnOnce() -> String) -> String {
-    let mut cache = icon_cache().lock().unwrap_or_else(|err| err.into_inner());
-    if let Some(hit) = cache.get(key) {
-        return hit.clone();
+    {
+        let cache = icon_cache().lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(hit) = cache.get(key) {
+            return hit.clone();
+        }
     }
+    let icon = build();
+    let mut cache = icon_cache().lock().unwrap_or_else(|err| err.into_inner());
     if cache.len() > 180 {
         cache.clear();
     }
-    let icon = build();
     cache.insert(key.to_string(), icon.clone());
     icon
 }
 
 fn window_icon(hwnd: HWND, pid: u32) -> String {
-    unsafe {
-        for kind in [2usize, 0, 1] {
-            if let Some(icon) = send_icon(hwnd, kind) {
-                if let Some(png) = hicon_png(icon, false) {
-                    return png;
-                }
-            }
-        }
-        for index in [GCLP_HICONSM, GCLP_HICON] {
-            let bits = GetClassLongPtrW(hwnd, index);
-            if bits != 0 {
-                let icon = HICON(bits as *mut _);
-                if let Some(png) = hicon_png(icon, false) {
-                    return png;
-                }
+    let path = process_path(pid);
+    let frame_host = path.as_deref().is_some_and(is_frame_host);
+    if !frame_host {
+        if let Some(path) = path.as_deref() {
+            if let Some(png) = file_icon_cached(path) {
+                return png;
             }
         }
     }
-    if let Some(path) = process_path(pid) {
-        if let Some(png) = file_icon(&path) {
+    if let Some(png) = painted_icon(hwnd) {
+        return png;
+    }
+    if let Some(path) = path.as_deref() {
+        if let Some(png) = file_icon_cached(path) {
             return png;
         }
     }
     disc_icon(&hwnd_key(hwnd))
+}
+
+fn is_frame_host(path: &str) -> bool {
+    path.rsplit(['\\', '/'])
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("ApplicationFrameHost.exe"))
+}
+
+fn painted_icon(hwnd: HWND) -> Option<String> {
+    unsafe {
+        for kind in [1usize, 0, 2] {
+            if let Some(icon) = send_icon(hwnd, kind) {
+                if let Some(png) = hicon_png(icon, false) {
+                    return Some(png);
+                }
+            }
+        }
+        for index in [GCLP_HICON, GCLP_HICONSM] {
+            let bits = GetClassLongPtrW(hwnd, index);
+            if bits != 0 {
+                let icon = HICON(bits as *mut _);
+                if let Some(png) = hicon_png(icon, false) {
+                    return Some(png);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn send_icon(hwnd: HWND, kind: usize) -> Option<HICON> {
@@ -461,7 +1180,48 @@ fn send_icon(hwnd: HWND, kind: usize) -> Option<HICON> {
     Some(HICON(result as *mut _))
 }
 
+fn file_icon_cached(path: &str) -> Option<String> {
+    let mut cache = path_icons().lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(hit) = cache.get(path) {
+        return Some(hit.clone());
+    }
+    if cache.len() > 80 {
+        cache.clear();
+    }
+    let icon = file_icon(path)?;
+    cache.insert(path.to_string(), icon.clone());
+    Some(icon)
+}
+
+fn path_icons() -> &'static Mutex<HashMap<String, String>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn file_icon(path: &str) -> Option<String> {
+    extract_icon(path).or_else(|| shell_icon(path))
+}
+
+fn extract_icon(path: &str) -> Option<String> {
+    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mut icon = HICON::default();
+        let got = SHDefExtractIconW(
+            windows::core::PCWSTR(wide.as_ptr()),
+            0,
+            0,
+            Some(&mut icon),
+            None,
+            ICON_PX as u32,
+        );
+        if got.is_err() || icon.0.is_null() {
+            return None;
+        }
+        hicon_png(icon, true)
+    }
+}
+
+fn shell_icon(path: &str) -> Option<String> {
     let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         let mut info = SHFILEINFOW::default();
@@ -470,13 +1230,30 @@ fn file_icon(path: &str) -> Option<String> {
             windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(0),
             Some(&mut info),
             std::mem::size_of::<SHFILEINFOW>() as u32,
-            SHGFI_ICON | SHGFI_SMALLICON,
+            SHGFI_ICON | SHGFI_LARGEICON,
         );
         if got == 0 || info.hIcon.0.is_null() {
             return None;
         }
         hicon_png(info.hIcon, true)
     }
+}
+
+fn sharp_tray_icon(hwnd: HWND) -> Option<String> {
+    let mut pid = 0u32;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    let path = process_path(pid)?;
+    let name = path.rsplit(['\\', '/']).next().unwrap_or("");
+    if name.eq_ignore_ascii_case("explorer.exe")
+        || name.eq_ignore_ascii_case("shellexperiencehost.exe")
+        || name.eq_ignore_ascii_case("startmenuexperiencehost.exe")
+        || name.eq_ignore_ascii_case("searchhost.exe")
+    {
+        return None;
+    }
+    file_icon_cached(&path)
 }
 
 fn hicon_png(icon: HICON, owned: bool) -> Option<String> {
@@ -563,13 +1340,17 @@ fn disc_icon(seed: &str) -> String {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     let [r, g, b] = COLORS[(hash as usize) % COLORS.len()];
-    let mut raw = vec![0u8; 32 * 32 * 4];
-    for y in 0..32 {
-        for x in 0..32 {
-            let dx = x as i32 - 15;
-            let dy = y as i32 - 15;
-            if dx * dx + dy * dy <= 196 {
-                let i = (y * 32 + x) * 4;
+    let size = ICON_PX as usize;
+    let mut raw = vec![0u8; size * size * 4];
+    let center = ICON_PX / 2;
+    let radius = ICON_PX * 14 / 32;
+    let limit = radius * radius;
+    for y in 0..ICON_PX {
+        for x in 0..ICON_PX {
+            let dx = x - center;
+            let dy = y - center;
+            if dx * dx + dy * dy <= limit {
+                let i = ((y as usize) * size + x as usize) * 4;
                 raw[i] = r;
                 raw[i + 1] = g;
                 raw[i + 2] = b;
@@ -580,8 +1361,8 @@ fn disc_icon(seed: &str) -> String {
     let mut buf = Vec::new();
     let _ = image::codecs::png::PngEncoder::new(&mut buf).write_image(
         &raw,
-        32,
-        32,
+        size as u32,
+        size as u32,
         image::ExtendedColorType::Rgba8,
     );
     format!(
@@ -847,13 +1628,22 @@ fn read_toolbar(
         if tip.trim().is_empty() && button.command == 0 {
             continue;
         }
-        let icon = remote
-            .rect(toolbar, index)
-            .and_then(|rect| shot.as_ref().and_then(|image| crop_png(image, rect)))
-            .filter(|image| !image.is_empty())
-            .unwrap_or_else(|| disc_icon(&format!("{tip}:{}", button.command)));
+        let target = remote.target(button.data);
+        let cropped = remote.rect(toolbar, index).and_then(|rect| {
+            let span = (rect.right - rect.left).max(rect.bottom - rect.top);
+            shot.as_ref()
+                .and_then(|image| crop_png(image, rect))
+                .map(|png| (span, png))
+        });
+        let icon = match cropped {
+            Some((span, png)) if span >= 28 => png,
+            fallback => target
+                .and_then(|(hwnd, _, _)| sharp_tray_icon(hwnd))
+                .or_else(|| fallback.map(|(_, png)| png))
+                .unwrap_or_else(|| disc_icon(&format!("{tip}:{}", button.command))),
+        };
         let id = format!("{}:{}:{}", hwnd_key(toolbar), index, button.command);
-        if let Some((hwnd, callback, uid)) = remote.target(button.data) {
+        if let Some((hwnd, callback, uid)) = target {
             targets.insert(id.clone(), (hwnd.0 as usize, callback, uid));
         }
         icons.push(DockTray {
@@ -1072,7 +1862,10 @@ impl Remote {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_order, dock_visible, lang_name, DockApp};
+    use super::{
+        apply_order, dock_applied_box, dock_bounds, dock_ease, dock_peek_y, dock_visible, dock_wants_open,
+        lang_name, prefer_saved_height, DockApp,
+    };
 
     fn app(hwnd: &str) -> DockApp {
         DockApp {
@@ -1111,5 +1904,70 @@ mod tests {
     #[test]
     fn button_struct_matches_64bit_toolbar() {
         assert_eq!(std::mem::size_of::<super::TbButton>(), 32);
+    }
+
+    #[test]
+    fn dock_sits_on_the_bottom_center() {
+        let (x, y, w, h, logical) = dock_bounds(0, 0, 1920, 1080, 1.0, 720.0, 52.0, 8);
+        assert_eq!((x, y, w, h), (600, 1020, 720, 52));
+        assert_eq!(logical, 720.0);
+        assert_eq!(x + w / 2, 1920 / 2);
+        assert_eq!(y + h + 8, 1080);
+        assert!(y > 1080 / 2);
+        assert_eq!(dock_peek_y(y, h, 8, 3), 1077);
+        assert_eq!(dock_peek_y(y, h, 8, 3) + 3, 1080);
+    }
+
+    #[test]
+    fn hidden_dock_is_a_strip_and_a_plain_dock_has_no_extra_band() {
+        let (y, h) = dock_applied_box(1020, 52, 8, 4, true, false);
+        assert_eq!((y, h), (1076, 4));
+        assert_eq!(y + h, 1080);
+        assert_eq!(dock_applied_box(1020, 52, 8, 4, true, true), (1020, 60));
+        assert_eq!(dock_applied_box(1020, 52, 8, 4, false, true), (1020, 52));
+    }
+
+    #[test]
+    fn bottom_zone_opens_the_bar_and_the_bar_itself_keeps_it_open() {
+        assert!(dock_wants_open(400, 1070, 0, 0, 1920, 1080, 32, (800, 1020, 400, 60)));
+        assert!(!dock_wants_open(400, 1000, 0, 0, 1920, 1080, 32, (800, 1020, 400, 60)));
+        assert!(dock_wants_open(900, 1030, 0, 0, 1920, 1080, 16, (800, 1020, 400, 60)));
+        assert!(dock_wants_open(-100, 1060, -1920, 0, 1920, 1080, 32, (0, 0, 0, 0)));
+        assert!(!dock_wants_open(100, 1060, -1920, 0, 1920, 1080, 32, (0, 0, 0, 0)));
+        assert!(!dock_wants_open(400, 1080, 0, 0, 1920, 1080, 32, (0, 0, 0, 0)));
+    }
+
+    #[test]
+    fn saved_height_wins_over_a_stale_measure() {
+        assert_eq!(prefer_saved_height(70, 52.0), 70.0);
+        assert_eq!(prefer_saved_height(0, 48.0), 48.0);
+        assert_eq!(prefer_saved_height(0, f64::NAN), 1.0);
+    }
+
+    #[test]
+    fn dock_slide_eases_out() {
+        assert_eq!(dock_ease(0.0), 0.0);
+        assert_eq!(dock_ease(1.0), 1.0);
+        assert!(dock_ease(0.5) > 0.5);
+        assert_eq!(dock_ease(f64::NAN), 1.0);
+    }
+
+    #[test]
+    fn dock_uses_monitor_scale_not_window_scale() {
+        let (x, y, w, h, _) = dock_bounds(0, 0, 2560, 1440, 1.5, 720.0, 52.0, 8);
+        assert_eq!((x, y, w, h), (740, 1350, 1080, 78));
+    }
+
+    #[test]
+    fn dock_stays_on_a_monitor_left_of_the_origin() {
+        let (x, y, w, h, _) = dock_bounds(-1920, 0, 1920, 1080, 1.0, 720.0, 52.0, 8);
+        assert_eq!((x, y, w, h), (-1320, 1020, 720, 52));
+    }
+
+    #[test]
+    fn wide_dock_is_capped_and_still_centered() {
+        let (x, y, w, h, logical) = dock_bounds(0, 0, 800, 600, 1.0, 4000.0, 52.0, 8);
+        assert_eq!((x, y, w, h), (4, 540, 792, 52));
+        assert!((logical - 792.0).abs() < 0.01);
     }
 }

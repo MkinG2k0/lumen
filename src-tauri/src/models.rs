@@ -379,6 +379,14 @@ fn default_dock_accent() -> String {
     "#EABB39".into()
 }
 
+fn default_slide_ms() -> u32 {
+    200
+}
+
+fn default_reveal_zone() -> u32 {
+    32
+}
+
 /// Свой тулбар на месте панели Windows. Появляется, только когда панель скрыта.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -404,6 +412,18 @@ pub struct DockPrefs {
     pub tray_hidden: bool,
     pub minimize_active: bool,
     pub over_fullscreen: bool,
+    /// Прячется за нижний край и выезжает по наведению.
+    #[serde(default)]
+    pub auto_hide: bool,
+    /// Длительность выезда вверх, мс.
+    #[serde(default = "default_slide_ms")]
+    pub show_ms: u32,
+    /// Длительность уезда вниз, мс.
+    #[serde(default = "default_slide_ms")]
+    pub hide_ms: u32,
+    /// Насколько близко к нижнему краю экрана должен подойти курсор, логические px.
+    #[serde(default = "default_reveal_zone")]
+    pub reveal_zone: u32,
     pub monitor: String,
     pub accent_system: bool,
     pub accent: String,
@@ -433,6 +453,10 @@ impl Default for DockPrefs {
             tray_hidden: false,
             minimize_active: true,
             over_fullscreen: false,
+            auto_hide: false,
+            show_ms: default_slide_ms(),
+            hide_ms: default_slide_ms(),
+            reveal_zone: default_reveal_zone(),
             monitor: default_dock_monitor(),
             accent_system: true,
             accent: default_dock_accent(),
@@ -449,6 +473,9 @@ impl DockPrefs {
         self.margin = self.margin.clamp(0, 32);
         self.gap = self.gap.clamp(0, 16);
         self.label_len = self.label_len.clamp(4, 36);
+        self.show_ms = self.show_ms.clamp(0, 1500);
+        self.hide_ms = self.hide_ms.clamp(0, 1500);
+        self.reveal_zone = self.reveal_zone.clamp(8, 240);
         if self.monitor != "cursor" {
             self.monitor = default_dock_monitor();
         }

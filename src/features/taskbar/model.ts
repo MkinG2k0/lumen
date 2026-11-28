@@ -20,6 +20,10 @@ export type DockPrefs = {
   trayHidden: boolean;
   minimizeActive: boolean;
   overFullscreen: boolean;
+  autoHide: boolean;
+  showMs: number;
+  hideMs: number;
+  revealZone: number;
   monitor: "primary" | "cursor";
   accentSystem: boolean;
   accent: string;
@@ -78,6 +82,10 @@ export function defaultDock(): DockPrefs {
     trayHidden: false,
     minimizeActive: true,
     overFullscreen: false,
+    autoHide: false,
+    showMs: 200,
+    hideMs: 200,
+    revealZone: 32,
     monitor: "primary",
     accentSystem: true,
     accent: "#EABB39",
@@ -97,9 +105,69 @@ export function clampDock(value: Partial<DockPrefs>): DockPrefs {
   next.margin = clamp(next.margin, 0, 32);
   next.gap = clamp(next.gap, 0, 16);
   next.labelLen = clamp(next.labelLen, 4, 36);
+  next.autoHide = Boolean(next.autoHide);
+  next.showMs = clamp(Math.round(Number.isFinite(next.showMs) ? next.showMs : 200), 0, 1500);
+  next.hideMs = clamp(Math.round(Number.isFinite(next.hideMs) ? next.hideMs : 200), 0, 1500);
+  next.revealZone = clamp(Math.round(Number.isFinite(next.revealZone) ? next.revealZone : 32), 8, 240);
   next.monitor = next.monitor === "cursor" ? "cursor" : "primary";
   next.accent = /^#[0-9a-fA-F]{6}$/.test(next.accent) ? next.accent : "#EABB39";
   return next;
+}
+
+export type DockPart = "start" | "apps" | "tray" | "clock";
+
+export function dockPrefsKey(prefs: DockPrefs): string {
+  return (Object.keys(defaultDock()) as (keyof DockPrefs)[])
+    .sort()
+    .map((key) => `${key}:${String(prefs[key])}`)
+    .join("|");
+}
+
+export function dockFace(
+  prefs: DockPrefs,
+  snapshot: Pick<DockSnapshot, "accent" | "lang" | "apps">,
+  now: Date,
+) {
+  return {
+    ...prefs,
+    time: formatDockTime(now, prefs.hour24, prefs.seconds),
+    dateText: prefs.date ? formatDockDate(now) : "",
+    accentColor: prefs.accentSystem ? snapshot.accent || prefs.accent : prefs.accent,
+    langText: prefs.lang ? snapshot.lang : "",
+    parts: dockParts(prefs, snapshot.apps.length),
+  };
+}
+
+export function dockParts(
+  prefs: Pick<DockPrefs, "start" | "tray" | "lang" | "network" | "volume">,
+  appCount: number,
+): DockPart[] {
+  const parts: DockPart[] = [];
+  if (prefs.start) parts.push("start");
+  if (appCount > 0) parts.push("apps");
+  if (prefs.tray || prefs.lang || prefs.network || prefs.volume) parts.push("tray");
+  parts.push("clock");
+  return parts;
+}
+
+export function formatDockDate(date: Date) {
+  const day = String(date.getDate()).padStart(2, "0");
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  return `${day}.${month}.${date.getFullYear()}`;
+}
+
+export function formatDockTime(date: Date, hour24: boolean, seconds: boolean) {
+  if (!hour24) {
+    return new Intl.DateTimeFormat(undefined, {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: seconds ? "2-digit" : undefined,
+    }).format(date);
+  }
+  const hours = String(date.getHours()).padStart(2, "0");
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  const tail = seconds ? `:${String(date.getSeconds()).padStart(2, "0")}` : "";
+  return `${hours}:${minutes}${tail}`;
 }
 
 const APP_TAIL =

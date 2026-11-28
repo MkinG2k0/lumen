@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { api, desktop } from "../../api";
 import { DockBar } from "./bar";
@@ -68,20 +68,20 @@ export function TaskbarView({
       />
 
       <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-1.5">
-        <FitPreview>
+        <PreviewStage>
           <DockBar
             prefs={dock}
             snapshot={snap}
             interactive={false}
             showHidden={hidden || dock.trayHidden}
           />
-        </FitPreview>
+        </PreviewStage>
         <p className="px-2.5 pt-2 text-[12px] leading-relaxed text-faint">
           {locked
-            ? "Свой тулбар появится на нижнем крае по центру, когда панель Windows выключена."
+            ? "Свой тулбар появится на нижнем крае по центру, когда панель Windows выключена. Крутилки и выключатели уже можно настроить."
             : "Тулбар на нижнем крае, по центру. Показывает открытые окна, трей, язык, сеть, звук и часы. Календарь и панели сети со звуком пока не открываются."}
         </p>
-        <fieldset disabled={locked} className="m-0 min-w-0 border-0 p-0 disabled:opacity-45">
+        <div className="m-0 min-w-0 border-0 p-0">
           <Flag label="Свой тулбар" on={dock.enabled} onToggle={() => set({ enabled: !dock.enabled })} />
           <p className="px-2.5 pt-1 text-[11px] text-faint">Форма</p>
           <Slider label="Высота" value={dock.height} min={40} max={72} onChange={(height) => set({ height })} />
@@ -90,11 +90,9 @@ export function TaskbarView({
           <Slider label="Плотность" value={dock.opacity} min={40} max={100} suffix="%" onChange={(opacity) => set({ opacity })} />
           <Slider label="Отступ снизу" value={dock.margin} min={0} max={32} onChange={(margin) => set({ margin })} />
           <Slider label="Промежуток" value={dock.gap} min={0} max={16} onChange={(gap) => set({ gap })} />
-          <Slider label="Длина подписи" value={dock.labelLen} min={4} max={36} onChange={(labelLen) => set({ labelLen })} />
           <Flag label="Размытие фона" on={dock.blur} onToggle={() => set({ blur: !dock.blur })} />
           <p className="px-2.5 pt-2 text-[11px] text-faint">Что показывать</p>
           <Flag label="Кнопка Пуск" on={dock.start} onToggle={() => set({ start: !dock.start })} />
-          <Flag label="Подпись активного окна" on={dock.label} onToggle={() => set({ label: !dock.label })} />
           <Flag label="Дата" on={dock.date} onToggle={() => set({ date: !dock.date })} />
           <Flag label="Секунды" on={dock.seconds} onToggle={() => set({ seconds: !dock.seconds })} />
           <Flag label="Всегда 24 часа" on={dock.hour24} onToggle={() => set({ hour24: !dock.hour24 })} />
@@ -114,6 +112,42 @@ export function TaskbarView({
             on={dock.overFullscreen}
             onToggle={() => set({ overFullscreen: !dock.overFullscreen })}
           />
+          <Flag
+            label="Прятать до наведения"
+            on={dock.autoHide}
+            onToggle={() => set({ autoHide: !dock.autoHide })}
+          />
+          {dock.autoHide ? (
+            <>
+              <Slider
+                label="Зона появления"
+                value={dock.revealZone}
+                min={8}
+                max={240}
+                suffix="px"
+                onChange={(revealZone) => set({ revealZone })}
+              />
+              <Slider
+                label="Появление"
+                value={dock.showMs}
+                min={0}
+                max={1500}
+                suffix="мс"
+                onChange={(showMs) => set({ showMs })}
+              />
+              <Slider
+                label="Скрытие"
+                value={dock.hideMs}
+                min={0}
+                max={1500}
+                suffix="мс"
+                onChange={(hideMs) => set({ hideMs })}
+              />
+              <p className="px-2.5 pb-1 text-[11px] leading-relaxed text-faint">
+                Панель выезжает, когда курсор ближе этого расстояния к нижнему краю экрана. После ухода курсора ждёт 0,3 с и уезжает вниз.
+              </p>
+            </>
+          ) : null}
           <div className="flex items-center gap-2 px-2.5 py-1.5">
             <span className="w-[148px] shrink-0 text-[12px] text-ink">Монитор</span>
             <div className="flex gap-1">
@@ -138,7 +172,7 @@ export function TaskbarView({
             />
             <span className="font-mono text-[11px] text-muted">{dock.accent}</span>
           </label>
-        </fieldset>
+        </div>
         {locked ? null : (
           <button
             type="button"
@@ -153,47 +187,10 @@ export function TaskbarView({
   );
 }
 
-function FitPreview({ children }: { children: ReactNode }) {
-  const host = useRef<HTMLDivElement>(null);
-  const inner = useRef<HTMLDivElement>(null);
-  const [fit, setFit] = useState({ scale: 1, height: 52 });
-
-  useLayoutEffect(() => {
-    const hostEl = host.current;
-    const innerEl = inner.current;
-    if (!hostEl || !innerEl) return;
-    const measure = () => {
-      const available = hostEl.clientWidth;
-      const natural = innerEl.scrollWidth;
-      const height = innerEl.offsetHeight;
-      const scale = natural > 0 && available > 0 ? Math.min(1, available / natural) : 1;
-      const nextHeight = Math.ceil(height * scale);
-      setFit((prev) =>
-        Math.abs(prev.scale - scale) < 0.01 && prev.height === nextHeight
-          ? prev
-          : { scale, height: nextHeight },
-      );
-    };
-    measure();
-    const obs = new ResizeObserver(measure);
-    obs.observe(hostEl);
-    obs.observe(innerEl);
-    return () => obs.disconnect();
-  }, []);
-
+function PreviewStage({ children }: { children: ReactNode }) {
   return (
-    <div className="w-full overflow-hidden rounded-[12px] bg-black px-3 py-4">
-      <div ref={host} className="w-full overflow-hidden">
-        <div style={{ height: fit.height }}>
-          <div
-            ref={inner}
-            className="w-max"
-            style={{ transform: `scale(${fit.scale})`, transformOrigin: "left top" }}
-          >
-            {children}
-          </div>
-        </div>
-      </div>
+    <div className="w-full overflow-x-auto rounded-[12px] bg-black">
+      <div className="flex w-max min-w-full items-end justify-center px-3 py-3">{children}</div>
     </div>
   );
 }
@@ -263,8 +260,22 @@ function Slider({
   suffix?: string;
   onChange: (value: number) => void;
 }) {
+  const [draft, setDraft] = useState(String(value));
+  useEffect(() => setDraft(String(value)), [value]);
+
+  const commit = () => {
+    const next = Number(draft);
+    if (!Number.isFinite(next)) {
+      setDraft(String(value));
+      return;
+    }
+    const clamped = Math.min(max, Math.max(min, Math.round(next)));
+    setDraft(String(clamped));
+    if (clamped !== value) onChange(clamped);
+  };
+
   return (
-    <label className="flex items-center gap-3 px-2.5 py-1">
+    <label className="flex items-center gap-2 px-2.5 py-1">
       <span className="w-[148px] shrink-0 text-[12px] text-ink">{label}</span>
       <input
         type="range"
@@ -275,10 +286,22 @@ function Slider({
         aria-label={label}
         onChange={(event) => onChange(Number(event.target.value))}
       />
-      <span className="w-10 text-right font-mono text-[11px] text-muted">
-        {value}
-        {suffix}
-      </span>
+      <input
+        type="number"
+        inputMode="numeric"
+        min={min}
+        max={max}
+        value={draft}
+        aria-label={`${label}: значение`}
+        className="w-14 shrink-0 rounded-md border border-line bg-transparent px-1 py-0.5 text-right font-mono text-[11px] text-ink outline-none focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        onWheel={(event) => event.currentTarget.blur()}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.currentTarget.blur();
+        }}
+      />
+      {suffix ? <span className="w-6 shrink-0 text-[11px] text-muted">{suffix}</span> : null}
     </label>
   );
 }

@@ -570,6 +570,9 @@ export const api = {
   dockClose: (hwnd: string) => call<void>("dock_close", { hwnd }),
   dockStart: () => call<void>("dock_start"),
   dockTrayClick: (id: string) => call<void>("dock_tray_click", { id }),
+  dockPlace: (width: number, height: number, seq: number) =>
+    call<number>("dock_place", { width, height, seq }),
+  dockReveal: (open: boolean, ms: number) => call<void>("dock_reveal", { open, ms }),
   setObsidianPath: (path: string) => call<WindowPrefs>("set_obsidian_path", { path }),
   setObsidianAppendLast: (value: boolean) =>
     call<WindowPrefs>("set_obsidian_append_last", { value }),

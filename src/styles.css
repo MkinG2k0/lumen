@@ -504,8 +504,15 @@ html.dock-preview #root {
   line-height: normal;
 }
 
-.dock.is-blur {
+.dock.is-preview.is-blur {
   backdrop-filter: blur(28px) saturate(1.25);
+}
+
+html.dock-win .dock,
+html.dock-win .dock.is-blur {
+  box-shadow: none;
+  filter: none;
+  backdrop-filter: none;
 }
 
 .dock.is-preview {
@@ -577,6 +584,8 @@ html.dock-preview #root {
 
 .dock-app img,
 .dock-tray-btn img,
+.dock-start svg,
+.dock-sys svg,
 .dock-fallback {
   width: var(--dock-icon, 22px);
   height: var(--dock-icon, 22px);

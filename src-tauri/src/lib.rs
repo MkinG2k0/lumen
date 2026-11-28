@@ -290,6 +290,8 @@ pub fn run() {
             dock::dock_close,
             dock::dock_start,
             dock::dock_tray_click,
+            dock::dock_place,
+            dock::dock_reveal,
             dock::set_dock,
             window::set_obsidian_path,
             window::set_obsidian_append_last,
