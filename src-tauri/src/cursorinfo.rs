@@ -10,7 +10,6 @@ use crate::models::CursorStatus;
 use crate::state::{guard, AppState};
 
 const FRESH_FOR: Duration = Duration::from_secs(45);
-const STALE_FOR: Duration = Duration::from_secs(10 * 60);
 
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
@@ -151,7 +150,10 @@ fn fetch_usage(token: &str, status: &mut CursorStatus) -> Result<(), String> {
     if let Some(plan) = value.get("membershipType").and_then(|item| item.as_str()) {
         status.plan = Some(plan.to_string());
     }
-    if let Some(subscription) = value.get("subscriptionStatus").and_then(|item| item.as_str()) {
+    if let Some(subscription) = value
+        .get("subscriptionStatus")
+        .and_then(|item| item.as_str())
+    {
         status.subscription = Some(subscription.to_string());
     }
     status.note = "План подтверждён. Проценты периода в этом ответе не пришли. Ход отдельной задачи агента Cursor наружу не отдаёт.".into();
@@ -228,16 +230,25 @@ pub fn cursor_status(
         .map(|(at, status)| (at.elapsed(), status.clone()));
 
     if let Some((age, status)) = cached {
-        if !force && age < FRESH_FOR {
-            return Ok(status);
-        }
-        if age < STALE_FOR {
+        if force || age >= FRESH_FOR {
             schedule_refresh(app);
-            return Ok(status);
         }
+        return Ok(status);
     }
 
-    let status = compute_status();
-    *guard(&state.cursor_cache) = Some((Instant::now(), status.clone()));
-    Ok(status)
+    schedule_refresh(app);
+    Ok(CursorStatus {
+        running: false,
+        process_count: 0,
+        memory_mb: 0,
+        plan: None,
+        subscription: None,
+        auto_percent: None,
+        api_percent: None,
+        total_percent: None,
+        unlimited: None,
+        cycle_end: None,
+        on_demand: None,
+        note: String::new(),
+    })
 }

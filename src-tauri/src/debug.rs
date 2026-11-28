@@ -133,12 +133,10 @@ fn feature_rows(features: &crate::models::Features) -> Vec<DebugFeatureFlag> {
         ("cursor", features.cursor),
         ("chat", features.chat),
         ("debug", features.debug),
+        ("taskbar", features.taskbar),
     ]
     .into_iter()
-    .map(|(id, on)| DebugFeatureFlag {
-        id: id.into(),
-        on,
-    })
+    .map(|(id, on)| DebugFeatureFlag { id: id.into(), on })
     .collect()
 }
 
@@ -146,13 +144,7 @@ fn build_report(snap: &DebugSnapshot) -> String {
     let mut out = String::new();
     out.push_str(&format!(
         "Lumen debug {}\nos={} arch={} pid={}\nroot={}\nexe={}\nmode={}\n",
-        snap.version,
-        snap.os,
-        snap.arch,
-        snap.pid,
-        snap.root,
-        snap.exe_path,
-        snap.open_mode
+        snap.version, snap.os, snap.arch, snap.pid, snap.root, snap.exe_path, snap.open_mode
     ));
     out.push_str(&format!(
         "prefs: pinned={} closeOutside={} autostart={} theme={} size={}x{}\n",
@@ -160,8 +152,12 @@ fn build_report(snap: &DebugSnapshot) -> String {
         snap.close_outside,
         snap.autostart,
         snap.theme,
-        snap.window_w.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
-        snap.window_h.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+        snap.window_w
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "—".into()),
+        snap.window_h
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "—".into()),
     ));
     out.push_str(&format!(
         "state: clips={} notes={} chats={} panelLinked={} panelPort={}\n",
@@ -199,7 +195,10 @@ fn build_report(snap: &DebugSnapshot) -> String {
     ));
     out.push_str("logs:\n");
     for line in &snap.logs {
-        out.push_str(&format!("  [{}] {} {}\n", line.at, line.level, line.message));
+        out.push_str(&format!(
+            "  [{}] {} {}\n",
+            line.at, line.level, line.message
+        ));
     }
     out
 }
@@ -225,15 +224,16 @@ pub fn debug_snapshot(app: AppHandle, state: State<'_, AppState>) -> DebugSnapsh
     let exe_path = std::env::current_exe()
         .map(|path| path.display().to_string())
         .unwrap_or_default();
-    let pid = sysinfo::get_current_pid()
-        .map(pid_as_u32)
-        .unwrap_or(0);
+    let pid = sysinfo::get_current_pid().map(pid_as_u32).unwrap_or(0);
 
     let mut windows = Vec::new();
     for label in ["main", "clipboard", "studio"] {
         if let Some(win) = app.get_webview_window(label) {
             let visible = win.is_visible().unwrap_or(false);
-            windows.push(format!("{label}:{}", if visible { "visible" } else { "hidden" }));
+            windows.push(format!(
+                "{label}:{}",
+                if visible { "visible" } else { "hidden" }
+            ));
         }
     }
 

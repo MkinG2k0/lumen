@@ -147,6 +147,7 @@ export const FEATURES = [
   { id: "cursor", label: "Cursor" },
   { id: "chat", label: "Чат" },
   { id: "debug", label: "Debug" },
+  { id: "taskbar", label: "Тулбар" },
 ] as const;
 
 export type FeatureId = (typeof FEATURES)[number]["id"];
@@ -169,6 +170,7 @@ export function defaultFeatures(): Features {
     cursor: false,
     chat: false,
     debug: false,
+    taskbar: true,
   };
 }
 

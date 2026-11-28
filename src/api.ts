@@ -290,6 +290,7 @@ export const api = {
   notes: () => (desktop() ? call<Note[]>("notes_list") : Promise.resolve(sampleNotes)),
   addNote: (text: string) =>
     desktop() ? call<Note[]>("notes_add", { text }) : Promise.resolve([{ id: "new", text, createdAt: Date.now() }, ...sampleNotes]),
+  updateNote: (id: string, text: string) => call<Note[]>("notes_update", { id, text }),
   deleteNote: (id: string) => call<Note[]>("notes_delete", { id }),
   obsidianList: () =>
     desktop()

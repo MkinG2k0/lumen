@@ -43,6 +43,21 @@ pub fn notes_add(state: State<'_, AppState>, text: String) -> Result<Vec<Note>, 
 }
 
 #[tauri::command]
+pub fn notes_update(state: State<'_, AppState>, id: String, text: String) -> Result<Vec<Note>, String> {
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return Err("Заметка пустая".into());
+    }
+    let mut vault = guard(&state.vault);
+    let Some(note) = vault.notes.iter_mut().find(|note| note.id == id) else {
+        return Err("Заметка не найдена".into());
+    };
+    note.text = text;
+    write_notes(&state.root, &vault.notes)?;
+    Ok(vault.notes.clone())
+}
+
+#[tauri::command]
 pub fn notes_delete(state: State<'_, AppState>, id: String) -> Result<Vec<Note>, String> {
     let mut vault = guard(&state.vault);
     vault.notes.retain(|note| note.id != id);

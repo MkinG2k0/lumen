@@ -46,13 +46,20 @@ pub fn spawn(app: AppHandle) {
             sensors.collect();
             let current = read_processors();
             let (cpu, cores) = match (&previous, &current) {
-                (Some(before), Some(after)) => cpu_usage(before, after).unwrap_or((0.0, Vec::new())),
+                (Some(before), Some(after)) => {
+                    cpu_usage(before, after).unwrap_or((0.0, Vec::new()))
+                }
                 _ => (0.0, Vec::new()),
             };
             if current.is_some() {
                 previous = current;
             }
-            let cpu_mhz = system.cpus().iter().map(|cpu| cpu.frequency()).max().unwrap_or(0);
+            let cpu_mhz = system
+                .cpus()
+                .iter()
+                .map(|cpu| cpu.frequency())
+                .max()
+                .unwrap_or(0);
             let gpu = sensors.gpu();
             system.refresh_processes_specifics(ProcessesToUpdate::All, true, proc_kind());
             let gpu_procs = sensors.gpu_processes();
@@ -99,7 +106,12 @@ fn read_processors() -> Option<Vec<ProcessorTimes>> {
         let mut len = 0u32;
         let bytes = (buf.len() * size_of::<ProcessorTimes>()) as u32;
         let status = unsafe {
-            NtQuerySystemInformation(PROCESSOR_PERFORMANCE, buf.as_mut_ptr().cast(), bytes, &mut len)
+            NtQuerySystemInformation(
+                PROCESSOR_PERFORMANCE,
+                buf.as_mut_ptr().cast(),
+                bytes,
+                &mut len,
+            )
         };
         if status == 0 {
             let found = (len as usize) / size_of::<ProcessorTimes>();
@@ -178,21 +190,26 @@ fn read_core_kinds() -> Vec<u8> {
     let bytes = (len as usize).min(buf.len());
     let mut offset = 0usize;
     while offset + 32 <= bytes {
-        let size = u32::from_le_bytes(buf[offset + 4..offset + 8].try_into().unwrap_or([0; 4])) as usize;
+        let size =
+            u32::from_le_bytes(buf[offset + 4..offset + 8].try_into().unwrap_or([0; 4])) as usize;
         if size < 32 || offset + size > bytes {
             break;
         }
         let relation = u32::from_le_bytes(buf[offset..offset + 4].try_into().unwrap_or([0; 4]));
         if relation == 0 {
             let efficiency = buf[offset + 9];
-            let group_count = u16::from_le_bytes(buf[offset + 30..offset + 32].try_into().unwrap_or([0; 2])) as usize;
+            let group_count =
+                u16::from_le_bytes(buf[offset + 30..offset + 32].try_into().unwrap_or([0; 2]))
+                    as usize;
             let mut mask_at = offset + 32;
             for _ in 0..group_count {
                 if mask_at + 10 > offset + size {
                     break;
                 }
-                let mask = u64::from_le_bytes(buf[mask_at..mask_at + 8].try_into().unwrap_or([0; 8]));
-                let group = u16::from_le_bytes(buf[mask_at + 8..mask_at + 10].try_into().unwrap_or([0; 2]));
+                let mask =
+                    u64::from_le_bytes(buf[mask_at..mask_at + 8].try_into().unwrap_or([0; 8]));
+                let group =
+                    u16::from_le_bytes(buf[mask_at + 8..mask_at + 10].try_into().unwrap_or([0; 2]));
                 for bit in 0..64 {
                     if mask & (1u64 << bit) == 0 {
                         continue;

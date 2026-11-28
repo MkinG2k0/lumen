@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 
-use nvml_wrapper::enums::device::UsedGpuMemory;
 use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
+use nvml_wrapper::enums::device::UsedGpuMemory;
 use nvml_wrapper::Nvml;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::System::Performance::{
-    PdhAddCounterW, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhExpandWildCardPathW,
-    PdhGetFormattedCounterValue, PdhLookupPerfNameByIndexW, PdhOpenQueryW, PDH_FMT_COUNTERVALUE,
-    PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY,
+    PdhAddCounterW, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
+    PdhExpandWildCardPathW, PdhGetFormattedCounterValue, PdhLookupPerfNameByIndexW, PdhOpenQueryW,
+    PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY,
 };
 
 pub struct GpuProc {
@@ -88,7 +88,11 @@ impl Sensors {
                 if bytes == 0 {
                     continue;
                 }
-                let row = by_pid.entry(*pid).or_insert(GpuProc { pid: *pid, util: 0.0, memory: 0 });
+                let row = by_pid.entry(*pid).or_insert(GpuProc {
+                    pid: *pid,
+                    util: 0.0,
+                    memory: 0,
+                });
                 row.memory = row.memory.saturating_add(bytes);
             }
         }
@@ -99,7 +103,10 @@ impl Sensors {
     }
 
     pub fn cpu_temp(&self) -> Option<f32> {
-        self.temps.iter().filter_map(|counter| read(*counter).and_then(celsius)).reduce(f32::max)
+        self.temps
+            .iter()
+            .filter_map(|counter| read(*counter).and_then(celsius))
+            .reduce(f32::max)
     }
 
     pub fn cpu_watts(&self) -> Option<f32> {
@@ -131,8 +138,14 @@ impl Sensors {
         GpuReading {
             name: device.name().unwrap_or_default(),
             load: rates.map(|rate| rate.gpu as f32),
-            temp: device.temperature(TemperatureSensor::Gpu).ok().map(|value| value as f32),
-            watts: device.power_usage().ok().map(|milliwatts| milliwatts as f32 / 1000.0),
+            temp: device
+                .temperature(TemperatureSensor::Gpu)
+                .ok()
+                .map(|value| value as f32),
+            watts: device
+                .power_usage()
+                .ok()
+                .map(|milliwatts| milliwatts as f32 / 1000.0),
             mem_used: memory.as_ref().map(|info| info.used).unwrap_or(0),
             mem_total: memory.as_ref().map(|info| info.total).unwrap_or(0),
             mhz: device.clock_info(Clock::Graphics).unwrap_or(0) as u64,
@@ -181,7 +194,11 @@ impl Sensors {
             english
         } else {
             let local = counter_path(GPU_PROCESS_MEMORY, GPU_DEDICATED, "*");
-            if local.is_empty() { Vec::new() } else { expand(&local) }
+            if local.is_empty() {
+                Vec::new()
+            } else {
+                expand(&local)
+            }
         };
         if paths.is_empty() {
             close_query(query);
@@ -189,9 +206,17 @@ impl Sensors {
         }
         let mut mem = Vec::new();
         for path in paths {
-            let Some(pid) = instance_pid(&path) else { continue };
-            if pid < 8 { continue; }
-            let counter = if use_english { add_english(query, &path) } else { add(query, &path) };
+            let Some(pid) = instance_pid(&path) else {
+                continue;
+            };
+            if pid < 8 {
+                continue;
+            }
+            let counter = if use_english {
+                add_english(query, &path)
+            } else {
+                add(query, &path)
+            };
             if let Some(counter) = counter {
                 mem.push((pid, counter));
             }
@@ -206,25 +231,45 @@ impl Sensors {
 }
 
 fn merge_nvml_procs(nvml: &Nvml, by_pid: &mut HashMap<u32, GpuProc>) {
-    let Ok(device) = nvml.device_by_index(0) else { return };
+    let Ok(device) = nvml.device_by_index(0) else {
+        return;
+    };
     if let Ok(samples) = device.process_utilization_stats(None) {
         for sample in samples {
-            if sample.pid < 8 { continue; }
-            let util = sample.sm_util.max(sample.enc_util).max(sample.dec_util).min(100) as f32;
-            let row = by_pid.entry(sample.pid).or_insert(GpuProc { pid: sample.pid, util: 0.0, memory: 0 });
+            if sample.pid < 8 {
+                continue;
+            }
+            let util = sample
+                .sm_util
+                .max(sample.enc_util)
+                .max(sample.dec_util)
+                .min(100) as f32;
+            let row = by_pid.entry(sample.pid).or_insert(GpuProc {
+                pid: sample.pid,
+                util: 0.0,
+                memory: 0,
+            });
             row.util = row.util.max(util);
         }
     }
     let graphics = device.running_graphics_processes().unwrap_or_default();
     let compute = device.running_compute_processes().unwrap_or_default();
     for info in graphics.into_iter().chain(compute) {
-        if info.pid < 8 { continue; }
+        if info.pid < 8 {
+            continue;
+        }
         let bytes = match info.used_gpu_memory {
             UsedGpuMemory::Used(value) => value,
             UsedGpuMemory::Unavailable => 0,
         };
-        if bytes == 0 { continue; }
-        let row = by_pid.entry(info.pid).or_insert(GpuProc { pid: info.pid, util: 0.0, memory: 0 });
+        if bytes == 0 {
+            continue;
+        }
+        let row = by_pid.entry(info.pid).or_insert(GpuProc {
+            pid: info.pid,
+            util: 0.0,
+            memory: 0,
+        });
         if bytes > row.memory {
             row.memory = bytes;
         }
@@ -299,7 +344,10 @@ fn perf_name(index: u32) -> Option<String> {
         if status != 0 {
             return None;
         }
-        let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
+        let end = buffer
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(buffer.len());
         Some(String::from_utf16_lossy(&buffer[..end]))
     }
 }

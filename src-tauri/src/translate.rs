@@ -142,9 +142,8 @@ pub fn translate_chunk(text: &str, source: &str, target: &str) -> Result<String,
     let client = client()?;
     match translate_google(&client, text, &to) {
         Ok(value) => Ok(value),
-        Err(google_err) => translate_mymemory(&client, text, &from, &to).map_err(|memory_err| {
-            format!("{google_err}; запасной сервис: {memory_err}")
-        }),
+        Err(google_err) => translate_mymemory(&client, text, &from, &to)
+            .map_err(|memory_err| format!("{google_err}; запасной сервис: {memory_err}")),
     }
 }
 
@@ -201,17 +200,32 @@ mod tests {
 
     #[test]
     fn flips_pair_when_source_matches_target() {
-        assert_eq!(resolve_langs("Привет", "auto", "ru"), ("ru".into(), "en".into()));
-        assert_eq!(resolve_langs("Hello", "auto", "ru"), ("en".into(), "ru".into()));
-        assert_eq!(resolve_langs("Hello", "en", "en"), ("en".into(), "ru".into()));
-        assert_eq!(resolve_langs("Hallo", "de", "ru"), ("de".into(), "ru".into()));
+        assert_eq!(
+            resolve_langs("Привет", "auto", "ru"),
+            ("ru".into(), "en".into())
+        );
+        assert_eq!(
+            resolve_langs("Hello", "auto", "ru"),
+            ("en".into(), "ru".into())
+        );
+        assert_eq!(
+            resolve_langs("Hello", "en", "en"),
+            ("en".into(), "ru".into())
+        );
+        assert_eq!(
+            resolve_langs("Hallo", "de", "ru"),
+            ("de".into(), "ru".into())
+        );
     }
 
     #[test]
     fn splits_long_text_and_keeps_paragraphs() {
         let text = format!("{}\n\n{}", "word ".repeat(200), "tail");
         let parts = pieces(&text);
-        assert_eq!(parts.iter().filter(|part| part.as_str() == "\n\n").count(), 1);
+        assert_eq!(
+            parts.iter().filter(|part| part.as_str() == "\n\n").count(),
+            1
+        );
         let chunks: Vec<_> = parts.into_iter().filter(|part| part != "\n\n").collect();
         assert!(chunks.len() >= 3);
         assert!(chunks.iter().all(|part| part.chars().count() <= 420));

@@ -363,6 +363,11 @@ export function SettingsView({
                       type="button"
                       className="flex min-h-[92px] w-full flex-col items-start gap-2 border-0 bg-transparent p-2.5 text-left text-inherit"
                       aria-pressed={on}
+                      title={
+                        feature.id === "taskbar"
+                          ? "Нижняя панель Windows. Вкл — показать, выкл — спрятать"
+                          : undefined
+                      }
                       onClick={() => run(() => onFeature(feature.id, !on))}
                     >
                       <span className={on ? "inline-flex text-ink" : "inline-flex text-muted"}>
@@ -373,21 +378,23 @@ export function SettingsView({
                         {on ? "вкл" : "выкл"}
                       </span>
                     </button>
-                    <button
-                      type="button"
-                      className="absolute top-1 right-1 inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
-                      title={`Настройки: ${feature.label}`}
-                      aria-label={`Настройки: ${feature.label}`}
-                      aria-expanded={settingsOpen}
-                      aria-pressed={settingsOpen}
-                      onClick={() =>
-                        setFeatureSettings((current) =>
-                          current === feature.id ? null : feature.id,
-                        )
-                      }
-                    >
-                      <SettingsIcon />
-                    </button>
+                    {feature.id !== "taskbar" ? (
+                      <button
+                        type="button"
+                        className="absolute top-1 right-1 inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
+                        title={`Настройки: ${feature.label}`}
+                        aria-label={`Настройки: ${feature.label}`}
+                        aria-expanded={settingsOpen}
+                        aria-pressed={settingsOpen}
+                        onClick={() =>
+                          setFeatureSettings((current) =>
+                            current === feature.id ? null : feature.id,
+                          )
+                        }
+                      >
+                        <SettingsIcon />
+                      </button>
+                    ) : null}
                   </div>
                 );
               })}
@@ -697,6 +704,53 @@ function FeatureSettingsModal({
         </div>
       </div>
     </div>
+  );
+}
+
+export function FeatureSettingsHost({
+  featureId,
+  hotkeys,
+  obsidianPath,
+  obsidianAppendLast,
+  loadColorApps,
+  onClose,
+  onHotkey,
+  onObsidianPath,
+  onObsidianAppendLast,
+  onLoadColorApps,
+}: {
+  featureId: FeatureId;
+  hotkeys: Hotkeys;
+  obsidianPath: string;
+  obsidianAppendLast: boolean;
+  loadColorApps: boolean;
+  onClose: () => void;
+  onHotkey: (action: HotkeyActionId, value: string) => void;
+  onObsidianPath: (path: string) => void;
+  onObsidianAppendLast: (value: boolean) => void;
+  onLoadColorApps: (value: boolean) => void;
+}) {
+  const [obsidianDraft, setObsidianDraft] = useState(obsidianPath);
+
+  useEffect(() => {
+    setObsidianDraft(obsidianPath);
+  }, [obsidianPath]);
+
+  return (
+    <FeatureSettingsModal
+      featureId={featureId}
+      hotkeys={hotkeys}
+      obsidianPath={obsidianPath}
+      obsidianDraft={obsidianDraft}
+      obsidianAppendLast={obsidianAppendLast}
+      loadColorApps={loadColorApps}
+      onObsidianDraft={setObsidianDraft}
+      onClose={onClose}
+      onHotkey={onHotkey}
+      onObsidianPath={onObsidianPath}
+      onObsidianAppendLast={onObsidianAppendLast}
+      onLoadColorApps={onLoadColorApps}
+    />
   );
 }
 

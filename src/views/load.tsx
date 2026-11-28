@@ -71,9 +71,8 @@ export function LoadView({
 
   return (
     <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
-      <div className="flex items-baseline justify-between gap-3 px-0.5 pb-0.5 text-[11px] tracking-[0.01em] text-muted">
-        <span>система</span>
-        <span className="text-faint">
+      <div className="flex items-baseline justify-end px-0.5 pb-0.5 text-[11px] tracking-[0.01em] text-faint">
+        <span title="Время работы">
           {hours} ч {minutes} мин
         </span>
       </div>

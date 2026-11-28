@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use serde_json::Value;
-use tauri::State;
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::models::{GrokProduct, GrokUsage, KeyStatus};
 use crate::state::{guard, AppState};
@@ -325,18 +326,53 @@ pub(crate) fn fetch_usage(root: &Path) -> Result<GrokUsage, String> {
 
 const USAGE_CACHE_FOR: Duration = Duration::from_secs(90);
 
-#[tauri::command]
-pub fn grok_usage(state: State<'_, AppState>, force: Option<bool>) -> Result<GrokUsage, String> {
-    if !force.unwrap_or(false) {
-        if let Some((at, usage)) = guard(&state.grok_cache).as_ref() {
-            if at.elapsed() < USAGE_CACHE_FOR {
-                return Ok(usage.clone());
+fn grok_refreshing() -> &'static AtomicBool {
+    static FLAG: AtomicBool = AtomicBool::new(false);
+    &FLAG
+}
+
+fn schedule_grok(app: AppHandle, root: PathBuf) {
+    if grok_refreshing()
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    std::thread::spawn(move || {
+        let result = fetch_usage(&root);
+        grok_refreshing().store(false, Ordering::SeqCst);
+        match result {
+            Ok(usage) => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    *guard(&state.grok_cache) = Some((Instant::now(), usage.clone()));
+                }
+                let _ = app.emit("grok-updated", &usage);
+            }
+            Err(err) => {
+                let _ = app.emit("grok-error", err);
             }
         }
+    });
+}
+
+#[tauri::command]
+pub fn grok_usage(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    force: Option<bool>,
+) -> Result<GrokUsage, String> {
+    let force = force.unwrap_or(false);
+    let cached = guard(&state.grok_cache).clone();
+    let fresh = cached
+        .as_ref()
+        .is_some_and(|(at, _)| !force && at.elapsed() < USAGE_CACHE_FOR);
+    if !fresh {
+        schedule_grok(app, state.root.clone());
     }
-    let usage = fetch_usage(&state.root)?;
-    *guard(&state.grok_cache) = Some((Instant::now(), usage.clone()));
-    Ok(usage)
+    if let Some((_, usage)) = cached {
+        return Ok(usage);
+    }
+    Err("limit-pending".into())
 }
 
 fn auth_files() -> Vec<PathBuf> {
@@ -416,14 +452,15 @@ fn apply_refresh(store: &mut Value, map_key: &str, refreshed: &Refreshed) -> Res
     Ok(())
 }
 
-fn refresh_session(issuer: &str, client_id: &str, refresh_token: &str) -> Result<Refreshed, String> {
+fn refresh_session(
+    issuer: &str,
+    client_id: &str,
+    refresh_token: &str,
+) -> Result<Refreshed, String> {
     if client_id.is_empty() {
         return Err(SESSION_HELP.into());
     }
-    let url = format!(
-        "{}/oauth2/token",
-        issuer.trim_end_matches('/')
-    );
+    let url = format!("{}/oauth2/token", issuer.trim_end_matches('/'));
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()

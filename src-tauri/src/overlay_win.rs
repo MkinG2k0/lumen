@@ -5,22 +5,22 @@ use std::time::{Duration, Instant};
 
 use image::{Rgba, RgbaImage};
 use windows::core::PCWSTR;
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, AC_SRC_ALPHA,
-    AC_SRC_OVER,
+    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
+    HBITMAP,
 };
-use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateEventW, SetEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG,
-    MsgWaitForMultipleObjects, PeekMessageW, RegisterClassExW, SetWindowsHookExW, SetWindowPos,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    MsgWaitForMultipleObjects, PeekMessageW, RegisterClassExW, SetWindowPos, SetWindowsHookExW,
     TranslateMessage, UnhookWindowsHookEx, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, HHOOK,
-    HWND_TOPMOST, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE, SWP_SHOWWINDOW, ULW_ALPHA, WH_MOUSE_LL,
-    WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_XBUTTONDOWN, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    HWND_TOPMOST, MSG, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE, SWP_SHOWWINDOW, ULW_ALPHA,
+    WH_MOUSE_LL, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_XBUTTONDOWN, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::screen_ocr::RectI;
@@ -97,8 +97,7 @@ fn jobs() -> &'static Sender<Job> {
     JOBS.get_or_init(|| {
         let (tx, rx) = mpsc::channel();
         let wake_handle = unsafe {
-            CreateEventW(None, false, false, windows::core::PCWSTR::null())
-                .expect("overlay wake")
+            CreateEventW(None, false, false, windows::core::PCWSTR::null()).expect("overlay wake")
         };
         let _ = WAKE.set(wake_handle.0 as isize);
         thread::Builder::new()
@@ -150,7 +149,12 @@ fn dispatch(job: Job) {
     }
 }
 
-unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
@@ -161,10 +165,7 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
             message,
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
         ) {
-            let loading = overlay_slot()
-                .lock()
-                .ok()
-                .is_some_and(|slot| slot.loading);
+            let loading = overlay_slot().lock().ok().is_some_and(|slot| slot.loading);
             if !loading {
                 hide();
             }
@@ -234,7 +235,12 @@ fn present(area: RectI, image: &RgbaImage, seconds: u32, loading: bool) -> Resul
         .map_err(|_| "Оверлей не ответил".to_string())?
 }
 
-fn present_on_ui(area: RectI, image: &RgbaImage, seconds: u32, loading: bool) -> Result<(), String> {
+fn present_on_ui(
+    area: RectI,
+    image: &RgbaImage,
+    seconds: u32,
+    loading: bool,
+) -> Result<(), String> {
     hide_on_ui();
     ensure_class()?;
     let width = image.width();
@@ -289,7 +295,10 @@ fn present_on_ui(area: RectI, image: &RgbaImage, seconds: u32, loading: bool) ->
             cy: height as i32,
         };
         let src = POINT { x: 0, y: 0 };
-        let dst = POINT { x: area.x, y: area.y };
+        let dst = POINT {
+            x: area.x,
+            y: area.y,
+        };
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
@@ -359,7 +368,8 @@ fn present_on_ui(area: RectI, image: &RgbaImage, seconds: u32, loading: bool) ->
                     if !alive {
                         break;
                     }
-                    let wave = (started.elapsed().as_secs_f32() * std::f32::consts::TAU / 1.6).sin();
+                    let wave =
+                        (started.elapsed().as_secs_f32() * std::f32::consts::TAU / 1.6).sin();
                     let level = wave.mul_add(0.5, 0.5);
                     let frame = loading_frame(
                         pulse_area.w.max(1) as u32,
@@ -446,7 +456,10 @@ fn bits_on_ui(area: RectI, image: &RgbaImage) -> Result<(), String> {
             cy: height as i32,
         };
         let src = POINT { x: 0, y: 0 };
-        let dst = POINT { x: area.x, y: area.y };
+        let dst = POINT {
+            x: area.x,
+            y: area.y,
+        };
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,

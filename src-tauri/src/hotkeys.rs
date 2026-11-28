@@ -158,8 +158,7 @@ pub fn install(app: &AppHandle) {
     );
     if let Err(err) = result {
         if let Some(state) = app.try_state::<AppState>() {
-            *guard(&state.shortcut_error) =
-                Some(format!("Горячие клавиши не включились: {err}"));
+            *guard(&state.shortcut_error) = Some(format!("Горячие клавиши не включились: {err}"));
         }
         return;
     }

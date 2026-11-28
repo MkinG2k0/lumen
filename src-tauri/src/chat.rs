@@ -184,7 +184,11 @@ fn normalize_image(raw: &str) -> Result<String, String> {
 
 fn title_from(text: &str, has_images: bool) -> String {
     let raw = if text.trim().is_empty() {
-        if has_images { "Фото" } else { "Новый" }
+        if has_images {
+            "Фото"
+        } else {
+            "Новый"
+        }
     } else {
         text.trim()
     };
@@ -196,7 +200,11 @@ fn title_from(text: &str, has_images: bool) -> String {
     if one.chars().count() > 42 {
         out.push('…');
     }
-    if out.is_empty() { "Новый".into() } else { out }
+    if out.is_empty() {
+        "Новый".into()
+    } else {
+        out
+    }
 }
 
 fn client_version() -> String {
@@ -285,7 +293,11 @@ fn outbound(history: &[ChatMessage]) -> Vec<Value> {
         }
     }
     for (index, message) in window.iter().enumerate() {
-        let role = if message.role == "assistant" { "assistant" } else { "user" };
+        let role = if message.role == "assistant" {
+            "assistant"
+        } else {
+            "user"
+        };
         messages.push(serde_json::json!({
             "role": role,
             "content": content_of(message, keep[index]),
@@ -417,8 +429,7 @@ fn reply_from_sse(body: &str) -> String {
 mod tests {
     use super::{
         acceptable_version, client_version, content_of, fail_text, reply_from_json, reply_from_sse,
-        title_from,
-        ChatMessage,
+        title_from, ChatMessage,
     };
 
     fn user(text: &str, images: Vec<&str>) -> ChatMessage {

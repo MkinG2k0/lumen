@@ -2,8 +2,6 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
-use image::RgbaImage;
-use tauri::{AppHandle, Emitter, Manager, State};
 use crate::models::RegionArgs;
 use crate::overlay_render;
 use crate::overlay_win;
@@ -11,6 +9,8 @@ use crate::screen_ocr::{self, OcrLineInfo, RectI};
 use crate::state::{guard, AppState};
 use crate::translate;
 use crate::window;
+use image::RgbaImage;
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CaptureIntent {
@@ -90,7 +90,9 @@ fn capture_area(area: RectI) -> Result<RgbaImage, String> {
     let y = (area.y - my).max(0) as u32;
     let w = (area.w.max(1) as u32).min(mw.saturating_sub(x)).max(1);
     let h = (area.h.max(1) as u32).min(mh.saturating_sub(y)).max(1);
-    monitor.capture_region(x, y, w, h).map_err(|e| e.to_string())
+    monitor
+        .capture_region(x, y, w, h)
+        .map_err(|e| e.to_string())
 }
 
 fn is_scattered(lines: &[OcrLineInfo]) -> bool {
@@ -119,7 +121,8 @@ fn is_scattered(lines: &[OcrLineInfo]) -> bool {
 fn can_join(previous: RectI, group: RectI, current: RectI, scattered: bool) -> Option<f64> {
     let smaller = previous.h.min(current.h).max(1);
     let larger = previous.h.max(current.h);
-    let vertical_overlap = previous.bottom().min(current.bottom()) - previous.top().max(current.top());
+    let vertical_overlap =
+        previous.bottom().min(current.bottom()) - previous.top().max(current.top());
     if vertical_overlap > (smaller as f64 * 0.45) as i32 {
         return None;
     }
@@ -128,7 +131,8 @@ fn can_join(previous: RectI, group: RectI, current: RectI, scattered: bool) -> O
     if vertical_gap < -smaller / 2 || vertical_gap > allowed {
         return None;
     }
-    let horizontal_overlap = previous.right().min(current.right()) - previous.left().max(current.left());
+    let horizontal_overlap =
+        previous.right().min(current.right()) - previous.left().max(current.left());
     let minimum_width = previous.w.min(current.w).max(1);
     let previous_center = previous.left() + previous.w / 2;
     let current_center = current.left() + current.w / 2;
@@ -220,7 +224,10 @@ fn build_paragraphs(lines: &[OcrLineInfo]) -> Vec<OcrLineInfo> {
     blocks
 }
 
-fn translate_blocks<F>(lines: Vec<OcrLineInfo>, mut translate: F) -> Result<Vec<OcrLineInfo>, String>
+fn translate_blocks<F>(
+    lines: Vec<OcrLineInfo>,
+    mut translate: F,
+) -> Result<Vec<OcrLineInfo>, String>
 where
     F: FnMut(&str) -> Result<String, String>,
 {
@@ -271,7 +278,9 @@ fn spawn_process(app: AppHandle, area: RectI, copy_only: bool, watch_scan: bool)
             Ok(Ok(None)) => {}
             Ok(Err(err)) if copy_only => window::show_copied_error(&app, &err),
             Ok(Err(err)) => fail(&app, err),
-            Err(_) if copy_only => window::show_copied_error(&app, "Копирование области прервалось"),
+            Err(_) if copy_only => {
+                window::show_copied_error(&app, "Копирование области прервалось")
+            }
             Err(_) => fail(&app, "Перевод области прервался".into()),
         }
     });
@@ -412,7 +421,10 @@ pub fn begin_select(app: &AppHandle, intent: CaptureIntent) {
             if let Ok(mut runtime) = RUNTIME.lock() {
                 runtime.intent = None;
             }
-            let _ = app.emit("screen-toast", format!("Не удалось начать выделение: {err}"));
+            let _ = app.emit(
+                "screen-toast",
+                format!("Не удалось начать выделение: {err}"),
+            );
         }
     }
 }
@@ -565,9 +577,7 @@ pub fn screen_translate_watch(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn screen_translate_hotkey_hint(
-    state: tauri::State<'_, crate::state::AppState>,
-) -> String {
+pub fn screen_translate_hotkey_hint(state: tauri::State<'_, crate::state::AppState>) -> String {
     let prefs = crate::state::guard(&state.prefs);
     let hint = crate::hotkeys::translate_hint(&prefs);
     if hint.is_empty() {
@@ -598,10 +608,8 @@ mod tests {
 
     #[test]
     fn joins_stacked_lines_into_one_paragraph() {
-        let blocks = build_paragraphs(&[
-            line("world", 10, 22, 90, 16),
-            line("Hello", 12, 0, 80, 16),
-        ]);
+        let blocks =
+            build_paragraphs(&[line("world", 10, 22, 90, 16), line("Hello", 12, 0, 80, 16)]);
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].text, "Hello world");
         assert_eq!(blocks[0].word_bounds.len(), 2);

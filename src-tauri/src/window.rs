@@ -3,25 +3,25 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::models::{Features, WindowPrefs};
+use crate::paste::{input_anchor, remember_paste_target};
+use crate::state::{guard, AppState};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     window::Color,
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, WebviewWindow,
 };
-use crate::models::{Features, WindowPrefs};
-use crate::paste::{input_anchor, remember_paste_target};
-use crate::state::{guard, AppState};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, HGDIOBJ, MONITORINFO, MonitorFromPoint,
-    SetWindowRgn, MONITOR_DEFAULTTONEAREST,
+    CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, MonitorFromPoint, SetWindowRgn, HGDIOBJ,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER, SWP_NOSIZE, WM_ENTERSIZEMOVE,
-    WM_EXITSIZEMOVE, WM_NCDESTROY, WM_SIZING, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT,
-    WMSZ_RIGHT, WMSZ_TOPLEFT, WMSZ_TOPRIGHT,
+    GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, WMSZ_BOTTOMLEFT,
+    WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOPLEFT, WMSZ_TOPRIGHT,     WM_ENTERSIZEMOVE,
+    WM_EXITSIZEMOVE, WM_NCDESTROY, WM_SIZING,
 };
 
 const CARD_RADIUS: f64 = 18.0;
@@ -43,17 +43,11 @@ static MAIN_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
 static CLIP_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
 
 fn clamp_size(width: f64, height: f64) -> (f64, f64) {
-    (
-        width.clamp(MIN_W, MAX_W),
-        height.clamp(MIN_H, MAX_H),
-    )
+    (width.clamp(MIN_W, MAX_W), height.clamp(MIN_H, MAX_H))
 }
 
 fn prefs_size(prefs: &WindowPrefs) -> (f64, f64) {
-    clamp_size(
-        prefs.w.unwrap_or(DEFAULT_W),
-        prefs.h.unwrap_or(DEFAULT_H),
-    )
+    clamp_size(prefs.w.unwrap_or(DEFAULT_W), prefs.h.unwrap_or(DEFAULT_H))
 }
 
 /// Куда ставить main при `open` — без HWND, чтобы фиксировать контракт тестами.
@@ -76,12 +70,7 @@ enum ClipPlace {
     Place,
 }
 
-fn decide_open_place(
-    pinned: bool,
-    visible: bool,
-    covers: bool,
-    has_saved: bool,
-) -> OpenPlace {
+fn decide_open_place(pinned: bool, visible: bool, covers: bool, has_saved: bool) -> OpenPlace {
     if pinned {
         if !visible || covers {
             if has_saved {
@@ -139,7 +128,9 @@ fn center_top(
 ) -> (f64, f64) {
     let x = mon_left + (mon_width - width) / 2.0;
     let y = mon_top + 16.0;
-    clamp_in_monitor(mon_left, mon_top, mon_width, mon_height, x, y, width, height)
+    clamp_in_monitor(
+        mon_left, mon_top, mon_width, mon_height, x, y, width, height,
+    )
 }
 
 const INPUT_GAP: f64 = 10.0;
@@ -195,12 +186,7 @@ struct CenterWidthCtx {
 fn width_sizing_edge(edge: usize) -> bool {
     matches!(
         edge as u32,
-        WMSZ_LEFT
-            | WMSZ_RIGHT
-            | WMSZ_TOPLEFT
-            | WMSZ_TOPRIGHT
-            | WMSZ_BOTTOMLEFT
-            | WMSZ_BOTTOMRIGHT
+        WMSZ_LEFT | WMSZ_RIGHT | WMSZ_TOPLEFT | WMSZ_TOPRIGHT | WMSZ_BOTTOMLEFT | WMSZ_BOTTOMRIGHT
     )
 }
 
@@ -263,14 +249,8 @@ pub fn install_center_width_resize(window: &WebviewWindow) {
         sizing: Cell::new(false),
     });
     let data = Box::into_raw(ctx) as usize;
-    let ok = unsafe {
-        SetWindowSubclass(
-            hwnd,
-            Some(center_width_proc),
-            CENTER_WIDTH_SUBCLASS,
-            data,
-        )
-    };
+    let ok =
+        unsafe { SetWindowSubclass(hwnd, Some(center_width_proc), CENTER_WIDTH_SUBCLASS, data) };
     if !ok.as_bool() {
         unsafe {
             drop(Box::from_raw(data as *mut CenterWidthCtx));
@@ -529,42 +509,100 @@ fn defer_boot_place(window: WebviewWindow, boot: &AtomicBool, anchor: Option<REC
     });
 }
 
+std::thread_local! {
+    static FITTING: Cell<bool> = const { Cell::new(false) };
+    static SHAPE: Cell<(isize, i32, i32, u8)> = const { Cell::new((0, 0, 0, 0)) };
+}
+
 pub fn fit_shape(window: &WebviewWindow, round: bool) {
-    let _ = window.set_background_color(Some(if round {
-        Color(16, 16, 18, 255)
-    } else {
-        Color(0, 0, 0, 0)
-    }));
+    let nested = FITTING.with(|flag| {
+        if flag.get() {
+            return true;
+        }
+        flag.set(true);
+        false
+    });
+    if nested {
+        return;
+    }
+    apply_shape(window, round);
+    FITTING.with(|flag| flag.set(false));
+}
+
+fn apply_shape(window: &WebviewWindow, round: bool) {
     let Ok(foreign) = window.hwnd() else {
         return;
     };
     let hwnd = windows::Win32::Foundation::HWND(foreign.0);
-    if !round {
-        unsafe {
-            SetWindowRgn(hwnd, None, true);
-        }
-        return;
-    }
     let Ok(size) = window.outer_size() else {
         return;
     };
-    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
-    let radius = (CARD_RADIUS * scale).round() as i32;
     let width = size.width as i32;
     let height = size.height as i32;
     if width < 8 || height < 8 {
         return;
     }
+    let key = (hwnd.0 as isize, width, height, u8::from(round));
+    if SHAPE.with(|slot| slot.get()) == key {
+        return;
+    }
+    let _ = window.set_background_color(Some(if round {
+        Color(16, 16, 18, 255)
+    } else {
+        Color(0, 0, 0, 0)
+    }));
+    if !round {
+        unsafe {
+            SetWindowRgn(hwnd, None, false);
+        }
+        SHAPE.with(|slot| slot.set(key));
+        return;
+    }
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let radius = (CARD_RADIUS * scale).round() as i32;
     let region = unsafe { CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2) };
     if region.0.is_null() {
         return;
     }
-    let applied = unsafe { SetWindowRgn(hwnd, Some(region), true) };
+    let applied = unsafe { SetWindowRgn(hwnd, Some(region), false) };
     if applied == 0 {
         unsafe {
             let _ = DeleteObject(HGDIOBJ(region.0));
         }
+        return;
     }
+    SHAPE.with(|slot| slot.set(key));
+}
+
+pub fn note_focus(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    {
+        let mut gen = guard(&state.focus_gen);
+        *gen = gen.saturating_add(1);
+    }
+    arm_dismiss(&state);
+}
+
+/// Клик по кнопке в WebView часто даёт ложный blur и сразу возврат фокуса.
+/// Прячем только если фокус не вернулся, и заново вооружаем закрытие, когда окно снова в фокусе.
+pub fn schedule_hide_on_blur(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let ticket = *guard(&state.focus_gen);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(160));
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        if *guard(&state.focus_gen) != ticket {
+            return;
+        }
+        hide_on_blur(&app);
+    });
 }
 
 pub fn hide_on_blur(app: &AppHandle) {
@@ -581,6 +619,13 @@ pub fn hide_on_blur(app: &AppHandle) {
         return;
     }
     if guard(&state.capture).is_some() {
+        return;
+    }
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if window.is_focused().unwrap_or(false) {
+        arm_dismiss(&state);
         return;
     }
     *guard(&state.dismiss_on_blur) = false;
@@ -660,6 +705,7 @@ fn apply_feature(features: &mut Features, id: &str, value: bool) -> Result<(), S
         "devices" => features.devices = value,
         "obsidian" => features.obsidian = value,
         "debug" => features.debug = value,
+        "taskbar" => features.taskbar = value,
         _ => return Err("Неизвестная фича".into()),
     }
     Ok(())
@@ -750,10 +796,7 @@ fn work_corner(cursor: POINT, width: i32, height: i32, margin: i32) -> Option<(i
             return None;
         }
         let work = info.rcWork;
-        Some((
-            work.right - width - margin,
-            work.bottom - height - margin,
-        ))
+        Some((work.right - width - margin, work.bottom - height - margin))
     }
 }
 
@@ -815,7 +858,11 @@ pub fn toggle_clipboard(app: &AppHandle) {
 }
 
 pub fn open(app: &AppHandle, mode: &str) {
-    let mode = if clipboard_blocked(app, mode) { "home" } else { mode };
+    let mode = if clipboard_blocked(app, mode) {
+        "home"
+    } else {
+        mode
+    };
     // Пока фокус ещё в чужом окне — запомнить цель вставки.
     remember_paste_target(app);
     if let Some(state) = app.try_state::<AppState>() {
@@ -979,7 +1026,10 @@ pub fn hold_dismiss(state: tauri::State<'_, AppState>, hold: bool) {
     *guard(&state.hold_dismiss) = hold;
     if hold {
         *guard(&state.blur_after) = Instant::now() + Duration::from_secs(120);
+        return;
     }
+    *guard(&state.blur_after) = Instant::now() + Duration::from_millis(200);
+    arm_dismiss(&state);
 }
 
 #[tauri::command]
@@ -1033,7 +1083,10 @@ pub fn window_prefs(state: tauri::State<'_, AppState>) -> WindowPrefs {
 }
 
 #[tauri::command]
-pub fn set_autostart(state: tauri::State<'_, AppState>, value: bool) -> Result<WindowPrefs, String> {
+pub fn set_autostart(
+    state: tauri::State<'_, AppState>,
+    value: bool,
+) -> Result<WindowPrefs, String> {
     crate::autostart::apply(value)?;
     let mut prefs = guard(&state.prefs);
     prefs.autostart = value;
@@ -1134,10 +1187,7 @@ pub fn set_hotkey(
 }
 
 #[tauri::command]
-pub fn set_theme(
-    state: tauri::State<'_, AppState>,
-    value: String,
-) -> Result<WindowPrefs, String> {
+pub fn set_theme(state: tauri::State<'_, AppState>, value: String) -> Result<WindowPrefs, String> {
     let mut prefs = guard(&state.prefs);
     prefs.theme = crate::models::normalize_theme(&value);
     let snapshot = prefs.clone();
@@ -1225,13 +1275,27 @@ pub fn set_feature(
     id: String,
     value: bool,
 ) -> Result<WindowPrefs, String> {
+    let taskbar_before = guard(&state.prefs).features.taskbar;
     let snapshot = {
         let mut prefs = guard(&state.prefs);
         apply_feature(&mut prefs.features, &id, value)?;
-        let snapshot = prefs.clone();
-        write_prefs(&state.root, &snapshot)?;
-        snapshot
+        prefs.clone()
     };
+    if id == "taskbar" {
+        if let Err(err) = crate::taskbar::set_visible(&state.root, snapshot.features.taskbar) {
+            let mut prefs = guard(&state.prefs);
+            prefs.features.taskbar = taskbar_before;
+            return Err(err);
+        }
+    }
+    if let Err(err) = write_prefs(&state.root, &snapshot) {
+        if id == "taskbar" {
+            let _ = crate::taskbar::set_visible(&state.root, taskbar_before);
+            let mut prefs = guard(&state.prefs);
+            prefs.features.taskbar = taskbar_before;
+        }
+        return Err(err);
+    }
     arm_dismiss(&state);
     Ok(snapshot)
 }
@@ -1360,10 +1424,7 @@ mod tests {
 
     #[test]
     fn pinned_visible_leaves() {
-        assert_eq!(
-            decide_open_place(true, true, false, true),
-            OpenPlace::Leave
-        );
+        assert_eq!(decide_open_place(true, true, false, true), OpenPlace::Leave);
     }
 
     #[test]

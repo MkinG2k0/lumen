@@ -57,11 +57,8 @@ export function DebugView({ onToast }: { onToast: (text: string) => void }) {
 
   return (
     <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
-      <div className="flex items-baseline justify-between gap-3 px-0.5 pb-0.5 text-[11px] tracking-[0.01em] text-muted">
-        <span>диагностика</span>
-        <span className="text-faint">
-          {busy ? "обновляю…" : snap ? `v${snap.version}` : "—"}
-        </span>
+      <div className="flex items-baseline justify-end px-0.5 pb-0.5 text-[11px] tracking-[0.01em] text-faint">
+        <span>{busy ? "обновляю…" : snap ? `v${snap.version}` : "—"}</span>
       </div>
 
       {(error || snap?.shortcutError) && (
@@ -199,8 +196,7 @@ export function DebugView({ onToast }: { onToast: (text: string) => void }) {
 
           {snap.system.memTotal > 0 && (
             <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
-              <h2 className="m-0 text-[13px] tracking-tight text-ink">Система</h2>
-              <div className="mt-3 grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 <Cell label="CPU" value={`${Math.round(snap.system.cpu)}%`} />
                 <Cell
                   label="RAM"

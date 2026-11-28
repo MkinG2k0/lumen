@@ -23,7 +23,9 @@ pub struct BambuConfig {
 
 impl BambuConfig {
     fn ready(&self) -> bool {
-        !self.host.trim().is_empty() && !self.serial.trim().is_empty() && !self.code.trim().is_empty()
+        !self.host.trim().is_empty()
+            && !self.serial.trim().is_empty()
+            && !self.code.trim().is_empty()
     }
 }
 
@@ -118,7 +120,9 @@ fn session(app: &AppHandle, cfg: &BambuConfig, now: &mut PrintNow) -> Result<(),
     stream.write_all(&subscribe(&topic, 1)).map_err(|_| ())?;
     let ask = format!("device/{serial}/request");
     let push = r#"{"pushing":{"sequence_id":"0","command":"pushall"}}"#;
-    stream.write_all(&publish_packet(&ask, push)).map_err(|_| ())?;
+    stream
+        .write_all(&publish_packet(&ask, push))
+        .map_err(|_| ())?;
     loop {
         let (kind, body) = read_packet(&mut stream)?;
         if kind & 0xF0 != 0x30 || body.len() < 2 {
@@ -154,21 +158,35 @@ fn merge(now: &mut PrintNow, root: &Value) -> bool {
         now.left = Some(value.min(u32::MAX as u64) as u32);
         changed = true;
     }
-    if let Some(name) = text_field(print, "subtask_name").or_else(|| text_field(print, "gcode_file")) {
-        let name = name.trim_end_matches(".gcode").chars().take(40).collect::<String>();
+    if let Some(name) =
+        text_field(print, "subtask_name").or_else(|| text_field(print, "gcode_file"))
+    {
+        let name = name
+            .trim_end_matches(".gcode")
+            .chars()
+            .take(40)
+            .collect::<String>();
         if now.name != name {
             now.name = name;
             changed = true;
         }
     }
     if let Some(value) = temp_field(print, "nozzle_temper") {
-        if now.nozzle.map(|item| (item - value).abs() > 0.4).unwrap_or(true) {
+        if now
+            .nozzle
+            .map(|item| (item - value).abs() > 0.4)
+            .unwrap_or(true)
+        {
             now.nozzle = Some(value);
             changed = true;
         }
     }
     if let Some(value) = temp_field(print, "bed_temper") {
-        if now.bed.map(|item| (item - value).abs() > 0.4).unwrap_or(true) {
+        if now
+            .bed
+            .map(|item| (item - value).abs() > 0.4)
+            .unwrap_or(true)
+        {
             now.bed = Some(value);
             changed = true;
         }
@@ -195,12 +213,14 @@ fn merge(now: &mut PrintNow, root: &Value) -> bool {
 }
 
 fn temp_field(print: &Value, key: &str) -> Option<f32> {
-    print.get(key).and_then(|value| match value {
-        Value::Number(number) => number.as_f64().map(|item| item as f32),
-        Value::String(text) => text.parse::<f32>().ok(),
-        _ => None,
-    })
-    .filter(|item| item.is_finite() && *item >= 0.0 && *item < 400.0)
+    print
+        .get(key)
+        .and_then(|value| match value {
+            Value::Number(number) => number.as_f64().map(|item| item as f32),
+            Value::String(text) => text.parse::<f32>().ok(),
+            _ => None,
+        })
+        .filter(|item| item.is_finite() && *item >= 0.0 && *item < 400.0)
 }
 
 fn error_flag(print: &Value) -> Option<bool> {
@@ -354,7 +374,12 @@ pub fn bambu_get(state: State<'_, AppState>) -> BambuConfig {
 }
 
 #[tauri::command]
-pub fn bambu_save(state: State<'_, AppState>, host: String, serial: String, code: String) -> Result<(), String> {
+pub fn bambu_save(
+    state: State<'_, AppState>,
+    host: String,
+    serial: String,
+    code: String,
+) -> Result<(), String> {
     save(
         &state.root,
         &BambuConfig {
@@ -415,9 +440,15 @@ mod tests {
             &json!({"print": {"print_error": 0, "hms": [{"attr": 1, "code": 2}]}})
         ));
         assert!(now.error);
-        assert!(merge(&mut now, &json!({"print": {"hms": [], "print_error": "0"}})));
+        assert!(merge(
+            &mut now,
+            &json!({"print": {"hms": [], "print_error": "0"}})
+        ));
         assert!(!now.error);
-        assert!(merge(&mut now, &json!({"print": {"print_error": "0x0500C010"}})));
+        assert!(merge(
+            &mut now,
+            &json!({"print": {"print_error": "0x0500C010"}})
+        ));
         assert!(now.error);
     }
 }

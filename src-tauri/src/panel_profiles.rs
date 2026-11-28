@@ -56,7 +56,11 @@ fn clip_name(value: &str) -> String {
         .collect::<String>()
         .trim()
         .to_string();
-    if name.is_empty() { "Профиль".into() } else { name }
+    if name.is_empty() {
+        "Профиль".into()
+    } else {
+        name
+    }
 }
 
 fn index_of(file: &ProfileFile) -> ProfileIndex {

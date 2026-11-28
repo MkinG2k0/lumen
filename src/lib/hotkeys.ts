@@ -71,6 +71,7 @@ const FEATURE_SLOTS: Record<FeatureId, HotkeySlot[]> = {
   cursor: [{ id: "cursor.open", label: "Быстрый вызов" }],
   chat: [{ id: "chat.open", label: "Быстрый вызов" }],
   debug: [{ id: "debug.open", label: "Быстрый вызов" }],
+  taskbar: [],
 };
 
 const ACTION_LABELS: Record<HotkeyActionId, string> = {

@@ -19,6 +19,7 @@ import {
   type ClipboardLayout,
   type CursorStatus,
   type DeviceBattery,
+  type FeatureId,
   type Features,
   type GrokUsage,
   type KeyStatus,
@@ -47,7 +48,7 @@ import { PanelStudio } from "./views/panel-studio";
 import { translateHotkeyHint, type Hotkeys } from "./lib/hotkeys";
 import { applyTheme, readStoredTheme, writeStoredTheme } from "./lib/theme";
 import { RegionSelect } from "./views/region";
-import { SettingsView } from "./views/settings";
+import { FeatureSettingsHost, SettingsView } from "./views/settings";
 import { ToolsView } from "./views/tools";
 import { TranslateView } from "./views/translate";
 
@@ -143,6 +144,7 @@ export default function App() {
   const studio = label === "studio" || params?.get("studio") === "1";
   const clipboardWin = label === "clipboard" || params?.get("clipboard") === "1";
   const [mode, setMode] = useState<Mode>("home");
+  const [featureSettings, setFeatureSettings] = useState<FeatureId | null>(null);
   const [clips, setClips] = useState<Clip[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
   const [stats, setStats] = useState<MachineStats>(emptyStats);
@@ -244,8 +246,10 @@ export default function App() {
         setGrokError("");
       })
       .catch((reason: unknown) => {
+        const message = reason instanceof Error ? reason.message : "Лимит не прочитался";
+        if (message === "limit-pending") return;
         setGrok(null);
-        setGrokError(reason instanceof Error ? reason.message : "Лимит не прочитался");
+        setGrokError(message);
       })
       .finally(() => setCursorBusy(false));
   }, []);
@@ -336,6 +340,15 @@ export default function App() {
         setCursor(event.payload);
         setCursorBusy(false);
       }),
+      listen<GrokUsage>("grok-updated", (event) => {
+        setGrok(event.payload);
+        setGrokError("");
+        setCursorBusy(false);
+      }),
+      listen<string>("grok-error", (event) => {
+        setGrokError(event.payload);
+        setCursorBusy(false);
+      }),
     ];
     return () => {
       void Promise.all(subs).then((stops) => stops.forEach((stop) => stop()));
@@ -378,6 +391,10 @@ export default function App() {
     setMode("home");
   }, [features, mode]);
 
+  useEffect(() => {
+    setFeatureSettings(null);
+  }, [mode]);
+
   const skipLastModeWrite = useRef(true);
   useEffect(() => {
     if (!desktop() || studio || clipboardWin) return;
@@ -414,11 +431,16 @@ export default function App() {
   useEffect(() => {
     if (studio || selecting) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") void api.hide();
+      if (event.key !== "Escape") return;
+      if (featureSettings) {
+        setFeatureSettings(null);
+        return;
+      }
+      void api.hide();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selecting, studio]);
+  }, [featureSettings, selecting, studio]);
 
   useEffect(() => {
     if (!clipboardWin) return;
@@ -603,6 +625,7 @@ export default function App() {
         if (!pinned) return;
         void api.dragWindow();
       }}
+      onFeatureSettings={setFeatureSettings}
     >
       {mode === "home" && (
         <Home
@@ -722,7 +745,26 @@ export default function App() {
       {mode === "notes" && (
         <NotesView
           notes={notes}
-          onAdd={async (text) => setNotes(await api.addNote(text))}
+          onAdd={async (text) => {
+            if (!desktop()) {
+              const next = text.trim();
+              setNotes((current) => [
+                { id: `n-${Date.now()}`, text: next, createdAt: Date.now() },
+                ...current,
+              ]);
+              return;
+            }
+            setNotes(await api.addNote(text));
+          }}
+          onUpdate={async (id, text) => {
+            if (!desktop()) {
+              setNotes((current) =>
+                current.map((note) => (note.id === id ? { ...note, text } : note)),
+              );
+              return;
+            }
+            setNotes(await api.updateNote(id, text));
+          }}
           onDelete={(id) => void api.deleteNote(id).then(setNotes)}
           onCopy={(text) => void copyText(text)}
         />
@@ -997,6 +1039,55 @@ export default function App() {
         />
       )}
       {desktop() ? <BoardStream stats={stats} cursor={cursor} grok={grok} /> : null}
+      {featureSettings ? (
+        <FeatureSettingsHost
+          featureId={featureSettings}
+          hotkeys={hotkeys}
+          obsidianPath={obsidianPath}
+          obsidianAppendLast={obsidianAppendLast}
+          loadColorApps={loadColorApps}
+          onClose={() => setFeatureSettings(null)}
+          onHotkey={async (action, value) => {
+            if (!desktop()) {
+              setHotkeys((current) => ({ ...current, [action]: value }));
+              return;
+            }
+            const next = await api.setHotkey(action, value);
+            if (next.hotkeys && typeof next.hotkeys === "object") {
+              setHotkeys(next.hotkeys as Hotkeys);
+            } else {
+              setHotkeys((current) => ({ ...current, [action]: value }));
+            }
+            void api.status().then((status) => setShortcutError(status.shortcutError)).catch(() => undefined);
+          }}
+          onObsidianPath={async (path) => {
+            if (!desktop()) {
+              setObsidianPath(path);
+              return;
+            }
+            const next = await api.setObsidianPath(path);
+            setObsidianPath(typeof next.obsidianPath === "string" ? next.obsidianPath : path);
+          }}
+          onObsidianAppendLast={async (value) => {
+            if (!desktop()) {
+              setObsidianAppendLast(value);
+              return;
+            }
+            const next = await api.setObsidianAppendLast(value);
+            setObsidianAppendLast(
+              typeof next.obsidianAppendLast === "boolean" ? next.obsidianAppendLast : value,
+            );
+          }}
+          onLoadColorApps={async (value) => {
+            if (!desktop()) {
+              setLoadColorApps(value);
+              return;
+            }
+            const next = await api.setLoadColorApps(value);
+            setLoadColorApps(next.loadColorApps === true);
+          }}
+        />
+      ) : null}
     </Shell>
   );
 }

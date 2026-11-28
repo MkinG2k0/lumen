@@ -201,6 +201,9 @@ pub struct Features {
     pub dispatcher: bool,
     pub obsidian: bool,
     pub debug: bool,
+    /// Нижняя панель задач Windows. true — показана, false — спрятана.
+    #[serde(default = "feature_on")]
+    pub taskbar: bool,
 }
 
 impl Default for Features {
@@ -220,6 +223,7 @@ impl Default for Features {
             dispatcher: true,
             obsidian: false,
             debug: false,
+            taskbar: true,
         }
     }
 }

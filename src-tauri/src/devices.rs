@@ -143,11 +143,25 @@ fn cache_is_fresh() -> bool {
     live_cache()
         .lock()
         .ok()
-        .and_then(|guard| guard.as_ref().map(|entry| entry.at.elapsed() < LIVE_CACHE_FOR))
+        .and_then(|guard| {
+            guard
+                .as_ref()
+                .map(|entry| entry.at.elapsed() < LIVE_CACHE_FOR)
+        })
         .unwrap_or(false)
 }
 
-fn snapshot_sig(devices: &[DeviceBattery]) -> Vec<(String, Option<u8>, Option<u8>, Option<u8>, Option<u8>, bool, bool)> {
+fn snapshot_sig(
+    devices: &[DeviceBattery],
+) -> Vec<(
+    String,
+    Option<u8>,
+    Option<u8>,
+    Option<u8>,
+    Option<u8>,
+    bool,
+    bool,
+)> {
     let mut rows: Vec<_> = devices
         .iter()
         .map(|d| {
@@ -217,79 +231,23 @@ pub fn spawn(app: AppHandle, root: PathBuf) {
 }
 
 fn apply_airpods_reading(root: &Path, reading: &crate::airpods::AirPodsReading, app: &AppHandle) {
-    let charging = reading.left_charging || reading.right_charging || reading.case_charging;
-    let buds = [reading.left, reading.right]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
-    let percent = buds.iter().copied().min();
-    let fallback_id = format!("airpods:{:04x}", reading.product_id);
-
+    let id = airpods_storage_id(reading.product_id);
     let mut devices = read_cached(root);
-    let mut touched = false;
-    if let Some(device) = devices.iter_mut().find(|d| {
-        d.source == "airpods"
-            || d.name.to_ascii_lowercase().contains("airpod")
-            || (d.kind == "earbuds" && d.source == "bluetooth")
-    }) {
-        if device.left_percent != reading.left
-            || device.right_percent != reading.right
-            || device.case_percent != reading.case
-            || device.charging != charging
-        {
-            device.left_percent = reading.left;
-            device.right_percent = reading.right;
-            device.case_percent = reading.case;
-            device.charging = charging;
-            if percent.is_some() {
-                device.percent = percent;
-            }
-            device.source = "airpods".into();
-            device.connected = true;
-            touched = true;
-        }
+    let before = snapshot_sig(&devices);
+    if let Some(device) = devices
+        .iter_mut()
+        .find(|d| d.id == id || is_airpods_device(d))
+    {
+        paint_airpods(device, reading, true);
+        device.id = id.clone();
     } else {
-        devices.push(DeviceBattery {
-            id: fallback_id.clone(),
-            name: crate::airpods::model_name(reading.product_id).into(),
-            kind: "earbuds".into(),
-            percent,
-            charging,
-            source: "airpods".into(),
-            connected: true,
-            left_percent: reading.left,
-            right_percent: reading.right,
-            case_percent: reading.case,
-        });
-        touched = true;
+        devices.push(fresh_airpods(reading));
     }
-
-    if !touched {
+    retain_one_airpods(&mut devices, &id);
+    let _ = persist_airpods_store(root, reading);
+    if snapshot_sig(&devices) == before {
         return;
     }
-
-    // Patch only AirPods in the disk store — do not re-run merge_and_store (it would
-    // mark every cached device connected).
-    let mut stored = load_store(root);
-    if let Some(slot) = stored.iter_mut().find(|d| {
-        d.id == fallback_id
-            || d.source == "airpods"
-            || d.name.to_ascii_lowercase().contains("airpod")
-    }) {
-        slot.left_percent = reading.left.or(slot.left_percent);
-        slot.right_percent = reading.right.or(slot.right_percent);
-        slot.case_percent = reading.case.or(slot.case_percent);
-        slot.charging = charging;
-        if percent.is_some() {
-            slot.percent = percent;
-        }
-        slot.source = "airpods".into();
-        slot.connected = true;
-    } else if let Some(airpods) = devices.iter().find(|d| d.source == "airpods") {
-        stored.push(airpods.clone());
-    }
-    let _ = write_store(root, &stored);
-
     write_live_cache(&devices);
     let _ = app.emit("devices-updated", &devices);
 }
@@ -355,9 +313,9 @@ fn enrich_airpods_ble(devices: &mut Vec<DeviceBattery>, nodes: &[BtNode]) {
         .filter_map(|node| crate::airpods::paired_product_ids_from_instance(&node.id))
         .collect();
     let wants_scan = !paired.is_empty()
-        || devices.iter().any(|d| {
-            d.kind == "earbuds" || d.name.to_ascii_lowercase().contains("airpod")
-        });
+        || devices
+            .iter()
+            .any(|d| d.kind == "earbuds" || d.name.to_ascii_lowercase().contains("airpod"));
     if !wants_scan {
         return;
     }
@@ -365,40 +323,26 @@ fn enrich_airpods_ble(devices: &mut Vec<DeviceBattery>, nodes: &[BtNode]) {
         return;
     };
 
-    let charging = reading.left_charging || reading.right_charging || reading.case_charging;
-    let buds = [reading.left, reading.right]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
-    let percent = buds.iter().copied().min();
+    let id = if let Some(existing) = devices.iter().find(|d| is_canonical_airpods_id(&d.id)) {
+        existing.id.clone()
+    } else if paired.len() == 1 {
+        airpods_storage_id(*paired.iter().next().expect("len checked"))
+    } else {
+        airpods_storage_id(reading.product_id)
+    };
 
-    if let Some(device) = devices.iter_mut().find(|d| {
-        d.name.to_ascii_lowercase().contains("airpod")
-            || (d.kind == "earbuds" && d.source == "bluetooth")
-    }) {
-        device.left_percent = reading.left;
-        device.right_percent = reading.right;
-        device.case_percent = reading.case;
-        device.charging = charging;
-        if percent.is_some() {
-            device.percent = percent;
-        }
-        device.source = "airpods".into();
-        return;
+    if let Some(device) = devices
+        .iter_mut()
+        .find(|d| d.id == id || is_airpods_device(d))
+    {
+        paint_airpods(device, &reading, true);
+        device.id = id.clone();
+    } else {
+        let mut device = fresh_airpods(&reading);
+        device.id = id.clone();
+        devices.push(device);
     }
-
-    devices.push(DeviceBattery {
-        id: format!("airpods:{:04x}", reading.product_id),
-        name: crate::airpods::model_name(reading.product_id).into(),
-        kind: "earbuds".into(),
-        percent,
-        charging,
-        source: "airpods".into(),
-        connected: true,
-        left_percent: reading.left,
-        right_percent: reading.right,
-        case_percent: reading.case,
-    });
+    retain_one_airpods(devices, &id);
 }
 
 fn merge_and_store(root: &Path, live: Vec<DeviceBattery>) -> Vec<DeviceBattery> {
@@ -407,7 +351,7 @@ fn merge_and_store(root: &Path, live: Vec<DeviceBattery>) -> Vec<DeviceBattery> 
         .map(|item| (item.id.clone(), item))
         .collect();
 
-    let live_ids: HashSet<String> = live.iter().map(|item| item.id.clone()).collect();
+    let mut live_ids: HashSet<String> = live.iter().map(|item| item.id.clone()).collect();
 
     for device in live {
         let prev = by_id.get(&device.id).cloned();
@@ -436,6 +380,9 @@ fn merge_and_store(root: &Path, live: Vec<DeviceBattery>) -> Vec<DeviceBattery> 
         );
     }
 
+    // `bt:{mac}` and `airpods:{pid}` are the same pair — Windows address and BLE model.
+    collapse_legacy_airpods(&mut by_id, &mut live_ids);
+
     for device in by_id.values_mut() {
         if !live_ids.contains(&device.id) {
             device.connected = false;
@@ -456,9 +403,11 @@ fn present(mut devices: Vec<DeviceBattery>) -> Vec<DeviceBattery> {
 
 fn sort_devices(devices: &mut [DeviceBattery]) {
     devices.sort_by(|a, b| {
-        b.connected
-            .cmp(&a.connected)
-            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        b.connected.cmp(&a.connected).then_with(|| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+        })
     });
 }
 
@@ -502,7 +451,8 @@ fn scan_logitech(api: &HidApi) -> Vec<DeviceBattery> {
             list
         };
         for index in indices {
-            let Some(device) = probe(&link, &ep, index, receiver || (1..=6).contains(&index)) else {
+            let Some(device) = probe(&link, &ep, index, receiver || (1..=6).contains(&index))
+            else {
                 continue;
             };
             if seen.insert(device.id.clone()) {
@@ -744,12 +694,7 @@ impl Link {
     }
 }
 
-fn match_reply(
-    rx: &[u8],
-    index: u8,
-    feature: u8,
-    func_sw: u8,
-) -> Option<Result<[u8; 16], ()>> {
+fn match_reply(rx: &[u8], index: u8, feature: u8, func_sw: u8) -> Option<Result<[u8; 16], ()>> {
     if rx.len() < 6 || (rx[0] != REPORT_SHORT && rx[0] != REPORT_LONG) || rx[1] != index {
         return None;
     }
@@ -845,9 +790,7 @@ fn identify(link: &Link, index: u8, ep: &Endpoint, via_receiver: bool) -> (Strin
         ep.product.clone()
     };
     let name = name.unwrap_or(fallback);
-    let kind = kind
-        .unwrap_or_else(|| kind_from_name(&name))
-        .to_string();
+    let kind = kind.unwrap_or_else(|| kind_from_name(&name)).to_string();
     (name, kind)
 }
 
@@ -858,15 +801,26 @@ fn mv_to_percent(mv: u16) -> u8 {
 
 fn kind_from_name(name: &str) -> &'static str {
     let lower = name.to_ascii_lowercase();
-    if ["earbud", "buds", "airpod"].iter().any(|word| lower.contains(word)) {
+    if ["earbud", "buds", "airpod"]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
         return "earbuds";
     }
     if lower.contains("pro x") && !lower.contains("mouse") && !lower.contains("keyboard") {
         return "headset";
     }
-    if ["headset", "headphone", "zone", "g733", "g435", "g pro", "astro"]
-        .iter()
-        .any(|word| lower.contains(word))
+    if [
+        "headset",
+        "headphone",
+        "zone",
+        "g733",
+        "g435",
+        "g pro",
+        "astro",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
         || lower.contains("науш")
     {
         return "headset";
@@ -880,7 +834,186 @@ fn kind_from_name(name: &str) -> &'static str {
     "device"
 }
 
+fn is_airpods_device(device: &DeviceBattery) -> bool {
+    device.source == "airpods"
+        || device.id.starts_with("airpods:")
+        || device.name.to_ascii_lowercase().contains("airpod")
+}
+
+/// `airpods:2024` — stable. `airpods:mac:…` and `bt:…` are legacy aliases.
+fn is_canonical_airpods_id(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix("airpods:") else {
+        return false;
+    };
+    rest.len() == 4 && rest.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn airpods_storage_id(product_id: u16) -> String {
+    format!("airpods:{product_id:04x}")
+}
+
+fn apple_product_by_addr(nodes: &[BtNode]) -> HashMap<u64, u16> {
+    let mut map = HashMap::new();
+    for node in nodes {
+        let Some(pid) = crate::airpods::paired_product_ids_from_instance(&node.id) else {
+            continue;
+        };
+        let Some(addr) = node_address(&node.id) else {
+            continue;
+        };
+        map.entry(addr).or_insert(pid);
+    }
+    map
+}
+
+fn paint_airpods(
+    device: &mut DeviceBattery,
+    reading: &crate::airpods::AirPodsReading,
+    keep_name: bool,
+) {
+    let charging = reading.left_charging || reading.right_charging || reading.case_charging;
+    let percent = [reading.left, reading.right].into_iter().flatten().min();
+    if !keep_name || !device.name.to_ascii_lowercase().contains("airpod") {
+        device.name = crate::airpods::model_name(reading.product_id).into();
+    }
+    device.kind = if crate::airpods::model_name(reading.product_id).contains("Max") {
+        "headset".into()
+    } else {
+        "earbuds".into()
+    };
+    device.source = "airpods".into();
+    device.connected = true;
+    device.charging = charging;
+    device.left_percent = reading.left;
+    device.right_percent = reading.right;
+    device.case_percent = reading.case;
+    if percent.is_some() {
+        device.percent = percent;
+    }
+}
+
+fn fresh_airpods(reading: &crate::airpods::AirPodsReading) -> DeviceBattery {
+    let mut device = DeviceBattery {
+        id: airpods_storage_id(reading.product_id),
+        name: String::new(),
+        kind: "earbuds".into(),
+        percent: None,
+        charging: false,
+        source: "airpods".into(),
+        connected: true,
+        left_percent: None,
+        right_percent: None,
+        case_percent: None,
+    };
+    paint_airpods(&mut device, reading, false);
+    device
+}
+
+/// One card per pair. Other `airpods:{pid}` models stay; `bt:` / `airpods:mac:` copies go.
+fn retain_one_airpods(devices: &mut Vec<DeviceBattery>, id: &str) {
+    let mut kept = false;
+    devices.retain(|device| {
+        if device.id == id {
+            if kept {
+                return false;
+            }
+            kept = true;
+            return true;
+        }
+        is_canonical_airpods_id(&device.id) || !is_airpods_device(device)
+    });
+}
+
+fn fill_unset(slot: &mut Option<u8>, incoming: Option<u8>) {
+    if slot.is_none() {
+        *slot = incoming;
+    }
+}
+
+fn collapse_legacy_airpods(
+    by_id: &mut HashMap<String, DeviceBattery>,
+    live_ids: &mut HashSet<String>,
+) {
+    let canonical: Vec<String> = by_id
+        .keys()
+        .filter(|id| is_canonical_airpods_id(id))
+        .cloned()
+        .collect();
+    if canonical.is_empty() {
+        return;
+    }
+    if canonical.len() != 1 {
+        by_id.retain(|key, device| is_canonical_airpods_id(key) || !is_airpods_device(device));
+        return;
+    }
+    let id = canonical[0].clone();
+    let legacy: Vec<DeviceBattery> = by_id
+        .iter()
+        .filter(|(key, device)| !is_canonical_airpods_id(key) && is_airpods_device(device))
+        .map(|(_, device)| device.clone())
+        .collect();
+    let legacy_is_live = legacy.iter().any(|device| live_ids.contains(&device.id));
+    if let Some(slot) = by_id.get_mut(&id) {
+        for old in &legacy {
+            let live_alias = live_ids.contains(&old.id) && !live_ids.contains(&id);
+            if live_alias {
+                slot.percent = old.percent.or(slot.percent);
+                slot.left_percent = old.left_percent.or(slot.left_percent);
+                slot.right_percent = old.right_percent.or(slot.right_percent);
+                slot.case_percent = old.case_percent.or(slot.case_percent);
+                slot.charging = old.charging;
+                if old.name.to_ascii_lowercase().contains("airpod") {
+                    slot.name = old.name.clone();
+                }
+            } else {
+                fill_unset(&mut slot.left_percent, old.left_percent);
+                fill_unset(&mut slot.right_percent, old.right_percent);
+                fill_unset(&mut slot.case_percent, old.case_percent);
+                fill_unset(&mut slot.percent, old.percent);
+            }
+        }
+        if legacy_is_live {
+            slot.connected = true;
+            live_ids.insert(id.clone());
+        }
+    }
+    by_id.retain(|key, device| is_canonical_airpods_id(key) || !is_airpods_device(device));
+}
+
+fn persist_airpods_store(
+    root: &Path,
+    reading: &crate::airpods::AirPodsReading,
+) -> Result<(), String> {
+    let id = airpods_storage_id(reading.product_id);
+    let stored = load_store(root);
+    let remembered = stored
+        .iter()
+        .find(|device| {
+            is_airpods_device(device) && device.name.to_ascii_lowercase().contains("airpod")
+        })
+        .map(|device| device.name.clone());
+    let mut by_id: HashMap<String, DeviceBattery> = stored
+        .into_iter()
+        .map(|device| (device.id.clone(), device))
+        .collect();
+    by_id.retain(|key, device| {
+        key == &id || is_canonical_airpods_id(key) || !is_airpods_device(device)
+    });
+    let slot = by_id
+        .entry(id.clone())
+        .or_insert_with(|| fresh_airpods(reading));
+    paint_airpods(slot, reading, true);
+    slot.id = id;
+    if let Some(name) = remembered {
+        slot.name = name;
+    }
+    let mut devices: Vec<_> = by_id.into_values().collect();
+    sort_devices(&mut devices);
+    write_store(root, &devices)
+}
+
 fn scan_bluetooth_audio(nodes: &[BtNode]) -> Vec<DeviceBattery> {
+    let apple = apple_product_by_addr(nodes);
     let mut levels: HashMap<u64, u8> = HashMap::new();
     for node in nodes {
         let Some(level) = node.level else {
@@ -915,14 +1048,37 @@ fn scan_bluetooth_audio(nodes: &[BtNode]) -> Vec<DeviceBattery> {
         } else {
             continue;
         };
+        let named_airpods = name.to_ascii_lowercase().contains("airpod");
+        let pid = apple.get(&addr).copied();
+        let id = if let Some(pid) = pid {
+            airpods_storage_id(pid)
+        } else if named_airpods {
+            format!("airpods:mac:{addr:012x}")
+        } else {
+            format!("bt:{addr:012x}")
+        };
+        let kind = if named_airpods || pid.is_some() {
+            if pid.is_some_and(|value| crate::airpods::model_name(value).contains("Max")) {
+                "headset"
+            } else {
+                "earbuds"
+            }
+        } else {
+            kind
+        };
         out.push(DeviceBattery {
-            id: format!("bt:{addr:012x}"),
+            id,
             name,
             kind: kind.into(),
             // Windows often omits HFP battery for AirPods — still list the device.
             percent: levels.get(&addr).copied().map(|value| value.min(100)),
             charging: false,
-            source: "bluetooth".into(),
+            source: if named_airpods || pid.is_some() {
+                "airpods"
+            } else {
+                "bluetooth"
+            }
+            .into(),
             connected: true,
             left_percent: None,
             right_percent: None,
@@ -1072,6 +1228,21 @@ fn address_from_profile(id: &str) -> Option<u64> {
 mod tests {
     use super::*;
 
+    fn sample(id: &str, name: &str, source: &str, connected: bool) -> DeviceBattery {
+        DeviceBattery {
+            id: id.into(),
+            name: name.into(),
+            kind: "earbuds".into(),
+            percent: Some(50),
+            charging: false,
+            source: source.into(),
+            connected,
+            left_percent: Some(50),
+            right_percent: Some(40),
+            case_percent: Some(80),
+        }
+    }
+
     #[test]
     fn kind_labels() {
         assert_eq!(kind_from_name("MX Master 4"), "mouse");
@@ -1079,6 +1250,59 @@ mod tests {
         assert_eq!(kind_from_name("PRO X 2 LIGHTSPEED"), "headset");
         assert_eq!(kind_from_name("AirPods Pro"), "earbuds");
         assert!(looks_like_audio("AirPods Pro"));
+    }
+
+    #[test]
+    fn airpods_keep_one_id_from_paired_pid() {
+        let nodes = [
+            BtNode {
+                id: r"BTHENUM\DEV_981CA2D97BE9\7&A0D1144&2&BLUETOOTHDEVICE_981CA2D97BE9".into(),
+                level: Some(90),
+                connected: Some(true),
+                name: Some("AirPods Pro".into()),
+                class: Some(0),
+            },
+            BtNode {
+                id: r"BTHENUM\{0000111E-0000-1000-8000-00805F9B34FB}_VID&0001004C_PID&2024\7&A0D1144&2&981CA2D97BE9_C00000000".into(),
+                level: None,
+                connected: None,
+                name: Some("AirPods Pro".into()),
+                class: None,
+            },
+        ];
+        let devices = scan_bluetooth_audio(&nodes);
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].id, "airpods:2024");
+        assert_eq!(devices[0].name, "AirPods Pro");
+        assert_eq!(devices[0].kind, "earbuds");
+        assert_eq!(devices[0].source, "airpods");
+    }
+
+    #[test]
+    fn same_pair_does_not_stay_as_a_second_card() {
+        let mut by_id = HashMap::new();
+        by_id.insert(
+            "bt:981ca2d97be9".into(),
+            sample("bt:981ca2d97be9", "AirPods Pro", "airpods", true),
+        );
+        by_id.insert(
+            "airpods:2024".into(),
+            sample("airpods:2024", "AirPods Pro 2", "airpods", false),
+        );
+        by_id.insert(
+            "logi:c548:2:02".into(),
+            DeviceBattery {
+                kind: "mouse".into(),
+                ..sample("logi:c548:2:02", "MX Master 4", "logitech", true)
+            },
+        );
+        let mut live_ids = HashSet::from(["airpods:2024".into()]);
+        collapse_legacy_airpods(&mut by_id, &mut live_ids);
+        assert!(by_id.contains_key("airpods:2024"));
+        assert!(!by_id.contains_key("bt:981ca2d97be9"));
+        assert!(by_id.contains_key("logi:c548:2:02"));
+        assert_eq!(by_id.len(), 2);
+        assert_eq!(by_id["airpods:2024"].left_percent, Some(50));
     }
 
     #[test]
@@ -1116,8 +1340,6 @@ mod tests {
                 device.source
             );
         }
-        assert!(devices
-            .iter()
-            .all(|d| d.percent.is_none_or(|p| p <= 100)));
+        assert!(devices.iter().all(|d| d.percent.is_none_or(|p| p <= 100)));
     }
 }

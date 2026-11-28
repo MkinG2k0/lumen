@@ -176,7 +176,12 @@ fn is_image_name(name: &str) -> bool {
         || lower.ends_with(".avif")
 }
 
-fn find_by_name(root: &Path, dir: &Path, needle: &str, out: &mut Option<PathBuf>) -> Result<(), String> {
+fn find_by_name(
+    root: &Path,
+    dir: &Path,
+    needle: &str,
+    out: &mut Option<PathBuf>,
+) -> Result<(), String> {
     if out.is_some() {
         return Ok(());
     }
@@ -332,7 +337,11 @@ fn note_from_file(root: &Path, full: &Path) -> Result<ObsidianNote, String> {
 fn last_note_file(root: &Path) -> Result<PathBuf, String> {
     let mut notes = Vec::new();
     collect_notes(root, root, &mut notes)?;
-    notes.sort_by(|a, b| b.modified_at.cmp(&a.modified_at).then_with(|| a.path.cmp(&b.path)));
+    notes.sort_by(|a, b| {
+        b.modified_at
+            .cmp(&a.modified_at)
+            .then_with(|| a.path.cmp(&b.path))
+    });
     let first = notes
         .first()
         .ok_or_else(|| "В vault ещё нет заметок".to_string())?;
@@ -357,7 +366,11 @@ fn append_block(full: &Path, block: &str) -> Result<(), String> {
     fs::write(full, body).map_err(|e| format!("Не записать заметку: {e}"))
 }
 
-fn copy_clip_image(app_root: &Path, vault: &Path, clip: &crate::models::ClipDisk) -> Result<String, String> {
+fn copy_clip_image(
+    app_root: &Path,
+    vault: &Path,
+    clip: &crate::models::ClipDisk,
+) -> Result<String, String> {
     let name = clip
         .image_file
         .as_deref()
@@ -390,7 +403,11 @@ pub fn obsidian_list(state: State<'_, AppState>) -> Result<Vec<ObsidianNote>, St
     }
     let mut notes = Vec::new();
     collect_notes(&root, &root, &mut notes)?;
-    notes.sort_by(|a, b| b.modified_at.cmp(&a.modified_at).then_with(|| a.path.cmp(&b.path)));
+    notes.sort_by(|a, b| {
+        b.modified_at
+            .cmp(&a.modified_at)
+            .then_with(|| a.path.cmp(&b.path))
+    });
     if let Ok(mut guard) = notes_cache().lock() {
         *guard = Some(NotesCache {
             root,
@@ -416,7 +433,12 @@ pub fn obsidian_asset(
 ) -> Result<String, String> {
     let root = vault_root(&state)?;
     let full = resolve_asset(&root, &name, from_note.as_deref())?;
-    if !is_image_name(&full.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()) {
+    if !is_image_name(
+        &full
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    ) {
         return Err("Поддерживаются только изображения".into());
     }
     let meta = fs::metadata(&full).map_err(|e| format!("Не прочитать файл: {e}"))?;

@@ -4,8 +4,8 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
 use crate::models::{
-    CaptureSession, ChatThread, ClipStore, CursorStatus, GrokUsage, MachineStats, Note, PanelLayout,
-    PanelLive, WindowPrefs,
+    CaptureSession, ChatThread, ClipStore, CursorStatus, GrokUsage, MachineStats, Note,
+    PanelLayout, PanelLive, WindowPrefs,
 };
 
 pub struct Vault {
@@ -34,6 +34,8 @@ pub struct AppState {
     pub paste_hwnd: Mutex<isize>,
     pub dismiss_on_blur: Mutex<bool>,
     pub blur_after: Mutex<Instant>,
+    /// Растёт при возврате фокуса — отменяет отложенное скрытие по blur.
+    pub focus_gen: Mutex<u64>,
     /// Пока true — не прятать окно по blur (долгий запрос чата и т.п.).
     pub hold_dismiss: Mutex<bool>,
     pub prefs: Mutex<WindowPrefs>,

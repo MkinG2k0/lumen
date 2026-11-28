@@ -181,7 +181,11 @@ fn plate_color(source: &RgbaImage, rect: RectI) -> (Rgb, bool) {
     let Some(mode) = buckets.values().max_by_key(|items| items.len()) else {
         return (Rgb::new(255, 255, 255), false);
     };
-    let total = buckets.values().map(|items| items.len()).sum::<usize>().max(1);
+    let total = buckets
+        .values()
+        .map(|items| items.len())
+        .sum::<usize>()
+        .max(1);
     (median_color(mode), mode.len() * 100 / total >= 55)
 }
 
@@ -320,7 +324,12 @@ fn build_mask(
             &mut background_samples,
         );
     }
-    dilate(&mut mask, region.w, region.h, if average_complexity < 24.0 { 2 } else { 1 });
+    dilate(
+        &mut mask,
+        region.w,
+        region.h,
+        if average_complexity < 24.0 { 2 } else { 1 },
+    );
     let average_background = median_color(&background_samples);
     let mut foreground = if foreground_samples.is_empty() {
         if luminance(average_background) > 140.0 {
@@ -349,7 +358,9 @@ fn build_mask(
 }
 
 fn sample_border(source: &RgbaImage, rectangle: RectI, thickness: i32) -> Vec<Rgb> {
-    let outer = rectangle.inflate(thickness, thickness).intersect(image_bounds(source));
+    let outer = rectangle
+        .inflate(thickness, thickness)
+        .intersect(image_bounds(source));
     let mut colors = Vec::new();
     let step = ((outer.w.min(outer.h) / 24).max(1)) as i32;
     let mut x = outer.left();
@@ -465,7 +476,13 @@ fn restore_text_pixels(source: &RgbaImage, result: &mut RgbaImage, region: RectI
     }
 }
 
-fn replacement_color(source: &RgbaImage, region: RectI, mask: &[bool], local_x: i32, local_y: i32) -> Rgb {
+fn replacement_color(
+    source: &RgbaImage,
+    region: RectI,
+    mask: &[bool],
+    local_x: i32,
+    local_y: i32,
+) -> Rgb {
     const DIRS: [(i32, i32); 8] = [
         (-1, 0),
         (1, 0),
@@ -713,9 +730,15 @@ fn blend(dst: Rgba<u8>, src: Rgba<u8>) -> Rgba<u8> {
         return Rgba([0, 0, 0, 0]);
     }
     let mix = |s: u8, d: u8| -> u8 {
-        (((f32::from(s) * sa + f32::from(d) * da * (1.0 - sa)) / out_a).round()).clamp(0.0, 255.0) as u8
+        (((f32::from(s) * sa + f32::from(d) * da * (1.0 - sa)) / out_a).round()).clamp(0.0, 255.0)
+            as u8
     };
-    Rgba([mix(src[0], dst[0]), mix(src[1], dst[1]), mix(src[2], dst[2]), (out_a * 255.0).round() as u8])
+    Rgba([
+        mix(src[0], dst[0]),
+        mix(src[1], dst[1]),
+        mix(src[2], dst[2]),
+        (out_a * 255.0).round() as u8,
+    ])
 }
 
 #[cfg(test)]
@@ -797,7 +820,12 @@ mod tests {
                 }
             }
         }
-        let bounds = RectI { x: 28, y: 32, w: 180, h: 96 };
+        let bounds = RectI {
+            x: 28,
+            y: 32,
+            w: 180,
+            h: 96,
+        };
         let line = OcrLineInfo {
             text: "Hello! My name is Max.".into(),
             translation: "Привет! Меня зовут Макс. У меня большая семья.".into(),
@@ -821,7 +849,11 @@ mod tests {
         }
         assert_eq!(orange_inside, 0, "orange frame leaked into the text");
         assert!(dark > 30, "translation glyphs are missing");
-        assert_eq!(out.get_pixel(12, 20)[3], 0, "frame must stay outside the overlay");
+        assert_eq!(
+            out.get_pixel(12, 20)[3],
+            0,
+            "frame must stay outside the overlay"
+        );
         let paper = out.get_pixel(40, 90);
         assert!(paper[0] > 230 && paper[1] > 230 && paper[2] > 230);
     }
@@ -839,7 +871,10 @@ mod tests {
         let card = white_card(&source);
         let lines = ink_lines(&source, card);
         assert!(lines.len() >= 3, "text lines not found");
-        let text = lines.iter().copied().fold(lines[0], |acc, item| acc.union(item));
+        let text = lines
+            .iter()
+            .copied()
+            .fold(lines[0], |acc, item| acc.union(item));
         let line = OcrLineInfo {
             text: "My Family".into(),
             translation: "Моя семья. Привет! Меня зовут Макс. У меня большая семья. Я живу с мамой, папой, сестрой и братом. Сестре пять лет.".into(),
@@ -874,7 +909,8 @@ mod tests {
                 *dst = *src;
             }
         }
-        let preview_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/overlay-render-card.png");
+        let preview_path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/overlay-render-card.png");
         preview
             .save(&preview_path)
             .unwrap_or_else(|err| panic!("save {}: {err}", preview_path.display()));
@@ -944,7 +980,12 @@ mod tests {
     }
 
     fn white_card(image: &RgbaImage) -> RectI {
-        let mut best = RectI { x: 0, y: 0, w: 0, h: 0 };
+        let mut best = RectI {
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+        };
         let step = 4;
         let mut y = 0i32;
         while y < image.height() as i32 {
@@ -963,7 +1004,9 @@ mod tests {
                 let width = right - x;
                 if width > best.w {
                     let mut top = y;
-                    while top >= step && nearly_white(image.get_pixel(x as u32, (top - step) as u32)) {
+                    while top >= step
+                        && nearly_white(image.get_pixel(x as u32, (top - step) as u32))
+                    {
                         top -= step;
                     }
                     let mut bottom = y;

@@ -97,7 +97,11 @@ fn sorted(root: &Path, store: &ClipStore) -> Vec<ClipDto> {
 }
 
 fn upsert(store: &mut ClipStore, item: ClipDisk) {
-    if let Some(existing) = store.items.iter_mut().find(|current| current.hash == item.hash) {
+    if let Some(existing) = store
+        .items
+        .iter_mut()
+        .find(|current| current.hash == item.hash)
+    {
         existing.created_at = item.created_at;
         if existing.image_file.is_none() {
             existing.image_file = item.image_file.clone();
@@ -128,7 +132,12 @@ fn write_image(root: &Path, id: &str, image: &RgbaImage) -> Result<(String, Stri
 
     let thumb = if image.width() > 520 {
         let height = ((image.height() as f32) * 520.0 / (image.width() as f32)).round() as u32;
-        image::imageops::resize(image, 520, height.max(1), image::imageops::FilterType::Triangle)
+        image::imageops::resize(
+            image,
+            520,
+            height.max(1),
+            image::imageops::FilterType::Triangle,
+        )
     } else {
         image.clone()
     };
@@ -155,12 +164,7 @@ fn shrink(image: RgbaImage) -> RgbaImage {
     let scale = 1920.0 / max_edge as f32;
     let width = (image.width() as f32 * scale).round().max(1.0) as u32;
     let height = (image.height() as f32 * scale).round().max(1.0) as u32;
-    image::imageops::resize(
-        &image,
-        width,
-        height,
-        image::imageops::FilterType::Triangle,
-    )
+    image::imageops::resize(&image, width, height, image::imageops::FilterType::Triangle)
 }
 
 fn remember_text(store: &mut ClipStore, text: String) {
@@ -227,7 +231,11 @@ fn ingest(app: &AppHandle) -> Result<(), String> {
         if image.width < 8 || image.height < 8 {
             return None;
         }
-        RgbaImage::from_raw(image.width as u32, image.height as u32, image.bytes.into_owned())
+        RgbaImage::from_raw(
+            image.width as u32,
+            image.height as u32,
+            image.bytes.into_owned(),
+        )
     });
 
     let state = app.state::<AppState>();
@@ -315,7 +323,11 @@ pub fn clipboard_copy(state: State<'_, AppState>, id: String) -> Result<(), Stri
 }
 
 #[tauri::command]
-pub fn clipboard_paste(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+pub fn clipboard_paste(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
     write_clip(&state, &id)?;
     let hwnd = *guard(&state.paste_hwnd);
     if let Some(window) = app.get_webview_window("clipboard") {
@@ -334,9 +346,7 @@ pub fn clipboard_write(text: String) -> Result<(), String> {
         return Err("Нечего копировать".into());
     }
     let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
-    clipboard
-        .set_text(trimmed)
-        .map_err(|e| e.to_string())?;
+    clipboard.set_text(trimmed).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -367,7 +377,8 @@ pub fn clipboard_remove(state: State<'_, AppState>, id: String) -> Result<Vec<Cl
 #[tauri::command]
 pub fn clipboard_clear(state: State<'_, AppState>) -> Result<Vec<ClipDto>, String> {
     let mut store = guard(&state.clips);
-    let (keep, drop_items): (Vec<_>, Vec<_>) = store.items.iter().cloned().partition(|item| item.pinned);
+    let (keep, drop_items): (Vec<_>, Vec<_>) =
+        store.items.iter().cloned().partition(|item| item.pinned);
     for item in &drop_items {
         delete_files(&state.root, item);
     }

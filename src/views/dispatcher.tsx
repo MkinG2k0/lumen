@@ -44,14 +44,11 @@ export function DispatcherView({ stats, onKillNode, onKillPort, onKillProgram, o
 
   return (
     <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
-      <div className="flex items-baseline justify-between gap-3 px-0.5 pb-0.5 text-[11px] tracking-[0.01em] text-muted">
-        <span>диспетчер</span>
-        {(status || error) && (
-          <span className={error ? "text-warn-soft" : "text-faint"}>
-            {error || status}
-          </span>
-        )}
-      </div>
+      {(status || error) && (
+        <div className="flex items-baseline justify-end px-0.5 pb-0.5 text-[11px] tracking-[0.01em]">
+          <span className={error ? "text-warn-soft" : "text-faint"}>{error || status}</span>
+        </div>
+      )}
 
       <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
         <h2 className="m-0 text-[13px] tracking-tight text-ink">Node.js</h2>

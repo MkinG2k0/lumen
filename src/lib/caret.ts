@@ -34,7 +34,17 @@ export function bindCaret() {
   const observer = new MutationObserver(mount);
   observer.observe(document.body, { childList: true, subtree: true });
 
+  let placing = false;
   const place = () => {
+    if (placing) return;
+    placing = true;
+    try {
+      placeNow();
+    } finally {
+      placing = false;
+    }
+  };
+  const placeNow = () => {
     mount();
     const field = activeField();
     if (!field || field.selectionStart == null || field.selectionStart !== field.selectionEnd || field.getAttribute("aria-busy") === "true") {

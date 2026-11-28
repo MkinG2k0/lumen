@@ -106,16 +106,10 @@ fn list_ports_uncached() -> Vec<PanelPortInfo> {
             let (ch340, product) = match info.port_type {
                 SerialPortType::UsbPort(usb) => {
                     let ch340 = usb.vid == 0x1A86;
-                    let product = usb
-                        .product
-                        .filter(|text| !text.trim().is_empty())
-                        .or_else(|| {
-                            if ch340 {
-                                Some("CH340".into())
-                            } else {
-                                None
-                            }
-                        });
+                    let product =
+                        usb.product
+                            .filter(|text| !text.trim().is_empty())
+                            .or_else(|| if ch340 { Some("CH340".into()) } else { None });
                     (ch340, product)
                 }
                 _ => (false, None),
@@ -222,7 +216,12 @@ fn serial_loop(app: AppHandle) {
                 }
             }
             if !failed {
-                let line = encode(&current(&app), current_cursor(&app).as_ref(), grok.as_ref(), &live);
+                let line = encode(
+                    &current(&app),
+                    current_cursor(&app).as_ref(),
+                    grok.as_ref(),
+                    &live,
+                );
                 failed = link.write_all(line.as_bytes()).is_err() || link.flush().is_err();
             }
             if !failed {
@@ -232,7 +231,9 @@ fn serial_loop(app: AppHandle) {
                 snap_tick = snap_tick.wrapping_add(1);
                 if snap_tick % 3 == 0 {
                     match pull_snap(&mut **link, 2) {
-                        Ok((w, h, jpeg)) => remember_frame(&app, Some(jpeg), Some(w), Some(h), None),
+                        Ok((w, h, jpeg)) => {
+                            remember_frame(&app, Some(jpeg), Some(w), Some(h), None)
+                        }
                         Err(err) => {
                             let _ = link.set_timeout(Duration::from_millis(80));
                             remember_frame(&app, None, None, None, Some(err));
@@ -375,7 +376,10 @@ fn drain_rx(port: &mut dyn SerialPort) {
 }
 
 /// Ждёт строку FRAME…\n; байты после \\n — уже начало RGB565.
-fn read_frame_header(port: &mut dyn SerialPort, budget: Duration) -> Result<(String, Vec<u8>), String> {
+fn read_frame_header(
+    port: &mut dyn SerialPort,
+    budget: Duration,
+) -> Result<(String, Vec<u8>), String> {
     let deadline = Instant::now() + budget;
     let mut acc = Vec::new();
     let mut buf = [0u8; 512];
@@ -400,7 +404,10 @@ fn split_frame_header(acc: &[u8]) -> Option<(String, Vec<u8>)> {
     while start < acc.len() {
         let slice = &acc[start..];
         let nl = slice.iter().position(|&b| b == b'\n')?;
-        let line = std::str::from_utf8(&slice[..nl]).ok()?.trim().trim_end_matches('\r');
+        let line = std::str::from_utf8(&slice[..nl])
+            .ok()?
+            .trim()
+            .trim_end_matches('\r');
         if line.starts_with("FRAME ") || line.starts_with("FRAME ERR") {
             let rest = slice[nl + 1..].to_vec();
             return Some((line.to_string(), rest));
@@ -411,7 +418,12 @@ fn split_frame_header(acc: &[u8]) -> Option<(String, Vec<u8>)> {
     None
 }
 
-fn read_exact_from(port: &mut dyn SerialPort, seed: Vec<u8>, n: usize, budget: Duration) -> Result<Vec<u8>, String> {
+fn read_exact_from(
+    port: &mut dyn SerialPort,
+    seed: Vec<u8>,
+    n: usize,
+    budget: Duration,
+) -> Result<Vec<u8>, String> {
     let deadline = Instant::now() + budget;
     let mut out = seed;
     if out.len() > n {
@@ -645,7 +657,12 @@ fn current_lay(app: &AppHandle) -> String {
         .unwrap_or_else(|| "LAY 0\nEND\n".into())
 }
 
-fn remember_live(app: &AppHandle, disk_used: u64, disk_total: u64, port: Option<String>) -> PanelLive {
+fn remember_live(
+    app: &AppHandle,
+    disk_used: u64,
+    disk_total: u64,
+    port: Option<String>,
+) -> PanelLive {
     app.try_state::<AppState>()
         .map(|state| {
             let pref = guard(&state.panel_port).clone();
@@ -670,9 +687,16 @@ fn port_pref(app: &AppHandle) -> Option<String> {
         .and_then(|state| guard(&state.panel_port).clone())
 }
 
+fn is_adalight_port(name: &str) -> bool {
+    name.eq_ignore_ascii_case("COM13")
+}
+
 fn claim(app: &AppHandle) -> Option<Box<dyn SerialPort>> {
     let preferred = port_pref(app);
     let mut ports = serialport::available_ports().ok()?;
+    if preferred.as_deref().is_some_and(is_adalight_port) {
+        return None;
+    }
     if let Some(want) = preferred {
         let Some(info) = ports
             .into_iter()
@@ -682,17 +706,9 @@ fn claim(app: &AppHandle) -> Option<Box<dyn SerialPort>> {
         };
         return try_open(&info);
     }
-    // авто: CH340 с баннером; COM13 раньше чужого CH340
-    ports.sort_by_key(|info| {
-        let name = info.port_name.to_ascii_uppercase();
-        if name.contains("COM13") {
-            0
-        } else if name.contains("COM9") {
-            2
-        } else {
-            1
-        }
-    });
+    // COM13 — лента Adalight, её открытие вешает CH340. Панель — COM9.
+    ports.retain(|info| !is_adalight_port(&info.port_name));
+    ports.sort_by_key(|info| u8::from(!info.port_name.eq_ignore_ascii_case("COM9")));
     for info in ports {
         let SerialPortType::UsbPort(usb) = &info.port_type else {
             continue;
@@ -761,8 +777,11 @@ fn current_cursor(app: &AppHandle) -> Option<CursorStatus> {
 }
 
 fn current_grok(app: &AppHandle) -> Option<GrokUsage> {
-    app.try_state::<AppState>()
-        .and_then(|state| guard(&state.grok_cache).as_ref().map(|(_, usage)| usage.clone()))
+    app.try_state::<AppState>().and_then(|state| {
+        guard(&state.grok_cache)
+            .as_ref()
+            .map(|(_, usage)| usage.clone())
+    })
 }
 
 fn disk_space(disks: &Disks) -> (u64, u64) {
@@ -779,14 +798,20 @@ fn disk_space(disks: &Disks) -> (u64, u64) {
     (used, total)
 }
 
-fn encode(stats: &MachineStats, cursor: Option<&CursorStatus>, grok: Option<&GrokUsage>, live: &PanelLive) -> String {
+fn encode(
+    stats: &MachineStats,
+    cursor: Option<&CursorStatus>,
+    grok: Option<&GrokUsage>,
+    live: &PanelLive,
+) -> String {
     let cores = stats
         .cores
         .iter()
         .map(|load| format!("{load:.0}"))
         .collect::<Vec<_>>()
         .join(",");
-    let kinds = if stats.core_kinds.iter().any(|kind| *kind == 1) && stats.core_kinds.iter().any(|kind| *kind == 2)
+    let kinds = if stats.core_kinds.iter().any(|kind| *kind == 1)
+        && stats.core_kinds.iter().any(|kind| *kind == 2)
     {
         stats
             .core_kinds
@@ -1012,7 +1037,11 @@ fn host_name() -> String {
 fn local_time() -> (u16, u16, u16, String, String) {
     let time = unsafe { GetLocalTime() };
     let names = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
-    let wday = names.get(time.wDayOfWeek as usize).copied().unwrap_or("").to_string();
+    let wday = names
+        .get(time.wDayOfWeek as usize)
+        .copied()
+        .unwrap_or("")
+        .to_string();
     (
         time.wHour,
         time.wMinute,

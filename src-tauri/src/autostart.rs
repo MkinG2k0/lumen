@@ -1,8 +1,8 @@
 use windows::core::w;
 use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
-    REG_SZ,
+    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+    KEY_SET_VALUE, REG_SZ,
 };
 
 pub fn from_args<I, S>(args: I) -> bool
@@ -17,7 +17,15 @@ pub fn apply(enabled: bool) -> Result<(), String> {
     with_run_key(|key| {
         if enabled {
             let bytes = wide_bytes(&launch_command()?);
-            unsafe { ensure(RegSetValueExW(key, w!("Lumen"), Some(0), REG_SZ, Some(&bytes))) }
+            unsafe {
+                ensure(RegSetValueExW(
+                    key,
+                    w!("Lumen"),
+                    Some(0),
+                    REG_SZ,
+                    Some(&bytes),
+                ))
+            }
         } else {
             unsafe {
                 let status = RegDeleteValueW(key, w!("Lumen"));

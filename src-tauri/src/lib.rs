@@ -1,33 +1,34 @@
 mod ai;
-mod bambu;
 mod airpods;
 mod autostart;
-mod chat;
+mod bambu;
 mod capture;
+mod chat;
 mod clipboard;
 mod cursorinfo;
 mod debug;
 mod devices;
 mod dispatcher;
 mod grok;
+mod hotkeys;
 mod models;
+mod obsidian;
+mod overlay_render;
+mod overlay_win;
 mod panel;
 mod panel_layout;
 mod panel_profiles;
 mod panel_stream;
 mod paste;
+mod screen_ocr;
+mod screen_translate;
 mod sensors;
 mod state;
 mod stats;
+mod taskbar;
 mod tops;
 mod translate;
-mod screen_ocr;
-mod hotkeys;
-mod overlay_render;
-mod overlay_win;
-mod screen_translate;
 mod vault;
-mod obsidian;
 mod window;
 
 use std::sync::Mutex;
@@ -61,10 +62,7 @@ pub fn run() {
             app.manage(AppState {
                 root,
                 clips: Mutex::new(clips),
-                vault: Mutex::new(Vault {
-                    notes,
-                    chats,
-                }),
+                vault: Mutex::new(Vault { notes, chats }),
                 capture: Mutex::new(None),
                 stats: Mutex::new(models::MachineStats::empty()),
                 shortcut_error: Mutex::new(None),
@@ -82,6 +80,7 @@ pub fn run() {
                 paste_hwnd: Mutex::new(0),
                 dismiss_on_blur: Mutex::new(false),
                 blur_after: Mutex::new(std::time::Instant::now()),
+                focus_gen: Mutex::new(0),
                 hold_dismiss: Mutex::new(false),
                 prefs: Mutex::new(prefs),
                 open_mode: Mutex::new(String::from("home")),
@@ -117,11 +116,6 @@ pub fn run() {
                         window::hide_clipboard(&handle);
                     }
                     WindowEvent::Focused(false) => window::hide_clipboard_on_blur(&handle),
-                    WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                        if let Some(win) = handle.get_webview_window("clipboard") {
-                            window::fit_shape(&win, true);
-                        }
-                    }
                     _ => {}
                 });
             }
@@ -135,16 +129,8 @@ pub fn run() {
                         api.prevent_close();
                         window::hide_main(&handle);
                     }
-                    WindowEvent::Focused(false) => window::hide_on_blur(&handle),
-                    WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                        if let Some(win) = handle.get_webview_window("main") {
-                            let round = match handle.try_state::<AppState>() {
-                                Some(state) => guard(&state.capture).is_none(),
-                                None => true,
-                            };
-                            window::fit_shape(&win, round);
-                        }
-                    }
+                    WindowEvent::Focused(false) => window::schedule_hide_on_blur(&handle),
+                    WindowEvent::Focused(true) => window::note_focus(&handle),
                     _ => {}
                 });
             }
@@ -159,10 +145,7 @@ pub fn run() {
                 }
                 debug::note("error", format!("tray: {err}"));
             }
-            debug::note(
-                "info",
-                format!("старт Lumen {}", env!("CARGO_PKG_VERSION")),
-            );
+            debug::note("info", format!("старт Lumen {}", env!("CARGO_PKG_VERSION")));
             clipboard::spawn(app.handle().clone());
             stats::spawn(app.handle().clone());
             panel::spawn(app.handle().clone());
@@ -183,6 +166,7 @@ pub fn run() {
             clipboard::clipboard_write,
             vault::notes_list,
             vault::notes_add,
+            vault::notes_update,
             vault::notes_delete,
             obsidian::obsidian_list,
             obsidian::obsidian_read,
@@ -262,6 +246,17 @@ pub fn run() {
             window::set_load_color_apps,
             window::app_status,
         ])
-        .run(tauri::generate_context!())
-        .expect("lumen");
+        .build(tauri::generate_context!())
+        .expect("lumen")
+        .run(|app, event| match event {
+            tauri::RunEvent::Ready => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    let show = guard(&state.prefs).features.taskbar;
+                    let root = state.root.clone();
+                    taskbar::boot(&root, show);
+                }
+            }
+            tauri::RunEvent::Exit => taskbar::restore_on_exit(),
+            _ => {}
+        });
 }

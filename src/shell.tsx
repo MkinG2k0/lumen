@@ -1,9 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 
-import { api, desktop } from "./api";
-import { HideIcon, ModeIcon, PinIcon } from "./icons";
-import { formatHotkey, resolveHotkey, type Hotkeys } from "./lib/hotkeys";
-import { modeAllowed, type Features, type Mode } from "./types";
+import { FeatureIcon, HideIcon, ModeIcon, PinIcon, SettingsIcon } from "./icons";
+import { featureLabel, formatHotkey, resolveHotkey, type Hotkeys } from "./lib/hotkeys";
+import { FEATURES, modeAllowed, type FeatureId, type Features, type Mode } from "./types";
 
 const NAV: { id: Mode; label: string }[] = [
   { id: "chat", label: "Чат" },
@@ -34,6 +33,7 @@ type Props = {
   onHide: () => void;
   onPin: () => void;
   onDrag: () => void;
+  onFeatureSettings: (id: FeatureId) => void;
   children: ReactNode;
 };
 
@@ -49,23 +49,25 @@ export function Shell({
   onHide,
   onPin,
   onDrag,
+  onFeatureSettings,
   children,
 }: Props) {
   const [time, setTime] = useState(() => formatTime(new Date()));
+  const [toolMenu, setToolMenu] = useState(false);
   const status = toast || shortcutError || "";
+  const gear = gearTarget(mode, features);
 
   useEffect(() => {
     const id = window.setInterval(() => setTime(formatTime(new Date())), 15_000);
     return () => window.clearInterval(id);
   }, []);
 
+  useEffect(() => {
+    setToolMenu(false);
+  }, [mode]);
+
   return (
-    <section
-      className="fixed inset-0 overflow-hidden rounded-[18px] border-0 bg-panel motion-safe:animate-[rise_180ms_ease-out]"
-      onMouseDown={() => {
-        if (desktop()) void api.focusWindow();
-      }}
-    >
+    <section className="fixed inset-0 overflow-hidden rounded-[18px] border-0 bg-panel motion-safe:animate-[rise_180ms_ease-out]">
       <div className="absolute inset-0 flex min-h-0 flex-col overflow-hidden rounded-[inherit] bg-panel">
       <header className="flex items-center gap-3 px-4 pt-3.5 pb-2">
         <button
@@ -84,7 +86,43 @@ export function Shell({
           <span className="text-[12px] text-faint">{modeSubtitle(mode)}</span>
           <time className="ml-auto font-mono text-[11px] tabular-nums text-muted">{time}</time>
         </div>
-        <div className="flex items-center gap-0.5">
+        <div className="relative flex items-center gap-0.5">
+          {gear ? (
+            <button
+              className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
+              title={gear.length === 1 ? `Настройки: ${featureLabel(gear[0])}` : "Настройки раздела"}
+              aria-label={gear.length === 1 ? `Настройки: ${featureLabel(gear[0])}` : "Настройки раздела"}
+              aria-expanded={gear.length > 1 ? toolMenu : undefined}
+              aria-pressed={gear.length > 1 ? toolMenu : undefined}
+              onClick={() => {
+                if (gear.length === 1) {
+                  setToolMenu(false);
+                  onFeatureSettings(gear[0]);
+                  return;
+                }
+                setToolMenu((open) => !open);
+              }}
+            >
+              <SettingsIcon />
+            </button>
+          ) : null}
+          {toolMenu && gear && gear.length > 1 ? (
+            <div className="absolute top-8 right-0 z-20 flex min-w-36 flex-col gap-0.5 rounded-xl border border-line bg-panel p-1 shadow-[0_12px_32px_rgba(0,0,0,0.35)]">
+              {gear.map((id) => (
+                <button
+                  key={id}
+                  className="flex items-center gap-2 rounded-lg border-0 bg-transparent px-2 py-1.5 text-left text-[12px] text-ink hover:bg-[var(--color-hover)]"
+                  onClick={() => {
+                    setToolMenu(false);
+                    onFeatureSettings(id);
+                  }}
+                >
+                  <FeatureIcon id={id} />
+                  {featureLabel(id)}
+                </button>
+              ))}
+            </div>
+          ) : null}
           <button
             className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
             title={pinned ? "Открепить" : "Закрепить"}
@@ -133,6 +171,13 @@ export function Shell({
       </div>
     </section>
   );
+}
+
+function gearTarget(mode: Mode, features: Features): FeatureId[] | null {
+  if (FEATURES.some((item) => item.id === mode)) return [mode as FeatureId];
+  if (mode !== "tools") return null;
+  const tools = (["timer", "dropper", "units"] as const).filter((id) => features[id]);
+  return tools.length > 0 ? [...tools] : null;
 }
 
 function modeSubtitle(mode: Mode) {

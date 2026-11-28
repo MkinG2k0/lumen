@@ -3,12 +3,14 @@ use std::path::Path;
 use serde_json::Value;
 use tauri::State;
 
-use crate::models::{PanelChrome, PanelLayout, PanelLive, PanelPage, PanelTheme, PanelWidget, WidgetOpts};
+use crate::models::{
+    PanelChrome, PanelLayout, PanelLive, PanelPage, PanelTheme, PanelWidget, WidgetOpts,
+};
 use crate::state::{guard, AppState};
 
 const KINDS: &[&str] = &[
-    "clock", "date", "weather", "prayer", "print", "devices", "cpu", "gpu", "ram", "vram", "disk", "cores", "top",
-    "uptime", "host", "cursor", "grok", "text", "board",
+    "clock", "date", "weather", "prayer", "print", "devices", "cpu", "gpu", "ram", "vram", "disk",
+    "cores", "top", "uptime", "host", "cursor", "grok", "text", "board",
 ];
 
 const GRID_COLS: u8 = 4;
@@ -40,7 +42,11 @@ fn widget_at(kind: &str, col: u8, row: u8, w: u8, h: u8) -> PanelWidget {
 }
 
 fn flag(value: bool) -> u8 {
-    if value { 1 } else { 0 }
+    if value {
+        1
+    } else {
+        0
+    }
 }
 
 fn opts_line(opts: &WidgetOpts) -> String {
@@ -155,7 +161,10 @@ pub fn default_layout() -> PanelLayout {
             page("Ядра", vec![widget_at("cores", 0, 0, 4, 4)]),
             page(
                 "Лимиты",
-                vec![widget_at("cursor", 0, 0, 4, 2), widget_at("grok", 0, 2, 4, 2)],
+                vec![
+                    widget_at("cursor", 0, 0, 4, 2),
+                    widget_at("grok", 0, 2, 4, 2),
+                ],
             ),
         ],
     }
@@ -317,7 +326,12 @@ fn migrate_span_list(items: Vec<PanelWidget>) -> Vec<PanelWidget> {
         if item.span.is_none() && (item.w > 0 || item.h > 0) && item.col + item.w <= GRID_COLS {
             // already grid-ish; keep if valid later
             let (dw, dh) = default_size(&item.kind);
-            let (col, r, w, h) = clamp_rect(item.col, item.row, if item.w == 0 { dw } else { item.w }, if item.h == 0 { dh } else { item.h });
+            let (col, r, w, h) = clamp_rect(
+                item.col,
+                item.row,
+                if item.w == 0 { dw } else { item.w },
+                if item.h == 0 { dh } else { item.h },
+            );
             let mut next = item.clone();
             next.span = None;
             next.col = col;
@@ -444,7 +458,11 @@ pub fn normalize(layout: PanelLayout) -> Result<PanelLayout, String> {
         }
         let title = clip(&source.title, 18);
         pages.push(PanelPage {
-            title: if title.is_empty() { "страница".into() } else { title },
+            title: if title.is_empty() {
+                "страница".into()
+            } else {
+                title
+            },
             widgets,
             columns: None,
         });
@@ -574,21 +592,42 @@ fn locate(client: &reqwest::blocking::Client, city: &str) -> Result<Geo, String>
     let Some(place) = geo.get("results").and_then(|item| item.get(0)) else {
         return Err("город не найден".into());
     };
-    let lat = place.get("latitude").and_then(|item| item.as_f64()).ok_or("Нет широты")?;
-    let lon = place.get("longitude").and_then(|item| item.as_f64()).ok_or("Нет долготы")?;
-    let name = place.get("name").and_then(|item| item.as_str()).unwrap_or(city).to_string();
+    let lat = place
+        .get("latitude")
+        .and_then(|item| item.as_f64())
+        .ok_or("Нет широты")?;
+    let lon = place
+        .get("longitude")
+        .and_then(|item| item.as_f64())
+        .ok_or("Нет долготы")?;
+    let name = place
+        .get("name")
+        .and_then(|item| item.as_str())
+        .unwrap_or(city)
+        .to_string();
     let timezone = place
         .get("timezone")
         .and_then(|item| item.as_str())
         .unwrap_or("")
         .to_string();
-    Ok(Geo { lat, lon, name, timezone })
+    Ok(Geo {
+        lat,
+        lon,
+        name,
+        timezone,
+    })
 }
 
 fn hhmm(value: &str) -> Option<String> {
     let head = value.trim().get(..5)?;
     let bytes = head.as_bytes();
-    if bytes.len() == 5 && bytes[2] == b':' && bytes.iter().enumerate().all(|(i, byte)| i == 2 || byte.is_ascii_digit()) {
+    if bytes.len() == 5
+        && bytes[2] == b':'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(i, byte)| i == 2 || byte.is_ascii_digit())
+    {
         Some(head.to_string())
     } else {
         None
@@ -697,7 +736,10 @@ pub fn fetch_prayer(city: &str) -> Result<String, String> {
         .map_err(|_| "Времена намаза не ответили".to_string())?
         .json()
         .map_err(|_| "Времена намаза не json".to_string())?;
-    let timings = body.get("data").and_then(|item| item.get("timings")).ok_or("Нет timings")?;
+    let timings = body
+        .get("data")
+        .and_then(|item| item.get("timings"))
+        .ok_or("Нет timings")?;
     prayer_line(timings).ok_or_else(|| "Нет пяти времён".into())
 }
 
@@ -765,14 +807,20 @@ mod tests {
         for page in &layout.pages {
             assert!(page.widgets.len() <= 8, "{}", page.title);
             for (i, widget) in page.widgets.iter().enumerate() {
-                assert!(widget.col + widget.w <= 4 && widget.row + widget.h <= 6, "{}", widget.kind);
+                assert!(
+                    widget.col + widget.w <= 4 && widget.row + widget.h <= 6,
+                    "{}",
+                    widget.kind
+                );
                 kinds.insert(widget.kind.clone());
                 shapes.insert(widget.opts.shape.clone());
                 for other in &page.widgets[i + 1..] {
                     assert!(
                         !super::overlaps(widget, other),
                         "{} overlaps {} on {}",
-                        widget.kind, other.kind, page.title
+                        widget.kind,
+                        other.kind,
+                        page.title
                     );
                 }
             }

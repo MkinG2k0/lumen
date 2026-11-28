@@ -43,7 +43,12 @@ impl RectI {
     }
 
     pub fn inflate(self, dx: i32, dy: i32) -> Self {
-        Self::from_ltrb(self.left() - dx, self.top() - dy, self.right() + dx, self.bottom() + dy)
+        Self::from_ltrb(
+            self.left() - dx,
+            self.top() - dy,
+            self.right() + dx,
+            self.bottom() + dy,
+        )
     }
 
     pub fn intersect(self, other: Self) -> Self {

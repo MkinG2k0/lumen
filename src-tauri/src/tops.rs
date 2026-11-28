@@ -72,8 +72,18 @@ pub fn collect(system: &mut System, gpu: &[GpuProc]) -> LoadTops {
     LoadTops {
         node_mem,
         node_top: node_rows(node),
-        cpu_top: ranked(cpu.into_iter().filter(|(_, value)| *value >= CPU_MIN).map(|(name, value)| hit(&name, value, 0, 0.0, 0)), |row| row.cpu as u64),
-        ram_top: ranked(ram.into_iter().filter(|(_, value)| *value >= RAM_MIN).map(|(name, value)| hit(&name, 0.0, value, 0.0, 0)), |row| row.memory),
+        cpu_top: ranked(
+            cpu.into_iter()
+                .filter(|(_, value)| *value >= CPU_MIN)
+                .map(|(name, value)| hit(&name, value, 0, 0.0, 0)),
+            |row| row.cpu as u64,
+        ),
+        ram_top: ranked(
+            ram.into_iter()
+                .filter(|(_, value)| *value >= RAM_MIN)
+                .map(|(name, value)| hit(&name, 0.0, value, 0.0, 0)),
+            |row| row.memory,
+        ),
         gpu_top: gpu_rows(system, gpu),
     }
 }
@@ -105,23 +115,39 @@ fn gpu_rows(system: &System, gpu: &[GpuProc]) -> Vec<LoadHit> {
         if skip(&raw) {
             continue;
         }
-        let name = if is_node(&raw) { node_label(process.cmd()) } else { program_name(&raw) };
-        let bucket = buckets.entry(name).or_insert(GpuBucket { util: 0.0, memory: 0 });
+        let name = if is_node(&raw) {
+            node_label(process.cmd())
+        } else {
+            program_name(&raw)
+        };
+        let bucket = buckets.entry(name).or_insert(GpuBucket {
+            util: 0.0,
+            memory: 0,
+        });
         bucket.util = (bucket.util + proc.util).min(100.0);
         bucket.memory = bucket.memory.saturating_add(proc.memory);
     }
-    let rows = buckets.into_iter().filter(|(_, bucket)| bucket.util >= GPU_UTIL_MIN || bucket.memory >= GPU_MEM_MIN).map(|(name, bucket)| {
-        hit(&name, 0.0, 0, bucket.util, bucket.memory)
-    });
+    let rows = buckets
+        .into_iter()
+        .filter(|(_, bucket)| bucket.util >= GPU_UTIL_MIN || bucket.memory >= GPU_MEM_MIN)
+        .map(|(name, bucket)| hit(&name, 0.0, 0, bucket.util, bucket.memory));
     let mut rows: Vec<LoadHit> = rows.collect();
-    rows.sort_by(|a, b| b.gpu_mem.cmp(&a.gpu_mem).then(b.gpu.total_cmp(&a.gpu)).then(a.name.cmp(&b.name)));
+    rows.sort_by(|a, b| {
+        b.gpu_mem
+            .cmp(&a.gpu_mem)
+            .then(b.gpu.total_cmp(&a.gpu))
+            .then(a.name.cmp(&b.name))
+    });
     rows.truncate(TOP);
     rows
 }
 
 fn node_rows(groups: HashMap<String, u64>) -> Vec<LoadHit> {
     let mut rows = ranked(
-        groups.into_iter().filter(|(_, memory)| *memory >= NODE_MIN).map(|(name, memory)| hit(&name, 0.0, memory, 0.0, 0)),
+        groups
+            .into_iter()
+            .filter(|(_, memory)| *memory >= NODE_MIN)
+            .map(|(name, memory)| hit(&name, 0.0, memory, 0.0, 0)),
         |row| row.memory,
     );
     if rows.len() == 1 && rows[0].name == "Node.js" {
@@ -151,7 +177,10 @@ fn hit(name: &str, cpu: f32, memory: u64, gpu: f32, gpu_mem: u64) -> LoadHit {
 }
 
 fn cpu_count() -> f32 {
-    thread::available_parallelism().map(|count| count.get()).unwrap_or(1).max(1) as f32
+    thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        .max(1) as f32
 }
 
 fn is_node(name: &str) -> bool {
@@ -201,7 +230,12 @@ fn program_name(raw: &str) -> String {
 }
 
 fn node_label(cmd: &[OsString]) -> String {
-    let blob = cmd.iter().skip(1).map(|part| part.to_string_lossy().to_ascii_lowercase()).collect::<Vec<_>>().join(" ");
+    let blob = cmd
+        .iter()
+        .skip(1)
+        .map(|part| part.to_string_lossy().to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ");
     if let Some(known) = known_tool(&blob) {
         return known.into();
     }
@@ -215,8 +249,15 @@ fn node_label(cmd: &[OsString]) -> String {
             continue;
         };
         let lower = file.to_ascii_lowercase();
-        if lower.ends_with(".js") || lower.ends_with(".mjs") || lower.ends_with(".cjs") || lower.ends_with(".ts") {
-            let stem = path.file_stem().and_then(|name| name.to_str()).unwrap_or(file);
+        if lower.ends_with(".js")
+            || lower.ends_with(".mjs")
+            || lower.ends_with(".cjs")
+            || lower.ends_with(".ts")
+        {
+            let stem = path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or(file);
             return capitalize(stem);
         }
     }
@@ -235,12 +276,18 @@ fn known_tool(blob: &str) -> Option<&'static str> {
         ("turbo", "Turbo"),
         ("jest", "Jest"),
     ];
-    TOOLS.iter().find(|(needle, _)| blob.contains(needle)).map(|(_, label)| *label)
+    TOOLS
+        .iter()
+        .find(|(needle, _)| blob.contains(needle))
+        .map(|(_, label)| *label)
 }
 
 fn stem(raw: &str) -> String {
     let file = raw.rsplit(['\\', '/']).next().unwrap_or(raw);
-    file.strip_suffix(".exe").or_else(|| file.strip_suffix(".EXE")).unwrap_or(file).to_ascii_lowercase()
+    file.strip_suffix(".exe")
+        .or_else(|| file.strip_suffix(".EXE"))
+        .unwrap_or(file)
+        .to_ascii_lowercase()
 }
 
 fn capitalize(value: &str) -> String {
