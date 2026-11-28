@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
 use crate::models::PanelLive;
-use crate::state::{guard, AppState};
+use crate::state::{guard, AppState, PanelState};
 
 pub const STREAM_PORT: u16 = 17865;
 
@@ -195,8 +195,8 @@ fn handle_client(mut stream: TcpStream, h: Arc<Hub>, app: AppHandle) {
             .unwrap_or(1) as i8;
         let dir = if side == 0 { -1 } else { 1 };
         let count = app
-            .try_state::<AppState>()
-            .map(|s| guard(&s.panel).pages.len().min(255) as u8)
+            .try_state::<PanelState>()
+            .map(|s| guard(&s.layout).pages.len().min(255) as u8)
             .unwrap_or(1);
         let _ = bump_page(dir, count);
         let body = b"ok";
@@ -255,7 +255,11 @@ fn unix_ms() -> u64 {
 }
 
 #[tauri::command]
-pub fn panel_push_frame(state: State<'_, AppState>, jpeg_base64: String) -> Result<(), String> {
+pub fn panel_push_frame(
+    state: State<'_, AppState>,
+    panel: State<'_, PanelState>,
+    jpeg_base64: String,
+) -> Result<(), String> {
     let raw = jpeg_base64
         .strip_prefix("data:image/jpeg;base64,")
         .unwrap_or(jpeg_base64.as_str());
@@ -276,7 +280,7 @@ pub fn panel_push_frame(state: State<'_, AppState>, jpeg_base64: String) -> Resu
         "data:image/jpeg;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(&bytes)
     );
-    let mut live = guard(&state.panel_live);
+    let mut live = guard(&panel.live);
     live.frame_jpeg = Some(data_url);
     live.frame_w = Some(800);
     live.frame_h = Some(480);

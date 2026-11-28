@@ -8,29 +8,10 @@ use crate::models::{
     PanelLayout, PanelLive, WindowPrefs,
 };
 
-pub struct Vault {
-    pub notes: Vec<Note>,
-    pub chats: Vec<ChatThread>,
-}
-
+/// Окно, prefs и хоткеи. Данные фич здесь не лежат.
 pub struct AppState {
     pub root: PathBuf,
-    pub clips: Mutex<ClipStore>,
-    pub vault: Mutex<Vault>,
-    pub capture: Mutex<Option<CaptureSession>>,
-    pub stats: Mutex<MachineStats>,
     pub shortcut_error: Mutex<Option<String>>,
-    pub cursor_cache: Mutex<Option<(Instant, CursorStatus)>>,
-    pub grok_cache: Mutex<Option<(Instant, GrokUsage)>>,
-    pub panel: Mutex<PanelLayout>,
-    pub panel_rev: Mutex<u64>,
-    pub panel_live: Mutex<PanelLive>,
-    /// Предпочтительный COM (`None` = авто-поиск CH340 с баннером LUMEN-PANEL).
-    pub panel_port: Mutex<Option<String>>,
-    /// Сброс COM и повторный claim платы (кнопка «ресинк»).
-    pub panel_resync: AtomicBool,
-    /// Хост просит плату показать страницу (PAGE n).
-    pub panel_page_req: Mutex<Option<u8>>,
     pub paste_hwnd: Mutex<isize>,
     pub dismiss_on_blur: Mutex<bool>,
     pub blur_after: Mutex<Instant>,
@@ -40,6 +21,43 @@ pub struct AppState {
     pub hold_dismiss: Mutex<bool>,
     pub prefs: Mutex<WindowPrefs>,
     pub open_mode: Mutex<String>,
+}
+
+pub struct ClipboardState {
+    pub clips: Mutex<ClipStore>,
+}
+
+pub struct NotesState {
+    pub notes: Mutex<Vec<Note>>,
+}
+
+pub struct ChatState {
+    pub chats: Mutex<Vec<ChatThread>>,
+}
+
+pub struct CaptureState {
+    pub session: Mutex<Option<CaptureSession>>,
+}
+
+pub struct StatsState {
+    pub stats: Mutex<MachineStats>,
+}
+
+pub struct CursorState {
+    pub cache: Mutex<Option<(Instant, CursorStatus)>>,
+}
+
+pub struct GrokState {
+    pub cache: Mutex<Option<(Instant, GrokUsage)>>,
+}
+
+pub struct PanelState {
+    pub layout: Mutex<PanelLayout>,
+    pub rev: Mutex<u64>,
+    pub live: Mutex<PanelLive>,
+    pub port: Mutex<Option<String>>,
+    pub resync: AtomicBool,
+    pub page_req: Mutex<Option<u8>>,
 }
 
 pub fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

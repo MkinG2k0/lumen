@@ -7,7 +7,7 @@ use tauri::State;
 
 use crate::grok::{ensure_session_key, force_refresh_session, SESSION_HELP};
 use crate::models::{new_id, now_ms, ChatMessage, ChatThread, ChatTurn};
-use crate::state::{guard, AppState};
+use crate::state::{guard, AppState, ChatState};
 
 const CHAT: &str = "https://cli-chat-proxy.grok.com/v1/chat/completions";
 const MODEL: &str = "grok-4.5";
@@ -49,46 +49,61 @@ fn ensure(chats: &mut Vec<ChatThread>) {
 }
 
 #[tauri::command]
-pub fn chats_list(state: State<'_, AppState>) -> Vec<ChatThread> {
-    let mut vault = guard(&state.vault);
-    ensure(&mut vault.chats);
-    vault.chats.clone()
+pub fn chats_list(
+    state: State<'_, AppState>,
+    bag: State<'_, ChatState>,
+) -> Result<Vec<ChatThread>, String> {
+    crate::catalog::require(&state, "chat")?;
+    let mut chats = guard(&bag.chats);
+    ensure(&mut chats);
+    Ok(chats.clone())
 }
 
 #[tauri::command]
-pub fn chats_new(state: State<'_, AppState>) -> Result<ChatTurn, String> {
-    let mut vault = guard(&state.vault);
-    if let Some(existing) = vault.chats.iter().find(|chat| chat.messages.is_empty()) {
-        return Ok(turn(&vault.chats, existing.id.clone()));
+pub fn chats_new(
+    state: State<'_, AppState>,
+    bag: State<'_, ChatState>,
+) -> Result<ChatTurn, String> {
+    crate::catalog::require(&state, "chat")?;
+    let mut chats = guard(&bag.chats);
+    if let Some(existing) = chats.iter().find(|chat| chat.messages.is_empty()) {
+        return Ok(turn(&chats, existing.id.clone()));
     }
     let chat = blank();
     let id = chat.id.clone();
-    vault.chats.insert(0, chat);
-    vault.chats.truncate(24);
-    write(&state.root, &vault.chats)?;
-    Ok(turn(&vault.chats, id))
+    chats.insert(0, chat);
+    chats.truncate(24);
+    write(&state.root, &chats)?;
+    Ok(turn(&chats, id))
 }
 
 #[tauri::command]
-pub fn chats_delete(state: State<'_, AppState>, id: String) -> Result<ChatTurn, String> {
-    let mut vault = guard(&state.vault);
-    vault.chats.retain(|chat| chat.id != id);
-    if vault.chats.is_empty() {
-        vault.chats.push(blank());
+pub fn chats_delete(
+    state: State<'_, AppState>,
+    bag: State<'_, ChatState>,
+    id: String,
+) -> Result<ChatTurn, String> {
+    crate::catalog::require(&state, "chat")?;
+    let mut chats = guard(&bag.chats);
+    chats.retain(|chat| chat.id != id);
+    if chats.is_empty() {
+        chats.push(blank());
     }
-    write(&state.root, &vault.chats)?;
-    let active = vault.chats[0].id.clone();
-    Ok(turn(&vault.chats, active))
+    write(&state.root, &chats)?;
+    let active = chats[0].id.clone();
+    Ok(turn(&chats, active))
 }
 
 #[tauri::command]
 pub async fn chats_send(
     state: State<'_, AppState>,
+    bag: State<'_, ChatState>,
     id: String,
     text: String,
     images: Vec<String>,
 ) -> Result<ChatTurn, String> {
     let text = text.trim().to_string();
+    crate::catalog::require(&state, "chat")?;
     let images = clean_images(images)?;
     if text.is_empty() && images.is_empty() {
         return Err("Напиши текст или добавь фото".into());
@@ -104,9 +119,8 @@ pub async fn chats_send(
         created_at: now_ms(),
     };
     let history = {
-        let vault = guard(&state.vault);
-        let chat = vault
-            .chats
+        let chats = guard(&bag.chats);
+        let chat = chats
             .iter()
             .find(|chat| chat.id == id)
             .ok_or("Чат не найден")?;
@@ -126,11 +140,11 @@ pub async fn chats_send(
         images: Vec::new(),
         created_at: now_ms(),
     };
-    let mut vault = guard(&state.vault);
-    let Some(index) = vault.chats.iter().position(|chat| chat.id == id) else {
+    let mut chats = guard(&bag.chats);
+    let Some(index) = chats.iter().position(|chat| chat.id == id) else {
         return Err("Чат удалён, пока шёл ответ".into());
     };
-    let chat = &mut vault.chats[index];
+    let chat = &mut chats[index];
     if chat.title == "Новый" || chat.title.is_empty() {
         chat.title = title_from(&user.text, !user.images.is_empty());
     }
@@ -141,17 +155,17 @@ pub async fn chats_send(
     if overflow > 0 {
         chat.messages.drain(0..overflow);
     }
-    let chat = vault.chats.remove(index);
-    vault.chats.insert(0, chat);
-    vault.chats.truncate(24);
-    if let Err(err) = write(&state.root, &vault.chats) {
-        if let Some(chat) = vault.chats.first_mut() {
+    let chat = chats.remove(index);
+    chats.insert(0, chat);
+    chats.truncate(24);
+    if let Err(err) = write(&state.root, &chats) {
+        if let Some(chat) = chats.first_mut() {
             chat.messages.pop();
             chat.messages.pop();
         }
         return Err(err);
     }
-    Ok(turn(&vault.chats, id))
+    Ok(turn(&chats, id))
 }
 
 fn clean_images(images: Vec<String>) -> Result<Vec<String>, String> {

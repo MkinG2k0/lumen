@@ -1,0 +1,51 @@
+import { useCallback, useEffect, useState } from "react";
+
+import { api } from "../../api";
+import type { ObsidianNote } from "../../types";
+import { ObsidianView } from "./view";
+
+export function ObsidianScreen({
+  vaultPath,
+  onOpenSettings,
+}: {
+  vaultPath: string;
+  onOpenSettings: () => void;
+}) {
+  const [notes, setNotes] = useState<ObsidianNote[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const refresh = useCallback(() => {
+    setBusy(true);
+    setError("");
+    void api
+      .obsidianList()
+      .then((list) => {
+        setNotes(list);
+        setError("");
+      })
+      .catch((reason: unknown) => {
+        setNotes([]);
+        setError(reason instanceof Error ? reason.message : "Vault не прочитался");
+      })
+      .finally(() => setBusy(false));
+  }, []);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh, vaultPath]);
+
+  return (
+    <ObsidianView
+      notes={notes}
+      busy={busy}
+      error={error}
+      vaultPath={vaultPath}
+      onRefresh={refresh}
+      onOpenSettings={onOpenSettings}
+      onRead={(path) => api.obsidianRead(path)}
+      onWrite={(path, text) => api.obsidianWrite(path, text)}
+      onAsset={(name, fromNote) => api.obsidianAsset(name, fromNote)}
+    />
+  );
+}

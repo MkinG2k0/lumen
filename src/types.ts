@@ -1,3 +1,5 @@
+import type { Features } from "./features/catalog";
+
 export const MODES = [
   "home",
   "clipboard",
@@ -32,6 +34,9 @@ export type Note = {
   id: string;
   text: string;
   createdAt: number;
+  /** JPEG data URL for UI; filename lives in `imageFile` on disk (desktop). */
+  image?: string;
+  imageFile?: string;
 };
 
 export type ObsidianNote = {
@@ -133,64 +138,14 @@ export type KillResult = {
   message: string;
 };
 
-export const FEATURES = [
-  { id: "clipboard", label: "Буфер" },
-  { id: "load", label: "Нагрузка" },
-  { id: "devices", label: "Устройства" },
-  { id: "dispatcher", label: "Диспетчер" },
-  { id: "translate", label: "Перевод" },
-  { id: "capture", label: "Снимок" },
-  { id: "notes", label: "Заметки" },
-  { id: "obsidian", label: "Obsidian" },
-  { id: "timer", label: "Таймер" },
-  { id: "dropper", label: "Пипетка" },
-  { id: "units", label: "Единицы" },
-  { id: "cursor", label: "Cursor" },
-  { id: "chat", label: "Чат" },
-  { id: "debug", label: "Debug" },
-  { id: "taskbar", label: "Тулбар" },
-] as const;
-
-export type FeatureId = (typeof FEATURES)[number]["id"];
-
-export type Features = Record<FeatureId, boolean>;
-
-export function defaultFeatures(): Features {
-  return {
-    clipboard: true,
-    load: true,
-    devices: true,
-    dispatcher: true,
-    translate: true,
-    capture: false,
-    notes: false,
-    obsidian: false,
-    timer: false,
-    dropper: false,
-    units: false,
-    cursor: false,
-    chat: false,
-    debug: false,
-    taskbar: true,
-  };
-}
-
-export function modeAllowed(mode: Mode, features: Features): boolean {
-  if (mode === "home" || mode === "settings" || mode === "panel") return true;
-  if (mode === "tools") return features.timer || features.dropper || features.units;
-  if (mode === "clipboard") return features.clipboard;
-  if (mode === "load") return features.load;
-  if (mode === "devices") return features.devices;
-  if (mode === "dispatcher") return features.dispatcher;
-  if (mode === "translate") return features.translate;
-  if (mode === "capture") return features.capture;
-  if (mode === "notes") return features.notes;
-  if (mode === "obsidian") return features.obsidian;
-  if (mode === "chat") return features.chat;
-  if (mode === "debug") return features.debug;
-  if (mode === "taskbar") return features.taskbar;
-  return features.cursor;
-}
+export {
+  CATALOG,
+  FEATURES,
+  defaultFeatures,
+  modeAllowed,
+  type FeatureId,
+  type Features,
+} from "./features/catalog";
 
 export type DebugLogLine = {
   at: number;

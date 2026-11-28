@@ -290,6 +290,36 @@ fn stem(raw: &str) -> String {
         .to_ascii_lowercase()
 }
 
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::{process_label, protected_label};
+
+    #[test]
+    fn labels_skip_system_and_name_programs() {
+        assert_eq!(process_label("svchost.exe", &[]), None);
+        assert_eq!(process_label("chrome.exe", &[]).as_deref(), Some("Chrome"));
+        assert_eq!(
+            process_label("dwm.exe", &[]).as_deref(),
+            Some("Рабочий стол")
+        );
+        assert_eq!(process_label("lumen.exe", &[]).as_deref(), Some("Lumen"));
+        let cmd = [
+            OsString::from("node.exe"),
+            OsString::from("C:/proj/node_modules/vite/bin/vite.js"),
+        ];
+        assert_eq!(process_label("node.exe", &cmd).as_deref(), Some("Vite"));
+    }
+
+    #[test]
+    fn lumen_and_desktop_are_protected() {
+        assert!(protected_label("Lumen"));
+        assert!(protected_label("Рабочий стол"));
+        assert!(!protected_label("Chrome"));
+    }
+}
+
 fn capitalize(value: &str) -> String {
     let mut chars = value.chars();
     match chars.next() {

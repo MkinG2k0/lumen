@@ -1,4 +1,5 @@
 mod ai;
+mod catalog;
 mod airpods;
 mod autostart;
 mod bambu;
@@ -36,7 +37,10 @@ use std::sync::Mutex;
 
 use tauri::{Manager, WindowEvent};
 
-use state::{guard, AppState, Vault};
+use state::{
+    guard, AppState, CaptureState, ChatState, ClipboardState, CursorState, GrokState, NotesState,
+    PanelState, StatsState,
+};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -52,6 +56,7 @@ pub fn run() {
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("lumen"));
             std::fs::create_dir_all(root.join("images")).ok();
+            std::fs::create_dir_all(root.join("note-images")).ok();
             let clips = clipboard::load(&root);
             let notes = vault::load(&root);
             let chats = chat::load(&root);
@@ -60,24 +65,41 @@ pub fn run() {
             panel_profiles::ensure(&root, &panel);
             let panel_port = panel::load_port_pref(&root);
             let _ = autostart::apply(prefs.autostart);
-            app.manage(AppState {
-                root,
+            app.manage(ClipboardState {
                 clips: Mutex::new(clips),
-                vault: Mutex::new(Vault { notes, chats }),
-                capture: Mutex::new(None),
+            });
+            app.manage(NotesState {
+                notes: Mutex::new(notes),
+            });
+            app.manage(ChatState {
+                chats: Mutex::new(chats),
+            });
+            app.manage(CaptureState {
+                session: Mutex::new(None),
+            });
+            app.manage(StatsState {
                 stats: Mutex::new(models::MachineStats::empty()),
-                shortcut_error: Mutex::new(None),
-                cursor_cache: Mutex::new(None),
-                grok_cache: Mutex::new(None),
-                panel: Mutex::new(panel),
-                panel_rev: Mutex::new(1),
-                panel_live: Mutex::new(models::PanelLive {
+            });
+            app.manage(CursorState {
+                cache: Mutex::new(None),
+            });
+            app.manage(GrokState {
+                cache: Mutex::new(None),
+            });
+            app.manage(PanelState {
+                layout: Mutex::new(panel),
+                rev: Mutex::new(1),
+                live: Mutex::new(models::PanelLive {
                     port_pref: panel_port.clone(),
                     ..models::PanelLive::default()
                 }),
-                panel_port: Mutex::new(panel_port),
-                panel_resync: std::sync::atomic::AtomicBool::new(false),
-                panel_page_req: Mutex::new(None),
+                port: Mutex::new(panel_port),
+                resync: std::sync::atomic::AtomicBool::new(false),
+                page_req: Mutex::new(None),
+            });
+            app.manage(AppState {
+                root,
+                shortcut_error: Mutex::new(None),
                 paste_hwnd: Mutex::new(0),
                 dismiss_on_blur: Mutex::new(false),
                 blur_after: Mutex::new(std::time::Instant::now()),
@@ -171,6 +193,7 @@ pub fn run() {
             vault::notes_delete,
             obsidian::obsidian_list,
             obsidian::obsidian_read,
+            obsidian::obsidian_write,
             obsidian::obsidian_asset,
             obsidian::obsidian_create_from_text,
             obsidian::obsidian_from_clip,
@@ -186,6 +209,7 @@ pub fn run() {
             screen_translate::screen_translate_watch,
             screen_translate::screen_translate_hotkey_hint,
             cursorinfo::cursor_status,
+            cursorinfo::cursor_snapshot,
             dispatcher::kill_node_processes,
             dispatcher::kill_program,
             dispatcher::kill_port,
@@ -194,6 +218,7 @@ pub fn run() {
             grok::grok_key_clear,
             grok::grok_key_import,
             grok::grok_usage,
+            grok::grok_snapshot,
             bambu::bambu_get,
             bambu::bambu_save,
             ai::ai_config_status,
@@ -204,11 +229,13 @@ pub fn run() {
             chat::chats_delete,
             chat::chats_send,
             stats::stats_now,
+            stats::stats_snapshot,
             debug::debug_snapshot,
             debug::debug_report,
             debug::debug_clear_logs,
             debug::debug_log,
             devices::devices_battery,
+            devices::devices_snapshot,
             devices::devices_remove,
             panel_layout::panel_layout,
             panel_layout::panel_save,

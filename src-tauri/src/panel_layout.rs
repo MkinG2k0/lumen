@@ -6,7 +6,7 @@ use tauri::State;
 use crate::models::{
     PanelChrome, PanelLayout, PanelLive, PanelPage, PanelTheme, PanelWidget, WidgetOpts,
 };
-use crate::state::{guard, AppState};
+use crate::state::{guard, AppState, PanelState};
 
 const KINDS: &[&str] = &[
     "clock", "date", "weather", "prayer", "print", "devices", "cpu", "gpu", "ram", "vram", "disk",
@@ -758,24 +758,29 @@ pub fn apply_prayer(live: &mut PanelLive, times: String) {
 }
 
 #[tauri::command]
-pub fn panel_layout(state: State<'_, AppState>) -> PanelLayout {
-    guard(&state.panel).clone()
+pub fn panel_layout(panel: State<'_, PanelState>) -> PanelLayout {
+    guard(&panel.layout).clone()
 }
 
 #[tauri::command]
-pub fn panel_save(state: State<'_, AppState>, layout: PanelLayout) -> Result<PanelLayout, String> {
+pub fn panel_save(
+    state: State<'_, AppState>,
+    panel: State<'_, PanelState>,
+    layout: PanelLayout,
+) -> Result<PanelLayout, String> {
     let layout = normalize(layout)?;
     store(&state.root, &layout)?;
-    *guard(&state.panel) = layout.clone();
-    let mut rev = guard(&state.panel_rev);
+    *guard(&panel.layout) = layout.clone();
+    let mut rev = guard(&panel.rev);
     *rev = rev.saturating_add(1);
+    drop(rev);
     crate::panel_profiles::remember(&state.root, &layout);
     Ok(layout)
 }
 
 #[tauri::command]
-pub fn panel_live(state: State<'_, AppState>) -> PanelLive {
-    let mut live = guard(&state.panel_live).clone();
+pub fn panel_live(state: State<'_, AppState>, panel: State<'_, PanelState>) -> PanelLive {
+    let mut live = guard(&panel.live).clone();
     crate::panel_stream::fill_live_stream(&mut live, &state.root);
     live
 }

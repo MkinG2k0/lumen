@@ -69,10 +69,10 @@ fn run(app: AppHandle) {
 }
 
 fn publish(app: &AppHandle, now: &PrintNow, linked: bool) {
-    let Some(state) = app.try_state::<AppState>() else {
+    let Some(state) = app.try_state::<crate::state::PanelState>() else {
         return;
     };
-    let mut live = guard(&state.panel_live);
+    let mut live = guard(&state.live);
     if !linked && now.state.is_empty() {
         live.print_pct = None;
         live.print_left = None;

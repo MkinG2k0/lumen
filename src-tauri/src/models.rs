@@ -1,4 +1,8 @@
-use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+use serde::de::Deserializer;
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Serialize, Serializer};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -6,6 +10,10 @@ pub struct Note {
     pub id: String,
     pub text: String,
     pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_file: Option<String>,
+    #[serde(default, skip)]
+    pub image: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -175,56 +183,67 @@ pub struct AppStatus {
     pub shortcut_error: Option<String>,
 }
 
-fn feature_on() -> bool {
-    true
+/// Флаги фич. Состав и дефолты — из `features.json`, не из полей структуры.
+#[derive(Debug, Clone)]
+pub struct Features {
+    flags: BTreeMap<String, bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Features {
-    #[serde(default = "feature_on")]
-    pub clipboard: bool,
-    #[serde(default = "feature_on")]
-    pub load: bool,
-    #[serde(default = "feature_on")]
-    pub translate: bool,
-    pub capture: bool,
-    pub notes: bool,
-    pub timer: bool,
-    pub dropper: bool,
-    pub units: bool,
-    pub cursor: bool,
-    pub chat: bool,
-    #[serde(default = "feature_on")]
-    pub devices: bool,
-    #[serde(default = "feature_on")]
-    pub dispatcher: bool,
-    pub obsidian: bool,
-    pub debug: bool,
-    /// Экран «Тулбар» в меню. Панель Windows включается отдельно, на этом экране.
-    #[serde(default = "feature_on")]
-    pub taskbar: bool,
+impl Features {
+    pub fn on(&self, id: &str) -> bool {
+        self.flags
+            .get(id)
+            .copied()
+            .unwrap_or_else(|| crate::catalog::default_on(id))
+    }
+
+    pub fn set_flag(&mut self, id: &str, value: bool) -> Result<(), String> {
+        if !crate::catalog::known(id) {
+            return Err("Неизвестная фича".into());
+        }
+        self.flags.insert(id.to_string(), value);
+        Ok(())
+    }
+
+    pub fn rows(&self) -> Vec<(String, bool)> {
+        crate::catalog::entries()
+            .iter()
+            .map(|entry| (entry.id.clone(), self.on(&entry.id)))
+            .collect()
+    }
 }
 
 impl Default for Features {
     fn default() -> Self {
-        Self {
-            clipboard: true,
-            load: true,
-            translate: true,
-            capture: false,
-            notes: false,
-            timer: false,
-            dropper: false,
-            units: false,
-            cursor: false,
-            chat: false,
-            devices: true,
-            dispatcher: true,
-            obsidian: false,
-            debug: false,
-            taskbar: true,
+        let mut flags = BTreeMap::new();
+        for entry in crate::catalog::entries() {
+            flags.insert(entry.id.clone(), entry.default);
         }
+        Self { flags }
+    }
+}
+
+impl Serialize for Features {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let entries = crate::catalog::entries();
+        let mut map = serializer.serialize_map(Some(entries.len()))?;
+        for entry in entries {
+            map.serialize_entry(&entry.id, &self.on(&entry.id))?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Features {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = BTreeMap::<String, bool>::deserialize(deserializer)?;
+        let mut features = Features::default();
+        for (id, value) in raw {
+            if crate::catalog::known(&id) {
+                features.flags.insert(id, value);
+            }
+        }
+        Ok(features)
     }
 }
 
@@ -707,5 +726,37 @@ mod tests {
     fn old_prefs_keep_the_win_menu() {
         let prefs: WindowPrefs = serde_json::from_str("{}").expect("prefs");
         assert!(prefs.win_menu);
+    }
+
+    #[test]
+    fn empty_features_json_keeps_defaults() {
+        let features: super::Features = serde_json::from_str("{}").expect("features");
+        let defaults = super::Features::default();
+        for (id, on) in defaults.rows() {
+            assert_eq!(features.on(&id), on, "{id}");
+        }
+    }
+
+    #[test]
+    fn partial_features_json_overrides_one_flag() {
+        let features: super::Features =
+            serde_json::from_str(r#"{"capture":true,"clipboard":false}"#).expect("features");
+        assert!(features.on("capture"));
+        assert!(!features.on("clipboard"));
+        assert!(features.on("load"));
+        assert!(!features.on("notes"));
+    }
+
+    #[test]
+    fn every_flag_roundtrips_and_unknown_is_rejected() {
+        let defaults = super::Features::default();
+        assert!(defaults.rows().len() >= 15);
+        for (id, on) in defaults.rows() {
+            let mut next = defaults.clone();
+            next.set_flag(&id, !on).expect(&id);
+            assert_eq!(next.on(&id), !on, "{id}");
+        }
+        assert!(defaults.clone().set_flag("nope", true).is_err());
+        assert!(!defaults.on("nope"));
     }
 }

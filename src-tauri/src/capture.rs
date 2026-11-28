@@ -14,7 +14,7 @@ use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use crate::models::{CaptureSession, OcrResult, RegionArgs};
-use crate::state::{guard, AppState};
+use crate::state::{guard, AppState, CaptureState};
 use crate::window;
 
 struct Geom {
@@ -134,13 +134,20 @@ fn cursor_screen_pos(window: &tauri::WebviewWindow) -> Result<(i32, i32), String
 
 #[tauri::command]
 pub fn capture_begin(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    crate::catalog::require(&state, "capture")?;
+    open_select(&app)
+}
+
+pub(crate) fn open_select(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let capture = app.state::<CaptureState>();
     let window = app
         .get_webview_window("main")
         .ok_or("Окно Lumen не найдено")?;
     window::remember(&app);
     let (cx, cy) = cursor_screen_pos(&window)?;
     let (_, info) = monitor_under(cx, cy)?;
-    *guard(&state.capture) = Some(CaptureSession {
+    *guard(&capture.session) = Some(CaptureSession {
         origin_x: info.x,
         origin_y: info.y,
         width: info.width,
@@ -168,8 +175,13 @@ pub fn capture_begin(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
 }
 
 #[tauri::command]
-pub fn capture_reveal(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let session = guard(&state.capture)
+pub fn capture_reveal(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    capture: State<'_, CaptureState>,
+) -> Result<(), String> {
+    crate::catalog::require(&state, "capture")?;
+    let session = guard(&capture.session)
         .clone()
         .ok_or("Сначала выделите область")?;
     let window = app
@@ -193,8 +205,13 @@ pub fn capture_reveal(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
 }
 
 #[tauri::command]
-pub fn capture_cancel(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    *guard(&state.capture) = None;
+pub fn capture_cancel(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    capture: State<'_, CaptureState>,
+) -> Result<(), String> {
+    crate::catalog::require(&state, "capture")?;
+    *guard(&capture.session) = None;
     window::open(&app, "capture");
     Ok(())
 }
@@ -203,9 +220,11 @@ pub fn capture_cancel(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
 pub fn capture_recognize(
     app: AppHandle,
     state: State<'_, AppState>,
+    capture: State<'_, CaptureState>,
     region: RegionArgs,
 ) -> Result<OcrResult, String> {
-    let session = guard(&state.capture)
+    crate::catalog::require(&state, "capture")?;
+    let session = guard(&capture.session)
         .clone()
         .ok_or("Сначала выделите область")?;
     if region.width < 8.0 || region.height < 8.0 {
@@ -258,7 +277,7 @@ pub fn capture_recognize(
     } else {
         None
     };
-    *guard(&state.capture) = None;
+    *guard(&capture.session) = None;
     Ok(OcrResult {
         text,
         preview,

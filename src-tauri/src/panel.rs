@@ -14,7 +14,7 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 
 use crate::models::{CursorStatus, GrokUsage, MachineStats, PanelLive, PanelPortInfo};
 use crate::panel_layout::{self, apply_prayer, apply_weather};
-use crate::state::{guard, AppState};
+use crate::state::{guard, AppState, GrokState, PanelState};
 
 const PORTS_CACHE_FOR: Duration = Duration::from_secs(8);
 
@@ -24,19 +24,19 @@ fn ports_cache() -> &'static Mutex<Option<(Instant, Vec<PanelPortInfo>)>> {
 }
 
 #[tauri::command]
-pub fn panel_resync(state: State<'_, AppState>) -> Result<(), String> {
+pub fn panel_resync(state: State<'_, PanelState>) -> Result<(), String> {
     if let Ok(mut guard) = ports_cache().lock() {
         *guard = None;
     }
-    state.panel_resync.store(true, Ordering::SeqCst);
+    state.resync.store(true, Ordering::SeqCst);
     Ok(())
 }
 
 #[tauri::command]
-pub fn panel_goto_page(state: State<'_, AppState>, page: u8) -> Result<(), String> {
-    *guard(&state.panel_page_req) = Some(page);
+pub fn panel_goto_page(state: State<'_, PanelState>, page: u8) -> Result<(), String> {
+    *guard(&state.page_req) = Some(page);
     crate::panel_stream::set_page(page);
-    guard(&state.panel_live).page = Some(page);
+    guard(&state.live).page = Some(page);
     Ok(())
 }
 
@@ -46,17 +46,21 @@ pub fn panel_ports() -> Result<Vec<PanelPortInfo>, String> {
 }
 
 #[tauri::command]
-pub fn panel_set_port(state: State<'_, AppState>, port: Option<String>) -> Result<(), String> {
+pub fn panel_set_port(
+    state: State<'_, AppState>,
+    panel: State<'_, PanelState>,
+    port: Option<String>,
+) -> Result<(), String> {
     let trimmed = port
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
     store_port_pref(&state.root, trimmed.as_deref())?;
-    *guard(&state.panel_port) = trimmed.clone();
-    guard(&state.panel_live).port_pref = trimmed;
+    *guard(&panel.port) = trimmed.clone();
+    guard(&panel.live).port_pref = trimmed;
     if let Ok(mut guard) = ports_cache().lock() {
         *guard = None;
     }
-    state.panel_resync.store(true, Ordering::SeqCst);
+    panel.resync.store(true, Ordering::SeqCst);
     Ok(())
 }
 
@@ -124,21 +128,23 @@ fn list_ports_uncached() -> Vec<PanelPortInfo> {
 }
 
 fn take_page_request(app: &AppHandle) -> Option<u8> {
-    app.try_state::<AppState>()
-        .and_then(|state| guard(&state.panel_page_req).take())
+    app.try_state::<PanelState>()
+        .and_then(|state| guard(&state.page_req).take())
 }
 
 fn pull_page_file(app: &AppHandle) {
-    let Some(state) = app.try_state::<AppState>() else {
+    let Some(kernel) = app.try_state::<AppState>() else {
         return;
     };
-    let path = state.root.join("panel.page");
+    let path = kernel.root.join("panel.page");
     let Ok(text) = std::fs::read_to_string(&path) else {
         return;
     };
     let _ = std::fs::remove_file(&path);
     if let Ok(page) = text.trim().parse::<u8>() {
-        *guard(&state.panel_page_req) = Some(page);
+        if let Some(panel) = app.try_state::<PanelState>() {
+            *guard(&panel.page_req) = Some(page);
+        }
     }
 }
 
@@ -160,8 +166,8 @@ fn serial_loop(app: AppHandle) {
     let mut snap_tick = 0u8;
     loop {
         if app
-            .try_state::<AppState>()
-            .is_some_and(|state| state.panel_resync.swap(false, Ordering::SeqCst))
+            .try_state::<PanelState>()
+            .is_some_and(|state| state.resync.swap(false, Ordering::SeqCst))
         {
             port = None;
             wait = Instant::now() - Duration::from_secs(30);
@@ -309,13 +315,13 @@ fn drain_touch(app: &AppHandle, port: &mut dyn SerialPort) {
                         let side = rest.trim().parse::<i8>().unwrap_or(1);
                         let dir = if side == 0 { -1 } else { 1 };
                         let count = app
-                            .try_state::<AppState>()
-                            .map(|s| guard(&s.panel).pages.len().min(255) as u8)
+                            .try_state::<PanelState>()
+                            .map(|s| guard(&s.layout).pages.len().min(255) as u8)
                             .unwrap_or(1);
                         let page = crate::panel_stream::bump_page(dir, count);
-                        if let Some(state) = app.try_state::<AppState>() {
-                            *guard(&state.panel_page_req) = Some(page);
-                            guard(&state.panel_live).page = Some(page);
+                        if let Some(state) = app.try_state::<PanelState>() {
+                            *guard(&state.page_req) = Some(page);
+                            guard(&state.live).page = Some(page);
                         }
                     }
                 }
@@ -333,19 +339,22 @@ fn remember_frame(
     h: Option<u32>,
     err: Option<String>,
 ) {
-    let Some(state) = app.try_state::<AppState>() else {
+    let Some(kernel) = app.try_state::<AppState>() else {
         return;
     };
     if let Some(ref data_url) = jpeg {
         if let Some(b64) = data_url.strip_prefix("data:image/jpeg;base64,") {
             if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
-                let path = state.root.join("images").join("board-live.jpg");
-                let _ = std::fs::create_dir_all(state.root.join("images"));
+                let path = kernel.root.join("images").join("board-live.jpg");
+                let _ = std::fs::create_dir_all(kernel.root.join("images"));
                 let _ = std::fs::write(&path, bytes);
             }
         }
     }
-    let mut live = guard(&state.panel_live);
+    let Some(state) = app.try_state::<PanelState>() else {
+        return;
+    };
+    let mut live = guard(&state.live);
     if jpeg.is_some() {
         live.frame_jpeg = jpeg;
         live.frame_w = w;
@@ -589,8 +598,8 @@ fn feeds_loop(app: AppHandle) {
         if !city.is_empty() && (city_changed || Instant::now() >= weather_at) {
             match panel_layout::fetch_weather(&city) {
                 Ok(hit) => {
-                    if let Some(state) = app.try_state::<AppState>() {
-                        apply_weather(&mut guard(&state.panel_live), hit);
+                    if let Some(state) = app.try_state::<PanelState>() {
+                        apply_weather(&mut guard(&state.live), hit);
                     }
                     weather_city = city.clone();
                     weather_at = Instant::now() + Duration::from_secs(15 * 60);
@@ -603,8 +612,8 @@ fn feeds_loop(app: AppHandle) {
         if !city.is_empty() && (city != prayer_city || Instant::now() >= prayer_at) {
             match panel_layout::fetch_prayer(&city) {
                 Ok(times) => {
-                    if let Some(state) = app.try_state::<AppState>() {
-                        apply_prayer(&mut guard(&state.panel_live), times);
+                    if let Some(state) = app.try_state::<PanelState>() {
+                        apply_prayer(&mut guard(&state.live), times);
                     }
                     prayer_city = city;
                     prayer_at = Instant::now() + Duration::from_secs(6 * 60 * 60);
@@ -614,14 +623,14 @@ fn feeds_loop(app: AppHandle) {
                 }
             }
         }
-        if Instant::now() >= grok_at {
+        if Instant::now() >= grok_at && crate::catalog::enabled(&app, "chat") {
             if let Some(state) = app.try_state::<AppState>() {
                 let root = state.root.clone();
                 drop(state);
                 match crate::grok::fetch_usage(&root) {
                     Ok(usage) => {
-                        if let Some(state) = app.try_state::<AppState>() {
-                            *guard(&state.grok_cache) = Some((Instant::now(), usage));
+                        if let Some(state) = app.try_state::<GrokState>() {
+                            *guard(&state.cache) = Some((Instant::now(), usage));
                         }
                         grok_at = Instant::now() + Duration::from_secs(15 * 60);
                     }
@@ -634,26 +643,24 @@ fn feeds_loop(app: AppHandle) {
 }
 
 fn current(app: &AppHandle) -> MachineStats {
-    app.try_state::<AppState>()
-        .map(|state| guard(&state.stats).clone())
-        .unwrap_or_else(MachineStats::empty)
+    crate::stats::snapshot(app).unwrap_or_else(MachineStats::empty)
 }
 
 fn current_rev(app: &AppHandle) -> u64 {
-    app.try_state::<AppState>()
-        .map(|state| *guard(&state.panel_rev))
+    app.try_state::<PanelState>()
+        .map(|state| *guard(&state.rev))
         .unwrap_or(0)
 }
 
 fn current_city(app: &AppHandle) -> String {
-    app.try_state::<AppState>()
-        .map(|state| guard(&state.panel).city.clone())
+    app.try_state::<PanelState>()
+        .map(|state| guard(&state.layout).city.clone())
         .unwrap_or_default()
 }
 
 fn current_lay(app: &AppHandle) -> String {
-    app.try_state::<AppState>()
-        .map(|state| panel_layout::lay(&guard(&state.panel)))
+    app.try_state::<PanelState>()
+        .map(|state| panel_layout::lay(&guard(&state.layout)))
         .unwrap_or_else(|| "LAY 0\nEND\n".into())
 }
 
@@ -663,28 +670,27 @@ fn remember_live(
     disk_total: u64,
     port: Option<String>,
 ) -> PanelLive {
-    app.try_state::<AppState>()
-        .map(|state| {
-            let pref = guard(&state.panel_port).clone();
-            let devices = crate::devices::peek(&state.root);
-            let mut live = guard(&state.panel_live);
-            live.disk_used = disk_used;
-            live.disk_total = disk_total;
-            live.linked = port.is_some();
-            live.port = port;
-            live.port_pref = pref;
-            live.devices = devices;
-            if live.host.is_empty() {
-                live.host = host_name();
-            }
-            live.clone()
-        })
-        .unwrap_or_default()
+    let Some(panel) = app.try_state::<PanelState>() else {
+        return PanelLive::default();
+    };
+    let pref = guard(&panel.port).clone();
+    let devices = crate::devices::snapshot(app).unwrap_or_default();
+    let mut live = guard(&panel.live);
+    live.disk_used = disk_used;
+    live.disk_total = disk_total;
+    live.linked = port.is_some();
+    live.port = port;
+    live.port_pref = pref;
+    live.devices = devices;
+    if live.host.is_empty() {
+        live.host = host_name();
+    }
+    live.clone()
 }
 
 fn port_pref(app: &AppHandle) -> Option<String> {
-    app.try_state::<AppState>()
-        .and_then(|state| guard(&state.panel_port).clone())
+    app.try_state::<PanelState>()
+        .and_then(|state| guard(&state.port).clone())
 }
 
 fn is_adalight_port(name: &str) -> bool {
@@ -769,19 +775,11 @@ fn read_banner(port: &mut dyn SerialPort, budget: Duration) -> bool {
 }
 
 fn current_cursor(app: &AppHandle) -> Option<CursorStatus> {
-    app.try_state::<AppState>().and_then(|state| {
-        guard(&state.cursor_cache)
-            .as_ref()
-            .map(|(_, status)| status.clone())
-    })
+    crate::cursorinfo::snapshot(app)
 }
 
 fn current_grok(app: &AppHandle) -> Option<GrokUsage> {
-    app.try_state::<AppState>().and_then(|state| {
-        guard(&state.grok_cache)
-            .as_ref()
-            .map(|(_, usage)| usage.clone())
-    })
+    crate::grok::snapshot(app)
 }
 
 fn disk_space(disks: &Disks) -> (u64, u64) {

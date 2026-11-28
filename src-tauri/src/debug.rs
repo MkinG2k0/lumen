@@ -7,7 +7,9 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tauri::{AppHandle, Manager, State};
 
 use crate::models::{DebugFeatureFlag, DebugLogLine, DebugProcess, DebugSnapshot, MachineStats};
-use crate::state::{guard, AppState};
+use crate::state::{
+    guard, AppState, ChatState, ClipboardState, NotesState, PanelState, StatsState,
+};
 
 const LOG_CAP: usize = 200;
 const LUMEN_NAMES: &[&str] = &["lumen.exe", "lumen"];
@@ -118,26 +120,14 @@ fn pid_as_u32(pid: Pid) -> u32 {
 }
 
 fn feature_rows(features: &crate::models::Features) -> Vec<DebugFeatureFlag> {
-    [
-        ("clipboard", features.clipboard),
-        ("load", features.load),
-        ("devices", features.devices),
-        ("dispatcher", features.dispatcher),
-        ("translate", features.translate),
-        ("capture", features.capture),
-        ("notes", features.notes),
-        ("obsidian", features.obsidian),
-        ("timer", features.timer),
-        ("dropper", features.dropper),
-        ("units", features.units),
-        ("cursor", features.cursor),
-        ("chat", features.chat),
-        ("debug", features.debug),
-        ("taskbar", features.taskbar),
-    ]
-    .into_iter()
-    .map(|(id, on)| DebugFeatureFlag { id: id.into(), on })
-    .collect()
+    features
+        .rows()
+        .into_iter()
+        .map(|(id, on)| DebugFeatureFlag {
+            id,
+            on,
+        })
+        .collect()
 }
 
 fn build_report(snap: &DebugSnapshot) -> String {
@@ -204,17 +194,24 @@ fn build_report(snap: &DebugSnapshot) -> String {
 }
 
 #[tauri::command]
-pub fn debug_snapshot(app: AppHandle, state: State<'_, AppState>) -> DebugSnapshot {
+pub fn debug_snapshot(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    clips: State<'_, ClipboardState>,
+    notes: State<'_, NotesState>,
+    chats: State<'_, ChatState>,
+    stats: State<'_, StatsState>,
+    panel: State<'_, PanelState>,
+) -> Result<DebugSnapshot, String> {
+    crate::catalog::require(&state, "debug")?;
     let prefs = guard(&state.prefs).clone();
-    let clips = guard(&state.clips).items.len();
-    let vault = guard(&state.vault);
-    let notes = vault.notes.len();
-    let chats = vault.chats.len();
-    drop(vault);
+    let clips = guard(&clips.clips).items.len();
+    let notes = guard(&notes.notes).len();
+    let chats = guard(&chats.chats).len();
     let open_mode = guard(&state.open_mode).clone();
     let shortcut_error = guard(&state.shortcut_error).clone();
-    let system = guard(&state.stats).clone();
-    let panel = guard(&state.panel_live).clone();
+    let system = guard(&stats.stats).clone();
+    let panel = guard(&panel.live).clone();
     let (processes, lumen_memory, lumen_cpu, lumen_process_count) = collect_processes();
     let logs = LOGS
         .lock()
@@ -284,27 +281,41 @@ pub fn debug_snapshot(app: AppHandle, state: State<'_, AppState>) -> DebugSnapsh
             snap.lumen_process_count, snap.lumen_memory, snap.lumen_cpu
         ),
     );
-    snap
+    Ok(snap)
 }
 
 #[tauri::command]
-pub fn debug_report(app: AppHandle, state: State<'_, AppState>) -> String {
-    build_report(&debug_snapshot(app, state))
+pub fn debug_report(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    clips: State<'_, ClipboardState>,
+    notes: State<'_, NotesState>,
+    chats: State<'_, ChatState>,
+    stats: State<'_, StatsState>,
+    panel: State<'_, PanelState>,
+) -> Result<String, String> {
+    Ok(build_report(&debug_snapshot(
+        app, state, clips, notes, chats, stats, panel,
+    )?))
 }
 
 #[tauri::command]
-pub fn debug_clear_logs() {
+pub fn debug_clear_logs(state: State<'_, AppState>) -> Result<(), String> {
+    crate::catalog::require(&state, "debug")?;
     if let Ok(mut logs) = LOGS.lock() {
         logs.clear();
     }
     note("info", "логи очищены");
+    Ok(())
 }
 
 #[tauri::command]
-pub fn debug_log(level: String, message: String) {
+pub fn debug_log(state: State<'_, AppState>, level: String, message: String) -> Result<(), String> {
+    crate::catalog::require(&state, "debug")?;
     let safe_level = match level.as_str() {
         "warn" | "error" | "debug" => level,
         _ => "info".into(),
     };
     note(&safe_level, message);
+    Ok(())
 }

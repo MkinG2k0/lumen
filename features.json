@@ -1,0 +1,128 @@
+[
+  {
+    "id": "clipboard",
+    "label": "Буфер",
+    "default": true,
+    "mode": "clipboard",
+    "background": "poll",
+    "hotkeys": [{ "id": "clipboard.open", "kind": "popup" }]
+  },
+  {
+    "id": "load",
+    "label": "Нагрузка",
+    "default": true,
+    "mode": "load",
+    "background": "poll",
+    "hotkeys": [{ "id": "load.open", "kind": "mode" }]
+  },
+  {
+    "id": "devices",
+    "label": "Устройства",
+    "default": true,
+    "mode": "devices",
+    "background": "poll",
+    "hotkeys": [{ "id": "devices.open", "kind": "mode" }]
+  },
+  {
+    "id": "dispatcher",
+    "label": "Диспетчер",
+    "default": true,
+    "mode": "dispatcher",
+    "background": "none",
+    "hotkeys": [{ "id": "dispatcher.open", "kind": "mode" }]
+  },
+  {
+    "id": "translate",
+    "label": "Перевод",
+    "default": true,
+    "mode": "translate",
+    "background": "none",
+    "hotkeys": [
+      { "id": "translate.open", "kind": "mode" },
+      { "id": "translate.overlay", "kind": "action" },
+      { "id": "translate.copy", "kind": "action" },
+      { "id": "translate.repeat", "kind": "action" },
+      { "id": "translate.watch", "kind": "action" }
+    ]
+  },
+  {
+    "id": "capture",
+    "label": "Снимок",
+    "default": false,
+    "mode": "capture",
+    "background": "none",
+    "hotkeys": [{ "id": "capture.open", "kind": "mode" }]
+  },
+  {
+    "id": "notes",
+    "label": "Заметки",
+    "default": false,
+    "mode": "notes",
+    "background": "none",
+    "hotkeys": [{ "id": "notes.open", "kind": "mode" }]
+  },
+  {
+    "id": "obsidian",
+    "label": "Obsidian",
+    "default": false,
+    "mode": "obsidian",
+    "background": "none",
+    "hotkeys": [{ "id": "obsidian.open", "kind": "mode" }]
+  },
+  {
+    "id": "timer",
+    "label": "Таймер",
+    "default": false,
+    "mode": "tools",
+    "background": "none",
+    "hotkeys": [{ "id": "timer.open", "kind": "mode" }]
+  },
+  {
+    "id": "units",
+    "label": "Единицы",
+    "default": false,
+    "mode": "tools",
+    "background": "none",
+    "hotkeys": [{ "id": "units.open", "kind": "mode" }]
+  },
+  {
+    "id": "cursor",
+    "label": "Cursor",
+    "default": false,
+    "mode": "cursor",
+    "background": "poll",
+    "hotkeys": [{ "id": "cursor.open", "kind": "mode" }]
+  },
+  {
+    "id": "chat",
+    "label": "Чат",
+    "default": false,
+    "mode": "chat",
+    "background": "none",
+    "hotkeys": [{ "id": "chat.open", "kind": "mode" }]
+  },
+  {
+    "id": "debug",
+    "label": "Debug",
+    "default": false,
+    "mode": "debug",
+    "background": "none",
+    "hotkeys": [{ "id": "debug.open", "kind": "mode" }]
+  },
+  {
+    "id": "taskbar",
+    "label": "Тулбар",
+    "default": true,
+    "mode": "taskbar",
+    "background": "none",
+    "hotkeys": []
+  },
+  {
+    "id": "panel",
+    "label": "Панель",
+    "default": true,
+    "mode": "panel",
+    "background": "none",
+    "hotkeys": []
+  }
+]

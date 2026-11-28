@@ -1,6 +1,44 @@
 import { defaultUiTheme, isUiTheme, type UiTheme } from "../types";
 
 const THEME_KEY = "lumen.theme";
+const CUSTOM_THEMES_KEY = "lumen.customThemes";
+const CUSTOM_ACTIVE_KEY = "lumen.customThemeActive";
+
+const CUSTOM_VAR_KEYS = [
+  "--color-panel",
+  "--color-surface",
+  "--color-ink",
+  "--color-muted",
+  "--color-faint",
+  "--color-line",
+  "--color-signal",
+  "--color-raised",
+  "--color-void",
+  "--color-hover",
+  "--color-hover-strong",
+  "--color-sheen",
+  "--color-glyph",
+  "--color-glyph-edge",
+  "--color-soft-btn",
+  "--color-selection",
+  "--color-meter",
+  "--color-meter-fill",
+] as const;
+
+export type CustomThemeColors = {
+  panel: string;
+  ink: string;
+  line: string;
+  signal: string;
+};
+
+export type CustomTheme = CustomThemeColors & {
+  id: string;
+  name: string;
+};
+
+export const CUSTOM_THEME_STORAGE_KEY = CUSTOM_THEMES_KEY;
+export const CUSTOM_THEME_ACTIVE_KEY = CUSTOM_ACTIVE_KEY;
 
 export function readStoredTheme(): UiTheme {
   try {
@@ -20,6 +58,264 @@ export function writeStoredTheme(theme: UiTheme) {
   }
 }
 
-export function applyTheme(theme: UiTheme) {
+function readJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson(key: string, value: unknown) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* ignore */
+  }
+}
+
+function isHexColor(value: string): boolean {
+  return /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(value.trim());
+}
+
+function normalizeHex(hex: string): string {
+  const t = hex.trim();
+  if (/^#[0-9a-f]{3}$/i.test(t)) {
+    const h = t.slice(1);
+    return `#${h[0]}${h[0]}${h[1]}${h[1]}${h[2]}${h[2]}`.toLowerCase();
+  }
+  return t.toLowerCase();
+}
+
+type Rgb = { r: number; g: number; b: number };
+
+function parseHex(hex: string): Rgb | null {
+  if (!isHexColor(hex)) return null;
+  const n = normalizeHex(hex).slice(1);
+  return {
+    r: Number.parseInt(n.slice(0, 2), 16),
+    g: Number.parseInt(n.slice(2, 4), 16),
+    b: Number.parseInt(n.slice(4, 6), 16),
+  };
+}
+
+function toHex(rgb: Rgb): string {
+  const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+  const h = (v: number) => clamp(v).toString(16).padStart(2, "0");
+  return `#${h(rgb.r)}${h(rgb.g)}${h(rgb.b)}`;
+}
+
+function mixHex(a: string, b: string, t: number): string {
+  const c1 = parseHex(a);
+  const c2 = parseHex(b);
+  if (!c1 || !c2) return a;
+  const w = Math.max(0, Math.min(1, t));
+  return toHex({
+    r: c1.r + (c2.r - c1.r) * w,
+    g: c1.g + (c2.g - c1.g) * w,
+    b: c1.b + (c2.b - c1.b) * w,
+  });
+}
+
+function relativeLuminance(hex: string): number {
+  const c = parseHex(hex);
+  if (!c) return 0;
+  const channel = (v: number) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b);
+}
+
+function isLightPanel(panel: string): boolean {
+  return relativeLuminance(panel) > 0.42;
+}
+
+function rgbaFromHex(hex: string, alpha: number): string {
+  const c = parseHex(hex);
+  if (!c) return `rgba(128,128,128,${alpha})`;
+  return `rgba(${c.r},${c.g},${c.b},${alpha})`;
+}
+
+function sanitizeColors(colors: CustomThemeColors): CustomThemeColors | null {
+  const panel = normalizeHex(colors.panel);
+  const ink = normalizeHex(colors.ink);
+  const line = normalizeHex(colors.line);
+  const signal = normalizeHex(colors.signal);
+  if (![panel, ink, line, signal].every(isHexColor)) return null;
+  return { panel, ink, line, signal };
+}
+
+export function deriveThemeVariables(colors: CustomThemeColors): Record<string, string> {
+  const base = sanitizeColors(colors);
+  if (!base) return {};
+  const { panel, ink, line, signal } = base;
+  const light = isLightPanel(panel);
+
+  const voidColor = light ? mixHex(panel, "#000000", 0.08) : mixHex(panel, "#000000", 0.35);
+  const surface = light ? mixHex(panel, "#ffffff", 0.55) : mixHex(panel, "#000000", 0.12);
+  const raised = light ? "#ffffff" : mixHex(panel, "#ffffff", 0.09);
+  const muted = mixHex(ink, panel, light ? 0.38 : 0.42);
+  const faint = mixHex(ink, panel, light ? 0.58 : 0.62);
+  const glyph = light ? mixHex(panel, "#000000", 0.04) : mixHex(panel, "#000000", 0.22);
+  const glyphEdge = mixHex(line, ink, light ? 0.15 : 0.12);
+  const softBtn = light ? mixHex(panel, line, 0.35) : mixHex(panel, line, 0.45);
+  const meter = light ? mixHex(panel, line, 0.45) : mixHex(panel, "#000000", 0.28);
+  const meterFill = light ? mixHex(ink, panel, 0.25) : mixHex(ink, "#ffffff", 0.12);
+  const hoverInk = light ? ink : "#ffffff";
+  const hoverSignal = signal;
+
+  return {
+    "--color-panel": panel,
+    "--color-surface": surface,
+    "--color-ink": ink,
+    "--color-muted": muted,
+    "--color-faint": faint,
+    "--color-line": line,
+    "--color-signal": signal,
+    "--color-raised": raised,
+    "--color-void": voidColor,
+    "--color-hover": rgbaFromHex(hoverSignal, light ? 0.06 : 0.08),
+    "--color-hover-strong": rgbaFromHex(hoverSignal, light ? 0.1 : 0.12),
+    "--color-sheen": rgbaFromHex(hoverInk, light ? 0.02 : 0.025),
+    "--color-glyph": glyph,
+    "--color-glyph-edge": glyphEdge,
+    "--color-soft-btn": softBtn,
+    "--color-selection": rgbaFromHex(signal, light ? 0.22 : 0.28),
+    "--color-meter": meter,
+    "--color-meter-fill": meterFill,
+  };
+}
+
+export function clearCustomThemeOverride() {
+  const root = document.documentElement;
+  for (const key of CUSTOM_VAR_KEYS) {
+    root.style.removeProperty(key);
+  }
+  root.style.removeProperty("color-scheme");
+}
+
+export function readStoredCustomThemes(): CustomTheme[] {
+  const raw = readJson<unknown[]>(CUSTOM_THEMES_KEY, []);
+  if (!Array.isArray(raw)) return [];
+  const out: CustomTheme[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    const id = typeof row.id === "string" ? row.id : "";
+    const name = typeof row.name === "string" ? row.name.trim() : "";
+    const colors = sanitizeColors({
+      panel: String(row.panel ?? ""),
+      ink: String(row.ink ?? ""),
+      line: String(row.line ?? ""),
+      signal: String(row.signal ?? ""),
+    });
+    if (!id.startsWith("custom-") || !name || !colors) continue;
+    out.push({ id, name, ...colors });
+  }
+  return out;
+}
+
+export function writeStoredCustomThemes(themes: CustomTheme[]) {
+  writeJson(CUSTOM_THEMES_KEY, themes);
+}
+
+export function readActiveCustomId(): string | null {
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_ACTIVE_KEY);
+    if (!raw) return null;
+    return raw.startsWith("custom-") ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeActiveCustomId(id: string | null) {
+  try {
+    if (!id) window.localStorage.removeItem(CUSTOM_ACTIVE_KEY);
+    else window.localStorage.setItem(CUSTOM_ACTIVE_KEY, id);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function createCustomThemeId(): string {
+  const tail = Math.random().toString(36).slice(2, 8);
+  return `custom-${Date.now().toString(36)}-${tail}`;
+}
+
+function applyCustomVariables(colors: CustomThemeColors, id: string) {
+  const root = document.documentElement;
+  const vars = deriveThemeVariables(colors);
+  for (const [key, value] of Object.entries(vars)) {
+    root.style.setProperty(key, value);
+  }
+  root.style.colorScheme = isLightPanel(colors.panel) ? "light" : "dark";
+  root.dataset.theme = id;
+}
+
+export function applyCustomTheme(theme: CustomTheme) {
+  const colors = sanitizeColors(theme);
+  if (!colors) return;
+  applyCustomVariables(colors, theme.id);
+  writeActiveCustomId(theme.id);
+}
+
+export function applyPresetTheme(theme: UiTheme) {
+  clearCustomThemeOverride();
+  writeActiveCustomId(null);
   document.documentElement.dataset.theme = theme;
+}
+
+/** Preset apply from App — skips while a custom theme is active (see settings `applyPresetTheme`). */
+export function applyTheme(theme: UiTheme) {
+  if (readActiveCustomId()) return;
+  clearCustomThemeOverride();
+  document.documentElement.dataset.theme = theme;
+}
+
+export function restoreThemeOnStartup() {
+  const activeId = readActiveCustomId();
+  if (activeId) {
+    const found = readStoredCustomThemes().find((item) => item.id === activeId);
+    if (found) {
+      applyCustomTheme(found);
+      return;
+    }
+    writeActiveCustomId(null);
+  }
+  applyPresetTheme(readStoredTheme());
+}
+
+export function upsertCustomTheme(
+  name: string,
+  colors: CustomThemeColors,
+  id?: string,
+): CustomTheme | null {
+  const clean = sanitizeColors(colors);
+  const label = name.trim();
+  if (!clean || !label) return null;
+  const next: CustomTheme = {
+    id: id ?? createCustomThemeId(),
+    name: label,
+    ...clean,
+  };
+  const list = readStoredCustomThemes();
+  const index = list.findIndex((item) => item.id === next.id);
+  const merged = index >= 0 ? list.map((item, i) => (i === index ? next : item)) : [...list, next];
+  writeStoredCustomThemes(merged);
+  return next;
+}
+
+export function deleteCustomTheme(id: string): CustomTheme[] {
+  const list = readStoredCustomThemes().filter((item) => item.id !== id);
+  writeStoredCustomThemes(list);
+  if (readActiveCustomId() === id) {
+    writeActiveCustomId(null);
+    clearCustomThemeOverride();
+    applyPresetTheme(readStoredTheme());
+  }
+  return list;
 }

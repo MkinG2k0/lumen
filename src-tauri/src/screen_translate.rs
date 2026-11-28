@@ -6,7 +6,7 @@ use crate::models::RegionArgs;
 use crate::overlay_render;
 use crate::overlay_win;
 use crate::screen_ocr::{self, OcrLineInfo, RectI};
-use crate::state::{guard, AppState};
+use crate::state::{guard, AppState, CaptureState};
 use crate::translate;
 use crate::window;
 use image::RgbaImage;
@@ -389,8 +389,8 @@ fn map_region(origin_x: i32, origin_y: i32, scale: f64, region: &RegionArgs) -> 
     }
 }
 
-fn logical_to_screen(state: &AppState, region: &RegionArgs) -> Result<RectI, String> {
-    let session = guard(&state.capture)
+fn logical_to_screen(capture: &CaptureState, region: &RegionArgs) -> Result<RectI, String> {
+    let session = guard(&capture.session)
         .clone()
         .ok_or("Сначала выделите область")?;
     Ok(map_region(
@@ -413,7 +413,7 @@ pub fn begin_select(app: &AppHandle, intent: CaptureIntent) {
         CaptureIntent::Overlay => "overlay",
         CaptureIntent::Copy => "copy",
     };
-    match crate::capture::capture_begin(app.clone(), app.state()) {
+    match crate::capture::open_select(app) {
         Ok(()) => {
             let _ = app.emit("screen-select-start", purpose);
         }
@@ -502,6 +502,9 @@ pub fn toggle_watch(app: &AppHandle) {
 
 #[tauri::command]
 pub fn screen_translate_begin(app: AppHandle, purpose: String) -> Result<(), String> {
+    if !crate::catalog::enabled(&app, "translate") {
+        return Err("Фича выключена".into());
+    }
     let intent = if purpose == "copy" {
         CaptureIntent::Copy
     } else {
@@ -515,17 +518,19 @@ pub fn screen_translate_begin(app: AppHandle, purpose: String) -> Result<(), Str
 pub fn screen_translate_region(
     app: AppHandle,
     state: State<'_, AppState>,
+    capture: State<'_, CaptureState>,
     region: RegionArgs,
 ) -> Result<(), String> {
+    crate::catalog::require(&state, "translate")?;
     let intent = RUNTIME
         .lock()
         .ok()
         .and_then(|runtime| runtime.intent)
         .unwrap_or(CaptureIntent::Overlay);
-    let area = logical_to_screen(&state, &region)?;
+    let area = logical_to_screen(&capture, &region)?;
     // Пока сессия жива, hide не запишет полноэкранный размер как обычное окно.
     window::hide_main(&app);
-    *guard(&state.capture) = None;
+    *guard(&capture.session) = None;
     if let Ok(mut runtime) = RUNTIME.lock() {
         runtime.intent = None;
         runtime.last_area = Some(area);
@@ -536,17 +541,25 @@ pub fn screen_translate_region(
 }
 
 #[tauri::command]
-pub fn screen_translate_cancel(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+pub fn screen_translate_cancel(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    capture: State<'_, CaptureState>,
+) -> Result<(), String> {
+    crate::catalog::require(&state, "translate")?;
     if let Ok(mut runtime) = RUNTIME.lock() {
         runtime.intent = None;
     }
-    *guard(&state.capture) = None;
+    *guard(&capture.session) = None;
     window::open(&app, "translate");
     Ok(())
 }
 
 #[tauri::command]
 pub fn screen_translate_repeat(app: AppHandle) -> Result<(), String> {
+    if !crate::catalog::enabled(&app, "translate") {
+        return Err("Фича выключена".into());
+    }
     let area = RUNTIME
         .lock()
         .map_err(|e| e.to_string())?
@@ -572,6 +585,9 @@ pub fn screen_translate_repeat(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub fn screen_translate_watch(app: AppHandle) -> Result<(), String> {
+    if !crate::catalog::enabled(&app, "translate") {
+        return Err("Фича выключена".into());
+    }
     toggle_watch(&app);
     Ok(())
 }

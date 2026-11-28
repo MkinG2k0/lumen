@@ -4,7 +4,9 @@ use std::process::Command;
 
 use serde::Serialize;
 use sysinfo::{Pid, ProcessesToUpdate, Signal, System};
+use tauri::State;
 
+use crate::state::AppState;
 use crate::tops::{process_label, protected_label, refresh_node_commands};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -22,14 +24,9 @@ fn is_node_name(name: &str) -> bool {
 }
 
 #[tauri::command]
-pub fn kill_program(name: String) -> Result<KillResult, String> {
-    let name = name.trim();
-    if name.is_empty() || name.chars().count() > 64 {
-        return Err("Не понял, какую программу закрыть".into());
-    }
-    if protected_label(name) {
-        return Err(format!("{name} не закрываю"));
-    }
+pub fn kill_program(state: State<'_, AppState>, name: String) -> Result<KillResult, String> {
+    crate::catalog::require(&state, "dispatcher")?;
+    let name = validate_program(&name)?;
 
     let killed = kill_labeled(name);
     Ok(KillResult {
@@ -42,6 +39,17 @@ pub fn kill_program(name: String) -> Result<KillResult, String> {
             format!("Закрыто {name}: {killed}")
         },
     })
+}
+
+fn validate_program(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 64 {
+        return Err("Не понял, какую программу закрыть".into());
+    }
+    if protected_label(name) {
+        return Err(format!("{name} не закрываю"));
+    }
+    Ok(name)
 }
 
 fn kill_labeled(name: &str) -> u32 {
@@ -70,7 +78,8 @@ fn kill_labeled(name: &str) -> u32 {
 }
 
 #[tauri::command]
-pub fn kill_node_processes() -> Result<KillResult, String> {
+pub fn kill_node_processes(state: State<'_, AppState>) -> Result<KillResult, String> {
+    crate::catalog::require(&state, "dispatcher")?;
     let mut system = System::new();
     system.refresh_processes(ProcessesToUpdate::All, true);
 
@@ -96,10 +105,9 @@ pub fn kill_node_processes() -> Result<KillResult, String> {
 }
 
 #[tauri::command]
-pub fn kill_port(port: u16) -> Result<KillResult, String> {
-    if port == 0 {
-        return Err("Укажи порт от 1 до 65535".into());
-    }
+pub fn kill_port(state: State<'_, AppState>, port: u16) -> Result<KillResult, String> {
+    crate::catalog::require(&state, "dispatcher")?;
+    validate_port(port)?;
 
     let pids = listening_pids(port)?;
     if pids.is_empty() {
@@ -181,9 +189,43 @@ fn listening_pids(port: u16) -> Result<HashSet<Pid>, String> {
     Ok(pids)
 }
 
+fn validate_port(port: u16) -> Result<(), String> {
+    if port == 0 {
+        return Err("Укажи порт от 1 до 65535".into());
+    }
+    Ok(())
+}
+
 fn local_matches_port(local: &str, needle: &str) -> bool {
     local.ends_with(needle)
         || local
             .rsplit_once(':')
             .is_some_and(|(host, port)| port == needle.trim_start_matches(':') && !host.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{local_matches_port, validate_port, validate_program};
+
+    #[test]
+    fn empty_or_protected_name_is_not_killed() {
+        assert!(validate_program("  ").is_err());
+        assert!(validate_program("Lumen").unwrap_err().contains("не закрываю"));
+        assert!(validate_program("Рабочий стол")
+            .unwrap_err()
+            .contains("не закрываю"));
+    }
+
+    #[test]
+    fn port_zero_is_rejected() {
+        assert!(validate_port(0).is_err());
+    }
+
+    #[test]
+    fn local_address_matches_only_that_port() {
+        assert!(local_matches_port("127.0.0.1:3030", ":3030"));
+        assert!(local_matches_port("[::]:3030", ":3030"));
+        assert!(!local_matches_port("127.0.0.1:30301", ":3030"));
+        assert!(!local_matches_port("127.0.0.1:13030", ":3030"));
+    }
 }

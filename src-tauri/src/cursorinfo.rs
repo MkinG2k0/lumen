@@ -7,7 +7,7 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::models::CursorStatus;
-use crate::state::{guard, AppState};
+use crate::state::{guard, AppState, CursorState};
 
 const FRESH_FOR: Duration = Duration::from_secs(45);
 
@@ -160,6 +160,60 @@ fn fetch_usage(token: &str, status: &mut CursorStatus) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use base64::Engine;
+
+    use super::{apply_usage, user_from_token};
+    use crate::models::CursorStatus;
+
+    fn token(payload: &str) -> String {
+        let body = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload);
+        format!("hdr.{body}.sig")
+    }
+
+    #[test]
+    fn user_id_is_the_tail_of_sub() {
+        let raw = token(r#"{"sub":"user_01|abc"}"#);
+        assert_eq!(user_from_token(&raw).as_deref(), Some("abc"));
+        assert!(user_from_token("not-a-jwt").is_none());
+    }
+
+    #[test]
+    fn usage_json_fills_percents_and_on_demand() {
+        let mut status = CursorStatus {
+            running: true,
+            process_count: 1,
+            memory_mb: 10,
+            plan: None,
+            subscription: None,
+            auto_percent: None,
+            api_percent: None,
+            total_percent: None,
+            unlimited: None,
+            cycle_end: None,
+            on_demand: None,
+            note: String::new(),
+        };
+        let value = serde_json::json!({
+            "membershipType": "pro",
+            "isUnlimited": false,
+            "billingCycleEnd": "2026-12-01",
+            "individualUsage": {
+                "plan": { "autoPercentUsed": 12.5, "apiPercentUsed": 3.0, "totalPercentUsed": 40.0 },
+                "onDemand": { "enabled": false }
+            }
+        });
+        apply_usage(&mut status, &value);
+        assert_eq!(status.plan.as_deref(), Some("pro"));
+        assert_eq!(status.unlimited, Some(false));
+        assert_eq!(status.cycle_end.as_deref(), Some("2026-12-01"));
+        assert_eq!(status.auto_percent, Some(12.5));
+        assert_eq!(status.total_percent, Some(40.0));
+        assert_eq!(status.on_demand.as_deref(), Some("выключен"));
+    }
+}
+
 fn refreshing() -> &'static AtomicBool {
     static FLAG: AtomicBool = AtomicBool::new(false);
     &FLAG
@@ -201,6 +255,9 @@ fn compute_status() -> CursorStatus {
 }
 
 fn schedule_refresh(app: AppHandle) {
+    if !crate::catalog::enabled(&app, "cursor") {
+        return;
+    }
     if refreshing()
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
@@ -208,9 +265,13 @@ fn schedule_refresh(app: AppHandle) {
         return;
     }
     std::thread::spawn(move || {
+        if !crate::catalog::enabled(&app, "cursor") {
+            refreshing().store(false, Ordering::SeqCst);
+            return;
+        }
         let status = compute_status();
-        if let Some(state) = app.try_state::<AppState>() {
-            *guard(&state.cursor_cache) = Some((Instant::now(), status.clone()));
+        if let Some(state) = app.try_state::<CursorState>() {
+            *guard(&state.cache) = Some((Instant::now(), status.clone()));
         }
         refreshing().store(false, Ordering::SeqCst);
         let _ = app.emit("cursor-updated", &status);
@@ -222,10 +283,12 @@ fn schedule_refresh(app: AppHandle) {
 pub fn cursor_status(
     app: AppHandle,
     state: State<'_, AppState>,
+    cursor: State<'_, CursorState>,
     force: Option<bool>,
 ) -> Result<CursorStatus, String> {
+    crate::catalog::require(&state, "cursor")?;
     let force = force.unwrap_or(false);
-    let cached = guard(&state.cursor_cache)
+    let cached = guard(&cursor.cache)
         .as_ref()
         .map(|(at, status)| (at.elapsed(), status.clone()));
 
@@ -251,4 +314,18 @@ pub fn cursor_status(
         on_demand: None,
         note: String::new(),
     })
+}
+
+#[tauri::command]
+pub fn cursor_snapshot(app: AppHandle) -> Option<CursorStatus> {
+    snapshot(&app)
+}
+
+/// Panel port: nothing when Cursor is off or the cache is empty.
+pub fn snapshot(app: &AppHandle) -> Option<CursorStatus> {
+    if !crate::catalog::enabled(app, "cursor") {
+        return None;
+    }
+    app.try_state::<CursorState>()
+        .and_then(|state| guard(&state.cache).as_ref().map(|(_, status)| status.clone()))
 }

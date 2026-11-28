@@ -4,7 +4,7 @@ use std::str::FromStr;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
-use crate::models::WindowPrefs;
+use crate::models::{Features, WindowPrefs};
 use crate::state::{guard, AppState};
 use crate::window;
 
@@ -23,7 +23,6 @@ const ACTIONS: &[&str] = &[
     "notes.open",
     "obsidian.open",
     "timer.open",
-    "dropper.open",
     "units.open",
     "cursor.open",
     "chat.open",
@@ -200,77 +199,39 @@ fn feature_on(app: &AppHandle, id: &str) -> bool {
     let Some(state) = app.try_state::<AppState>() else {
         return false;
     };
-    let features = &guard(&state.prefs).features;
-    match id {
-        "clipboard" => features.clipboard,
-        "load" => features.load,
-        "devices" => features.devices,
-        "dispatcher" => features.dispatcher,
-        "translate" => features.translate,
-        "capture" => features.capture,
-        "notes" => features.notes,
-        "obsidian" => features.obsidian,
-        "timer" => features.timer,
-        "dropper" => features.dropper,
-        "units" => features.units,
-        "cursor" => features.cursor,
-        "chat" => features.chat,
-        "debug" => features.debug,
-        _ => false,
-    }
-}
-
-fn open_feature(app: &AppHandle, feature: &str, mode: &str) {
-    if feature_on(app, feature) {
-        window::open(app, mode);
-    } else {
-        window::open(app, "home");
-    }
+    let on = guard(&state.prefs).features.on(id);
+    on
 }
 
 fn dispatch(app: &AppHandle, action: &str) {
+    let features = app
+        .try_state::<AppState>()
+        .map(|state| guard(&state.prefs).features.clone())
+        .unwrap_or_default();
+    if let Some(mode) = gated_mode(action, &features) {
+        window::open(app, &mode);
+        return;
+    }
+    if translate_action(action) && !feature_on(app, "translate") {
+        return;
+    }
     match action {
         "panel.toggle" => window::toggle(app),
-        "clipboard.open" => window::toggle_clipboard(app),
-        "load.open" => open_feature(app, "load", "load"),
-        "devices.open" => open_feature(app, "devices", "devices"),
-        "dispatcher.open" => open_feature(app, "dispatcher", "dispatcher"),
-        "translate.open" => open_feature(app, "translate", "translate"),
-        "translate.overlay" => {
-            if feature_on(app, "translate") {
-                crate::screen_translate::start_from_hotkey(
-                    app,
-                    crate::screen_translate::CaptureIntent::Overlay,
-                );
+        "clipboard.open" => {
+            if features.on("clipboard") {
+                window::toggle_clipboard(app);
             }
         }
-        "translate.copy" => {
-            if feature_on(app, "translate") {
-                crate::screen_translate::start_from_hotkey(
-                    app,
-                    crate::screen_translate::CaptureIntent::Copy,
-                );
-            }
-        }
-        "translate.repeat" => {
-            if feature_on(app, "translate") {
-                crate::screen_translate::repeat_last(app);
-            }
-        }
-        "translate.watch" => {
-            if feature_on(app, "translate") {
-                crate::screen_translate::toggle_watch(app);
-            }
-        }
-        "capture.open" => open_feature(app, "capture", "capture"),
-        "notes.open" => open_feature(app, "notes", "notes"),
-        "obsidian.open" => open_feature(app, "obsidian", "obsidian"),
-        "timer.open" => open_feature(app, "timer", "tools"),
-        "dropper.open" => open_feature(app, "dropper", "tools"),
-        "units.open" => open_feature(app, "units", "tools"),
-        "cursor.open" => open_feature(app, "cursor", "cursor"),
-        "chat.open" => open_feature(app, "chat", "chat"),
-        "debug.open" => open_feature(app, "debug", "debug"),
+        "translate.overlay" => crate::screen_translate::start_from_hotkey(
+            app,
+            crate::screen_translate::CaptureIntent::Overlay,
+        ),
+        "translate.copy" => crate::screen_translate::start_from_hotkey(
+            app,
+            crate::screen_translate::CaptureIntent::Copy,
+        ),
+        "translate.repeat" => crate::screen_translate::repeat_last(app),
+        "translate.watch" => crate::screen_translate::toggle_watch(app),
         _ => {}
     }
 }
@@ -320,4 +281,57 @@ pub fn format_hotkey(raw: &str) -> String {
 
 pub fn known_action(action: &str) -> bool {
     ACTIONS.contains(&action)
+}
+
+/// Куда открывается хоткей с учётом флага. `None` — это не открытие раздела
+/// (переключение панели, попап буфера, действие перевода).
+pub fn gated_mode(action: &str, features: &Features) -> Option<String> {
+    let binding = crate::catalog::hotkey(action)?;
+    if binding.kind != "mode" {
+        return None;
+    }
+    Some(if features.on(binding.feature) {
+        binding.mode.to_string()
+    } else {
+        "home".to_string()
+    })
+}
+
+pub fn translate_action(action: &str) -> bool {
+    crate::catalog::hotkey(action).is_some_and(|binding| binding.kind == "action")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{gated_mode, translate_action, ACTIONS};
+    use crate::models::Features;
+
+    #[test]
+    fn disabled_feature_opens_home_and_enabled_opens_its_mode() {
+        let mut features = Features::default();
+        features.set_flag("load", false).unwrap();
+        assert_eq!(gated_mode("load.open", &features).as_deref(), Some("home"));
+        features.set_flag("load", true).unwrap();
+        assert_eq!(gated_mode("load.open", &features).as_deref(), Some("load"));
+        features.set_flag("timer", true).unwrap();
+        assert_eq!(gated_mode("timer.open", &features).as_deref(), Some("tools"));
+        features.set_flag("timer", false).unwrap();
+        assert_eq!(gated_mode("timer.open", &features).as_deref(), Some("home"));
+        assert_eq!(gated_mode("panel.toggle", &features), None);
+        assert_eq!(gated_mode("clipboard.open", &features), None);
+        assert!(translate_action("translate.overlay"));
+        assert!(!translate_action("translate.open"));
+    }
+
+    #[test]
+    fn every_open_action_except_panel_and_clipboard_popup_is_gated() {
+        for action in ACTIONS {
+            if *action == "panel.toggle" || *action == "clipboard.open" || translate_action(action)
+            {
+                assert_eq!(gated_mode(action, &Features::default()), None, "{action}");
+            } else {
+                assert!(gated_mode(action, &Features::default()).is_some(), "{action}");
+            }
+        }
+    }
 }

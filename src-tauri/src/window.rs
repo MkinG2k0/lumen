@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::models::{Features, WindowPrefs};
 use crate::paste::{input_anchor, remember_paste_target};
-use crate::state::{guard, AppState};
+use crate::state::{guard, AppState, CaptureState};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -190,11 +190,16 @@ fn width_sizing_edge(edge: usize) -> bool {
     )
 }
 
+fn capture_open(app: &AppHandle) -> bool {
+    app.try_state::<CaptureState>()
+        .is_some_and(|state| guard(&state.session).is_some())
+}
+
 fn center_width_allowed(app: &AppHandle) -> bool {
     let Some(state) = app.try_state::<AppState>() else {
         return false;
     };
-    !guard(&state.prefs).pinned && guard(&state.capture).is_none()
+    !guard(&state.prefs).pinned && !capture_open(app)
 }
 
 unsafe extern "system" fn center_width_proc(
@@ -264,8 +269,8 @@ fn adopt_taskbar_screen(prefs: &mut WindowPrefs, legacy: bool) -> bool {
     if !legacy {
         return false;
     }
-    prefs.taskbar_shown = prefs.features.taskbar;
-    prefs.features.taskbar = true;
+    prefs.taskbar_shown = prefs.features.on("taskbar");
+    prefs.features.set_flag("taskbar", true).ok();
     true
 }
 
@@ -638,7 +643,7 @@ pub fn hide_on_blur(app: &AppHandle) {
     if !*guard(&state.dismiss_on_blur) || Instant::now() < *guard(&state.blur_after) {
         return;
     }
-    if guard(&state.capture).is_some() {
+    if capture_open(app) {
         return;
     }
     let Some(window) = app.get_webview_window("main") else {
@@ -674,7 +679,7 @@ pub fn remember(app: &AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
-    if guard(&state.capture).is_some() || covers_monitor(&window) {
+    if capture_open(app) || covers_monitor(&window) {
         return;
     }
     let mut prefs = guard(&state.prefs);
@@ -690,7 +695,7 @@ pub fn hide_main(app: &AppHandle) {
     };
     if let Some(state) = app.try_state::<AppState>() {
         *guard(&state.hold_dismiss) = false;
-        let capturing = guard(&state.capture).is_some();
+        let capturing = capture_open(app);
         if !capturing {
             let mut prefs = guard(&state.prefs);
             store_geometry(&window, &mut prefs);
@@ -706,29 +711,11 @@ fn clipboard_blocked(app: &AppHandle, mode: &str) -> bool {
     mode == "clipboard"
         && app
             .try_state::<AppState>()
-            .is_some_and(|state| !guard(&state.prefs).features.clipboard)
+            .is_some_and(|state| !guard(&state.prefs).features.on("clipboard"))
 }
 
 fn apply_feature(features: &mut Features, id: &str, value: bool) -> Result<(), String> {
-    match id {
-        "clipboard" => features.clipboard = value,
-        "load" => features.load = value,
-        "translate" => features.translate = value,
-        "capture" => features.capture = value,
-        "notes" => features.notes = value,
-        "timer" => features.timer = value,
-        "dropper" => features.dropper = value,
-        "units" => features.units = value,
-        "cursor" => features.cursor = value,
-        "chat" => features.chat = value,
-        "dispatcher" => features.dispatcher = value,
-        "devices" => features.devices = value,
-        "obsidian" => features.obsidian = value,
-        "debug" => features.debug = value,
-        "taskbar" => features.taskbar = value,
-        _ => return Err("Неизвестная фича".into()),
-    }
-    Ok(())
+    features.set_flag(id, value)
 }
 
 pub fn hide_clipboard(app: &AppHandle) {
@@ -941,23 +928,7 @@ pub fn open(app: &AppHandle, mode: &str) {
 }
 
 fn mode_allowed(mode: &str, features: &Features) -> bool {
-    match mode {
-        "home" | "settings" | "panel" => true,
-        "taskbar" => features.taskbar,
-        "tools" => features.timer || features.dropper || features.units,
-        "clipboard" => features.clipboard,
-        "load" => features.load,
-        "devices" => features.devices,
-        "dispatcher" => features.dispatcher,
-        "translate" => features.translate,
-        "capture" => features.capture,
-        "notes" => features.notes,
-        "obsidian" => features.obsidian,
-        "chat" => features.chat,
-        "debug" => features.debug,
-        "cursor" => features.cursor,
-        _ => false,
-    }
+    crate::catalog::mode_allowed(mode, features)
 }
 
 fn is_known_mode(mode: &str) -> bool {
@@ -1264,7 +1235,7 @@ pub fn set_pinned(
     state: tauri::State<'_, AppState>,
     value: bool,
 ) -> Result<WindowPrefs, String> {
-    let capturing = guard(&state.capture).is_some();
+    let capturing = capture_open(&app);
     let snapshot = {
         let mut prefs = guard(&state.prefs);
         prefs.pinned = value;
@@ -1410,10 +1381,10 @@ mod tests {
     #[test]
     fn legacy_taskbar_flag_becomes_screen_and_keeps_visibility() {
         let mut prefs = WindowPrefs::default();
-        prefs.features.taskbar = false;
+        prefs.features.set_flag("taskbar", false).unwrap();
         prefs.taskbar_shown = true;
         assert!(adopt_taskbar_screen(&mut prefs, true));
-        assert!(prefs.features.taskbar);
+        assert!(prefs.features.on("taskbar"));
         assert!(!prefs.taskbar_shown);
         assert!(!adopt_taskbar_screen(&mut prefs, false));
         assert!(!prefs.taskbar_shown);

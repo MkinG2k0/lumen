@@ -1,5 +1,9 @@
 use std::time::Duration;
 
+use tauri::State;
+
+use crate::state::AppState;
+
 const LANGS: &[&str] = &["ru", "en", "de", "fr", "es", "uk", "zh-CN", "ja"];
 
 fn allowed(code: &str) -> bool {
@@ -177,7 +181,13 @@ where
 }
 
 #[tauri::command]
-pub fn translate_text(text: String, source: String, target: String) -> Result<String, String> {
+pub fn translate_text(
+    state: State<'_, AppState>,
+    text: String,
+    source: String,
+    target: String,
+) -> Result<String, String> {
+    crate::catalog::require(&state, "translate")?;
     compose(&text, &source, &target, translate_chunk)
 }
 

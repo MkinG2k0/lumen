@@ -8,7 +8,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::models::now_ms;
-use crate::state::{guard, AppState};
+use crate::state::{guard, AppState, ClipboardState};
 
 const SKIP_DIRS: &[&str] = &[".obsidian", ".trash", ".git", "node_modules"];
 const MAX_ASSET_BYTES: u64 = 12 * 1024 * 1024;
@@ -393,6 +393,7 @@ fn copy_clip_image(
 
 #[tauri::command]
 pub fn obsidian_list(state: State<'_, AppState>) -> Result<Vec<ObsidianNote>, String> {
+    crate::catalog::require(&state, "obsidian")?;
     let root = vault_root(&state)?;
     if let Ok(guard) = notes_cache().lock() {
         if let Some(cache) = guard.as_ref() {
@@ -420,9 +421,26 @@ pub fn obsidian_list(state: State<'_, AppState>) -> Result<Vec<ObsidianNote>, St
 
 #[tauri::command]
 pub fn obsidian_read(state: State<'_, AppState>, path: String) -> Result<String, String> {
+    crate::catalog::require(&state, "obsidian")?;
     let root = vault_root(&state)?;
     let full = resolve_note(&root, &path)?;
     fs::read_to_string(&full).map_err(|e| format!("Не прочитать заметку: {e}"))
+}
+
+#[tauri::command]
+pub fn obsidian_write(state: State<'_, AppState>, path: String, text: String) -> Result<(), String> {
+    crate::catalog::require(&state, "obsidian")?;
+    if text.trim().is_empty() {
+        return Err("Заметка пустая".into());
+    }
+    let root = vault_root(&state)?;
+    let full = resolve_note(&root, &path)?;
+    if !full.is_file() {
+        return Err("Заметка не найдена".into());
+    }
+    fs::write(&full, &text).map_err(|e| format!("Не записать заметку: {e}"))?;
+    invalidate_notes_cache();
+    Ok(())
 }
 
 #[tauri::command]
@@ -431,6 +449,7 @@ pub fn obsidian_asset(
     name: String,
     from_note: Option<String>,
 ) -> Result<String, String> {
+    crate::catalog::require(&state, "obsidian")?;
     let root = vault_root(&state)?;
     let full = resolve_asset(&root, &name, from_note.as_deref())?;
     if !is_image_name(
@@ -459,6 +478,7 @@ pub fn obsidian_create_from_text(
     text: String,
     title: Option<String>,
 ) -> Result<ObsidianNote, String> {
+    crate::catalog::require(&state, "obsidian")?;
     let body = text.trim_end().to_string();
     if body.trim().is_empty() {
         return Err("Текст пустой".into());
@@ -479,11 +499,14 @@ pub fn obsidian_create_from_text(
 #[tauri::command]
 pub fn obsidian_from_clip(
     state: State<'_, AppState>,
+    clips: State<'_, ClipboardState>,
     id: String,
     to_last: bool,
 ) -> Result<ObsidianNote, String> {
+    crate::catalog::require(&state, "obsidian")?;
+    crate::catalog::require(&state, "clipboard")?;
     let clip = {
-        let store = guard(&state.clips);
+        let store = guard(&clips.clips);
         store
             .items
             .iter()

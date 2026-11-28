@@ -12,7 +12,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
 
 use crate::models::{fnv, new_id, now_ms, ClipDisk, ClipDto, ClipStore};
-use crate::state::{guard, AppState};
+use crate::state::{guard, AppState, ClipboardState};
 
 fn thumb_cache() -> &'static Mutex<HashMap<String, String>> {
     static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
@@ -221,6 +221,9 @@ fn remember_image(root: &Path, store: &mut ClipStore, image: RgbaImage) -> Resul
 }
 
 fn ingest(app: &AppHandle) -> Result<(), String> {
+    if !crate::catalog::enabled(app, "clipboard") {
+        return Ok(());
+    }
     let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
     let text = clipboard
         .get_text()
@@ -239,8 +242,9 @@ fn ingest(app: &AppHandle) -> Result<(), String> {
     });
 
     let state = app.state::<AppState>();
+    let clips = app.state::<ClipboardState>();
     let root = state.root.clone();
-    let mut store = guard(&state.clips);
+    let mut store = guard(&clips.clips);
     if let Some(text) = text {
         remember_text(&mut store, text);
     }
@@ -263,6 +267,9 @@ pub fn spawn(app: AppHandle) {
                 continue;
             }
             last = seq;
+            if !crate::catalog::enabled(&app, "clipboard") {
+                continue;
+            }
             if let Err(err) = ingest(&app) {
                 eprintln!("lumen clipboard: {err}");
                 crate::debug::note("warn", format!("clipboard: {err}"));
@@ -282,13 +289,17 @@ fn delete_files(root: &Path, item: &ClipDisk) {
 }
 
 #[tauri::command]
-pub fn clipboard_list(state: State<'_, AppState>) -> Vec<ClipDto> {
-    let store = guard(&state.clips);
-    sorted(&state.root, &store)
+pub fn clipboard_list(
+    state: State<'_, AppState>,
+    clips: State<'_, ClipboardState>,
+) -> Result<Vec<ClipDto>, String> {
+    crate::catalog::require(&state, "clipboard")?;
+    let store = guard(&clips.clips);
+    Ok(sorted(&state.root, &store))
 }
 
-fn write_clip(state: &AppState, id: &str) -> Result<(), String> {
-    let store = guard(&state.clips);
+fn write_clip(state: &AppState, clips: &ClipboardState, id: &str) -> Result<(), String> {
+    let store = guard(&clips.clips);
     let item = store
         .items
         .iter()
@@ -318,17 +329,24 @@ fn write_clip(state: &AppState, id: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn clipboard_copy(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    write_clip(&state, &id)
+pub fn clipboard_copy(
+    state: State<'_, AppState>,
+    clips: State<'_, ClipboardState>,
+    id: String,
+) -> Result<(), String> {
+    crate::catalog::require(&state, "clipboard")?;
+    write_clip(&state, &clips, &id)
 }
 
 #[tauri::command]
 pub fn clipboard_paste(
     app: AppHandle,
     state: State<'_, AppState>,
+    clips: State<'_, ClipboardState>,
     id: String,
 ) -> Result<(), String> {
-    write_clip(&state, &id)?;
+    crate::catalog::require(&state, "clipboard")?;
+    write_clip(&state, &clips, &id)?;
     let hwnd = *guard(&state.paste_hwnd);
     if let Some(window) = app.get_webview_window("clipboard") {
         let _ = window.hide();
@@ -351,8 +369,13 @@ pub fn clipboard_write(text: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn clipboard_pin(state: State<'_, AppState>, id: String) -> Result<Vec<ClipDto>, String> {
-    let mut store = guard(&state.clips);
+pub fn clipboard_pin(
+    state: State<'_, AppState>,
+    clips: State<'_, ClipboardState>,
+    id: String,
+) -> Result<Vec<ClipDto>, String> {
+    crate::catalog::require(&state, "clipboard")?;
+    let mut store = guard(&clips.clips);
     let item = store
         .items
         .iter_mut()
@@ -364,8 +387,13 @@ pub fn clipboard_pin(state: State<'_, AppState>, id: String) -> Result<Vec<ClipD
 }
 
 #[tauri::command]
-pub fn clipboard_remove(state: State<'_, AppState>, id: String) -> Result<Vec<ClipDto>, String> {
-    let mut store = guard(&state.clips);
+pub fn clipboard_remove(
+    state: State<'_, AppState>,
+    clips: State<'_, ClipboardState>,
+    id: String,
+) -> Result<Vec<ClipDto>, String> {
+    crate::catalog::require(&state, "clipboard")?;
+    let mut store = guard(&clips.clips);
     if let Some(index) = store.items.iter().position(|item| item.id == id) {
         let item = store.items.remove(index);
         delete_files(&state.root, &item);
@@ -375,8 +403,12 @@ pub fn clipboard_remove(state: State<'_, AppState>, id: String) -> Result<Vec<Cl
 }
 
 #[tauri::command]
-pub fn clipboard_clear(state: State<'_, AppState>) -> Result<Vec<ClipDto>, String> {
-    let mut store = guard(&state.clips);
+pub fn clipboard_clear(
+    state: State<'_, AppState>,
+    clips: State<'_, ClipboardState>,
+) -> Result<Vec<ClipDto>, String> {
+    crate::catalog::require(&state, "clipboard")?;
+    let mut store = guard(&clips.clips);
     let (keep, drop_items): (Vec<_>, Vec<_>) =
         store.items.iter().cloned().partition(|item| item.pinned);
     for item in &drop_items {
@@ -385,4 +417,91 @@ pub fn clipboard_clear(state: State<'_, AppState>) -> Result<Vec<ClipDto>, Strin
     store.items = keep;
     save(&state.root, &store)?;
     Ok(sorted(&state.root, &store))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{load, remember_text, save, sorted, upsert};
+    use crate::models::{ClipDisk, ClipStore};
+
+    fn text_item(id: &str, text: &str, pinned: bool, at: i64) -> ClipDisk {
+        ClipDisk {
+            id: id.into(),
+            kind: "text".into(),
+            text: Some(text.into()),
+            image_file: None,
+            thumb_file: None,
+            pinned,
+            created_at: at,
+            hash: format!("t:{text}"),
+        }
+    }
+
+    #[test]
+    fn same_text_refreshes_one_row() {
+        let mut store = ClipStore { items: Vec::new() };
+        remember_text(&mut store, "alpha".into());
+        remember_text(&mut store, "alpha".into());
+        assert_eq!(store.items.len(), 1);
+        assert_eq!(store.items[0].text.as_deref(), Some("alpha"));
+    }
+
+    #[test]
+    fn pinned_rows_survive_the_unpinned_cap() {
+        let mut store = ClipStore {
+            items: vec![text_item("pin", "keep", true, 1)],
+        };
+        for index in 0..70 {
+            upsert(
+                &mut store,
+                text_item(&format!("u{index}"), &format!("row {index}"), false, index),
+            );
+        }
+        assert!(store.items.iter().any(|item| item.id == "pin"));
+        assert!(store.items.iter().filter(|item| !item.pinned).count() <= 60);
+    }
+
+    #[test]
+    fn pinned_sorts_ahead_of_newer_text() {
+        let root = std::env::temp_dir().join(format!("lumen-clip-sort-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let store = ClipStore {
+            items: vec![
+                text_item("new", "new", false, 50),
+                text_item("old", "old", true, 1),
+            ],
+        };
+        let rows = sorted(&root, &store);
+        assert_eq!(rows[0].id, "old");
+        assert_eq!(rows[1].id, "new");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_image_file_is_dropped_on_load() {
+        let root = std::env::temp_dir().join(format!("lumen-clip-load-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("images")).unwrap();
+        let store = ClipStore {
+            items: vec![
+                text_item("ok", "hello", false, 2),
+                ClipDisk {
+                    id: "gone".into(),
+                    kind: "image".into(),
+                    text: None,
+                    image_file: Some("missing.png".into()),
+                    thumb_file: None,
+                    pinned: false,
+                    created_at: 1,
+                    hash: "i:1".into(),
+                },
+            ],
+        };
+        save(&root, &store).unwrap();
+        let loaded = load(&root);
+        assert_eq!(loaded.items.len(), 1);
+        assert_eq!(loaded.items[0].id, "ok");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -8,7 +8,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::models::{GrokProduct, GrokUsage, KeyStatus};
-use crate::state::{guard, AppState};
+use crate::state::{guard, AppState, GrokState};
 
 const BILLING: &str = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
 const DEFAULT_ISSUER: &str = "https://auth.x.ai";
@@ -231,12 +231,14 @@ fn reject_wrong_kind(key: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn grok_key_status(state: State<'_, AppState>) -> KeyStatus {
-    status_of(&state.root)
+pub fn grok_key_status(state: State<'_, AppState>) -> Result<KeyStatus, String> {
+    crate::catalog::require(&state, "chat")?;
+    Ok(status_of(&state.root))
 }
 
 #[tauri::command]
 pub fn grok_key_save(state: State<'_, AppState>, key: String) -> Result<KeyStatus, String> {
+    crate::catalog::require(&state, "chat")?;
     let key = normalize(&key);
     reject_wrong_kind(&key)?;
     reject_expired(&key)?;
@@ -245,6 +247,7 @@ pub fn grok_key_save(state: State<'_, AppState>, key: String) -> Result<KeyStatu
 
 #[tauri::command]
 pub fn grok_key_clear(state: State<'_, AppState>) -> Result<KeyStatus, String> {
+    crate::catalog::require(&state, "chat")?;
     let path = key_file(&state.root);
     if path.exists() {
         std::fs::remove_file(path).map_err(|err| err.to_string())?;
@@ -254,6 +257,7 @@ pub fn grok_key_clear(state: State<'_, AppState>) -> Result<KeyStatus, String> {
 
 #[tauri::command]
 pub fn grok_key_import(state: State<'_, AppState>) -> Result<KeyStatus, String> {
+    crate::catalog::require(&state, "chat")?;
     // Pull from auth.json (refresh if access is dead) even when local grok.key still looks fine.
     let _lock = REFRESH_LOCK
         .lock()
@@ -332,6 +336,9 @@ fn grok_refreshing() -> &'static AtomicBool {
 }
 
 fn schedule_grok(app: AppHandle, root: PathBuf) {
+    if !crate::catalog::enabled(&app, "chat") {
+        return;
+    }
     if grok_refreshing()
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
@@ -339,12 +346,16 @@ fn schedule_grok(app: AppHandle, root: PathBuf) {
         return;
     }
     std::thread::spawn(move || {
+        if !crate::catalog::enabled(&app, "chat") {
+            grok_refreshing().store(false, Ordering::SeqCst);
+            return;
+        }
         let result = fetch_usage(&root);
         grok_refreshing().store(false, Ordering::SeqCst);
         match result {
             Ok(usage) => {
-                if let Some(state) = app.try_state::<AppState>() {
-                    *guard(&state.grok_cache) = Some((Instant::now(), usage.clone()));
+                if let Some(state) = app.try_state::<GrokState>() {
+                    *guard(&state.cache) = Some((Instant::now(), usage.clone()));
                 }
                 let _ = app.emit("grok-updated", &usage);
             }
@@ -359,10 +370,12 @@ fn schedule_grok(app: AppHandle, root: PathBuf) {
 pub fn grok_usage(
     app: AppHandle,
     state: State<'_, AppState>,
+    grok: State<'_, GrokState>,
     force: Option<bool>,
 ) -> Result<GrokUsage, String> {
+    crate::catalog::require(&state, "chat")?;
     let force = force.unwrap_or(false);
-    let cached = guard(&state.grok_cache).clone();
+    let cached = guard(&grok.cache).clone();
     let fresh = cached
         .as_ref()
         .is_some_and(|(at, _)| !force && at.elapsed() < USAGE_CACHE_FOR);
@@ -373,6 +386,20 @@ pub fn grok_usage(
         return Ok(usage);
     }
     Err("limit-pending".into())
+}
+
+#[tauri::command]
+pub fn grok_snapshot(app: AppHandle) -> Option<GrokUsage> {
+    snapshot(&app)
+}
+
+/// Panel port: nothing when chat is off or the usage cache is empty.
+pub fn snapshot(app: &AppHandle) -> Option<GrokUsage> {
+    if !crate::catalog::enabled(app, "chat") {
+        return None;
+    }
+    app.try_state::<GrokState>()
+        .and_then(|state| guard(&state.cache).as_ref().map(|(_, usage)| usage.clone()))
 }
 
 fn auth_files() -> Vec<PathBuf> {

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use hidapi::{HidApi, HidDevice};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
@@ -121,6 +121,20 @@ pub fn peek(root: &Path) -> Vec<DeviceBattery> {
     read_cached(root)
 }
 
+#[tauri::command]
+pub fn devices_snapshot(app: AppHandle) -> Option<Vec<DeviceBattery>> {
+    snapshot(&app)
+}
+
+/// Порт панели: пусто, когда фича устройств выключена.
+pub fn snapshot(app: &AppHandle) -> Option<Vec<DeviceBattery>> {
+    if !crate::catalog::enabled(app, "devices") {
+        return None;
+    }
+    app.try_state::<AppState>()
+        .map(|state| peek(&state.root))
+}
+
 fn read_cached(root: &Path) -> Vec<DeviceBattery> {
     if let Ok(guard) = live_cache().lock() {
         if let Some(entry) = guard.as_ref() {
@@ -182,12 +196,16 @@ fn snapshot_sig(
 
 /// Instant reply from memory/disk; kicks a scan only when cache is empty/stale.
 #[tauri::command]
-pub fn devices_battery(app: AppHandle, state: State<'_, AppState>) -> Vec<DeviceBattery> {
+pub fn devices_battery(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<DeviceBattery>, String> {
+    crate::catalog::require(&state, "devices")?;
     let devices = read_cached(&state.root);
     if !schedule_scan(app.clone(), state.root.clone(), devices.is_empty()) {
         let _ = app.emit("devices-scanning", false);
     }
-    devices
+    Ok(devices)
 }
 
 #[tauri::command]
@@ -196,6 +214,7 @@ pub fn devices_remove(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Vec<DeviceBattery>, String> {
+    crate::catalog::require(&state, "devices")?;
     let mut stored = load_store(&state.root);
     let before = stored.len();
     stored.retain(|item| item.id != id);
@@ -218,19 +237,28 @@ pub fn spawn(app: AppHandle, root: PathBuf) {
             apply_airpods_reading(&root, reading, &app);
         }
     });
-    crate::airpods::ensure_listening();
 
     std::thread::spawn(move || {
-        // First pass ASAP so the tray/UI has numbers before the devices tab opens.
-        run_scan(&app, &root, false);
+        let mut listening = false;
         loop {
-            std::thread::sleep(POLL_EVERY);
+            if !crate::catalog::enabled(&app, "devices") {
+                std::thread::sleep(POLL_EVERY);
+                continue;
+            }
+            if !listening {
+                crate::airpods::ensure_listening();
+                listening = true;
+            }
             run_scan(&app, &root, false);
+            std::thread::sleep(POLL_EVERY);
         }
     });
 }
 
 fn apply_airpods_reading(root: &Path, reading: &crate::airpods::AirPodsReading, app: &AppHandle) {
+    if !crate::catalog::enabled(app, "devices") {
+        return;
+    }
     let id = airpods_storage_id(reading.product_id);
     let mut devices = read_cached(root);
     let before = snapshot_sig(&devices);

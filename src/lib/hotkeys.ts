@@ -1,4 +1,5 @@
-import { FEATURES, type FeatureId } from "../types";
+import { CATALOG, type FeatureId } from "../features/catalog";
+import { FEATURES } from "../types";
 
 export type HotkeyActionId =
   | "panel.toggle"
@@ -15,7 +16,6 @@ export type HotkeyActionId =
   | "notes.open"
   | "obsidian.open"
   | "timer.open"
-  | "dropper.open"
   | "units.open"
   | "cursor.open"
   | "chat.open"
@@ -43,35 +43,19 @@ export const DEFAULT_HOTKEYS: Record<HotkeyActionId, string> = {
   "notes.open": "",
   "obsidian.open": "",
   "timer.open": "",
-  "dropper.open": "",
   "units.open": "",
   "cursor.open": "",
   "chat.open": "",
   "debug.open": "",
 };
 
-const FEATURE_SLOTS: Record<FeatureId, HotkeySlot[]> = {
-  clipboard: [{ id: "clipboard.open", label: "Быстрый вызов (попап)" }],
-  load: [{ id: "load.open", label: "Быстрый вызов" }],
-  devices: [{ id: "devices.open", label: "Быстрый вызов" }],
-  dispatcher: [{ id: "dispatcher.open", label: "Быстрый вызов" }],
-  translate: [
-    { id: "translate.open", label: "Открыть перевод" },
-    { id: "translate.overlay", label: "Область на экране" },
-    { id: "translate.copy", label: "Копия OCR" },
-    { id: "translate.repeat", label: "Повтор последней" },
-    { id: "translate.watch", label: "Наблюдение" },
-  ],
-  capture: [{ id: "capture.open", label: "Быстрый вызов" }],
-  notes: [{ id: "notes.open", label: "Быстрый вызов" }],
-  obsidian: [{ id: "obsidian.open", label: "Быстрый вызов" }],
-  timer: [{ id: "timer.open", label: "Быстрый вызов" }],
-  dropper: [{ id: "dropper.open", label: "Быстрый вызов" }],
-  units: [{ id: "units.open", label: "Быстрый вызов" }],
-  cursor: [{ id: "cursor.open", label: "Быстрый вызов" }],
-  chat: [{ id: "chat.open", label: "Быстрый вызов" }],
-  debug: [{ id: "debug.open", label: "Быстрый вызов" }],
-  taskbar: [],
+const SLOT_LABEL: Record<string, string> = {
+  "clipboard.open": "Быстрый вызов (попап)",
+  "translate.open": "Открыть перевод",
+  "translate.overlay": "Область на экране",
+  "translate.copy": "Копия OCR",
+  "translate.repeat": "Повтор последней",
+  "translate.watch": "Наблюдение",
 };
 
 const ACTION_LABELS: Record<HotkeyActionId, string> = {
@@ -89,7 +73,6 @@ const ACTION_LABELS: Record<HotkeyActionId, string> = {
   "notes.open": "Заметки",
   "obsidian.open": "Obsidian",
   "timer.open": "Таймер",
-  "dropper.open": "Пипетка",
   "units.open": "Единицы",
   "cursor.open": "Cursor",
   "chat.open": "Чат",
@@ -97,7 +80,14 @@ const ACTION_LABELS: Record<HotkeyActionId, string> = {
 };
 
 export function featureHotkeys(id: FeatureId): HotkeySlot[] {
-  return FEATURE_SLOTS[id] ?? [];
+  const entry = CATALOG.find((row) => row.id === id);
+  if (!entry) return [];
+  return entry.hotkeys.map((hotkey) => ({
+    id: hotkey.id as HotkeyActionId,
+    label:
+      SLOT_LABEL[hotkey.id] ??
+      (hotkey.kind === "popup" ? "Быстрый вызов (попап)" : "Быстрый вызов"),
+  }));
 }
 
 export function actionLabel(id: HotkeyActionId): string {

@@ -101,15 +101,6 @@ function featurePaths(id: FeatureId): ReactNode {
           <path d="M9 2h6" />
         </>
       );
-    case "dropper":
-      return (
-        <>
-          <path d="m2 22 1-1h3l9-9" />
-          <path d="M3 21v-3l9-9" />
-          <path d="m15 5 4 4" />
-          <path d="M14.5 4.5 18 1a2.12 2.12 0 0 1 3 3l-3.5 3.5" />
-        </>
-      );
     case "units":
       return (
         <>
@@ -150,6 +141,14 @@ function featurePaths(id: FeatureId): ReactNode {
           <path d="M3 20h18" />
         </>
       );
+    case "panel":
+      return (
+        <>
+          <rect x="3" y="5" width="18" height="12" rx="2" />
+          <path d="M8 21h8" />
+          <path d="M12 17v4" />
+        </>
+      );
   }
 }
 
@@ -167,6 +166,7 @@ function modePaths(mode: Mode): ReactNode {
     case "chat":
     case "debug":
     case "taskbar":
+    case "panel":
       return featurePaths(mode);
     case "tools":
       return (
@@ -175,14 +175,6 @@ function modePaths(mode: Mode): ReactNode {
           <rect x="13.5" y="3.5" width="7" height="7" rx="1.5" />
           <rect x="3.5" y="13.5" width="7" height="7" rx="1.5" />
           <rect x="13.5" y="13.5" width="7" height="7" rx="1.5" />
-        </>
-      );
-    case "panel":
-      return (
-        <>
-          <rect x="3" y="5" width="18" height="12" rx="2" />
-          <path d="M8 21h8" />
-          <path d="M12 17v4" />
         </>
       );
     case "home":

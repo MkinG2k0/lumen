@@ -288,9 +288,25 @@ export const api = {
   writeText: (text: string) =>
     desktop() ? call<void>("clipboard_write", { text }) : navigator.clipboard.writeText(text),
   notes: () => (desktop() ? call<Note[]>("notes_list") : Promise.resolve(sampleNotes)),
-  addNote: (text: string) =>
-    desktop() ? call<Note[]>("notes_add", { text }) : Promise.resolve([{ id: "new", text, createdAt: Date.now() }, ...sampleNotes]),
-  updateNote: (id: string, text: string) => call<Note[]>("notes_update", { id, text }),
+  addNote: (text: string, image?: string) =>
+    desktop()
+      ? call<Note[]>("notes_add", { text, image: image ?? null })
+      : Promise.resolve([
+          {
+            id: `n-${Date.now()}`,
+            text: text.trim(),
+            createdAt: Date.now(),
+            ...(image ? { image: `data:image/jpeg;base64,${image}` } : {}),
+          },
+          ...sampleNotes,
+        ]),
+  updateNote: (id: string, text: string, opts?: { image?: string; removeImage?: boolean }) =>
+    call<Note[]>("notes_update", {
+      id,
+      text,
+      image: opts?.image ?? null,
+      removeImage: opts?.removeImage ?? false,
+    }),
   deleteNote: (id: string) => call<Note[]>("notes_delete", { id }),
   obsidianList: () =>
     desktop()
@@ -306,6 +322,12 @@ export const api = {
     desktop()
       ? call<string>("obsidian_read", { path })
       : Promise.resolve("# Demo\n\nПример заметки из браузерного превью.\n\n- пункт\n- ещё"),
+  obsidianWrite: (path: string, text: string) =>
+    desktop()
+      ? call<void>("obsidian_write", { path, text })
+      : text.trim()
+        ? Promise.resolve()
+        : Promise.reject(new Error("Заметка пустая")),
   obsidianAsset: (name: string, fromNote?: string) =>
     desktop()
       ? call<string>("obsidian_asset", { name, fromNote: fromNote ?? null })
@@ -366,6 +388,12 @@ export const api = {
   chatSend: (id: string, text: string, images: string[]) =>
     desktop() ? call<ChatTurn>("chats_send", { id, text, images }) : Promise.resolve(browserSend(id, text, images)),
   stats: () => (desktop() ? call<MachineStats>("stats_now") : Promise.resolve(sampleStats)),
+  statsSnapshot: () =>
+    desktop() ? call<MachineStats | null>("stats_snapshot") : Promise.resolve(sampleStats),
+  cursorSnapshot: () =>
+    desktop() ? call<CursorStatus | null>("cursor_snapshot") : Promise.resolve(sampleCursor),
+  grokSnapshot: () =>
+    desktop() ? call<GrokUsage | null>("grok_snapshot") : Promise.resolve(sampleUsage),
   debugSnapshot: () =>
     desktop() ? call<DebugSnapshot>("debug_snapshot") : Promise.resolve(sampleDebug),
   debugReport: () =>

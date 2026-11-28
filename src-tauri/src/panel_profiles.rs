@@ -5,7 +5,7 @@ use tauri::State;
 
 use crate::models::{new_id, PanelLayout};
 use crate::panel_layout::{self, showcase_layout};
-use crate::state::{guard, AppState};
+use crate::state::{guard, AppState, PanelState};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -127,31 +127,40 @@ pub fn remember(root: &Path, layout: &PanelLayout) {
     }
 }
 
-fn publish(state: &AppState, layout: PanelLayout, file: ProfileFile) -> ProfileBundle {
-    panel_layout::store(&state.root, &layout).ok();
-    *guard(&state.panel) = layout.clone();
+fn publish(
+    root: &Path,
+    panel: &PanelState,
+    layout: PanelLayout,
+    file: ProfileFile,
+) -> ProfileBundle {
+    panel_layout::store(root, &layout).ok();
+    *guard(&panel.layout) = layout.clone();
     {
-        let mut rev = guard(&state.panel_rev);
+        let mut rev = guard(&panel.rev);
         *rev = rev.saturating_add(1);
     }
-    *guard(&state.panel_page_req) = Some(0);
+    *guard(&panel.page_req) = Some(0);
     let bundle = ProfileBundle {
         active: file.active.clone(),
         items: index_of(&file).items,
         layout,
     };
-    write(&state.root, &file);
+    write(root, &file);
     bundle
 }
 
 #[tauri::command]
-pub fn panel_profiles(state: State<'_, AppState>) -> ProfileIndex {
-    ensure(&state.root, &guard(&state.panel));
+pub fn panel_profiles(state: State<'_, AppState>, panel: State<'_, PanelState>) -> ProfileIndex {
+    ensure(&state.root, &guard(&panel.layout));
     index_of(&read(&state.root))
 }
 
 #[tauri::command]
-pub fn panel_profile_use(state: State<'_, AppState>, id: String) -> Result<PanelLayout, String> {
+pub fn panel_profile_use(
+    state: State<'_, AppState>,
+    panel: State<'_, PanelState>,
+    id: String,
+) -> Result<PanelLayout, String> {
     let mut file = read(&state.root);
     let layout = file
         .items
@@ -164,12 +173,13 @@ pub fn panel_profile_use(state: State<'_, AppState>, id: String) -> Result<Panel
     if let Some(item) = file.items.iter_mut().find(|item| item.id == file.active) {
         item.layout = layout.clone();
     }
-    Ok(publish(&state, layout, file).layout)
+    Ok(publish(&state.root, &panel, layout, file).layout)
 }
 
 #[tauri::command]
 pub fn panel_profile_create(
     state: State<'_, AppState>,
+    panel: State<'_, PanelState>,
     name: String,
     layout: PanelLayout,
 ) -> Result<ProfileBundle, String> {
@@ -185,5 +195,5 @@ pub fn panel_profile_create(
         layout: layout.clone(),
     });
     file.active = id;
-    Ok(publish(&state, layout, file))
+    Ok(publish(&state.root, &panel, layout, file))
 }

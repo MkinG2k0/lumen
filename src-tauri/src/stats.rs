@@ -7,7 +7,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::models::MachineStats;
 use crate::sensors::Sensors;
-use crate::state::{guard, AppState};
+use crate::state::{guard, AppState, StatsState};
 
 const PROCESSOR_PERFORMANCE: u32 = 8;
 
@@ -36,11 +36,18 @@ pub fn spawn(app: AppHandle) {
     thread::spawn(move || {
         let mut system = System::new();
         let mut sensors = Sensors::open();
-        let mut previous = read_processors();
-        system.refresh_memory();
-        system.refresh_processes_specifics(ProcessesToUpdate::All, true, proc_kind());
+        let mut previous = if crate::catalog::enabled(&app, "load") {
+            system.refresh_memory();
+            system.refresh_processes_specifics(ProcessesToUpdate::All, true, proc_kind());
+            read_processors()
+        } else {
+            None
+        };
         loop {
             thread::sleep(Duration::from_millis(1500));
+            if !crate::catalog::enabled(&app, "load") {
+                continue;
+            }
             system.refresh_memory();
             system.refresh_cpu_frequency();
             sensors.collect();
@@ -87,7 +94,7 @@ pub fn spawn(app: AppHandle) {
                 ram_top: tops.ram_top,
                 gpu_top: tops.gpu_top,
             };
-            if let Some(state) = app.try_state::<AppState>() {
+            if let Some(state) = app.try_state::<StatsState>() {
                 *guard(&state.stats) = stats.clone();
             }
             let _ = app.emit("stats-tick", stats);
@@ -249,6 +256,24 @@ fn share(busy: u64, total: u64) -> f32 {
 }
 
 #[tauri::command]
-pub fn stats_now(state: State<'_, AppState>) -> MachineStats {
-    guard(&state.stats).clone()
+pub fn stats_now(
+    state: State<'_, AppState>,
+    stats: State<'_, StatsState>,
+) -> Result<MachineStats, String> {
+    crate::catalog::require(&state, "load")?;
+    Ok(guard(&stats.stats).clone())
+}
+
+#[tauri::command]
+pub fn stats_snapshot(app: AppHandle) -> Option<MachineStats> {
+    snapshot(&app)
+}
+
+/// Panel port: empty when load is off or the cache has not been filled.
+pub fn snapshot(app: &AppHandle) -> Option<MachineStats> {
+    if !crate::catalog::enabled(app, "load") {
+        return None;
+    }
+    app.try_state::<StatsState>()
+        .map(|state| guard(&state.stats).clone())
 }
