@@ -131,8 +131,7 @@ pub fn snapshot(app: &AppHandle) -> Option<Vec<DeviceBattery>> {
     if !crate::catalog::enabled(app, "devices") {
         return None;
     }
-    app.try_state::<AppState>()
-        .map(|state| peek(&state.root))
+    app.try_state::<AppState>().map(|state| peek(&state.root))
 }
 
 fn read_cached(root: &Path) -> Vec<DeviceBattery> {

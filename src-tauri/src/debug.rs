@@ -123,10 +123,7 @@ fn feature_rows(features: &crate::models::Features) -> Vec<DebugFeatureFlag> {
     features
         .rows()
         .into_iter()
-        .map(|(id, on)| DebugFeatureFlag {
-            id,
-            on,
-        })
+        .map(|(id, on)| DebugFeatureFlag { id, on })
         .collect()
 }
 

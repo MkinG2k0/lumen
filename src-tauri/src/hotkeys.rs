@@ -314,7 +314,10 @@ mod tests {
         features.set_flag("load", true).unwrap();
         assert_eq!(gated_mode("load.open", &features).as_deref(), Some("load"));
         features.set_flag("timer", true).unwrap();
-        assert_eq!(gated_mode("timer.open", &features).as_deref(), Some("tools"));
+        assert_eq!(
+            gated_mode("timer.open", &features).as_deref(),
+            Some("tools")
+        );
         features.set_flag("timer", false).unwrap();
         assert_eq!(gated_mode("timer.open", &features).as_deref(), Some("home"));
         assert_eq!(gated_mode("panel.toggle", &features), None);
@@ -330,7 +333,10 @@ mod tests {
             {
                 assert_eq!(gated_mode(action, &Features::default()), None, "{action}");
             } else {
-                assert!(gated_mode(action, &Features::default()).is_some(), "{action}");
+                assert!(
+                    gated_mode(action, &Features::default()).is_some(),
+                    "{action}"
+                );
             }
         }
     }

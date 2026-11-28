@@ -152,7 +152,10 @@ fn write_notes(root: &Path, notes: &[Note]) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn notes_list(state: State<'_, AppState>, notes: State<'_, NotesState>) -> Result<Vec<Note>, String> {
+pub fn notes_list(
+    state: State<'_, AppState>,
+    notes: State<'_, NotesState>,
+) -> Result<Vec<Note>, String> {
     crate::catalog::require(&state, "notes")?;
     let mut bag = guard(&notes.notes).clone();
     enrich_all(&state.root, &mut bag);

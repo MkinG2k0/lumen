@@ -72,19 +72,24 @@ pub fn hotkey(action: &str) -> Option<HotkeyBinding> {
             })
             .collect()
     });
-    rows.iter().find(|row| row.action == action).map(|row| HotkeyBinding {
-        action: row.action,
-        feature: row.feature,
-        mode: row.mode,
-        kind: row.kind,
-    })
+    rows.iter()
+        .find(|row| row.action == action)
+        .map(|row| HotkeyBinding {
+            action: row.action,
+            feature: row.feature,
+            mode: row.mode,
+            kind: row.kind,
+        })
 }
 
 pub fn mode_allowed(mode: &str, features: &Features) -> bool {
     if matches!(mode, "home" | "settings") {
         return true;
     }
-    let owners: Vec<_> = entries().iter().filter(|entry| entry.mode == mode).collect();
+    let owners: Vec<_> = entries()
+        .iter()
+        .filter(|entry| entry.mode == mode)
+        .collect();
     if owners.is_empty() {
         return false;
     }

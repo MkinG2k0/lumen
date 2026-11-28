@@ -1,9 +1,10 @@
 //! Свой тулбар на месте панели Windows.
 //! Окно `dock` показывается только когда панель Windows скрыта и тулбар включён.
+//! Это не окно: без подписи, не в панели задач и не сворачивается по Win+D.
 //! Календарь, сеть и звук здесь только значки: выезжающие панели не делаем.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -22,9 +23,13 @@ use windows::Win32::Graphics::Gdi::{
     MonitorFromWindow, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
     DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
+};
 use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
-use windows::Win32::System::Memory::{VirtualAllocEx, VirtualFreeEx, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE};
+use windows::Win32::System::Memory::{
+    VirtualAllocEx, VirtualFreeEx, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE,
+};
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
     PROCESS_NAME_FORMAT, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -35,21 +40,23 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LWIN, VK_MENU,
 };
 use windows::Win32::UI::Shell::{
-    SHDefExtractIconW, SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
+    DefSubclassProc, RemoveWindowSubclass, SHDefExtractIconW, SHGetFileInfoW, SetWindowSubclass,
+    SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, DestroyIcon, DrawIconEx, EnumChildWindows, EnumWindows, FindWindowExW,
     FindWindowW, GetAncestor, GetClassLongPtrW, GetClassNameW, GetClientRect, GetCursorPos,
-    GetForegroundWindow,
-    GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindow, IsWindowVisible, PostMessageW, SendMessageTimeoutW, SendNotifyMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, ShowWindowAsync, DI_NORMAL,
-    GCLP_HICON, GCLP_HICONSM, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HICON, HWND_TOPMOST,
-    SMTO_ABORTIFHUNG, SMTO_BLOCK, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE,
-    WM_CLOSE, WM_GETICON, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_STATICEDGE,
-    WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
-    WS_THICKFRAME,
+    GetForegroundWindow, GetLastActivePopup, GetWindowLongPtrW, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
+    SendMessageTimeoutW, SendNotifyMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    SetWindowTextW, ShowWindow, ShowWindowAsync, DI_NORMAL, GA_ROOT, GA_ROOTOWNER, GCLP_HICON,
+    GCLP_HICONSM, GWL_EXSTYLE, GWL_STYLE, HICON, HWND_TOPMOST, SC_MINIMIZE, SIZE_MINIMIZED,
+    SMTO_ABORTIFHUNG, SMTO_BLOCK, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE,
+    WINDOWPOS, WINDOW_EX_STYLE, WM_CLOSE, WM_GETICON, WM_NCDESTROY, WM_SIZE, WM_SYSCOMMAND,
+    WM_WINDOWPOSCHANGING, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_NOACTIVATE,
+    WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZE,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 use crate::models::{DockPrefs, WindowPrefs};
@@ -108,6 +115,13 @@ static REVEALED: AtomicBool = AtomicBool::new(true);
 static SLIDE_GEN: AtomicU64 = AtomicU64::new(0);
 static ARMED: AtomicBool = AtomicBool::new(false);
 static PLACE_SEQ: AtomicU64 = AtomicU64::new(0);
+static DOCK_HWND: AtomicIsize = AtomicIsize::new(0);
+static RESTORING: AtomicBool = AtomicBool::new(false);
+const DOCK_BAR_SUBCLASS: usize = 0x4C55_4D44;
+const WM_NCCALCSIZE: u32 = 0x0083;
+const WM_MOUSEACTIVATE: u32 = 0x0021;
+const WM_NCACTIVATE: u32 = 0x0086;
+const MA_NOACTIVATE: isize = 3;
 
 #[derive(Clone, Copy)]
 struct Bounds {
@@ -177,7 +191,13 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
 }
 
 #[tauri::command]
-pub fn dock_place(app: AppHandle, state: State<'_, AppState>, width: f64, height: f64, seq: u64) -> f64 {
+pub fn dock_place(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    width: f64,
+    height: f64,
+    seq: u64,
+) -> f64 {
     if !claim_place_seq(seq) {
         return remembered_logical();
     }
@@ -239,7 +259,12 @@ fn remembered_size(fallback_h: u32) -> (f64, f64) {
 /// Низ по центру в физических пикселях.
 /// LogicalPosition до первого show берёт scale 1 и поднимает окно вверх,
 /// а WebView2 после show иногда возвращает позицию по умолчанию.
-fn place_dock(window: &tauri::WebviewWindow, prefs: &DockPrefs, width: f64, height: f64) -> Option<f64> {
+fn place_dock(
+    window: &tauri::WebviewWindow,
+    prefs: &DockPrefs,
+    width: f64,
+    height: f64,
+) -> Option<f64> {
     if !width.is_finite() || !height.is_finite() || width < 8.0 || height < 8.0 {
         return None;
     }
@@ -250,7 +275,11 @@ fn place_dock(window: &tauri::WebviewWindow, prefs: &DockPrefs, width: f64, heig
     let pos = monitor.position();
     let size = monitor.size();
     let scale = monitor.scale_factor();
-    let scale = if scale.is_finite() { scale.max(0.5) } else { 1.0 };
+    let scale = if scale.is_finite() {
+        scale.max(0.5)
+    } else {
+        1.0
+    };
     let (x, y, w, h, logical) = dock_bounds(
         pos.x,
         pos.y,
@@ -304,7 +333,11 @@ pub(crate) fn dock_peek_y(rest_y: i32, height: i32, margin_px: i32, peek: i32) -
 }
 
 fn dock_peek_px(scale: f64) -> i32 {
-    let scale = if scale.is_finite() { scale.max(0.5) } else { 1.0 };
+    let scale = if scale.is_finite() {
+        scale.max(0.5)
+    } else {
+        1.0
+    };
     (4.0 * scale).round().clamp(4.0, 12.0) as i32
 }
 
@@ -330,8 +363,17 @@ pub(crate) fn dock_applied_box(
 }
 
 pub(crate) fn dock_ease(t: f64) -> f64 {
-    let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 1.0 };
+    let t = if t.is_finite() {
+        t.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
     1.0 - (1.0 - t).powi(3)
+}
+
+/// Show Desktop увозит обычное окно в (-32000, -32000). Тулбар там не стоит.
+pub(crate) fn dock_iconic_park(x: i32, y: i32) -> bool {
+    x <= -32000 || y <= -32000
 }
 
 /// Курсор в полосе у нижнего края монитора или уже над самим тулбаром.
@@ -375,12 +417,23 @@ fn arm_hotzone(app: &AppHandle) {
                 hide_at = None;
                 continue;
             }
+            if dock_hwnd_needs_restore() {
+                let _ = app.clone().run_on_main_thread(|| {
+                    if SHOWN.load(Ordering::SeqCst) {
+                        pull_dock_back();
+                    }
+                });
+            }
             let Some(state) = app.try_state::<AppState>() else {
                 continue;
             };
             let (auto, shown, enabled) = {
                 let prefs = guard(&state.prefs);
-                (prefs.dock.auto_hide, prefs.taskbar_shown, prefs.dock.enabled)
+                (
+                    prefs.dock.auto_hide,
+                    prefs.taskbar_shown,
+                    prefs.dock.enabled,
+                )
             };
             if !auto || !dock_visible(shown, enabled) {
                 hide_at = None;
@@ -396,7 +449,8 @@ fn arm_hotzone(app: &AppHandle) {
                     post_slide(&app, true);
                 }
             } else if REVEALED.load(Ordering::SeqCst) {
-                let due = hide_at.get_or_insert_with(|| Instant::now() + Duration::from_millis(300));
+                let due =
+                    hide_at.get_or_insert_with(|| Instant::now() + Duration::from_millis(300));
                 if Instant::now() >= *due {
                     hide_at = None;
                     REVEALED.store(false, Ordering::SeqCst);
@@ -433,8 +487,17 @@ fn post_slide(app: &AppHandle, open: bool) {
         };
         let (auto, ms, shown, enabled) = {
             let prefs = guard(&state.prefs);
-            let ms = if open { prefs.dock.show_ms } else { prefs.dock.hide_ms };
-            (prefs.dock.auto_hide, ms, prefs.taskbar_shown, prefs.dock.enabled)
+            let ms = if open {
+                prefs.dock.show_ms
+            } else {
+                prefs.dock.hide_ms
+            };
+            (
+                prefs.dock.auto_hide,
+                ms,
+                prefs.taskbar_shown,
+                prefs.dock.enabled,
+            )
         };
         if !SHOWN.load(Ordering::SeqCst) || !auto || !dock_visible(shown, enabled) {
             return;
@@ -478,13 +541,27 @@ pub(crate) fn dock_bounds(
     logical_h: f64,
     margin: u32,
 ) -> (i32, i32, i32, i32, f64) {
-    let scale = if scale.is_finite() { scale.max(0.5) } else { 1.0 };
-    let logical_w = if logical_w.is_finite() { logical_w.max(1.0) } else { 1.0 };
-    let logical_h = if logical_h.is_finite() { logical_h.max(1.0) } else { 1.0 };
+    let scale = if scale.is_finite() {
+        scale.max(0.5)
+    } else {
+        1.0
+    };
+    let logical_w = if logical_w.is_finite() {
+        logical_w.max(1.0)
+    } else {
+        1.0
+    };
+    let logical_h = if logical_h.is_finite() {
+        logical_h.max(1.0)
+    } else {
+        1.0
+    };
     let mon_w = mon_w.max(1) as f64;
     let mon_h = mon_h.max(1) as f64;
     let pad = (8.0 * scale).min((mon_w - 1.0).max(0.0));
-    let width = (logical_w * scale).round().clamp(1.0, (mon_w - pad).max(1.0));
+    let width = (logical_w * scale)
+        .round()
+        .clamp(1.0, (mon_w - pad).max(1.0));
     let height = (logical_h * scale).round().clamp(1.0, mon_h);
     let margin_px = (margin as f64 * scale)
         .round()
@@ -502,7 +579,10 @@ pub(crate) fn dock_bounds(
 
 fn apply_bounds(window: &tauri::WebviewWindow, bounds: Bounds) {
     if !bounds_match(window, bounds) {
-        let _ = window.set_size(PhysicalSize::new(bounds.w.max(1) as u32, bounds.h.max(1) as u32));
+        let _ = window.set_size(PhysicalSize::new(
+            bounds.w.max(1) as u32,
+            bounds.h.max(1) as u32,
+        ));
         let _ = window.set_position(PhysicalPosition::new(bounds.x, bounds.y));
         if let Ok(foreign) = window.hwnd() {
             unsafe {
@@ -572,10 +652,20 @@ fn apply_strip(hwnd: HWND) {
     unsafe {
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         let stripped = (style
-            & !(WS_CAPTION.0 | WS_THICKFRAME.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0))
+            & !(WS_CAPTION.0
+                | WS_THICKFRAME.0
+                | WS_SYSMENU.0
+                | WS_MINIMIZEBOX.0
+                | WS_MAXIMIZEBOX.0
+                | WS_MINIMIZE.0))
             | WS_POPUP.0;
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        let ex_stripped = ex & !(WS_EX_WINDOWEDGE.0 | WS_EX_CLIENTEDGE.0 | WS_EX_STATICEDGE.0);
+        // Панель, не приложение: Win+D перебирает окна без WS_EX_TOOLWINDOW.
+        let ex_stripped = (ex
+            & !(WS_EX_WINDOWEDGE.0 | WS_EX_CLIENTEDGE.0 | WS_EX_STATICEDGE.0 | WS_EX_APPWINDOW.0))
+            | WS_EX_TOOLWINDOW.0
+            | WS_EX_NOACTIVATE.0;
+        let blanked = blank_caption(hwnd);
         if stripped != style {
             SetWindowLongPtrW(hwnd, GWL_STYLE, stripped as isize);
         }
@@ -593,7 +683,8 @@ fn apply_strip(hwnd: HWND) {
         dwm_i32(hwnd, 33, 1);
         dwm_u32(hwnd, 34, 0xFFFF_FFFE);
         dwm_u32(hwnd, 35, 0xFFFF_FFFE);
-        let changed = stripped != style || ex_stripped != ex;
+        dwm_u32(hwnd, 36, 0);
+        let changed = blanked || stripped != style || ex_stripped != ex;
         if changed || chrome_unflushed(hwnd) {
             let empty = [0u16];
             let _ = SetWindowTheme(hwnd, empty.as_ptr(), empty.as_ptr());
@@ -608,12 +699,139 @@ fn apply_strip(hwnd: HWND) {
             );
         }
     }
+    install_dock_subclass(hwnd);
+}
+
+fn blank_caption(hwnd: HWND) -> bool {
+    unsafe {
+        if GetWindowTextLengthW(hwnd) <= 0 {
+            return false;
+        }
+        SetWindowTextW(hwnd, windows::core::w!("")).is_ok()
+    }
+}
+
+fn install_dock_subclass(hwnd: HWND) {
+    let key = hwnd.0 as isize;
+    if key == 0 {
+        return;
+    }
+    let current = DOCK_HWND.load(Ordering::SeqCst);
+    if current == key {
+        return;
+    }
+    if current != 0 {
+        let previous = HWND(current as *mut std::ffi::c_void);
+        unsafe {
+            if IsWindow(Some(previous)).as_bool() {
+                return;
+            }
+        }
+    }
+    let ok = unsafe { SetWindowSubclass(hwnd, Some(dock_bar_proc), DOCK_BAR_SUBCLASS, 0) };
+    if ok.as_bool() {
+        DOCK_HWND.store(key, Ordering::SeqCst);
+    }
+}
+
+unsafe extern "system" fn dock_bar_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    match msg {
+        // Клик не должен включать рамку окна: сверху вспыхивает полоса заголовка.
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE),
+        WM_NCACTIVATE => return LRESULT(1),
+        WM_NCCALCSIZE if wparam.0 != 0 => return LRESULT(0),
+        WM_SYSCOMMAND if wparam.0 & 0xFFF0 == SC_MINIMIZE as usize => return LRESULT(0),
+        WM_WINDOWPOSCHANGING => {
+            let pos = unsafe { &mut *(lparam.0 as *mut WINDOWPOS) };
+            if dock_iconic_park(pos.x, pos.y) {
+                pos.flags |= SWP_NOMOVE | SWP_NOSIZE;
+                pos.flags &= !SWP_HIDEWINDOW;
+            }
+        }
+        WM_SIZE if wparam.0 == SIZE_MINIMIZED as usize => pull_dock_hwnd(hwnd),
+        WM_NCDESTROY => {
+            if DOCK_HWND.load(Ordering::SeqCst) == hwnd.0 as isize {
+                DOCK_HWND.store(0, Ordering::SeqCst);
+            }
+            unsafe {
+                let _ = RemoveWindowSubclass(hwnd, Some(dock_bar_proc), DOCK_BAR_SUBCLASS);
+            }
+        }
+        _ => {}
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+fn dock_hwnd_needs_restore() -> bool {
+    let raw = DOCK_HWND.load(Ordering::SeqCst);
+    if raw == 0 || RESTORING.load(Ordering::SeqCst) {
+        return false;
+    }
+    let hwnd = HWND(raw as *mut std::ffi::c_void);
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return false;
+        }
+        if IsIconic(hwnd).as_bool() {
+            return true;
+        }
+        let mut rect = RECT::default();
+        window_rect(hwnd, &mut rect).is_ok() && dock_iconic_park(rect.left, rect.top)
+    }
+}
+
+fn pull_dock_back() {
+    let raw = DOCK_HWND.load(Ordering::SeqCst);
+    if raw != 0 {
+        pull_dock_hwnd(HWND(raw as *mut std::ffi::c_void));
+    }
+}
+
+fn pull_dock_hwnd(hwnd: HWND) {
+    let iconic = unsafe { IsWindow(Some(hwnd)).as_bool() && IsIconic(hwnd).as_bool() };
+    let mut rect = RECT::default();
+    let parked = window_rect(hwnd, &mut rect).is_ok() && dock_iconic_park(rect.left, rect.top);
+    if !iconic && !parked {
+        return;
+    }
+    if RESTORING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let bounds = PLACED
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .map(|slot| slot.bounds);
+    if let Some(bounds) = bounds {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                bounds.x,
+                bounds.y,
+                bounds.w.max(1),
+                bounds.h.max(1),
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+        strip_chrome(hwnd);
+    }
+    RESTORING.store(false, Ordering::SeqCst);
 }
 
 fn chrome_unflushed(hwnd: HWND) -> bool {
     static SEEN: OnceLock<Mutex<HashSet<isize>>> = OnceLock::new();
     let seen = SEEN.get_or_init(|| Mutex::new(HashSet::new()));
-    seen.lock().unwrap_or_else(|err| err.into_inner()).insert(hwnd.0 as isize)
+    seen.lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .insert(hwnd.0 as isize)
 }
 
 fn dwm_i32(hwnd: HWND, attr: i32, value: i32) {
@@ -697,7 +915,10 @@ fn snap_back(app: &AppHandle) {
     let Some(window) = app.get_webview_window("dock") else {
         return;
     };
-    let known = PLACED.lock().unwrap_or_else(|err| err.into_inner()).is_some();
+    let known = PLACED
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .is_some();
     if known {
         show_placed(app, &window);
         return;
@@ -724,7 +945,7 @@ pub fn dock_boot(state: State<'_, AppState>) -> DockLive {
 pub fn dock_reveal(app: AppHandle, state: State<'_, AppState>, open: bool, ms: u32) {
     let auto_hide = guard(&state.prefs).dock.auto_hide;
     let ms = ms.min(1500);
-        if !auto_hide {
+    if !auto_hide {
         REVEALED.store(true, Ordering::SeqCst);
         slide_dock(&app, true, 0, false);
         return;
@@ -812,7 +1033,10 @@ fn move_dock_box(window: &tauri::WebviewWindow, y: i32, h: i32) {
         placed.bounds.h = h.max(1);
         placed.bounds
     };
-    let _ = window.set_size(PhysicalSize::new(bounds.w.max(1) as u32, bounds.h.max(1) as u32));
+    let _ = window.set_size(PhysicalSize::new(
+        bounds.w.max(1) as u32,
+        bounds.h.max(1) as u32,
+    ));
     let _ = window.set_position(PhysicalPosition::new(bounds.x, bounds.y));
     let Ok(foreign) = window.hwnd() else {
         return;
@@ -1004,13 +1228,16 @@ pub(crate) fn apply_order(order: &mut Vec<String>, mut apps: Vec<DockApp>) -> Ve
 fn list_windows() -> Vec<DockApp> {
     let mut found: Vec<HWND> = Vec::new();
     unsafe {
-        let _ = EnumWindows(Some(enum_window), LPARAM(&mut found as *mut Vec<HWND> as isize));
+        let _ = EnumWindows(
+            Some(enum_window),
+            LPARAM(&mut found as *mut Vec<HWND> as isize),
+        );
     }
     let foreground = unsafe { GetForegroundWindow() };
     let mine = std::process::id();
     let mut apps = Vec::new();
     for hwnd in found {
-        if apps.len() >= 36 {
+        if apps.len() >= 64 {
             break;
         }
         let mut pid = 0u32;
@@ -1024,7 +1251,13 @@ fn list_windows() -> Vec<DockApp> {
         if title.trim().is_empty() {
             continue;
         }
-        let icon = cached_icon(&hwnd_key(hwnd), || window_icon(hwnd, pid));
+        let path = process_path(pid);
+        let key = path
+            .as_deref()
+            .filter(|item| !is_frame_host(item))
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{pid}:{}", hwnd_key(hwnd)));
+        let icon = cached_icon(&key, || window_icon(hwnd, pid));
         apps.push(DockApp {
             hwnd: hwnd_key(hwnd),
             title,
@@ -1037,42 +1270,81 @@ fn list_windows() -> Vec<DockApp> {
 
 unsafe extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let found = unsafe { &mut *(lparam.0 as *mut Vec<HWND>) };
-    if found.len() < 80 {
+    if found.len() < 512 {
         found.push(hwnd);
     }
     BOOL(1)
 }
 
+/// Как кнопка панели задач: видимое или свёрнутое окно, не служебное.
+pub(crate) fn task_window_flags(visible: bool, iconic: bool, tool: bool, appwindow: bool) -> bool {
+    (visible || iconic) && (!tool || appwindow)
+}
+
 fn is_task_window(hwnd: HWND) -> bool {
     unsafe {
-        if !IsWindowVisible(hwnd).as_bool() {
+        let iconic = IsIconic(hwnd).as_bool();
+        let visible = IsWindowVisible(hwnd).as_bool();
+        let ex = WINDOW_EX_STYLE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32);
+        if !task_window_flags(
+            visible,
+            iconic,
+            ex.contains(WS_EX_TOOLWINDOW),
+            ex.contains(WS_EX_APPWINDOW),
+        ) {
             return false;
         }
+        // Чужой рабочий стол прячет окно. Свёрнутое приложение панели всё равно показывает.
         let mut cloaked = 0u32;
-        if DwmGetWindowAttribute(
-            hwnd,
-            DWMWA_CLOAKED,
-            &mut cloaked as *mut u32 as *mut _,
-            std::mem::size_of::<u32>() as u32,
-        )
-        .is_ok()
+        if !iconic
+            && DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                &mut cloaked as *mut u32 as *mut _,
+                std::mem::size_of::<u32>() as u32,
+            )
+            .is_ok()
             && cloaked != 0
         {
             return false;
         }
-        let ex = WINDOW_EX_STYLE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32);
-        let owner = GetWindow(hwnd, GW_OWNER).unwrap_or(HWND::default());
-        if ex.contains(WS_EX_TOOLWINDOW) && !ex.contains(WS_EX_APPWINDOW) {
+        if !is_listed_root(hwnd) {
             return false;
         }
-        if !owner.0.is_null() && !ex.contains(WS_EX_APPWINDOW) {
-            return false;
+        !is_shell_class(&class_name(hwnd))
+    }
+}
+
+fn is_shell_class(class: &str) -> bool {
+    matches!(
+        class,
+        "Progman"
+            | "WorkerW"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+    )
+}
+
+/// Корень, который Alt+Tab и панель задач считают одним окном.
+fn is_listed_root(hwnd: HWND) -> bool {
+    unsafe {
+        let mut walk = GetAncestor(hwnd, GA_ROOTOWNER);
+        if walk.0.is_null() {
+            walk = hwnd;
         }
-        let class = class_name(hwnd);
-        !matches!(
-            class.as_str(),
-            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "NotifyIconOverflowWindow"
-        )
+        for _ in 0..8 {
+            let popup = GetLastActivePopup(walk);
+            if popup.0.is_null() || popup == walk {
+                break;
+            }
+            if IsWindowVisible(popup).as_bool() {
+                walk = popup;
+                break;
+            }
+            walk = popup;
+        }
+        walk == hwnd
     }
 }
 
@@ -1084,7 +1356,9 @@ fn window_text(hwnd: HWND) -> String {
         }
         let mut buf = vec![0u16; (len as usize) + 1];
         let n = GetWindowTextW(hwnd, &mut buf);
-        String::from_utf16_lossy(&buf[..n.max(0) as usize]).trim().to_string()
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+            .trim()
+            .to_string()
     }
 }
 
@@ -1113,24 +1387,60 @@ fn cached_icon(key: &str, build: impl FnOnce() -> String) -> String {
 }
 
 fn window_icon(hwnd: HWND, pid: u32) -> String {
-    let path = process_path(pid);
-    let frame_host = path.as_deref().is_some_and(is_frame_host);
-    if !frame_host {
-        if let Some(path) = path.as_deref() {
-            if let Some(png) = file_icon_cached(path) {
-                return png;
-            }
+    let mut path = process_path(pid);
+    if path.as_deref().is_some_and(is_frame_host) {
+        if let Some(hosted) = hosted_exe(hwnd, pid) {
+            path = Some(hosted);
+        }
+    }
+    if let Some(item) = path.as_deref().filter(|item| !is_frame_host(item)) {
+        if let Some(png) = file_icon_cached(item) {
+            return png;
         }
     }
     if let Some(png) = painted_icon(hwnd) {
         return png;
     }
-    if let Some(path) = path.as_deref() {
-        if let Some(png) = file_icon_cached(path) {
+    if let Some(item) = path.as_deref() {
+        if let Some(png) = file_icon_cached(item) {
             return png;
         }
     }
     disc_icon(&hwnd_key(hwnd))
+}
+
+struct HostPick {
+    host: u32,
+    pid: u32,
+}
+
+unsafe extern "system" fn pick_hosted(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let pick = unsafe { &mut *(lparam.0 as *mut HostPick) };
+    let mut pid = 0u32;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid != 0 && pid != pick.host {
+        pick.pid = pid;
+        return BOOL(0);
+    }
+    BOOL(1)
+}
+
+fn hosted_exe(frame: HWND, host: u32) -> Option<String> {
+    let mut pick = HostPick { host, pid: 0 };
+    unsafe {
+        let _ = EnumChildWindows(
+            Some(frame),
+            Some(pick_hosted),
+            LPARAM(&mut pick as *mut HostPick as isize),
+        );
+    }
+    if pick.pid == 0 {
+        return None;
+    }
+    let path = process_path(pick.pid)?;
+    (!is_frame_host(&path)).then_some(path)
 }
 
 fn is_frame_host(path: &str) -> bool {
@@ -1199,7 +1509,8 @@ fn path_icons() -> &'static Mutex<HashMap<String, String>> {
 }
 
 fn file_icon(path: &str) -> Option<String> {
-    extract_icon(path).or_else(|| shell_icon(path))
+    // Оболочка даёт тот же знак, что панель задач. Из exe часто вылезает чужая картинка.
+    shell_icon(path).or_else(|| extract_icon(path))
 }
 
 fn extract_icon(path: &str) -> Option<String> {
@@ -1407,12 +1718,14 @@ fn net_online() -> bool {
 fn volume_state() -> (u8, bool) {
     com_init();
     unsafe {
-        let enumerator: windows::Win32::Media::Audio::IMMDeviceEnumerator =
-            match CoCreateInstance(&windows::Win32::Media::Audio::MMDeviceEnumerator, None, CLSCTX_ALL)
-            {
-                Ok(value) => value,
-                Err(_) => return (0, false),
-            };
+        let enumerator: windows::Win32::Media::Audio::IMMDeviceEnumerator = match CoCreateInstance(
+            &windows::Win32::Media::Audio::MMDeviceEnumerator,
+            None,
+            CLSCTX_ALL,
+        ) {
+            Ok(value) => value,
+            Err(_) => return (0, false),
+        };
         let device = match enumerator.GetDefaultAudioEndpoint(
             windows::Win32::Media::Audio::eRender,
             windows::Win32::Media::Audio::eConsole,
@@ -1420,17 +1733,18 @@ fn volume_state() -> (u8, bool) {
             Ok(value) => value,
             Err(_) => return (0, false),
         };
-        let volume =
-            match device.Activate::<windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume>(CLSCTX_ALL, None) {
-                Ok(value) => value,
-                Err(_) => return (0, false),
-            };
+        let volume = match device
+            .Activate::<windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume>(
+                CLSCTX_ALL, None,
+            ) {
+            Ok(value) => value,
+            Err(_) => return (0, false),
+        };
         let level = volume.GetMasterVolumeLevelScalar().unwrap_or(0.0);
         let muted = volume.GetMute().map(|flag| flag.as_bool()).unwrap_or(false);
         ((level.clamp(0.0, 1.0) * 100.0).round() as u8, muted)
     }
 }
-
 
 fn system_accent() -> String {
     unsafe {
@@ -1557,7 +1871,9 @@ fn list_tray() -> (Vec<DockTray>, HashMap<String, (usize, u32, usize)>) {
     let mut targets = HashMap::new();
     unsafe {
         if let Ok(tray) = FindWindowW(windows::core::w!("Shell_TrayWnd"), None) {
-            if let Ok(notify) = FindWindowExW(Some(tray), None, windows::core::w!("TrayNotifyWnd"), None) {
+            if let Ok(notify) =
+                FindWindowExW(Some(tray), None, windows::core::w!("TrayNotifyWnd"), None)
+            {
                 read_toolbars(notify, false, &mut icons, &mut targets);
             }
         }
@@ -1622,9 +1938,7 @@ fn read_toolbar(
             None => continue,
         };
         let hidden = force_hidden || (button.state & TBSTATE_HIDDEN) != 0;
-        let tip = remote
-            .text(toolbar, button.command)
-            .unwrap_or_default();
+        let tip = remote.text(toolbar, button.command).unwrap_or_default();
         if tip.trim().is_empty() && button.command == 0 {
             continue;
         }
@@ -1705,7 +2019,11 @@ fn toolbar_bitmap(hwnd: HWND) -> Option<Shot> {
         if bgra.is_empty() {
             return None;
         }
-        Some(Shot { width, height, bgra })
+        Some(Shot {
+            width,
+            height,
+            bgra,
+        })
     }
 }
 
@@ -1726,7 +2044,10 @@ fn crop_png(shot: &Shot, rect: RECT) -> Option<String> {
         let end = start + (width * 4) as usize;
         raw.extend_from_slice(&shot.bgra[start..end]);
     }
-    let luma = raw.chunks(4).map(|p| p[0] as u32 + p[1] as u32 + p[2] as u32).sum::<u32>()
+    let luma = raw
+        .chunks(4)
+        .map(|p| p[0] as u32 + p[1] as u32 + p[2] as u32)
+        .sum::<u32>()
         / (raw.len() as u32 / 4).max(1);
     if luma < 12 {
         return None;
@@ -1767,7 +2088,13 @@ impl Remote {
                 pid,
             )
             .ok()?;
-            let mem = VirtualAllocEx(process, None, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            let mem = VirtualAllocEx(
+                process,
+                None,
+                4096,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            );
             if mem.is_null() {
                 let _ = CloseHandle(process);
                 return None;
@@ -1778,7 +2105,12 @@ impl Remote {
 
     fn button(&self, toolbar: HWND, index: usize) -> Option<TbButton> {
         self.reset(std::mem::size_of::<TbButton>());
-        let code = send_timeout(toolbar, TB_GETBUTTON, WPARAM(index), LPARAM(self.mem as isize))?;
+        let code = send_timeout(
+            toolbar,
+            TB_GETBUTTON,
+            WPARAM(index),
+            LPARAM(self.mem as isize),
+        )?;
         if code == 0 {
             return None;
         }
@@ -1791,18 +2123,31 @@ impl Remote {
             data: 0,
             string: 0,
         };
-        self.read(self.mem, std::slice::from_mut(&mut button).as_mut_ptr() as *mut _, std::mem::size_of::<TbButton>())?;
+        self.read(
+            self.mem,
+            std::slice::from_mut(&mut button).as_mut_ptr() as *mut _,
+            std::mem::size_of::<TbButton>(),
+        )?;
         Some(button)
     }
 
     fn rect(&self, toolbar: HWND, index: usize) -> Option<RECT> {
         self.reset(std::mem::size_of::<RECT>());
-        let code = send_timeout(toolbar, TB_GETITEMRECT, WPARAM(index), LPARAM(self.mem as isize))?;
+        let code = send_timeout(
+            toolbar,
+            TB_GETITEMRECT,
+            WPARAM(index),
+            LPARAM(self.mem as isize),
+        )?;
         if code == 0 {
             return None;
         }
         let mut rect = RECT::default();
-        self.read(self.mem, &mut rect as *mut RECT as *mut _, std::mem::size_of::<RECT>())?;
+        self.read(
+            self.mem,
+            &mut rect as *mut RECT as *mut _,
+            std::mem::size_of::<RECT>(),
+        )?;
         Some(rect)
     }
 
@@ -1819,7 +2164,12 @@ impl Remote {
         }
         let mut buf = vec![0u16; chars.min(200)];
         self.read(self.mem, buf.as_mut_ptr() as *mut _, buf.len() * 2)?;
-        Some(String::from_utf16_lossy(&buf).trim_end_matches('\0').trim().to_string())
+        Some(
+            String::from_utf16_lossy(&buf)
+                .trim_end_matches('\0')
+                .trim()
+                .to_string(),
+        )
     }
 
     fn target(&self, data: u64) -> Option<(HWND, u32, usize)> {
@@ -1833,7 +2183,10 @@ impl Remote {
         let callback = u32::from_ne_bytes(buf[12..16].try_into().ok()?);
         let hwnd = HWND(hwnd_bits as *mut _);
         unsafe {
-            if hwnd.0.is_null() || !IsWindow(Some(hwnd)).as_bool() || !(0x400..=0xBFFF).contains(&callback) {
+            if hwnd.0.is_null()
+                || !IsWindow(Some(hwnd)).as_bool()
+                || !(0x400..=0xBFFF).contains(&callback)
+            {
                 return None;
             }
         }
@@ -1854,17 +2207,15 @@ impl Remote {
     }
 
     fn read(&self, src: *const std::ffi::c_void, dst: *mut u8, size: usize) -> Option<()> {
-        unsafe {
-            ReadProcessMemory(self.process, src, dst as *mut _, size, None).ok()
-        }
+        unsafe { ReadProcessMemory(self.process, src, dst as *mut _, size, None).ok() }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_order, dock_applied_box, dock_bounds, dock_ease, dock_peek_y, dock_visible, dock_wants_open,
-        lang_name, prefer_saved_height, DockApp,
+        apply_order, dock_applied_box, dock_bounds, dock_ease, dock_iconic_park, dock_peek_y,
+        dock_visible, dock_wants_open, lang_name, prefer_saved_height, task_window_flags, DockApp,
     };
 
     fn app(hwnd: &str) -> DockApp {
@@ -1896,7 +2247,10 @@ mod tests {
         assert_eq!(first[0].hwnd, "a");
         let second = apply_order(&mut order, vec![app("b"), app("a"), app("c")]);
         assert_eq!(
-            second.iter().map(|item| item.hwnd.as_str()).collect::<Vec<_>>(),
+            second
+                .iter()
+                .map(|item| item.hwnd.as_str())
+                .collect::<Vec<_>>(),
             vec!["a", "b", "c"]
         );
     }
@@ -1929,12 +2283,66 @@ mod tests {
 
     #[test]
     fn bottom_zone_opens_the_bar_and_the_bar_itself_keeps_it_open() {
-        assert!(dock_wants_open(400, 1070, 0, 0, 1920, 1080, 32, (800, 1020, 400, 60)));
-        assert!(!dock_wants_open(400, 1000, 0, 0, 1920, 1080, 32, (800, 1020, 400, 60)));
-        assert!(dock_wants_open(900, 1030, 0, 0, 1920, 1080, 16, (800, 1020, 400, 60)));
-        assert!(dock_wants_open(-100, 1060, -1920, 0, 1920, 1080, 32, (0, 0, 0, 0)));
-        assert!(!dock_wants_open(100, 1060, -1920, 0, 1920, 1080, 32, (0, 0, 0, 0)));
-        assert!(!dock_wants_open(400, 1080, 0, 0, 1920, 1080, 32, (0, 0, 0, 0)));
+        assert!(dock_wants_open(
+            400,
+            1070,
+            0,
+            0,
+            1920,
+            1080,
+            32,
+            (800, 1020, 400, 60)
+        ));
+        assert!(!dock_wants_open(
+            400,
+            1000,
+            0,
+            0,
+            1920,
+            1080,
+            32,
+            (800, 1020, 400, 60)
+        ));
+        assert!(dock_wants_open(
+            900,
+            1030,
+            0,
+            0,
+            1920,
+            1080,
+            16,
+            (800, 1020, 400, 60)
+        ));
+        assert!(dock_wants_open(
+            -100,
+            1060,
+            -1920,
+            0,
+            1920,
+            1080,
+            32,
+            (0, 0, 0, 0)
+        ));
+        assert!(!dock_wants_open(
+            100,
+            1060,
+            -1920,
+            0,
+            1920,
+            1080,
+            32,
+            (0, 0, 0, 0)
+        ));
+        assert!(!dock_wants_open(
+            400,
+            1080,
+            0,
+            0,
+            1920,
+            1080,
+            32,
+            (0, 0, 0, 0)
+        ));
     }
 
     #[test]
@@ -1942,6 +2350,23 @@ mod tests {
         assert_eq!(prefer_saved_height(70, 52.0), 70.0);
         assert_eq!(prefer_saved_height(0, 48.0), 48.0);
         assert_eq!(prefer_saved_height(0, f64::NAN), 1.0);
+    }
+
+    #[test]
+    fn minimized_app_stays_on_the_bar_and_a_tool_does_not() {
+        assert!(task_window_flags(true, false, false, false));
+        assert!(task_window_flags(false, true, false, false));
+        assert!(task_window_flags(true, false, true, true));
+        assert!(!task_window_flags(true, false, true, false));
+        assert!(!task_window_flags(false, false, false, false));
+    }
+
+    #[test]
+    fn show_desktop_park_is_not_where_the_dock_sits() {
+        assert!(dock_iconic_park(-32000, -32000));
+        assert!(dock_iconic_park(-32000, 1020));
+        assert!(!dock_iconic_park(600, 1020));
+        assert!(!dock_iconic_park(0, 1076));
     }
 
     #[test]

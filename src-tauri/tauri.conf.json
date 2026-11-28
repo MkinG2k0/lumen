@@ -64,7 +64,7 @@
       },
       {
         "label": "dock",
-        "title": "Тулбар",
+        "title": "",
         "url": "index.html?dock=1",
         "width": 720,
         "height": 52,

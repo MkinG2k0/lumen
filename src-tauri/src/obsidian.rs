@@ -428,7 +428,11 @@ pub fn obsidian_read(state: State<'_, AppState>, path: String) -> Result<String,
 }
 
 #[tauri::command]
-pub fn obsidian_write(state: State<'_, AppState>, path: String, text: String) -> Result<(), String> {
+pub fn obsidian_write(
+    state: State<'_, AppState>,
+    path: String,
+    text: String,
+) -> Result<(), String> {
     crate::catalog::require(&state, "obsidian")?;
     if text.trim().is_empty() {
         return Err("Заметка пустая".into());

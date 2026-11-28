@@ -155,23 +155,6 @@ export function TaskbarView({
               <Pick pressed={dock.monitor === "cursor"} label="Под курсором" onClick={() => set({ monitor: "cursor" })} />
             </div>
           </div>
-          <Flag
-            label="Цвет полоски из Windows"
-            on={dock.accentSystem}
-            onToggle={() => set({ accentSystem: !dock.accentSystem })}
-          />
-          <label className="flex items-center gap-3 px-2.5 py-1.5">
-            <span className="w-[148px] shrink-0 text-[12px] text-ink">Свой цвет</span>
-            <input
-              type="color"
-              value={dock.accent}
-              disabled={dock.accentSystem}
-              aria-label="Свой цвет полоски"
-              className="h-6 w-8 cursor-pointer border-0 bg-transparent p-0"
-              onChange={(event) => set({ accent: event.target.value })}
-            />
-            <span className="font-mono text-[11px] text-muted">{dock.accent}</span>
-          </label>
         </div>
         {locked ? null : (
           <button

@@ -464,6 +464,13 @@ html.dock-win #root {
   height: auto;
   background: transparent;
   overflow: hidden;
+  border: 0;
+  outline: none;
+}
+
+html.dock-win :focus,
+html.dock-win :focus-visible {
+  outline: none;
 }
 
 html.dock-preview,
@@ -546,7 +553,7 @@ html.dock-win .dock.is-blur {
 .dock-app {
   height: calc(var(--dock-h, 52px) - 12px);
   min-width: calc(var(--dock-icon, 22px) + 16px);
-  border-radius: 8px;
+  border-radius: 4px;
 }
 
 .dock-start {
@@ -556,7 +563,16 @@ html.dock-win .dock.is-blur {
 .dock-start:hover,
 .dock-app:hover,
 .dock-tray-btn:hover,
-.dock-sys:hover {
+.dock-sys:hover,
+.dock-lang:hover,
+.dock-clock:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.dock-start:active,
+.dock-app:active,
+.dock-tray-btn:active,
+.dock-sys:active {
   background: rgba(255, 255, 255, 0.06);
 }
 
@@ -568,18 +584,7 @@ html.dock-win .dock.is-blur {
 }
 
 .dock-app {
-  position: relative;
-  gap: 8px;
-  padding: 0 8px;
-}
-
-.dock-app.is-active {
-  background: #302720;
-  padding: 0 12px 0 8px;
-}
-
-.dock-app.is-active:hover {
-  background: #3a3129;
+  padding: 0 4px;
 }
 
 .dock-app img,
@@ -593,9 +598,16 @@ html.dock-win .dock.is-blur {
   flex: none;
 }
 
-.dock-tray-btn {
-  width: 22px;
-  height: 22px;
+.dock-tray-btn,
+.dock-sys,
+.dock-lang {
+  height: 32px;
+  border-radius: 4px;
+}
+
+.dock-tray-btn,
+.dock-sys {
+  width: 32px;
 }
 
 .dock-tray-btn img {
@@ -610,15 +622,6 @@ html.dock-win .dock.is-blur {
   line-height: 1;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.dock-accent {
-  position: absolute;
-  right: 7px;
-  bottom: 2px;
-  left: 7px;
-  height: 3px;
-  border-radius: 2px;
 }
 
 .dock-fallback,
@@ -643,11 +646,14 @@ html.dock-win .dock.is-blur {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 10px;
+  gap: 2px;
   padding: 0 2px;
 }
 
 .dock-lang {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 8px;
   color: #fff;
   font-size: 12px;
   font-weight: 600;
@@ -661,7 +667,8 @@ html.dock-win .dock.is-blur {
   align-items: flex-end;
   justify-content: center;
   min-width: 74px;
-  padding: 0 6px 0 2px;
+  padding: 2px 8px;
+  border-radius: 4px;
   line-height: 1.15;
 }
 

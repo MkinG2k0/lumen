@@ -32,7 +32,6 @@ export function DockBar({
     const id = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(id);
   }, []);
-  const accent = prefs.accentSystem ? snapshot.accent || prefs.accent : prefs.accent;
   const tray = snapshot.tray.filter((icon) => showHidden || prefs.trayHidden || !icon.hidden);
   const parts = dockParts(prefs, snapshot.apps.length);
 
@@ -58,30 +57,25 @@ export function DockBar({
           ) : null}
           {part === "apps" ? (
             <div className="dock-apps">
-              {snapshot.apps.map((app) => {
-                const active = app.active;
-                return (
-                  <button
-                    key={app.hwnd}
-                    type="button"
-                    className={active ? "dock-app is-active" : "dock-app"}
-                    title={app.title}
-                    aria-label={app.title}
-                    aria-pressed={active}
-                    onClick={() => onActivate?.(app.hwnd, active)}
-                    onAuxClick={(event) => {
-                      if (event.button === 1) onClose?.(app.hwnd);
-                    }}
-                  >
-                    {app.icon ? (
-                      <img src={app.icon} alt="" draggable={false} />
-                    ) : (
-                      <span className="dock-fallback">{app.title.slice(0, 1)}</span>
-                    )}
-                    {active ? <i className="dock-accent" style={{ background: accent }} /> : null}
-                  </button>
-                );
-              })}
+              {snapshot.apps.map((app) => (
+                <button
+                  key={app.hwnd}
+                  type="button"
+                  className="dock-app"
+                  title={app.title}
+                  aria-label={app.title}
+                  onClick={() => onActivate?.(app.hwnd, app.active)}
+                  onAuxClick={(event) => {
+                    if (event.button === 1) onClose?.(app.hwnd);
+                  }}
+                >
+                  {app.icon ? (
+                    <img src={app.icon} alt="" draggable={false} />
+                  ) : (
+                    <span className="dock-fallback">{app.title.slice(0, 1)}</span>
+                  )}
+                </button>
+              ))}
             </div>
           ) : null}
           {part === "tray" ? (
@@ -150,37 +144,32 @@ function WinMark() {
 
 function Chevron() {
   return (
-    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-      <path d="M2.2 7.4 6 3.6l3.8 3.8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M3.2 9.4 8 4.6l4.8 4.8" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
 
 function Wifi({ on }: { on: boolean }) {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-      <g fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" opacity={on ? 1 : 0.4}>
-        <path d="M1.55 6.85C4.35.85 11.65.85 14.45 6.85" />
-        <path d="M3.4 9.15C5.35 4.35 10.65 4.35 12.6 9.15" />
-        <path d="M5.25 11.3C6.5 8.05 9.5 8.05 10.75 11.3" />
-      </g>
-      <circle cx="8" cy="13.55" r="1.02" fill="currentColor" opacity={on ? 1 : 0.4} />
-      {on ? null : (
-        <path d="M3.15 13.05 12.7 3.35" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
-      )}
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" opacity={on ? 1 : 0.45}>
+      <path d="M1.15 6.15a10.2 10.2 0 0 1 13.7 0" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
+      <path d="M3.15 8.45a7 7 0 0 1 9.7 0" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
+      <path d="M5.15 10.7a3.9 3.9 0 0 1 5.7 0" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
+      <circle cx="8" cy="13.15" r="1.05" fill="currentColor" />
     </svg>
   );
 }
 
 function Speaker({ level, muted }: { level: number; muted: boolean }) {
-  const waves = muted || level <= 0 ? 0 : level < 35 ? 1 : level < 70 ? 2 : 3;
+  const waves = muted || level <= 0 ? 0 : level < 34 ? 1 : level < 67 ? 2 : 3;
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M2.5 6.2h2.2L8 3.6v8.8L4.7 9.8H2.5z" fill="currentColor" />
-      {waves > 0 ? <path d="M9.4 6.2a2.6 2.6 0 0 1 0 3.6" fill="none" stroke="currentColor" strokeWidth="1.2" /> : null}
-      {waves > 1 ? <path d="M11 4.6a5 5 0 0 1 0 6.8" fill="none" stroke="currentColor" strokeWidth="1.2" /> : null}
-      {waves > 2 ? <path d="M12.6 3.2a7.2 7.2 0 0 1 0 9.6" fill="none" stroke="currentColor" strokeWidth="1.2" /> : null}
-      {muted ? <path d="M10 5.2 14.2 10.8M14.2 5.2 10 10.8" stroke="currentColor" strokeWidth="1.2" /> : null}
+      <path d="M2.1 6.15h2.15L7.7 3.35v9.3L4.25 9.85H2.1Z" fill="currentColor" />
+      {waves > 0 ? <path d="M9.35 6.35a2.7 2.7 0 0 1 0 3.3" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" /> : null}
+      {waves > 1 ? <path d="M10.85 4.85a5 5 0 0 1 0 6.3" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" /> : null}
+      {waves > 2 ? <path d="M12.35 3.4a7.2 7.2 0 0 1 0 9.2" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" /> : null}
+      {muted ? <path d="M9.4 5.3 14 10.7M14 5.3 9.4 10.7" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" /> : null}
     </svg>
   );
 }

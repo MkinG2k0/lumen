@@ -326,6 +326,9 @@ pub fn snapshot(app: &AppHandle) -> Option<CursorStatus> {
     if !crate::catalog::enabled(app, "cursor") {
         return None;
     }
-    app.try_state::<CursorState>()
-        .and_then(|state| guard(&state.cache).as_ref().map(|(_, status)| status.clone()))
+    app.try_state::<CursorState>().and_then(|state| {
+        guard(&state.cache)
+            .as_ref()
+            .map(|(_, status)| status.clone())
+    })
 }

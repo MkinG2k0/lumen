@@ -210,7 +210,9 @@ mod tests {
     #[test]
     fn empty_or_protected_name_is_not_killed() {
         assert!(validate_program("  ").is_err());
-        assert!(validate_program("Lumen").unwrap_err().contains("не закрываю"));
+        assert!(validate_program("Lumen")
+            .unwrap_err()
+            .contains("не закрываю"));
         assert!(validate_program("Рабочий стол")
             .unwrap_err()
             .contains("не закрываю"));
