@@ -527,6 +527,31 @@ html.dock-win .dock.is-blur {
   max-width: none;
 }
 
+.dock.is-side {
+  flex-direction: column;
+  width: var(--dock-h, 52px);
+  height: max-content;
+  max-height: 100%;
+  padding: 4px 0 8px;
+}
+
+.dock.is-side .dock-sep {
+  width: 16px;
+  height: 1px;
+  margin: 6px 0;
+}
+
+.dock.is-side .dock-apps,
+.dock.is-side .dock-tray {
+  flex-direction: column;
+}
+
+.dock.is-side .dock-clock {
+  align-items: center;
+  min-width: 0;
+  padding: 6px 2px;
+}
+
 .dock-sep {
   flex: none;
   width: 1px;

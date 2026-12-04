@@ -2,23 +2,42 @@ use std::thread;
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
+use windows::core::{Interface, BSTR};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+    CoCreateInstance, CoInitializeEx, IStream, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationValuePattern, UIA_ValuePatternId,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
-    VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_V,
+    MapVirtualKeyW, SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
+    VIRTUAL_KEY,
+    VK_A, VK_CONTROL, VK_MENU, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetForegroundWindow, GetGUIThreadInfo, GetWindowRect,
-    GetWindowThreadProcessId, SetForegroundWindow, ShowWindow, GUITHREADINFO, SW_RESTORE,
+    GetWindowThreadProcessId, IsIconic, SetForegroundWindow, ShowWindow, GUITHREADINFO, SW_RESTORE,
 };
 
 use crate::state::{guard, AppState};
+
+#[link(name = "ole32")]
+extern "system" {
+    fn CoMarshalInterThreadInterfaceInStream(
+        riid: *const windows::core::GUID,
+        punk: *mut core::ffi::c_void,
+        ppstm: *mut *mut core::ffi::c_void,
+    ) -> windows::core::HRESULT;
+    fn CoGetInterfaceAndReleaseStream(
+        pstm: *mut core::ffi::c_void,
+        iid: *const windows::core::GUID,
+        ppv: *mut *mut core::ffi::c_void,
+    ) -> windows::core::HRESULT;
+}
 
 pub fn input_anchor() -> Option<RECT> {
     let foreground = unsafe { GetForegroundWindow() };
@@ -47,50 +66,178 @@ pub fn remember_paste_target(app: &AppHandle) {
         return;
     }
     let mut pid = 0u32;
-    unsafe {
-        GetWindowThreadProcessId(foreground, Some(&mut pid));
-    }
+    let thread = unsafe { GetWindowThreadProcessId(foreground, Some(&mut pid)) };
     if pid == std::process::id() {
         return;
     }
+    let focus = focus_hwnd(thread)
+        .map(|hwnd| hwnd.0 as isize)
+        .unwrap_or(0);
+    let stream = capture_focus_stream();
     if let Some(state) = app.try_state::<AppState>() {
         *guard(&state.paste_hwnd) = foreground.0 as isize;
+        *guard(&state.paste_focus) = focus;
+        let mut slot = guard(&state.paste_stream);
+        release_stream(*slot);
+        *slot = stream;
+    } else {
+        release_stream(stream);
     }
 }
 
-pub fn paste_into(hwnd_value: isize) -> Result<(), String> {
+pub enum PastePlan {
+    /// Значение уже записано в поле.
+    Done,
+    /// Обычное поле: Ctrl+V.
+    Chord,
+    /// Пароль: Chrome отбрасывает вставленный Ctrl+V, текст нужно набрать.
+    Type(String),
+}
+
+/// Пока буфер ещё на переднем плане: вернуть каретку в чужое поле.
+/// Прятать окно нужно после этого, иначе Windows не отдаёт фокус.
+pub fn focus_for_paste(
+    hwnd_value: isize,
+    focus_value: isize,
+    stream: isize,
+    text: Option<&str>,
+) -> Result<PastePlan, String> {
+    if hwnd_value == 0 {
+        release_stream(stream);
+        return Err("Нет поля, куда вставить. Откройте его и нажмите Alt+V.".into());
+    }
+    let target = HWND(hwnd_value as *mut _);
+    let child = HWND(focus_value as *mut _);
+    // Попап не забирал фокус — выделение ещё в поле, трогать каретку нельзя.
+    let already = unsafe { GetForegroundWindow() } == target;
+    if !already {
+        let _ = focus_window(target, child);
+        if unsafe { GetForegroundWindow() } != target {
+            tap_alt_locally();
+            let _ = focus_window(target, child);
+        }
+    }
+    let plan = apply_focused_element(stream, text, already);
+    if let PastePlan::Type(value) = &plan {
+        if unsafe { GetForegroundWindow() } == target && focused_is_password() {
+            if !already {
+                select_all();
+                thread::sleep(Duration::from_millis(20));
+            }
+            send_unicode(value)?;
+            return Ok(PastePlan::Done);
+        }
+    }
+    Ok(plan)
+}
+
+/// Окно буфера уже скрыто — дождаться поля и вставить.
+pub fn commit_paste(hwnd_value: isize, plan: PastePlan) -> Result<(), String> {
+    match plan {
+        PastePlan::Done => Ok(()),
+        PastePlan::Chord => type_paste(hwnd_value),
+        PastePlan::Type(text) => type_password(hwnd_value, &text),
+    }
+}
+
+fn type_paste(hwnd_value: isize) -> Result<(), String> {
     if hwnd_value == 0 {
         return Err("Нет поля, куда вставить. Откройте его и нажмите Alt+V.".into());
     }
     let target = HWND(hwnd_value as *mut _);
-    thread::sleep(Duration::from_millis(40));
-    focus(target)?;
-    thread::sleep(Duration::from_millis(70));
+    thread::sleep(Duration::from_millis(30));
+    if !wait_foreground(target) {
+        let _ = focus_window(target, HWND(std::ptr::null_mut()));
+        if !wait_foreground(target) {
+            return Err("Не удалось вернуть фокус в поле ввода".into());
+        }
+    }
     send_ctrl_v()
 }
 
-fn focus(target: HWND) -> Result<(), String> {
-    unsafe {
-        let current = GetCurrentThreadId();
-        let foreground = GetForegroundWindow();
-        let foreground_thread = GetWindowThreadProcessId(foreground, None);
-        let target_thread = GetWindowThreadProcessId(target, None);
-        let _ = AttachThreadInput(current, target_thread, true);
-        let _ = AttachThreadInput(foreground_thread, target_thread, true);
-        let alt_down = key(VK_MENU, false);
-        let _ = SendInput(&[alt_down], std::mem::size_of::<INPUT>() as i32);
-        let _ = ShowWindow(target, SW_RESTORE);
-        let _ = BringWindowToTop(target);
-        let focused = SetForegroundWindow(target).as_bool();
-        let alt_up = key(VK_MENU, true);
-        let _ = SendInput(&[alt_up], std::mem::size_of::<INPUT>() as i32);
-        if !focused {
+fn type_password(hwnd_value: isize, text: &str) -> Result<(), String> {
+    if hwnd_value == 0 {
+        return Err("Нет поля, куда вставить. Откройте его и нажмите Alt+V.".into());
+    }
+    let target = HWND(hwnd_value as *mut _);
+    thread::sleep(Duration::from_millis(30));
+    if !wait_foreground(target) {
+        let _ = focus_window(target, HWND(std::ptr::null_mut()));
+        if !wait_foreground(target) {
             return Err("Не удалось вернуть фокус в поле ввода".into());
         }
+    }
+    if !focused_is_password() {
+        return send_ctrl_v();
+    }
+    select_all();
+    thread::sleep(Duration::from_millis(20));
+    send_unicode(text)
+}
+
+fn tap_alt_locally() {
+    let foreground = unsafe { GetForegroundWindow() };
+    if foreground.0.is_null() {
+        return;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(foreground, Some(&mut pid)) };
+    if pid != std::process::id() {
+        return;
+    }
+    let inputs = [key(VK_MENU, false), key(VK_MENU, true)];
+    unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+    thread::sleep(Duration::from_millis(40));
+}
+
+fn focus_window(target: HWND, child: HWND) -> Result<(), String> {
+    unsafe {
+        let current = GetCurrentThreadId();
+        let target_thread = GetWindowThreadProcessId(target, None);
+        if target_thread == 0 {
+            return Err("Не удалось вернуть фокус в поле ввода".into());
+        }
+        let child_thread = if child.0.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(child, None)
+        };
+        let _ = AttachThreadInput(current, target_thread, true);
+        if child_thread != 0 && child_thread != target_thread {
+            let _ = AttachThreadInput(current, child_thread, true);
+        }
+        // SW_RESTORE у развёрнутого Chrome снимает максимизацию и роняет каретку.
+        if IsIconic(target).as_bool() {
+            let _ = ShowWindow(target, SW_RESTORE);
+        }
+        let _ = BringWindowToTop(target);
+        let _ = SetForegroundWindow(target);
+        if !child.0.is_null() {
+            let _ = SetFocus(Some(child));
+        }
         let _ = AttachThreadInput(current, target_thread, false);
-        let _ = AttachThreadInput(foreground_thread, target_thread, false);
+        if child_thread != 0 && child_thread != target_thread {
+            let _ = AttachThreadInput(current, child_thread, false);
+        }
     }
     Ok(())
+}
+
+fn wait_foreground(target: HWND) -> bool {
+    for _ in 0..12 {
+        if unsafe { GetForegroundWindow() } == target {
+            // Рендереру нужен кадр, чтобы снова принять клавиши в поле страницы.
+            thread::sleep(Duration::from_millis(50));
+            return true;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+fn focus_hwnd(thread: u32) -> Option<HWND> {
+    let info = gui_info(thread)?;
+    (!info.hwndFocus.0.is_null()).then_some(info.hwndFocus)
 }
 
 fn focused_element_rect() -> Option<RECT> {
@@ -104,12 +251,115 @@ fn focused_element_rect() -> Option<RECT> {
     }
 }
 
+fn capture_focus_stream() -> isize {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let Ok(automation) =
+            CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+        else {
+            return 0;
+        };
+        let Ok(element) = automation.GetFocusedElement() else {
+            return 0;
+        };
+        let mut out = std::ptr::null_mut();
+        let hr = CoMarshalInterThreadInterfaceInStream(
+            &IUIAutomationElement::IID,
+            Interface::as_raw(&element),
+            &mut out,
+        );
+        if hr.is_err() || out.is_null() {
+            0
+        } else {
+            out as isize
+        }
+    }
+}
+
+fn apply_focused_element(stream: isize, text: Option<&str>, keep_selection: bool) -> PastePlan {
+    if stream == 0 {
+        return PastePlan::Chord;
+    }
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let mut out = std::ptr::null_mut();
+        let hr = CoGetInterfaceAndReleaseStream(
+            stream as *mut _,
+            &IUIAutomationElement::IID,
+            &mut out,
+        );
+        if hr.is_err() || out.is_null() {
+            return PastePlan::Chord;
+        }
+        let element = IUIAutomationElement::from_raw(out);
+        if !keep_selection {
+            let _ = element.SetFocus();
+        }
+        let password = element
+            .CurrentIsPassword()
+            .map(|value| value.as_bool())
+            .unwrap_or(false);
+        let Some(text) = text.filter(|value| !value.is_empty()) else {
+            return PastePlan::Chord;
+        };
+        if !password {
+            return PastePlan::Chord;
+        }
+        // type=password не принимает синтетический Ctrl+V. Прямая запись, иначе набор.
+        if set_value(&element, text).is_ok() {
+            PastePlan::Done
+        } else {
+            PastePlan::Type(text.to_string())
+        }
+    }
+}
+
+fn set_value(element: &IUIAutomationElement, text: &str) -> Result<(), ()> {
+    unsafe {
+        let pattern: IUIAutomationValuePattern = element
+            .GetCurrentPatternAs(UIA_ValuePatternId)
+            .map_err(|_| ())?;
+        if pattern
+            .CurrentIsReadOnly()
+            .map(|value| value.as_bool())
+            .unwrap_or(true)
+        {
+            return Err(());
+        }
+        let value = BSTR::from(text);
+        pattern.SetValue(&value).map_err(|_| ())
+    }
+}
+
+fn focused_is_password() -> bool {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let Ok(automation) =
+            CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+        else {
+            return false;
+        };
+        let Ok(element) = automation.GetFocusedElement() else {
+            return false;
+        };
+        element
+            .CurrentIsPassword()
+            .map(|value| value.as_bool())
+            .unwrap_or(false)
+    }
+}
+
+fn release_stream(stream: isize) {
+    if stream == 0 {
+        return;
+    }
+    unsafe {
+        drop(IStream::from_raw(stream as *mut _));
+    }
+}
+
 fn caret_rect(thread: u32) -> Option<RECT> {
-    let mut info = GUITHREADINFO {
-        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
-        ..GUITHREADINFO::default()
-    };
-    unsafe { GetGUIThreadInfo(thread, &mut info).ok()? };
+    let info = gui_info(thread)?;
     if info.hwndCaret.0.is_null() {
         return None;
     }
@@ -137,11 +387,7 @@ fn caret_rect(thread: u32) -> Option<RECT> {
 }
 
 fn focus_window_rect(thread: u32) -> Option<RECT> {
-    let mut info = GUITHREADINFO {
-        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
-        ..GUITHREADINFO::default()
-    };
-    unsafe { GetGUIThreadInfo(thread, &mut info).ok()? };
+    let info = gui_info(thread)?;
     if info.hwndFocus.0.is_null() {
         return None;
     }
@@ -150,10 +396,59 @@ fn focus_window_rect(thread: u32) -> Option<RECT> {
     Some(rect)
 }
 
+fn gui_info(thread: u32) -> Option<GUITHREADINFO> {
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..GUITHREADINFO::default()
+    };
+    unsafe { GetGUIThreadInfo(thread, &mut info).ok()? };
+    Some(info)
+}
+
 fn looks_like_field(rect: &RECT) -> bool {
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
     width >= 24 && height >= 16 && height <= 320 && width <= 1600
+}
+
+fn select_all() {
+    let inputs = [
+        key(VK_CONTROL, false),
+        key(VK_A, false),
+        key(VK_A, true),
+        key(VK_CONTROL, true),
+    ];
+    unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+}
+
+fn send_unicode(text: &str) -> Result<(), String> {
+    for unit in text.encode_utf16() {
+        let inputs = [unicode_key(unit, false), unicode_key(unit, true)];
+        let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+        if sent != inputs.len() as u32 {
+            return Err("Вставка не отправилась".into());
+        }
+    }
+    Ok(())
+}
+
+fn unicode_key(unit: u16, up: bool) -> INPUT {
+    let mut flags = KEYEVENTF_UNICODE;
+    if up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0),
+                wScan: unit,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
 }
 
 fn send_ctrl_v() -> Result<(), String> {
@@ -164,25 +459,35 @@ fn send_ctrl_v() -> Result<(), String> {
         key(VK_CONTROL, true),
     ];
     let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-    if sent == 0 {
-        Err("Вставка не отправилась".into())
-    } else {
-        Ok(())
+    if sent != inputs.len() as u32 {
+        let ups = [key(VK_V, true), key(VK_CONTROL, true)];
+        unsafe { SendInput(&ups, std::mem::size_of::<INPUT>() as i32) };
+        return Err("Вставка не отправилась".into());
     }
+    Ok(())
 }
 
 fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
+    // Без сканкода Blink на странице не видит Ctrl+V (event.code пустой).
+    // Адресная строка и нативные поля читают сам VK и поэтому вставляли.
+    let scan = unsafe { MapVirtualKeyW(u32::from(vk.0), MAPVK_VK_TO_VSC) } as u16;
+    let mut flags = KEYBD_EVENT_FLAGS::default();
+    let wvk = if scan == 0 {
+        vk
+    } else {
+        flags |= KEYEVENTF_SCANCODE;
+        VIRTUAL_KEY(0)
+    };
+    if up {
+        flags |= KEYEVENTF_KEYUP;
+    }
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: vk,
-                wScan: 0,
-                dwFlags: if up {
-                    KEYEVENTF_KEYUP
-                } else {
-                    KEYBD_EVENT_FLAGS::default()
-                },
+                wVk: wvk,
+                wScan: scan,
+                dwFlags: flags,
                 time: 0,
                 dwExtraInfo: 0,
             },

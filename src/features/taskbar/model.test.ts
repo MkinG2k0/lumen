@@ -44,6 +44,9 @@ describe("dock prefs", () => {
     expect(next.hideMs).toBe(0);
     expect(clampDock({ ...defaultDock(), revealZone: 4 }).revealZone).toBe(8);
     expect(clampDock({ ...defaultDock(), revealZone: 800 }).revealZone).toBe(240);
+    expect(defaultDock().peek).toBe(0);
+    expect(clampDock({ ...defaultDock(), peek: -3 }).peek).toBe(0);
+    expect(clampDock({ ...defaultDock(), peek: 40 }).peek).toBe(24);
   });
 
   it("remembers every button switch", () => {
@@ -135,7 +138,11 @@ const LIVE_SETTINGS: [keyof DockPrefs, DockPrefs[keyof DockPrefs]][] = [
   ["showMs", 480],
   ["hideMs", 720],
   ["revealZone", 96],
+  ["peek", 6],
   ["monitor", "cursor"],
+  ["search", true],
+  ["appsEdge", "left"],
+  ["toolsPlace", "above"],
   ["accentSystem", false],
   ["accent", "#3366AA"],
 ];

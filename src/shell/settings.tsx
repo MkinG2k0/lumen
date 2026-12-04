@@ -59,6 +59,7 @@ export function SettingsView({
   hotkeys,
   theme,
   clipboardLayout,
+  clipboardCloseOnPaste,
   autostart,
   windowWidth,
   windowHeight,
@@ -72,6 +73,7 @@ export function SettingsView({
   onHotkey,
   onTheme,
   onClipboardLayout,
+  onClipboardCloseOnPaste,
   onAutostart,
   onWindowSize,
   onFeature,
@@ -96,6 +98,7 @@ export function SettingsView({
   hotkeys: Hotkeys;
   theme: UiTheme;
   clipboardLayout: ClipboardLayout;
+  clipboardCloseOnPaste: boolean;
   autostart: boolean;
   windowWidth: number;
   windowHeight: number;
@@ -109,6 +112,7 @@ export function SettingsView({
   onHotkey: (action: HotkeyActionId, value: string) => Promise<void>;
   onTheme: (value: UiTheme) => Promise<void>;
   onClipboardLayout: (value: ClipboardLayout) => Promise<void>;
+  onClipboardCloseOnPaste: (value: boolean) => Promise<void>;
   onAutostart: (value: boolean) => Promise<void>;
   onWindowSize: (width: number, height: number) => Promise<void>;
   onFeature: (id: FeatureId, value: boolean) => Promise<void>;
@@ -474,7 +478,7 @@ export function SettingsView({
                       aria-pressed={on}
                       title={
                         feature.id === "taskbar"
-                          ? "Экран в нижнем меню. Панель Windows включается уже на нём"
+                          ? "Экран в нижнем меню. Кастомный тулбар и меню Пуск включаются уже на нём"
                           : undefined
                       }
                       onClick={() => run(() => onFeature(feature.id, !on))}
@@ -517,6 +521,7 @@ export function SettingsView({
                 obsidianAppendLast={obsidianAppendLast}
                 loadColorApps={loadColorApps}
                 clipboardLayout={clipboardLayout}
+                clipboardCloseOnPaste={clipboardCloseOnPaste}
                 onObsidianDraft={setObsidianDraft}
                 onClose={() => setFeatureSettings(null)}
                 onHotkey={(action, value) => run(() => onHotkey(action, value))}
@@ -524,6 +529,7 @@ export function SettingsView({
                 onObsidianAppendLast={(value) => run(() => onObsidianAppendLast(value))}
                 onLoadColorApps={(value) => run(() => onLoadColorApps(value))}
                 onClipboardLayout={(value) => run(() => onClipboardLayout(value))}
+                onClipboardCloseOnPaste={(value) => run(() => onClipboardCloseOnPaste(value))}
               />
             ) : null}
           </>
@@ -714,6 +720,7 @@ function FeatureSettingsModal({
   obsidianAppendLast,
   loadColorApps,
   clipboardLayout,
+  clipboardCloseOnPaste,
   onObsidianDraft,
   onClose,
   onHotkey,
@@ -721,6 +728,7 @@ function FeatureSettingsModal({
   onObsidianAppendLast,
   onLoadColorApps,
   onClipboardLayout,
+  onClipboardCloseOnPaste,
 }: {
   featureId: FeatureId;
   hotkeys: Hotkeys;
@@ -729,6 +737,7 @@ function FeatureSettingsModal({
   obsidianAppendLast: boolean;
   loadColorApps: boolean;
   clipboardLayout: ClipboardLayout;
+  clipboardCloseOnPaste: boolean;
   onObsidianDraft: (value: string) => void;
   onClose: () => void;
   onHotkey: (action: HotkeyActionId, value: string) => void;
@@ -736,6 +745,7 @@ function FeatureSettingsModal({
   onObsidianAppendLast: (value: boolean) => void;
   onLoadColorApps: (value: boolean) => void;
   onClipboardLayout: (value: ClipboardLayout) => void;
+  onClipboardCloseOnPaste: (value: boolean) => void;
 }) {
   const slots = featureHotkeys(featureId);
   const [localError, setLocalError] = useState("");
@@ -822,6 +832,22 @@ function FeatureSettingsModal({
                   </button>
                 ))}
               </div>
+              <button
+                type="button"
+                className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-0 py-[9px] text-left transition-[background-color] duration-150 enabled:hover:bg-[var(--color-hover)]"
+                aria-pressed={clipboardCloseOnPaste}
+                onClick={() => onClipboardCloseOnPaste(!clipboardCloseOnPaste)}
+              >
+                <span className="min-w-0">
+                  <span className="block text-[13px] text-ink">Закрывать после вставки</span>
+                  <span className="mt-1 block text-[12px] leading-relaxed text-faint">
+                    Окно буфера прячется, как только запись уходит в поле. Выключите, чтобы вставлять несколько раз подряд.
+                  </span>
+                </span>
+                <span className={`inline-flex items-center rounded-full px-[7px] py-px text-[10px] tracking-[0.01em] shrink-0 ${clipboardCloseOnPaste ? "bg-[color-mix(in_srgb,var(--color-signal)_14%,transparent)] text-signal" : "bg-[var(--color-hover)] text-muted"}`}>
+                  {clipboardCloseOnPaste ? "вкл" : "выкл"}
+                </span>
+              </button>
             </div>
           ) : null}
 
@@ -902,12 +928,14 @@ export function FeatureSettingsHost({
   obsidianAppendLast,
   loadColorApps,
   clipboardLayout,
+  clipboardCloseOnPaste,
   onClose,
   onHotkey,
   onObsidianPath,
   onObsidianAppendLast,
   onLoadColorApps,
   onClipboardLayout,
+  onClipboardCloseOnPaste,
 }: {
   featureId: FeatureId;
   hotkeys: Hotkeys;
@@ -915,12 +943,14 @@ export function FeatureSettingsHost({
   obsidianAppendLast: boolean;
   loadColorApps: boolean;
   clipboardLayout: ClipboardLayout;
+  clipboardCloseOnPaste: boolean;
   onClose: () => void;
   onHotkey: (action: HotkeyActionId, value: string) => void;
   onObsidianPath: (path: string) => void;
   onObsidianAppendLast: (value: boolean) => void;
   onLoadColorApps: (value: boolean) => void;
   onClipboardLayout: (value: ClipboardLayout) => void;
+  onClipboardCloseOnPaste: (value: boolean) => void;
 }) {
   const [obsidianDraft, setObsidianDraft] = useState(obsidianPath);
 
@@ -937,6 +967,7 @@ export function FeatureSettingsHost({
       obsidianAppendLast={obsidianAppendLast}
       loadColorApps={loadColorApps}
       clipboardLayout={clipboardLayout}
+      clipboardCloseOnPaste={clipboardCloseOnPaste}
       onObsidianDraft={setObsidianDraft}
       onClose={onClose}
       onHotkey={onHotkey}
@@ -944,6 +975,7 @@ export function FeatureSettingsHost({
       onObsidianAppendLast={onObsidianAppendLast}
       onLoadColorApps={onLoadColorApps}
       onClipboardLayout={onClipboardLayout}
+      onClipboardCloseOnPaste={onClipboardCloseOnPaste}
     />
   );
 }

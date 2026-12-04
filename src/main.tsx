@@ -19,7 +19,9 @@ restoreThemeOnStartup();
 const params = new URLSearchParams(window.location.search);
 const browserStudio = !desktop() && params.get("studio") === "1";
 const browserClipboard = !desktop() && params.get("clipboard") === "1";
-const dockWin = params.get("dock") === "1" || (desktop() && getCurrentWindow().label === "dock");
+const dockLabel = desktop() ? getCurrentWindow().label : "";
+const dockWin =
+  params.get("dock") === "1" || dockLabel === "dock" || dockLabel === "dock-tools";
 if (!desktop() && !browserStudio && !browserClipboard && !dockWin) document.documentElement.classList.add("preview");
 if (!desktop() && dockWin) document.documentElement.classList.add("dock-preview");
 bindCaret();

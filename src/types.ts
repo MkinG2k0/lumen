@@ -50,6 +50,7 @@ export type ObsidianNote = {
 
 export type MachineStats = {
   cpu: number;
+  cpuName: string;
   cpuTemp: number | null;
   cpuWatts: number | null;
   cpuMhz: number;
@@ -281,8 +282,12 @@ export type WindowPrefs = {
   dock?: DockPrefs;
   theme?: string;
   clipboardLayout?: string;
+  /** Попап буфера прячется после вставки. Нет поля = вкл. */
+  clipboardCloseOnPaste?: boolean;
   /** actionId → "ctrl+shift+t" или "" (выкл). Отсутствует = дефолт. */
   hotkeys?: Record<string, string>;
+  /** false — показать приветствие. Нет поля у старых prefs = уже видели. */
+  welcomed?: boolean;
 };
 
 export type OcrResult = {

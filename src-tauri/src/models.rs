@@ -59,6 +59,7 @@ pub struct LoadHit {
 #[serde(rename_all = "camelCase")]
 pub struct MachineStats {
     pub cpu: f32,
+    pub cpu_name: String,
     pub cpu_temp: Option<f32>,
     pub cpu_watts: Option<f32>,
     pub cpu_mhz: u64,
@@ -86,6 +87,7 @@ impl MachineStats {
     pub fn empty() -> Self {
         Self {
             cpu: 0.0,
+            cpu_name: String::new(),
             cpu_temp: None,
             cpu_watts: None,
             cpu_mhz: 0,
@@ -387,6 +389,28 @@ fn default_reveal_zone() -> u32 {
     32
 }
 
+fn default_apps_edge() -> String {
+    "bottom".into()
+}
+
+fn default_tools_place() -> String {
+    "right".into()
+}
+
+fn tools_place(value: &str) -> String {
+    match value {
+        "left" | "above" | "below" => value.to_string(),
+        _ => default_tools_place(),
+    }
+}
+
+fn dock_edge(value: &str) -> String {
+    match value {
+        "top" | "left" | "right" => value.to_string(),
+        _ => default_apps_edge(),
+    }
+}
+
 /// Свой тулбар на месте панели Windows. Появляется, только когда панель скрыта.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -400,6 +424,9 @@ pub struct DockPrefs {
     pub margin: u32,
     pub gap: u32,
     pub start: bool,
+    /// Кнопка «Поиск». Выключена — на тулбаре её нет.
+    #[serde(default)]
+    pub search: bool,
     pub label: bool,
     pub label_len: u32,
     pub date: bool,
@@ -424,7 +451,16 @@ pub struct DockPrefs {
     /// Насколько близко к нижнему краю экрана должен подойти курсор, логические px.
     #[serde(default = "default_reveal_zone")]
     pub reveal_zone: u32,
+    /// Сколько логических пикселей свёрнутой панели остаётся на экране. 0 — целиком за краем.
+    #[serde(default)]
+    pub peek: u32,
     pub monitor: String,
+    /// Край панели приложений: bottom, top, left, right.
+    #[serde(default = "default_apps_edge")]
+    pub apps_edge: String,
+    /// Значки относительно панели приложений: right, left, above, below.
+    #[serde(default = "default_tools_place")]
+    pub tools_place: String,
     pub accent_system: bool,
     pub accent: String,
 }
@@ -441,6 +477,7 @@ impl Default for DockPrefs {
             margin: 8,
             gap: 2,
             start: true,
+            search: false,
             label: true,
             label_len: 18,
             date: true,
@@ -457,7 +494,10 @@ impl Default for DockPrefs {
             show_ms: default_slide_ms(),
             hide_ms: default_slide_ms(),
             reveal_zone: default_reveal_zone(),
+            peek: 0,
             monitor: default_dock_monitor(),
+            apps_edge: default_apps_edge(),
+            tools_place: default_tools_place(),
             accent_system: true,
             accent: default_dock_accent(),
         }
@@ -476,9 +516,12 @@ impl DockPrefs {
         self.show_ms = self.show_ms.clamp(0, 1500);
         self.hide_ms = self.hide_ms.clamp(0, 1500);
         self.reveal_zone = self.reveal_zone.clamp(8, 240);
+        self.peek = self.peek.clamp(0, 24);
         if self.monitor != "cursor" {
             self.monitor = default_dock_monitor();
         }
+        self.apps_edge = dock_edge(&self.apps_edge);
+        self.tools_place = tools_place(&self.tools_place);
         let accent = self.accent.trim();
         self.accent = if is_hex_color(accent) {
             accent.to_ascii_uppercase()
@@ -534,9 +577,16 @@ pub struct WindowPrefs {
     /// Вид буфера: `grid` или `list`.
     #[serde(default = "default_clipboard_layout")]
     pub clipboard_layout: String,
+    /// Попап буфера прячется после вставки. Выкл — окно остаётся, можно вставить ещё.
+    #[serde(default = "default_true")]
+    pub clipboard_close_on_paste: bool,
     /// Горячие клавиши: actionId → "ctrl+shift+t" или "" (выкл). Нет ключа = дефолт.
     #[serde(default)]
     pub hotkeys: std::collections::HashMap<String, String>,
+    /// Приветствие пройдено. В старых prefs поля нет — окно не показываем.
+    /// У новой установки `Default` = false, экран один раз.
+    #[serde(default = "default_true")]
+    pub welcomed: bool,
 }
 
 impl Default for WindowPrefs {
@@ -561,7 +611,9 @@ impl Default for WindowPrefs {
             dock: DockPrefs::default(),
             theme: default_theme(),
             clipboard_layout: default_clipboard_layout(),
+            clipboard_close_on_paste: true,
             hotkeys: std::collections::HashMap::new(),
+            welcomed: false,
         }
     }
 }
@@ -853,6 +905,8 @@ mod tests {
     fn old_prefs_keep_the_win_menu() {
         let prefs: WindowPrefs = serde_json::from_str("{}").expect("prefs");
         assert!(prefs.win_menu);
+        assert!(prefs.welcomed);
+        assert!(!WindowPrefs::default().welcomed);
     }
 
     #[test]

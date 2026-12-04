@@ -27,6 +27,7 @@ mod screen_translate;
 mod sensors;
 mod state;
 mod stats;
+mod task_apps;
 mod taskbar;
 mod tops;
 mod translate;
@@ -102,6 +103,8 @@ pub fn run() {
                 root,
                 shortcut_error: Mutex::new(None),
                 paste_hwnd: Mutex::new(0),
+                paste_focus: Mutex::new(0),
+                paste_stream: Mutex::new(0),
                 dismiss_on_blur: Mutex::new(false),
                 blur_after: Mutex::new(std::time::Instant::now()),
                 focus_gen: Mutex::new(0),
@@ -139,17 +142,22 @@ pub fn run() {
                         api.prevent_close();
                         window::hide_clipboard(&handle);
                     }
-                    WindowEvent::Focused(false) => window::hide_clipboard_on_blur(&handle),
+                    // Фокус не забираем, иначе пропадает выделение в поле.
+                    // Закрытие — клик снаружи и Alt+V, не blur.
                     _ => {}
                 });
             }
 
-            if let Some(dock) = app.get_webview_window("dock") {
+            for label in ["dock", "dock-tools"] {
+                let Some(dock) = app.get_webview_window(label) else {
+                    continue;
+                };
                 let handle = app.handle().clone();
+                let name = label.to_string();
                 dock.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
-                        if let Some(window) = handle.get_webview_window("dock") {
+                        if let Some(window) = handle.get_webview_window(&name) {
                             let _ = window.hide();
                         }
                     }
@@ -278,17 +286,21 @@ pub fn run() {
             window::set_hotkey,
             window::set_theme,
             window::set_clipboard_layout,
+            window::set_clipboard_close_on_paste,
             window::set_window_size,
             window::set_autostart,
             window::set_pinned,
             window::set_feature,
+            window::finish_welcome,
             window::set_taskbar_shown,
             window::set_win_menu,
             dock::dock_boot,
             dock::dock_snapshot,
             dock::dock_activate,
+            dock::dock_launch,
             dock::dock_close,
             dock::dock_start,
+            dock::dock_search,
             dock::dock_tray_click,
             dock::dock_place,
             dock::dock_reveal,

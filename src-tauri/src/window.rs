@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use crate::models::{Features, WindowPrefs};
 use crate::paste::{input_anchor, remember_paste_target};
 use crate::state::{guard, AppState, CaptureState};
+use serde::Deserialize;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -18,14 +19,20 @@ use windows::Win32::Graphics::Gdi::{
     MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, WMSZ_BOTTOMLEFT,
-    WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WM_ENTERSIZEMOVE,
-    WM_EXITSIZEMOVE, WM_NCDESTROY, WM_SIZING,
+    GetCursorPos, GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SW_HIDE, SW_SHOWNOACTIVATE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOUSEACTIVATE, WM_NCDESTROY,
+    WM_SIZING,
+    WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOPLEFT, WMSZ_TOPRIGHT,
+    WS_EX_NOACTIVATE,
 };
 
 const CARD_RADIUS: f64 = 18.0;
 const CENTER_WIDTH_SUBCLASS: usize = 0x4C55_4D45; // LUME
+const CLIP_SUBCLASS: usize = 0x4C55_434C; // LUCL
+const MA_NOACTIVATE: isize = 3;
 const DEFAULT_W: f64 = 460.0;
 const DEFAULT_H: f64 = 640.0;
 const MIN_W: f64 = 420.0;
@@ -41,6 +48,7 @@ static COPIED_GEN: AtomicU64 = AtomicU64::new(0);
 /// После первого show WebView2/DPI на Windows могут сбросить позицию — добиваем отложенно.
 static MAIN_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
 static CLIP_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
+static CLIP_WATCH: AtomicU64 = AtomicU64::new(0);
 
 fn clamp_size(width: f64, height: f64) -> (f64, f64) {
     (width.clamp(MIN_W, MAX_W), height.clamp(MIN_H, MAX_H))
@@ -67,7 +75,7 @@ enum OpenPlace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClipPlace {
     NearAnchor,
-    Place,
+    NearCursor,
 }
 
 fn decide_open_place(pinned: bool, visible: bool, covers: bool, has_saved: bool) -> OpenPlace {
@@ -92,7 +100,7 @@ fn decide_clipboard_place(has_anchor: bool) -> ClipPlace {
     if has_anchor {
         ClipPlace::NearAnchor
     } else {
-        ClipPlace::Place
+        ClipPlace::NearCursor
     }
 }
 
@@ -135,7 +143,7 @@ fn center_top(
 
 const INPUT_GAP: f64 = 10.0;
 
-/// Логические координаты окна у поля ввода: сверху, иначе снизу, иначе прижать к верху монитора.
+/// Окно у левого края поля: снизу, иначе сверху.
 fn near_field(
     mon_left: f64,
     mon_top: f64,
@@ -143,27 +151,54 @@ fn near_field(
     mon_height: f64,
     field_left: f64,
     field_top: f64,
-    field_right: f64,
+    _field_right: f64,
     field_bottom: f64,
     width: f64,
     height: f64,
 ) -> (f64, f64) {
     let mon_right = mon_left + mon_width;
     let mon_bottom = mon_top + mon_height;
-    let field_mid = (field_left + field_right) / 2.0;
-    let mut x = field_mid - width / 2.0;
+    let mut x = field_left;
     let above = field_top - height - INPUT_GAP;
     let below = field_bottom + INPUT_GAP;
-    let mut y = if above >= mon_top {
-        above
-    } else if below + height <= mon_bottom {
+    let mut y = if below + height <= mon_bottom {
         below
+    } else if above >= mon_top {
+        above
     } else {
-        above.max(mon_top)
+        below.min((mon_bottom - height).max(mon_top))
     };
     x = x.clamp(mon_left, (mon_right - width).max(mon_left));
     y = y.clamp(mon_top, (mon_bottom - height).max(mon_top));
     (x, y)
+}
+
+/// Окно у курсора, если поле не выбрано. Не влезло справа или снизу — в другую сторону.
+fn near_cursor(
+    mon_left: f64,
+    mon_top: f64,
+    mon_width: f64,
+    mon_height: f64,
+    cursor_x: f64,
+    cursor_y: f64,
+    width: f64,
+    height: f64,
+) -> (f64, f64) {
+    let mon_right = mon_left + mon_width;
+    let mon_bottom = mon_top + mon_height;
+    let x = if cursor_x + INPUT_GAP + width <= mon_right {
+        cursor_x + INPUT_GAP
+    } else {
+        cursor_x - INPUT_GAP - width
+    };
+    let y = if cursor_y + INPUT_GAP + height <= mon_bottom {
+        cursor_y + INPUT_GAP
+    } else {
+        cursor_y - INPUT_GAP - height
+    };
+    clamp_in_monitor(
+        mon_left, mon_top, mon_width, mon_height, x, y, width, height,
+    )
 }
 
 fn window_fixed_size(window: &WebviewWindow) -> (f64, f64) {
@@ -657,21 +692,6 @@ pub fn hide_on_blur(app: &AppHandle) {
     hide_main(app);
 }
 
-/// Компактный буфер всегда закрывается по blur (как Win+V).
-pub fn hide_clipboard_on_blur(app: &AppHandle) {
-    let Some(state) = app.try_state::<AppState>() else {
-        hide_clipboard(app);
-        return;
-    };
-    if *guard(&state.hold_dismiss) {
-        return;
-    }
-    if Instant::now() < *guard(&state.blur_after) {
-        return;
-    }
-    hide_clipboard(app);
-}
-
 pub fn remember(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
@@ -720,6 +740,11 @@ fn apply_feature(features: &mut Features, id: &str, value: bool) -> Result<(), S
 
 pub fn hide_clipboard(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("clipboard") {
+        if let Ok(foreign) = window.hwnd() {
+            unsafe {
+                let _ = ShowWindow(HWND(foreign.0), SW_HIDE);
+            }
+        }
         let _ = window.hide();
     }
 }
@@ -814,22 +839,127 @@ pub fn hide_copied(app: &AppHandle) {
 }
 
 fn show_clip_window(window: &WebviewWindow) {
-    let _ = window.unminimize();
-    let _ = window.set_always_on_top(true);
     let _ = window.set_ignore_cursor_events(false);
+    // Окно не становится активным: выделение в поле не сбрасывается.
+    let _ = window.set_focusable(false);
     fit_shape(window, true);
-    let _ = window.show();
-    let _ = window.set_focus();
+    let Ok(foreign) = window.hwnd() else {
+        let _ = window.show();
+        return;
+    };
+    let hwnd = HWND(foreign.0);
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let next = ex | WS_EX_NOACTIVATE.0 as isize;
+        if next != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        }
+        install_clip_subclass(hwnd);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+
+fn install_clip_subclass(hwnd: HWND) {
+    unsafe {
+        let _ = SetWindowSubclass(hwnd, Some(clip_keep_focus_proc), CLIP_SUBCLASS, 0);
+    }
+}
+
+unsafe extern "system" fn clip_keep_focus_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    if msg == WM_MOUSEACTIVATE {
+        return LRESULT(MA_NOACTIVATE);
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+fn watch_clip_dismiss(app: AppHandle) {
+    let gen = CLIP_WATCH.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::spawn(move || {
+        let mut was_down = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
+        while CLIP_WATCH.load(Ordering::SeqCst) == gen {
+            std::thread::sleep(Duration::from_millis(30));
+            let Some(window) = app.get_webview_window("clipboard") else {
+                return;
+            };
+            if !window.is_visible().unwrap_or(false) {
+                return;
+            }
+            let down = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
+            if down && !was_down && !cursor_in_clip(&window) {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || hide_clipboard(&handle));
+                return;
+            }
+            was_down = down;
+        }
+    });
+}
+
+fn cursor_in_clip(window: &WebviewWindow) -> bool {
+    let Ok(foreign) = window.hwnd() else {
+        return true;
+    };
+    unsafe {
+        let mut rect = RECT::default();
+        let mut pt = POINT::default();
+        if GetWindowRect(HWND(foreign.0), &mut rect).is_err() || GetCursorPos(&mut pt).is_err() {
+            return true;
+        }
+        pt.x >= rect.left && pt.x < rect.right && pt.y >= rect.top && pt.y < rect.bottom
+    }
 }
 
 fn place_clipboard(window: &WebviewWindow, anchor: Option<&RECT>) {
     match decide_clipboard_place(anchor.is_some()) {
         ClipPlace::NearAnchor => match anchor {
             Some(rect) if place_near_anchor(window, rect) => {}
-            _ => place(window),
+            _ => place_near_cursor(window),
         },
-        ClipPlace::Place => place(window),
+        ClipPlace::NearCursor => place_near_cursor(window),
     }
+}
+
+fn place_near_cursor(window: &WebviewWindow) {
+    let Some(monitor) = monitor_under_cursor(window) else {
+        return;
+    };
+    let scale = monitor.scale_factor().max(0.5);
+    let mon_pos = monitor.position();
+    let mon_size = monitor.size();
+    let mon_left = mon_pos.x as f64 / scale;
+    let mon_top = mon_pos.y as f64 / scale;
+    let mon_width = mon_size.width as f64 / scale;
+    let mon_height = mon_size.height as f64 / scale;
+    let (width, height) = window_fixed_size(window);
+    let (cursor_x, cursor_y) = window.cursor_position().map(|point| (point.x, point.y)).map_or(
+        (mon_left + mon_width / 2.0, mon_top + mon_height / 2.0),
+        |(x, y)| (x / scale, y / scale),
+    );
+    let (x, y) = near_cursor(
+        mon_left, mon_top, mon_width, mon_height, cursor_x, cursor_y, width, height,
+    );
+    let _ = window.set_size(LogicalSize::new(width, height));
+    set_outer_pos(
+        window,
+        (x * scale).round() as i32,
+        (y * scale).round() as i32,
+    );
 }
 
 /// Alt+V: компактное окно буфера (как Win+V). В main буфер — через open(..., "clipboard").
@@ -850,6 +980,7 @@ pub fn open_clipboard(app: &AppHandle) {
     place_clipboard(&window, anchor.as_ref());
     show_clip_window(&window);
     place_clipboard(&window, anchor.as_ref());
+    watch_clip_dismiss(app.clone());
     defer_boot_place(window.clone(), &CLIP_PLACE_BOOT, anchor);
     let _ = app.emit("clipboard-open", ());
 }
@@ -1201,6 +1332,18 @@ pub fn set_clipboard_layout(
 }
 
 #[tauri::command]
+pub fn set_clipboard_close_on_paste(
+    state: tauri::State<'_, AppState>,
+    value: bool,
+) -> Result<WindowPrefs, String> {
+    let mut prefs = guard(&state.prefs);
+    prefs.clipboard_close_on_paste = value;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
 pub fn set_window_size(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
@@ -1258,6 +1401,30 @@ pub fn set_pinned(
         write_prefs(&state.root, &snapshot)?;
         snapshot
     };
+    arm_dismiss(&state);
+    Ok(snapshot)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WelcomeFlag {
+    pub id: String,
+    pub on: bool,
+}
+
+#[tauri::command]
+pub fn finish_welcome(
+    state: tauri::State<'_, AppState>,
+    features: Vec<WelcomeFlag>,
+) -> Result<WindowPrefs, String> {
+    let snapshot = {
+        let mut prefs = guard(&state.prefs);
+        for feature in &features {
+            apply_feature(&mut prefs.features, &feature.id, feature.on)?;
+        }
+        prefs.welcomed = true;
+        prefs.clone()
+    };
+    write_prefs(&state.root, &snapshot)?;
     arm_dismiss(&state);
     Ok(snapshot)
 }
@@ -1375,7 +1542,8 @@ pub fn app_status(state: tauri::State<'_, AppState>) -> crate::models::AppStatus
 mod tests {
     use super::{
         adopt_taskbar_screen, center_top, clamp_in_monitor, clamp_size, decide_clipboard_place,
-        decide_open_place, dismiss_armed, near_field, prefs_size, ClipPlace, OpenPlace, CLIP_H,
+        decide_open_place, dismiss_armed, near_cursor, near_field, prefs_size, ClipPlace, OpenPlace,
+        CLIP_H,
         CLIP_W, DEFAULT_H, DEFAULT_W, INPUT_GAP, MAX_H, MAX_W, MIN_H, MIN_W,
     };
     use crate::models::WindowPrefs;
@@ -1461,9 +1629,23 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_popup_prefers_anchor_else_place() {
+    fn clipboard_popup_prefers_anchor_else_cursor() {
         assert_eq!(decide_clipboard_place(true), ClipPlace::NearAnchor);
-        assert_eq!(decide_clipboard_place(false), ClipPlace::Place);
+        assert_eq!(decide_clipboard_place(false), ClipPlace::NearCursor);
+    }
+
+    #[test]
+    fn near_cursor_sits_below_right() {
+        let (x, y) = near_cursor(0.0, 0.0, 1920.0, 1080.0, 100.0, 80.0, 360.0, 480.0);
+        assert!((x - (100.0 + INPUT_GAP)).abs() < 0.01);
+        assert!((y - (80.0 + INPUT_GAP)).abs() < 0.01);
+    }
+
+    #[test]
+    fn near_cursor_flips_at_the_edges() {
+        let (x, y) = near_cursor(0.0, 0.0, 1920.0, 1080.0, 1800.0, 1000.0, 360.0, 480.0);
+        assert!((x - (1800.0 - INPUT_GAP - 360.0)).abs() < 0.01);
+        assert!((y - (1000.0 - INPUT_GAP - 480.0)).abs() < 0.01);
     }
 
     #[test]
@@ -1501,20 +1683,20 @@ mod tests {
     }
 
     #[test]
-    fn near_field_prefers_above() {
+    fn near_field_starts_at_input_and_prefers_below() {
         let (x, y) = near_field(
-            0.0, 0.0, 1920.0, 1080.0, 800.0, 700.0, 1000.0, 740.0, 460.0, 640.0,
+            0.0, 0.0, 1920.0, 1080.0, 800.0, 40.0, 1400.0, 80.0, 360.0, 480.0,
         );
-        assert!((x - (900.0 - 230.0)).abs() < 0.01);
-        assert!((y - (700.0 - 640.0 - INPUT_GAP)).abs() < 0.01);
+        assert!((x - 800.0).abs() < 0.01);
+        assert!((y - (80.0 + INPUT_GAP)).abs() < 0.01);
     }
 
     #[test]
-    fn near_field_falls_below_when_no_room_above() {
+    fn near_field_goes_above_when_no_room_below() {
         let (x, y) = near_field(
-            0.0, 0.0, 1920.0, 1080.0, 800.0, 40.0, 1000.0, 80.0, 460.0, 640.0,
+            0.0, 0.0, 1920.0, 1080.0, 800.0, 700.0, 1000.0, 740.0, 460.0, 640.0,
         );
-        assert!((x - 670.0).abs() < 0.01);
-        assert!((y - (80.0 + INPUT_GAP)).abs() < 0.01);
+        assert!((x - 800.0).abs() < 0.01);
+        assert!((y - (700.0 - 640.0 - INPUT_GAP)).abs() < 0.01);
     }
 }

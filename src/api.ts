@@ -13,7 +13,7 @@ import {
   type PanelWifiConfig,
 } from "./panel";
 import { defaultDock, type DockLive, type DockPrefs, type DockSnapshot } from "./features/taskbar/model";
-import { DEFAULT_AI_ENDPOINT, defaultFeatures, defaultUiTheme, type AiConfigStatus, type ChatThread, type ChatTurn, type Clip, type ClipboardLayout, type CursorStatus, type DebugSnapshot, type DeviceBattery, type FeatureId, type GrokUsage, type KeyStatus, type KillResult, type MachineStats, type Note, type ObsidianNote, type OcrResult, type UiTheme, type WindowPrefs } from "./types";
+import { DEFAULT_AI_ENDPOINT, defaultFeatures, defaultUiTheme, type AiConfigStatus, type ChatThread, type ChatTurn, type Clip, type ClipboardLayout, type CursorStatus, type DebugSnapshot, type DeviceBattery, type FeatureId, type Features, type GrokUsage, type KeyStatus, type KillResult, type MachineStats, type Note, type ObsidianNote, type OcrResult, type UiTheme, type WindowPrefs } from "./types";
 
 export function desktop(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -42,6 +42,7 @@ const sampleNotes: Note[] = [
 
 const sampleStats: MachineStats = {
   cpu: 18,
+  cpuName: "Intel Core i7-14700KF",
   cpuTemp: 42,
   cpuWatts: 36,
   cpuMhz: 4800,
@@ -534,7 +535,9 @@ export const api = {
           dock: defaultDock(),
           theme: defaultUiTheme(),
           clipboardLayout: "grid",
+          clipboardCloseOnPaste: true,
           hotkeys: {},
+          welcomed: true,
         }),
   setCloseOutside: (value: boolean) => call<WindowPrefs>("set_close_outside", { value }),
   setRememberLastMode: (value: boolean) => call<WindowPrefs>("set_remember_last_mode", { value }),
@@ -544,11 +547,26 @@ export const api = {
   setTheme: (value: UiTheme) => call<WindowPrefs>("set_theme", { value }),
   setClipboardLayout: (value: ClipboardLayout) =>
     call<WindowPrefs>("set_clipboard_layout", { value }),
+  setClipboardCloseOnPaste: (value: boolean) =>
+    call<WindowPrefs>("set_clipboard_close_on_paste", { value }),
   setWindowSize: (width: number, height: number) =>
     call<WindowPrefs>("set_window_size", { width, height }),
   setAutostart: (value: boolean) => call<WindowPrefs>("set_autostart", { value }),
   setPinned: (value: boolean) => call<WindowPrefs>("set_pinned", { value }),
   setFeature: (id: FeatureId, value: boolean) => call<WindowPrefs>("set_feature", { id, value }),
+  finishWelcome: (features: Features) =>
+    desktop()
+      ? call<WindowPrefs>("finish_welcome", {
+          features: Object.entries(features).map(([id, on]) => ({ id, on })),
+        })
+      : Promise.resolve({
+          closeOutside: false,
+          pinned: false,
+          autostart: false,
+          hotkeyHints: true,
+          features,
+          welcomed: true,
+        }),
   setTaskbarShown: (value: boolean) => call<WindowPrefs>("set_taskbar_shown", { value }),
   setWinMenu: (value: boolean) => call<WindowPrefs>("set_win_menu", { value }),
   setDock: (value: DockPrefs) => call<WindowPrefs>("set_dock", { value }),
@@ -567,8 +585,10 @@ export const api = {
           fullscreen: false,
         }),
   dockActivate: (hwnd: string, minimize: boolean) => call<void>("dock_activate", { hwnd, minimize }),
+  dockLaunch: (path: string) => call<void>("dock_launch", { path }),
   dockClose: (hwnd: string) => call<void>("dock_close", { hwnd }),
   dockStart: () => call<void>("dock_start"),
+  dockSearch: () => call<void>("dock_search"),
   dockTrayClick: (id: string) => call<void>("dock_tray_click", { id }),
   dockPlace: (width: number, height: number, seq: number) =>
     call<number>("dock_place", { width, height, seq }),

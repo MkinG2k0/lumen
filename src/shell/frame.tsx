@@ -1,9 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { NavLink } from "react-router";
 
 import { FeatureIcon, HideIcon, ModeIcon, PinIcon, SettingsIcon } from "../icons";
 import { featureLabel, formatHotkey, resolveHotkey, type Hotkeys } from "../lib/hotkeys";
 import { FEATURES, type FeatureId, type Features, type Mode } from "../types";
 import { NAV, visibleNav } from "./nav";
+import { tabPath } from "./paths";
 
 type Props = {
   mode: Mode;
@@ -13,7 +15,6 @@ type Props = {
   hotkeys?: Hotkeys;
   toast: string;
   shortcutError: string | null;
-  onMode: (mode: Mode) => void;
   onHide: () => void;
   onPin: () => void;
   onDrag: () => void;
@@ -30,7 +31,6 @@ export function Shell({
   hotkeys = {},
   toast,
   shortcutError,
-  onMode,
   onHide,
   onPin,
   onDrag,
@@ -56,12 +56,9 @@ export function Shell({
     <section className="fixed inset-0 overflow-hidden rounded-[18px] border-0 bg-panel motion-safe:animate-[rise_180ms_ease-out]">
       <div className="absolute inset-0 flex min-h-0 flex-col overflow-hidden rounded-[inherit] bg-panel">
       <header className="flex items-center gap-3 px-4 pt-3.5 pb-2">
-        <button
-          className="text-[13px] font-medium tracking-tight text-ink"
-          onClick={() => onMode("home")}
-        >
+        <NavLink to={tabPath("home")} className="text-[13px] font-medium tracking-tight text-ink no-underline">
           Lumen
-        </button>
+        </NavLink>
         <div
           className={`min-w-0 flex-1 select-none flex items-center gap-3 ${pinned ? "cursor-grab" : "cursor-default"}`}
           onMouseDown={(event) => {
@@ -126,7 +123,7 @@ export function Shell({
       <div className={mode === "chat" ? "flex min-h-0 flex-1 flex-col overflow-hidden px-[14px] pt-1 pb-3 [&>*]:min-h-0 [&>*]:flex-1" : "min-h-0 flex-1 overflow-auto px-[14px] pt-1 pb-3"}>{children}</div>
       <nav className={`flex w-full items-stretch px-1.5${hotkeyHints ? " pb-1" : " pb-2.5"}`}>
         {visibleNav(features, navOrder).map((item) => (
-          <NavButton key={item.id} mode={mode} id={item.id} label={item.label} onMode={onMode} />
+          <NavButton key={item.id} id={item.id} label={item.label} />
         ))}
       </nav>
       {hotkeyHints && (
@@ -150,27 +147,17 @@ export function Shell({
   );
 }
 
-function NavButton({
-  mode,
-  id,
-  label,
-  onMode,
-}: {
-  mode: Mode;
-  id: Mode;
-  label: string;
-  onMode: (mode: Mode) => void;
-}) {
+function NavButton({ id, label }: { id: Mode; label: string }) {
   return (
-    <button
-      className="inline-flex h-9 min-w-10 flex-1 items-center justify-center rounded-[10px] border-0 bg-transparent p-0 text-muted [&_svg]:size-5 aria-[current=page]:bg-[color-mix(in_srgb,var(--color-signal)_18%,transparent)] aria-[current=page]:text-signal"
+    <NavLink
+      to={tabPath(id)}
+      end
+      className="inline-flex h-9 min-w-10 flex-1 cursor-pointer items-center justify-center rounded-[10px] border-0 bg-transparent p-0 text-muted no-underline [&_svg]:size-5 aria-[current=page]:bg-[color-mix(in_srgb,var(--color-signal)_18%,transparent)] aria-[current=page]:text-signal"
       title={label}
       aria-label={label}
-      aria-current={mode === id ? "page" : undefined}
-      onClick={() => onMode(id)}
     >
       <ModeIcon mode={id} />
-    </button>
+    </NavLink>
   );
 }
 

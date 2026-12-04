@@ -4,7 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { api, desktop } from "../../api";
 import { DockBar } from "./bar";
-import { SAMPLE_DOCK, clampDock, defaultDock, dockPrefsKey, type DockLive, type DockPrefs, type DockSnapshot } from "./model";
+import { SAMPLE_DOCK, clampDock, defaultDock, dockPrefsKey, edgeIsSide, type DockLive, type DockPrefs, type DockSnapshot } from "./model";
 
 export function DockScreen() {
   if (!desktop()) {
@@ -18,6 +18,7 @@ export function DockScreen() {
 }
 
 function LiveDock() {
+  const role = getCurrentWindow().label === "dock-tools" ? "tools" : "apps";
   const barRef = useRef<HTMLDivElement>(null);
   const [prefs, setPrefs] = useState<DockPrefs>(defaultDock);
   const [shown, setShown] = useState(true);
@@ -76,6 +77,9 @@ function LiveDock() {
     prefs.margin,
     prefs.gap,
     prefs.start,
+    prefs.search,
+    prefs.appsEdge,
+    prefs.toolsPlace,
     prefs.date,
     prefs.seconds,
     prefs.hour24,
@@ -94,20 +98,27 @@ function LiveDock() {
   useLayoutEffect(() => {
     const bar = barRef.current;
     if (!bar || !visible) return;
-    bar.style.width = "max-content";
+    const edge = prefs.appsEdge;
+    const side = edgeIsSide(edge);
+    bar.style.width = side ? `${prefs.height}px` : "max-content";
+    bar.style.height = side ? "max-content" : "";
     bar.style.maxWidth = "none";
-    const natural = bar.scrollWidth;
-    const height = Math.max(bar.offsetHeight, prefs.height);
+    bar.style.maxHeight = "none";
+    const natural = side ? bar.scrollHeight : bar.scrollWidth;
+    const thick = side ? Math.max(bar.offsetWidth, prefs.height) : Math.max(bar.offsetHeight, prefs.height);
     const seq = ++placeSeq.current;
     let cancel = false;
-    void place(natural, height, seq).then((capped) => {
+    void place(natural, thick, seq).then((capped) => {
       if (cancel || seq !== placeSeq.current || !barRef.current) return;
-      if (capped > 0 && natural > capped + 1) barRef.current.style.width = `${Math.round(capped)}px`;
+      if (capped > 0 && natural > capped + 1) {
+        if (side) barRef.current.style.height = `${Math.round(capped)}px`;
+        else barRef.current.style.width = `${Math.round(capped)}px`;
+      }
     });
     return () => {
       cancel = true;
     };
-  }, [shape, visible, prefs]);
+  }, [shape, visible, prefs, role]);
 
   return (
     <div className="dock-host" style={{ opacity: visible ? 1 : 0 }}>
@@ -115,17 +126,25 @@ function LiveDock() {
         barRef={barRef}
         prefs={prefs}
         snapshot={snap}
+        role={role}
+        side={edgeIsSide(prefs.appsEdge)}
         interactive
         showHidden={hidden}
         onToggleHidden={() => setHidden((open) => !open)}
         onActivate={(hwnd, active) => {
           void api.dockActivate(hwnd, prefs.minimizeActive && active);
         }}
+        onLaunch={(path) => {
+          void api.dockLaunch(path);
+        }}
         onClose={(hwnd) => {
           void api.dockClose(hwnd);
         }}
         onStart={() => {
           void api.dockStart();
+        }}
+        onSearch={() => {
+          void api.dockSearch();
         }}
         onTray={(id) => {
           void api.dockTrayClick(id);

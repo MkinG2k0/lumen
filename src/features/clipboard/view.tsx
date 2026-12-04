@@ -55,7 +55,7 @@ export function ClipboardView({
   const clearDisabled = clips.length === 0 || clips.every((clip) => clip.pinned);
 
   return (
-    <div className={popup ? "relative flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-line bg-panel" : "flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1"}>
+    <div className={popup ? "relative flex h-full min-h-0 flex-col overflow-hidden rounded-xl border-0 bg-panel" : "flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1"}>
       {popup ? (
         <header className="flex items-center gap-2 px-3 pt-2.5 pb-1.5">
           <span className="text-[13px] font-medium tracking-tight text-ink">Буфер обмена</span>
@@ -68,7 +68,7 @@ export function ClipboardView({
             Очистить все
           </button>
           {onHide && (
-            <button className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink" title="Скрыть" aria-label="Скрыть" onClick={onHide}>
+            <button className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted outline-none focus-visible:outline-none hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink" title="Скрыть" aria-label="Скрыть" onClick={onHide}>
               <HideIcon />
             </button>
           )}
@@ -84,7 +84,7 @@ export function ClipboardView({
               onChange={(event) => setQuery(event.target.value)}
             />
             <button
-              className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink shrink-0"
+              className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted outline-none focus-visible:outline-none hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink shrink-0"
               title="Очистить"
               aria-label="Очистить"
               onClick={onClear}
@@ -96,13 +96,15 @@ export function ClipboardView({
         </>
       )}
       {popup && (
-        <input
-          className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-[13px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))] mx-3 mb-1.5"
-          aria-label="Поиск по буферу"
-          placeholder="Поиск"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />
+        <div className="px-3 pb-1.5">
+          <input
+            className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-[13px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
+            aria-label="Поиск по буферу"
+            placeholder="Поиск"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </div>
       )}
       {visible.length === 0 && (
         <p className="px-1 pt-[22px] pb-2 text-[13px] leading-normal text-muted">
@@ -283,7 +285,7 @@ function ClipCard({
           {showExpand && (
             <button
               type="button"
-              className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
+              className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted outline-none focus-visible:outline-none hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
               title={open ? "Свернуть" : "Весь текст"}
               aria-label={open ? "Свернуть" : "Весь текст"}
               onClick={(event) => {
@@ -297,7 +299,7 @@ function ClipCard({
           {canObsidian && onSaveToObsidian ? (
             <button
               type="button"
-              className={`inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink${feedbackClass(newState)}`}
+              className={`inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted outline-none focus-visible:outline-none hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink${feedbackClass(newState)}`}
               title={
                 newState === "ok"
                   ? "Добавлено"
@@ -324,7 +326,7 @@ function ClipCard({
           {canAppend && onAppendToLast ? (
             <button
               type="button"
-              className={`inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink${feedbackClass(lastState)}`}
+              className={`inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted outline-none focus-visible:outline-none hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink${feedbackClass(lastState)}`}
               title={
                 lastState === "ok"
                   ? "Добавлено"
@@ -350,7 +352,7 @@ function ClipCard({
           ) : null}
           <button
             type="button"
-            className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
+            className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted outline-none focus-visible:outline-none hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
             title={clip.pinned ? "Открепить" : "Закрепить"}
             aria-label={clip.pinned ? "Открепить" : "Закрепить"}
             aria-pressed={clip.pinned}
@@ -363,7 +365,7 @@ function ClipCard({
           </button>
           <button
             type="button"
-            className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
+            className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted outline-none focus-visible:outline-none hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
             title="Удалить"
             aria-label="Удалить"
             onClick={(event) => {

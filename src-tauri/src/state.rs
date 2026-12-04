@@ -13,6 +13,10 @@ pub struct AppState {
     pub root: PathBuf,
     pub shortcut_error: Mutex<Option<String>>,
     pub paste_hwnd: Mutex<isize>,
+    /// Дочернее окно с кареткой в момент Alt+V (виджет страницы, не только рамка).
+    pub paste_focus: Mutex<isize>,
+    /// Сырой IStream с элементом UI Automation. 0 — не запоминали.
+    pub paste_stream: Mutex<isize>,
     pub dismiss_on_blur: Mutex<bool>,
     pub blur_after: Mutex<Instant>,
     /// Растёт при возврате фокуса — отменяет отложенное скрытие по blur.

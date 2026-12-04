@@ -46,6 +46,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, DestroyIcon, DrawIconEx, EnumChildWindows, EnumWindows, FindWindowExW,
     FindWindowW, GetAncestor, GetClassLongPtrW, GetClassNameW, GetClientRect, GetCursorPos,
+    GetWindow, GW_OWNER,
     GetForegroundWindow, GetLastActivePopup, GetWindowLongPtrW, GetWindowTextLengthW,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
     SendMessageTimeoutW, SendNotifyMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
@@ -53,7 +54,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GCLP_HICONSM, GWL_EXSTYLE, GWL_STYLE, HICON, HWND_TOPMOST, SC_MINIMIZE, SIZE_MINIMIZED,
     SMTO_ABORTIFHUNG, SMTO_BLOCK, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE,
-    WINDOWPOS, WINDOW_EX_STYLE, WM_CLOSE, WM_GETICON, WM_NCDESTROY, WM_SIZE, WM_SYSCOMMAND,
+    SW_SHOWNORMAL, WINDOWPOS, WINDOW_EX_STYLE, WM_CLOSE, WM_GETICON, WM_NCDESTROY, WM_SIZE, WM_SYSCOMMAND,
     WM_WINDOWPOSCHANGING, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_NOACTIVATE,
     WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZE,
     WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
@@ -76,6 +77,9 @@ pub struct DockApp {
     pub title: String,
     pub icon: String,
     pub active: bool,
+    /// Ярлык закреплённой кнопки без открытого окна.
+    #[serde(default)]
+    pub launch: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -108,13 +112,11 @@ pub struct DockLive {
 }
 
 static ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
-static PLACED: Mutex<Option<Placed>> = Mutex::new(None);
 static SHOWN: AtomicBool = AtomicBool::new(false);
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 static REVEALED: AtomicBool = AtomicBool::new(true);
 static SLIDE_GEN: AtomicU64 = AtomicU64::new(0);
 static ARMED: AtomicBool = AtomicBool::new(false);
-static PLACE_SEQ: AtomicU64 = AtomicU64::new(0);
 static DOCK_HWND: AtomicIsize = AtomicIsize::new(0);
 static RESTORING: AtomicBool = AtomicBool::new(false);
 const DOCK_BAR_SUBCLASS: usize = 0x4C55_4D44;
@@ -135,7 +137,9 @@ struct Bounds {
 struct Placed {
     logical_w: f64,
     logical_h: f64,
+    rest_x: i32,
     rest_y: i32,
+    rest_w: i32,
     rest_h: i32,
     margin_px: i32,
     peek_px: i32,
@@ -144,7 +148,42 @@ struct Placed {
     mon_w: i32,
     mon_h: i32,
     zone_px: i32,
+    /// 0 низ, 1 верх, 2 лево, 3 право.
+    edge: u8,
     bounds: Bounds,
+}
+
+const APPS_LABEL: &str = "dock";
+const TOOLS_LABEL: &str = "dock-tools";
+
+fn placed_map() -> &'static Mutex<HashMap<String, Placed>> {
+    static MAP: OnceLock<Mutex<HashMap<String, Placed>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn place_seqs() -> &'static Mutex<HashMap<String, u64>> {
+    static MAP: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn hwnd_labels() -> &'static Mutex<HashMap<isize, String>> {
+    static MAP: OnceLock<Mutex<HashMap<isize, String>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn placed_get(label: &str) -> Option<Placed> {
+    placed_map()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .get(label)
+        .copied()
+}
+
+fn placed_set(label: &str, slot: Placed) {
+    placed_map()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .insert(label.to_string(), slot);
 }
 
 fn icon_cache() -> &'static Mutex<HashMap<String, String>> {
@@ -162,22 +201,27 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
         REVEALED.store(false, Ordering::SeqCst);
     }
     let show = dock_visible(prefs.taskbar_shown, prefs.dock.enabled);
-    if let Some(window) = app.get_webview_window("dock") {
+    let fresh = show && !SHOWN.swap(true, Ordering::SeqCst);
+    if !show && SHOWN.swap(false, Ordering::SeqCst) {
+        EPOCH.fetch_add(1, Ordering::SeqCst);
+    }
+    for label in [APPS_LABEL, TOOLS_LABEL] {
+        let Some(window) = app.get_webview_window(label) else {
+            continue;
+        };
         if show {
-            let fresh = !SHOWN.swap(true, Ordering::SeqCst);
-            let (width, _) = remembered_size(prefs.dock.height);
+            let (width, _) = remembered_size(label, prefs.dock.height);
             let height = prefs.dock.height as f64;
             if place_dock(&window, &prefs.dock, width, height).is_some() {
                 show_placed(app, &window);
             }
-            if fresh {
-                let epoch = EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
-                settle(app.clone(), epoch);
-            }
-        } else if SHOWN.swap(false, Ordering::SeqCst) {
-            EPOCH.fetch_add(1, Ordering::SeqCst);
+        } else {
             let _ = window.hide();
         }
+    }
+    if fresh {
+        let epoch = EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
+        settle(app.clone(), epoch);
     }
     arm_hotzone(app);
     let live = DockLive {
@@ -185,24 +229,28 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
         dock: prefs.dock.clone(),
     };
     let _ = app.emit("dock-prefs", &live);
-    if let Some(dock) = app.get_webview_window("dock") {
-        let _ = dock.emit("dock-prefs", &live);
+    for label in [APPS_LABEL, TOOLS_LABEL] {
+        if let Some(dock) = app.get_webview_window(label) {
+            let _ = dock.emit("dock-prefs", &live);
+        }
     }
 }
 
 #[tauri::command]
 pub fn dock_place(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     width: f64,
     height: f64,
     seq: u64,
 ) -> f64 {
-    if !claim_place_seq(seq) {
-        return remembered_logical();
+    let label = window.label().to_string();
+    if !claim_place_seq(&label, seq) {
+        return remembered_logical(&label);
     }
     let prefs = guard(&state.prefs).dock.clone();
-    let Some(window) = app.get_webview_window("dock") else {
+    let Some(window) = app.get_webview_window(&label) else {
         return 0.0;
     };
     // Высоту берём из сохранённых настроек: замер окна часто ещё старый и откатывал ползунок.
@@ -216,17 +264,14 @@ pub fn dock_place(
     logical
 }
 
-fn claim_place_seq(seq: u64) -> bool {
-    let mut current = PLACE_SEQ.load(Ordering::SeqCst);
-    loop {
-        if seq < current {
-            return false;
-        }
-        match PLACE_SEQ.compare_exchange(current, seq, Ordering::SeqCst, Ordering::SeqCst) {
-            Ok(_) => return true,
-            Err(now) => current = now,
-        }
+fn claim_place_seq(label: &str, seq: u64) -> bool {
+    let mut map = place_seqs().lock().unwrap_or_else(|err| err.into_inner());
+    let current = map.get(label).copied().unwrap_or(0);
+    if seq < current {
+        return false;
     }
+    map.insert(label.to_string(), seq);
+    true
 }
 
 pub(crate) fn prefer_saved_height(saved: u32, measured: f64) -> f64 {
@@ -240,23 +285,21 @@ pub(crate) fn prefer_saved_height(saved: u32, measured: f64) -> f64 {
     }
 }
 
-fn remembered_logical() -> f64 {
-    PLACED
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .map(|slot| slot.logical_w)
-        .unwrap_or(0.0)
+fn remembered_logical(label: &str) -> f64 {
+    placed_get(label).map(|slot| slot.logical_w).unwrap_or(0.0)
 }
 
-fn remembered_size(fallback_h: u32) -> (f64, f64) {
-    PLACED
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
+fn remembered_size(label: &str, fallback_h: u32) -> (f64, f64) {
+    placed_get(label)
         .map(|slot| (slot.logical_w, slot.logical_h))
-        .unwrap_or((720.0, fallback_h as f64))
+        .unwrap_or(if label == TOOLS_LABEL {
+            (280.0, fallback_h as f64)
+        } else {
+            (720.0, fallback_h as f64)
+        })
 }
 
-/// Низ по центру в физических пикселях.
+/// Панель у выбранного края. Приложения по центру, значки у конца края.
 /// LogicalPosition до первого show берёт scale 1 и поднимает окно вверх,
 /// а WebView2 после show иногда возвращает позицию по умолчанию.
 fn place_dock(
@@ -272,6 +315,8 @@ fn place_dock(
         return None;
     };
     SLIDE_GEN.fetch_add(1, Ordering::SeqCst);
+    let label = window.label().to_string();
+    let (edge, end) = bar_place(&label, prefs);
     let pos = monitor.position();
     let size = monitor.size();
     let scale = monitor.scale_factor();
@@ -280,7 +325,7 @@ fn place_dock(
     } else {
         1.0
     };
-    let (x, y, w, h, logical) = dock_bounds(
+    let (mut x, mut y, w, h, logical) = dock_bounds(
         pos.x,
         pos.y,
         size.width,
@@ -289,23 +334,47 @@ fn place_dock(
         width,
         height,
         prefs.margin,
+        edge,
+        end,
     );
-    let mon_h = size.height.max(1) as f64;
-    let height_px = (height * scale).round().clamp(1.0, mon_h);
-    let margin_px = (prefs.margin as f64 * scale)
-        .round()
-        .clamp(0.0, (mon_h - height_px).max(0.0)) as i32;
-    let peek_px = dock_peek_px(scale);
+    let apps_slot = placed_get(APPS_LABEL);
+    let mut edge = edge;
+    if label == TOOLS_LABEL {
+        if let Some(apps) = apps_slot {
+            let gap = (8.0 * scale).round().max(4.0) as i32;
+            let (bx, by) = dock_beside(
+                (apps.rest_x, apps.rest_y, apps.rest_w, apps.rest_h),
+                (w, h),
+                parse_place(&prefs.tools_place),
+                gap,
+            );
+            x = bx;
+            y = by;
+            edge = edge_from(apps.edge);
+        }
+    }
+    let margin_px = dock_margin_px(prefs.margin, scale, edge, size.width, size.height, w, h);
+    let peek_px = dock_peek_px(prefs.peek, scale);
     let revealed = !prefs.auto_hide || REVEALED.load(Ordering::SeqCst);
-    let (applied_y, applied_h) =
-        dock_applied_box(y, h, margin_px, peek_px, prefs.auto_hide, revealed);
+    let (applied_x, applied_y, applied_w, applied_h) = if label == TOOLS_LABEL {
+        if let Some(apps) = placed_get(APPS_LABEL) {
+            follow_apps(&apps, (x, y, w, h), prefs.auto_hide, revealed)
+        } else {
+            dock_applied_rect(x, y, w, h, edge, margin_px, peek_px, prefs.auto_hide, revealed)
+        }
+    } else {
+        dock_applied_rect(x, y, w, h, edge, margin_px, peek_px, prefs.auto_hide, revealed)
+    };
+    let span = size.height.max(size.width).max(1) as f64;
     let zone_px = (prefs.reveal_zone as f64 * scale)
         .round()
-        .clamp(1.0, mon_h.max(1.0)) as i32;
+        .clamp(1.0, span) as i32;
     let placed = Placed {
         logical_w: width,
         logical_h: height,
+        rest_x: x,
         rest_y: y,
+        rest_w: w,
         rest_h: h,
         margin_px,
         peek_px,
@@ -314,34 +383,82 @@ fn place_dock(
         mon_w: size.width.max(1) as i32,
         mon_h: size.height.max(1) as i32,
         zone_px,
+        edge: edge as u8,
         bounds: Bounds {
-            x,
+            x: applied_x,
             y: applied_y,
-            w,
+            w: applied_w,
             h: applied_h,
         },
     };
-    *PLACED.lock().unwrap_or_else(|err| err.into_inner()) = Some(placed);
+    placed_set(&label, placed);
+    if let Ok(foreign) = window.hwnd() {
+        hwnd_labels()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .insert(foreign.0 as isize, label.clone());
+        DOCK_HWND.store(foreign.0 as isize, Ordering::SeqCst);
+    }
     apply_bounds(window, placed.bounds);
+    if label == APPS_LABEL {
+        stick_tools(window, &placed, prefs, scale);
+    }
     Some(logical)
 }
 
-/// Насколько окно уезжает за нижний край: на экране остаётся тонкая полоска.
+fn stick_tools(window: &tauri::WebviewWindow, apps: &Placed, prefs: &DockPrefs, scale: f64) {
+    let Some(mut tools) = placed_get(TOOLS_LABEL) else {
+        return;
+    };
+    let gap = (8.0 * scale).round().max(4.0) as i32;
+    let (x, y) = dock_beside(
+        (apps.rest_x, apps.rest_y, apps.rest_w, apps.rest_h),
+        (tools.rest_w, tools.rest_h),
+        parse_place(&prefs.tools_place),
+        gap,
+    );
+    tools.rest_x = x;
+    tools.rest_y = y;
+    tools.edge = apps.edge;
+    let revealed = !prefs.auto_hide || REVEALED.load(Ordering::SeqCst);
+    let (ax, ay, aw, ah) = follow_apps(
+        apps,
+        (x, y, tools.rest_w, tools.rest_h),
+        prefs.auto_hide,
+        revealed,
+    );
+    tools.bounds = Bounds {
+        x: ax,
+        y: ay,
+        w: aw,
+        h: ah,
+    };
+    placed_set(TOOLS_LABEL, tools);
+    if let Some(tools_window) = window.app_handle().get_webview_window(TOOLS_LABEL) {
+        apply_bounds(&tools_window, tools.bounds);
+    }
+}
+
+fn bar_place(_label: &str, prefs: &DockPrefs) -> (DockEdge, bool) {
+    (parse_edge(&prefs.apps_edge), false)
+}
+
+/// Верх спрятанного окна. `peek == 0` — верх совпадает с нижним краем экрана.
 pub(crate) fn dock_peek_y(rest_y: i32, height: i32, margin_px: i32, peek: i32) -> i32 {
-    let peek = peek.clamp(1, height.max(1));
+    let peek = peek.clamp(0, height.max(0));
     rest_y + height + margin_px - peek
 }
 
-fn dock_peek_px(scale: f64) -> i32 {
+fn dock_peek_px(logical: u32, scale: f64) -> i32 {
     let scale = if scale.is_finite() {
         scale.max(0.5)
     } else {
         1.0
     };
-    (4.0 * scale).round().clamp(4.0, 12.0) as i32
+    (logical as f64 * scale).round().max(0.0) as i32
 }
 
-/// Высота и верх окна: спрятанный тулбар — только полоска, без лишнего поля под тень.
+/// Высота и верх окна. Свёрнутый тулбар — полоска `peek` или целиком за краем.
 pub(crate) fn dock_applied_box(
     rest_y: i32,
     rest_h: i32,
@@ -351,10 +468,19 @@ pub(crate) fn dock_applied_box(
     revealed: bool,
 ) -> (i32, i32) {
     if auto_hide && !revealed {
-        (
-            dock_peek_y(rest_y, rest_h, margin_px, peek_px),
-            peek_px.clamp(1, rest_h.max(1)),
-        )
+        let peek = peek_px.clamp(0, rest_h.max(0));
+        if peek == 0 {
+            // Ниже края с запасом: окно в 1px на самой границе иногда рисует волосок.
+            (
+                rest_y
+                    .saturating_add(rest_h)
+                    .saturating_add(margin_px.max(0))
+                    .saturating_add(8),
+                1,
+            )
+        } else {
+            (dock_peek_y(rest_y, rest_h, margin_px, peek), peek)
+        }
     } else if auto_hide {
         (rest_y, rest_h.saturating_add(margin_px.max(0)))
     } else {
@@ -464,19 +590,30 @@ fn arm_hotzone(app: &AppHandle) {
 }
 
 fn cursor_wants_dock() -> Option<bool> {
-    let slot = (*PLACED.lock().unwrap_or_else(|err| err.into_inner()))?;
+    let slots: Vec<Placed> = placed_map()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .values()
+        .copied()
+        .collect();
+    if slots.is_empty() {
+        return None;
+    }
     let mut point = POINT::default();
     unsafe { GetCursorPos(&mut point).ok()? };
-    Some(dock_wants_open(
-        point.x,
-        point.y,
-        slot.mon_x,
-        slot.mon_y,
-        slot.mon_w,
-        slot.mon_h,
-        slot.zone_px,
-        (slot.bounds.x, slot.bounds.y, slot.bounds.w, slot.bounds.h),
-    ))
+    Some(slots.iter().any(|slot| {
+        dock_hot(
+            point.x,
+            point.y,
+            slot.mon_x,
+            slot.mon_y,
+            slot.mon_w,
+            slot.mon_h,
+            slot.zone_px,
+            edge_from(slot.edge),
+            (slot.bounds.x, slot.bounds.y, slot.bounds.w, slot.bounds.h),
+        )
+    }))
 }
 
 fn post_slide(app: &AppHandle, open: bool) {
@@ -531,6 +668,98 @@ fn dock_monitor(window: &tauri::WebviewWindow, which: &str) -> Option<tauri::Mon
         .or_else(|| monitors.into_iter().next())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DockEdge {
+    Bottom = 0,
+    Top = 1,
+    Left = 2,
+    Right = 3,
+}
+
+pub(crate) fn parse_edge(value: &str) -> DockEdge {
+    match value {
+        "top" => DockEdge::Top,
+        "left" => DockEdge::Left,
+        "right" => DockEdge::Right,
+        _ => DockEdge::Bottom,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToolsPlace {
+    Right,
+    Left,
+    Above,
+    Below,
+}
+
+pub(crate) fn parse_place(value: &str) -> ToolsPlace {
+    match value {
+        "left" => ToolsPlace::Left,
+        "above" => ToolsPlace::Above,
+        "below" => ToolsPlace::Below,
+        _ => ToolsPlace::Right,
+    }
+}
+
+/// Значки рядом с панелью приложений, не у края экрана.
+pub(crate) fn dock_beside(
+    apps: (i32, i32, i32, i32),
+    tools: (i32, i32),
+    place: ToolsPlace,
+    gap: i32,
+) -> (i32, i32) {
+    let (ax, ay, aw, ah) = apps;
+    let (tw, th) = tools;
+    let gap = gap.max(0);
+    match place {
+        ToolsPlace::Right => (ax.saturating_add(aw).saturating_add(gap), ay + (ah - th) / 2),
+        ToolsPlace::Left => (ax.saturating_sub(tw).saturating_sub(gap), ay + (ah - th) / 2),
+        ToolsPlace::Above => (ax + (aw - tw) / 2, ay.saturating_sub(th).saturating_sub(gap)),
+        ToolsPlace::Below => (ax + (aw - tw) / 2, ay.saturating_add(ah).saturating_add(gap)),
+    }
+}
+
+fn follow_apps(apps: &Placed, tools: (i32, i32, i32, i32), auto_hide: bool, revealed: bool) -> (i32, i32, i32, i32) {
+    let (ax, ay, _, _) = dock_applied_rect(
+        apps.rest_x,
+        apps.rest_y,
+        apps.rest_w,
+        apps.rest_h,
+        edge_from(apps.edge),
+        apps.margin_px,
+        apps.peek_px,
+        auto_hide,
+        revealed,
+    );
+    let (x, y, w, h) = tools;
+    (x + ax - apps.rest_x, y + ay - apps.rest_y, w, h)
+}
+
+fn edge_from(code: u8) -> DockEdge {
+    match code {
+        1 => DockEdge::Top,
+        2 => DockEdge::Left,
+        3 => DockEdge::Right,
+        _ => DockEdge::Bottom,
+    }
+}
+
+fn dock_margin_px(margin: u32, scale: f64, edge: DockEdge, mon_w: u32, mon_h: u32, w: i32, h: i32) -> i32 {
+    let scale = if scale.is_finite() { scale.max(0.5) } else { 1.0 };
+    let cross = match edge {
+        DockEdge::Left | DockEdge::Right => mon_w.max(1) as f64,
+        _ => mon_h.max(1) as f64,
+    };
+    let thick = match edge {
+        DockEdge::Left | DockEdge::Right => w.max(1) as f64,
+        _ => h.max(1) as f64,
+    };
+    (margin as f64 * scale)
+        .round()
+        .clamp(0.0, (cross - thick).max(0.0)) as i32
+}
+
 pub(crate) fn dock_bounds(
     origin_x: i32,
     origin_y: i32,
@@ -540,6 +769,8 @@ pub(crate) fn dock_bounds(
     logical_w: f64,
     logical_h: f64,
     margin: u32,
+    edge: DockEdge,
+    end: bool,
 ) -> (i32, i32, i32, i32, f64) {
     let scale = if scale.is_finite() {
         scale.max(0.5)
@@ -558,23 +789,147 @@ pub(crate) fn dock_bounds(
     };
     let mon_w = mon_w.max(1) as f64;
     let mon_h = mon_h.max(1) as f64;
-    let pad = (8.0 * scale).min((mon_w - 1.0).max(0.0));
-    let width = (logical_w * scale)
-        .round()
-        .clamp(1.0, (mon_w - pad).max(1.0));
-    let height = (logical_h * scale).round().clamp(1.0, mon_h);
+    let vertical = matches!(edge, DockEdge::Left | DockEdge::Right);
+    let span = if vertical { mon_h } else { mon_w };
+    let cross = if vertical { mon_w } else { mon_h };
+    let pad = (8.0 * scale).min((span - 1.0).max(0.0));
+    let long = (logical_w * scale).round().clamp(1.0, (span - pad).max(1.0));
+    let thick = (logical_h * scale).round().clamp(1.0, cross.max(1.0));
+    let (width, height) = if vertical { (thick, long) } else { (long, thick) };
     let margin_px = (margin as f64 * scale)
         .round()
-        .clamp(0.0, (mon_h - height).max(0.0));
-    let x = origin_x as f64 + (mon_w - width) / 2.0;
-    let y = origin_y as f64 + mon_h - height - margin_px;
+        .clamp(0.0, (cross - thick).max(0.0));
+    let along = if end {
+        span - long - margin_px
+    } else {
+        (span - long) / 2.0
+    };
+    let (x, y) = match edge {
+        DockEdge::Bottom => (origin_x as f64 + along, origin_y as f64 + mon_h - thick - margin_px),
+        DockEdge::Top => (origin_x as f64 + along, origin_y as f64 + margin_px),
+        DockEdge::Left => (origin_x as f64 + margin_px, origin_y as f64 + along),
+        DockEdge::Right => (
+            origin_x as f64 + mon_w - thick - margin_px,
+            origin_y as f64 + along,
+        ),
+    };
     (
         x.round() as i32,
         y.round() as i32,
         width.round() as i32,
         height.round() as i32,
-        width / scale,
+        long / scale,
     )
+}
+
+pub(crate) fn dock_applied_rect(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    edge: DockEdge,
+    margin_px: i32,
+    peek_px: i32,
+    auto_hide: bool,
+    revealed: bool,
+) -> (i32, i32, i32, i32) {
+    if edge == DockEdge::Bottom {
+        let (ay, ah) = dock_applied_box(y, h, margin_px, peek_px, auto_hide, revealed);
+        return (x, ay, w, ah.max(1));
+    }
+    let margin = margin_px.max(0);
+    if auto_hide && !revealed {
+        let peek = peek_px.clamp(0, match edge {
+            DockEdge::Left | DockEdge::Right => w.max(0),
+            _ => h.max(0),
+        });
+        if peek == 0 {
+            return match edge {
+                DockEdge::Top => (x, y.saturating_sub(margin).saturating_sub(h).saturating_sub(8), w, 1),
+                DockEdge::Left => (x.saturating_sub(margin).saturating_sub(w).saturating_sub(8), y, 1, h),
+                DockEdge::Right => (x.saturating_add(w).saturating_add(margin).saturating_add(8), y, 1, h),
+                DockEdge::Bottom => (x, y, w, h.max(1)),
+            };
+        }
+        return match edge {
+            DockEdge::Top => (x, y.saturating_sub(margin), w, peek),
+            DockEdge::Left => (x.saturating_sub(margin), y, peek, h),
+            DockEdge::Right => (x.saturating_add(w).saturating_add(margin).saturating_sub(peek), y, peek, h),
+            DockEdge::Bottom => (x, y, w, h.max(1)),
+        };
+    }
+    if auto_hide {
+        return match edge {
+            DockEdge::Top => (x, y.saturating_sub(margin), w, h.saturating_add(margin).max(1)),
+            DockEdge::Left => (x.saturating_sub(margin), y, w.saturating_add(margin).max(1), h),
+            DockEdge::Right => (x, y, w.saturating_add(margin).max(1), h),
+            DockEdge::Bottom => (x, y, w, h.max(1)),
+        };
+    }
+    (x, y, w.max(1), h.max(1))
+}
+
+/// Сдвигает панель приложений, если она наехала на значки у того же края.
+pub(crate) fn dock_unoverlap(
+    edge: DockEdge,
+    apps: (i32, i32, i32, i32),
+    tools: (i32, i32, i32, i32),
+) -> (i32, i32) {
+    let (ax, ay, aw, ah) = apps;
+    let (tx, ty, tw, th) = tools;
+    let gap = 8;
+    if ax.saturating_add(aw) <= tx || tx.saturating_add(tw) <= ax || ay.saturating_add(ah) <= ty || ty.saturating_add(th) <= ay {
+        return (ax, ay);
+    }
+    match edge {
+        DockEdge::Bottom | DockEdge::Top => {
+            if tx >= ax {
+                (tx.saturating_sub(aw).saturating_sub(gap), ay)
+            } else {
+                (tx.saturating_add(tw).saturating_add(gap), ay)
+            }
+        }
+        DockEdge::Left | DockEdge::Right => {
+            if ty >= ay {
+                (ax, ty.saturating_sub(ah).saturating_sub(gap))
+            } else {
+                (ax, ty.saturating_add(th).saturating_add(gap))
+            }
+        }
+    }
+}
+
+pub(crate) fn dock_hot(
+    x: i32,
+    y: i32,
+    mon_x: i32,
+    mon_y: i32,
+    mon_w: i32,
+    mon_h: i32,
+    zone_px: i32,
+    edge: DockEdge,
+    dock: (i32, i32, i32, i32),
+) -> bool {
+    if edge == DockEdge::Bottom {
+        return dock_wants_open(x, y, mon_x, mon_y, mon_w, mon_h, zone_px, dock);
+    }
+    let zone = zone_px.max(1);
+    let in_zone = match edge {
+        DockEdge::Top => {
+            x >= mon_x && x < mon_x.saturating_add(mon_w.max(0)) && y >= mon_y && y < mon_y.saturating_add(zone)
+        }
+        DockEdge::Left => {
+            y >= mon_y && y < mon_y.saturating_add(mon_h.max(0)) && x >= mon_x && x < mon_x.saturating_add(zone)
+        }
+        DockEdge::Right => {
+            let right = mon_x.saturating_add(mon_w);
+            y >= mon_y && y < mon_y.saturating_add(mon_h.max(0)) && x >= right.saturating_sub(zone) && x < right
+        }
+        DockEdge::Bottom => false,
+    };
+    let (dx, dy, dw, dh) = dock;
+    let over = dw > 0 && dh > 0 && x >= dx && x < dx.saturating_add(dw) && y >= dy && y < dy.saturating_add(dh);
+    in_zone || over
 }
 
 fn apply_bounds(window: &tauri::WebviewWindow, bounds: Bounds) {
@@ -711,26 +1066,28 @@ fn blank_caption(hwnd: HWND) -> bool {
     }
 }
 
+fn subclassed_hwnds() -> &'static Mutex<HashSet<isize>> {
+    static SET: OnceLock<Mutex<HashSet<isize>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
 fn install_dock_subclass(hwnd: HWND) {
     let key = hwnd.0 as isize;
     if key == 0 {
         return;
     }
-    let current = DOCK_HWND.load(Ordering::SeqCst);
-    if current == key {
-        return;
-    }
-    if current != 0 {
-        let previous = HWND(current as *mut std::ffi::c_void);
-        unsafe {
-            if IsWindow(Some(previous)).as_bool() {
-                return;
-            }
+    {
+        let mut set = subclassed_hwnds().lock().unwrap_or_else(|err| err.into_inner());
+        if !set.insert(key) {
+            return;
         }
     }
     let ok = unsafe { SetWindowSubclass(hwnd, Some(dock_bar_proc), DOCK_BAR_SUBCLASS, 0) };
-    if ok.as_bool() {
-        DOCK_HWND.store(key, Ordering::SeqCst);
+    if !ok.as_bool() {
+        subclassed_hwnds()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .remove(&key);
     }
 }
 
@@ -757,6 +1114,10 @@ unsafe extern "system" fn dock_bar_proc(
         }
         WM_SIZE if wparam.0 == SIZE_MINIMIZED as usize => pull_dock_hwnd(hwnd),
         WM_NCDESTROY => {
+            subclassed_hwnds()
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .remove(&(hwnd.0 as isize));
             if DOCK_HWND.load(Ordering::SeqCst) == hwnd.0 as isize {
                 DOCK_HWND.store(0, Ordering::SeqCst);
             }
@@ -770,8 +1131,20 @@ unsafe extern "system" fn dock_bar_proc(
 }
 
 fn dock_hwnd_needs_restore() -> bool {
-    let raw = DOCK_HWND.load(Ordering::SeqCst);
-    if raw == 0 || RESTORING.load(Ordering::SeqCst) {
+    if RESTORING.load(Ordering::SeqCst) {
+        return false;
+    }
+    let raws: Vec<isize> = hwnd_labels()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .keys()
+        .copied()
+        .collect();
+    raws.into_iter().any(|raw| hwnd_needs_restore(raw))
+}
+
+fn hwnd_needs_restore(raw: isize) -> bool {
+    if raw == 0 {
         return false;
     }
     let hwnd = HWND(raw as *mut std::ffi::c_void);
@@ -788,8 +1161,13 @@ fn dock_hwnd_needs_restore() -> bool {
 }
 
 fn pull_dock_back() {
-    let raw = DOCK_HWND.load(Ordering::SeqCst);
-    if raw != 0 {
+    let raws: Vec<isize> = hwnd_labels()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .keys()
+        .copied()
+        .collect();
+    for raw in raws {
         pull_dock_hwnd(HWND(raw as *mut std::ffi::c_void));
     }
 }
@@ -804,10 +1182,13 @@ fn pull_dock_hwnd(hwnd: HWND) {
     if RESTORING.swap(true, Ordering::SeqCst) {
         return;
     }
-    let bounds = PLACED
+    let label = hwnd_labels()
         .lock()
         .unwrap_or_else(|err| err.into_inner())
-        .map(|slot| slot.bounds);
+        .get(&(hwnd.0 as isize))
+        .cloned()
+        .unwrap_or_else(|| APPS_LABEL.to_string());
+    let bounds = placed_get(&label).map(|slot| slot.bounds);
     if let Some(bounds) = bounds {
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -881,7 +1262,7 @@ fn present_without_focus(window: &tauri::WebviewWindow) {
 }
 
 fn show_placed(app: &AppHandle, window: &tauri::WebviewWindow) {
-    let Some(slot) = *PLACED.lock().unwrap_or_else(|err| err.into_inner()) else {
+    let Some(slot) = placed_get(window.label()) else {
         return;
     };
     apply_bounds(window, slot.bounds);
@@ -912,22 +1293,20 @@ fn settle(app: AppHandle, epoch: u64) {
 }
 
 fn snap_back(app: &AppHandle) {
-    let Some(window) = app.get_webview_window("dock") else {
-        return;
-    };
-    let known = PLACED
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .is_some();
-    if known {
-        show_placed(app, &window);
-        return;
-    }
-    if let Some(state) = app.try_state::<AppState>() {
-        let prefs = guard(&state.prefs).dock.clone();
-        let (width, height) = remembered_size(prefs.height);
-        if place_dock(&window, &prefs, width, height).is_some() {
+    for label in [APPS_LABEL, TOOLS_LABEL] {
+        let Some(window) = app.get_webview_window(label) else {
+            continue;
+        };
+        if placed_get(label).is_some() {
             show_placed(app, &window);
+            continue;
+        }
+        if let Some(state) = app.try_state::<AppState>() {
+            let prefs = guard(&state.prefs).dock.clone();
+            let (width, height) = remembered_size(label, prefs.height);
+            if place_dock(&window, &prefs, width, height).is_some() {
+                show_placed(app, &window);
+            }
         }
     }
 }
@@ -956,24 +1335,79 @@ pub fn dock_reveal(app: AppHandle, state: State<'_, AppState>, open: bool, ms: u
 
 fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) {
     let gen = SLIDE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    let Some(window) = app.get_webview_window("dock") else {
+    let mut motions = Vec::new();
+    for label in [APPS_LABEL, TOOLS_LABEL] {
+        let Some(window) = app.get_webview_window(label) else {
+            continue;
+        };
+        let Some(slot) = placed_get(label) else {
+            continue;
+        };
+        let revealed = !auto_hide || open;
+        let (to_x, to_y, to_w, to_h) = if label == TOOLS_LABEL {
+            if let Some(apps) = placed_get(APPS_LABEL) {
+                follow_apps(
+                    &apps,
+                    (slot.rest_x, slot.rest_y, slot.rest_w, slot.rest_h),
+                    auto_hide,
+                    revealed,
+                )
+            } else {
+                dock_applied_rect(
+                    slot.rest_x,
+                    slot.rest_y,
+                    slot.rest_w,
+                    slot.rest_h,
+                    edge_from(slot.edge),
+                    slot.margin_px,
+                    slot.peek_px,
+                    auto_hide,
+                    revealed,
+                )
+            }
+        } else {
+            dock_applied_rect(
+                slot.rest_x,
+                slot.rest_y,
+                slot.rest_w,
+                slot.rest_h,
+                edge_from(slot.edge),
+                slot.margin_px,
+                slot.peek_px,
+                auto_hide,
+                revealed,
+            )
+        };
+        let frame = window_frame(&window);
+        let from = Bounds {
+            x: frame.map(|rect| rect.left).unwrap_or(slot.bounds.x),
+            y: frame.map(|rect| rect.top).unwrap_or(slot.bounds.y),
+            w: frame.map(|rect| rect.right - rect.left).unwrap_or(slot.bounds.w),
+            h: frame.map(|rect| rect.bottom - rect.top).unwrap_or(slot.bounds.h),
+        };
+        let to = Bounds {
+            x: to_x,
+            y: to_y,
+            w: to_w,
+            h: to_h,
+        };
+        motions.push((label.to_string(), from, to));
+    }
+    if motions.is_empty() {
         return;
-    };
-    let Some(slot) = *PLACED.lock().unwrap_or_else(|err| err.into_inner()) else {
-        return;
-    };
-    let (to_y, to_h) = dock_applied_box(
-        slot.rest_y,
-        slot.rest_h,
-        slot.margin_px,
-        slot.peek_px,
-        auto_hide,
-        !auto_hide || open,
-    );
-    let from_y = window_top(&window).unwrap_or(slot.bounds.y);
-    let from_h = window_height(&window).unwrap_or(slot.bounds.h);
-    if ms == 0 || ((from_y - to_y).abs() <= 1 && (from_h - to_h).abs() <= 1) {
-        move_dock_box(&window, to_y, to_h);
+    }
+    let settled = motions.iter().all(|(_, from, to)| {
+        (from.x - to.x).abs() <= 1
+            && (from.y - to.y).abs() <= 1
+            && (from.w - to.w).abs() <= 1
+            && (from.h - to.h).abs() <= 1
+    });
+    if ms == 0 || settled {
+        for (label, _, to) in motions {
+            if let Some(window) = app.get_webview_window(&label) {
+                move_dock_box(&window, to);
+            }
+        }
         return;
     }
     let app = app.clone();
@@ -986,17 +1420,30 @@ fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) {
             }
             let t = (start.elapsed().as_secs_f64() * 1000.0 / dur).clamp(0.0, 1.0);
             let eased = dock_ease(t);
-            let y = from_y + ((to_y - from_y) as f64 * eased).round() as i32;
-            let h = from_h + ((to_h - from_h) as f64 * eased).round() as i32;
+            let frame: Vec<(String, Bounds)> = motions
+                .iter()
+                .map(|(label, from, to)| {
+                    (
+                        label.clone(),
+                        Bounds {
+                            x: from.x + ((to.x - from.x) as f64 * eased).round() as i32,
+                            y: from.y + ((to.y - from.y) as f64 * eased).round() as i32,
+                            w: from.w + ((to.w - from.w) as f64 * eased).round() as i32,
+                            h: from.h + ((to.h - from.h) as f64 * eased).round() as i32,
+                        },
+                    )
+                })
+                .collect();
             let step = app.clone();
             let _ = app.run_on_main_thread(move || {
                 if SLIDE_GEN.load(Ordering::SeqCst) != gen {
                     return;
                 }
-                let Some(window) = step.get_webview_window("dock") else {
-                    return;
-                };
-                move_dock_box(&window, y, h);
+                for (label, bounds) in frame {
+                    if let Some(window) = step.get_webview_window(&label) {
+                        move_dock_box(&window, bounds);
+                    }
+                }
             });
             if t >= 1.0 {
                 break;
@@ -1006,16 +1453,6 @@ fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) {
     });
 }
 
-fn window_top(window: &tauri::WebviewWindow) -> Option<i32> {
-    let rect = window_frame(window)?;
-    Some(rect.top)
-}
-
-fn window_height(window: &tauri::WebviewWindow) -> Option<i32> {
-    let rect = window_frame(window)?;
-    Some(rect.bottom - rect.top)
-}
-
 fn window_frame(window: &tauri::WebviewWindow) -> Option<RECT> {
     let foreign = window.hwnd().ok()?;
     let mut rect = RECT::default();
@@ -1023,16 +1460,17 @@ fn window_frame(window: &tauri::WebviewWindow) -> Option<RECT> {
     Some(rect)
 }
 
-fn move_dock_box(window: &tauri::WebviewWindow, y: i32, h: i32) {
-    let bounds = {
-        let mut slot = PLACED.lock().unwrap_or_else(|err| err.into_inner());
-        let Some(placed) = slot.as_mut() else {
-            return;
-        };
-        placed.bounds.y = y;
-        placed.bounds.h = h.max(1);
-        placed.bounds
+fn move_dock_box(window: &tauri::WebviewWindow, bounds: Bounds) {
+    let bounds = Bounds {
+        x: bounds.x,
+        y: bounds.y,
+        w: bounds.w.max(1),
+        h: bounds.h.max(1),
     };
+    if let Some(mut slot) = placed_get(window.label()) {
+        slot.bounds = bounds;
+        placed_set(window.label(), slot);
+    }
     let _ = window.set_size(PhysicalSize::new(
         bounds.w.max(1) as u32,
         bounds.h.max(1) as u32,
@@ -1084,6 +1522,7 @@ pub fn dock_snapshot() -> DockSnapshot {
     let mut apps = list_windows();
     {
         let mut order = ORDER.lock().unwrap_or_else(|err| err.into_inner());
+        *order = apps.iter().map(|app| app.hwnd.clone()).collect();
         apps = apply_order(&mut order, apps);
     }
     let (tray, targets) = list_tray();
@@ -1124,6 +1563,30 @@ pub fn dock_activate(hwnd: String, minimize: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn dock_launch(path: String) -> Result<(), String> {
+    let path = path.trim();
+    if path.is_empty() || path.contains('\0') {
+        return Err("Ярлык не найден".into());
+    }
+    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let op: Vec<u16> = "open\0".encode_utf16().collect();
+    let code = unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(
+            None,
+            windows::core::PCWSTR(op.as_ptr()),
+            windows::core::PCWSTR(wide.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    if (code.0 as isize) <= 32 {
+        return Err("Не удалось открыть".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub fn dock_close(hwnd: String) -> Result<(), String> {
     let hwnd = parse_hwnd(&hwnd).ok_or("Окно уже закрыто")?;
     unsafe {
@@ -1141,6 +1604,11 @@ pub fn dock_start() {
     unsafe {
         let _ = SendInput(&[down, up], std::mem::size_of::<INPUT>() as i32);
     }
+}
+
+#[tauri::command]
+pub fn dock_search() {
+    let _ = dock_launch("search-ms:".into());
 }
 
 #[tauri::command]
@@ -1235,9 +1703,9 @@ fn list_windows() -> Vec<DockApp> {
     }
     let foreground = unsafe { GetForegroundWindow() };
     let mine = std::process::id();
-    let mut apps = Vec::new();
+    let mut open = Vec::new();
     for hwnd in found {
-        if apps.len() >= 64 {
+        if open.len() >= 64 {
             break;
         }
         let mut pid = 0u32;
@@ -1251,21 +1719,23 @@ fn list_windows() -> Vec<DockApp> {
         if title.trim().is_empty() {
             continue;
         }
-        let path = process_path(pid);
-        let key = path
-            .as_deref()
-            .filter(|item| !is_frame_host(item))
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("{pid}:{}", hwnd_key(hwnd)));
-        let icon = cached_icon(&key, || window_icon(hwnd, pid));
-        apps.push(DockApp {
+        let path = process_path(pid).unwrap_or_default();
+        let key = if path.is_empty() || is_frame_host(&path) {
+            format!("{pid}:{}", hwnd_key(hwnd))
+        } else {
+            path.clone()
+        };
+        let base = cached_icon(&key, || window_icon(hwnd, pid));
+        let icon = crate::task_apps::with_profile_badge(&base, &title);
+        open.push(crate::task_apps::OpenWindow {
             hwnd: hwnd_key(hwnd),
             title,
             icon,
             active: hwnd == foreground,
+            exe: path,
         });
     }
-    apps
+    crate::task_apps::arrange(open)
 }
 
 unsafe extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -1308,6 +1778,13 @@ fn is_task_window(hwnd: HWND) -> bool {
         {
             return false;
         }
+        // Панель задач не показывает чужое окно: у ClickMate есть владелец.
+        let owned = GetWindow(hwnd, GW_OWNER)
+            .ok()
+            .is_some_and(|owner| !owner.0.is_null());
+        if owned && !ex.contains(WS_EX_APPWINDOW) {
+            return false;
+        }
         if !is_listed_root(hwnd) {
             return false;
         }
@@ -1323,6 +1800,7 @@ fn is_shell_class(class: &str) -> bool {
             | "Shell_TrayWnd"
             | "Shell_SecondaryTrayWnd"
             | "NotifyIconOverflowWindow"
+            | "Dwm"
     )
 }
 
@@ -1348,7 +1826,7 @@ fn is_listed_root(hwnd: HWND) -> bool {
     }
 }
 
-fn window_text(hwnd: HWND) -> String {
+pub(crate) fn window_text(hwnd: HWND) -> String {
     unsafe {
         let len = GetWindowTextLengthW(hwnd);
         if len <= 0 {
@@ -1532,7 +2010,7 @@ fn extract_icon(path: &str) -> Option<String> {
     }
 }
 
-fn shell_icon(path: &str) -> Option<String> {
+pub(crate) fn shell_icon(path: &str) -> Option<String> {
     let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         let mut info = SHFILEINFOW::default();
@@ -1682,7 +2160,7 @@ fn disc_icon(seed: &str) -> String {
     )
 }
 
-fn process_path(pid: u32) -> Option<String> {
+pub(crate) fn process_path(pid: u32) -> Option<String> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 1024];
@@ -2214,8 +2692,9 @@ impl Remote {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_order, dock_applied_box, dock_bounds, dock_ease, dock_iconic_park, dock_peek_y,
-        dock_visible, dock_wants_open, lang_name, prefer_saved_height, task_window_flags, DockApp,
+        apply_order, dock_applied_box, dock_beside, dock_bounds, dock_ease, dock_iconic_park,
+        dock_peek_y, dock_unoverlap, dock_visible, dock_wants_open, lang_name, prefer_saved_height,
+        task_window_flags, DockApp, DockEdge, ToolsPlace,
     };
 
     fn app(hwnd: &str) -> DockApp {
@@ -2224,6 +2703,7 @@ mod tests {
             title: hwnd.into(),
             icon: String::new(),
             active: false,
+            launch: String::new(),
         }
     }
 
@@ -2262,7 +2742,7 @@ mod tests {
 
     #[test]
     fn dock_sits_on_the_bottom_center() {
-        let (x, y, w, h, logical) = dock_bounds(0, 0, 1920, 1080, 1.0, 720.0, 52.0, 8);
+        let (x, y, w, h, logical) = dock_bounds(0, 0, 1920, 1080, 1.0, 720.0, 52.0, 8, DockEdge::Bottom, false);
         assert_eq!((x, y, w, h), (600, 1020, 720, 52));
         assert_eq!(logical, 720.0);
         assert_eq!(x + w / 2, 1920 / 2);
@@ -2270,6 +2750,26 @@ mod tests {
         assert!(y > 1080 / 2);
         assert_eq!(dock_peek_y(y, h, 8, 3), 1077);
         assert_eq!(dock_peek_y(y, h, 8, 3) + 3, 1080);
+        assert_eq!(dock_peek_y(y, h, 8, 0), 1080);
+    }
+
+    #[test]
+    fn tools_end_on_the_right_and_a_side_bar_stands_up() {
+        let (x, y, w, h, _) = dock_bounds(0, 0, 1920, 1080, 1.0, 280.0, 52.0, 8, DockEdge::Bottom, true);
+        assert_eq!((x, y, w, h), (1632, 1020, 280, 52));
+        let (x, y, w, h, _) = dock_bounds(0, 0, 1920, 1080, 1.0, 400.0, 52.0, 8, DockEdge::Left, false);
+        assert_eq!((x, w, h), (8, 52, 400));
+        assert_eq!(y + h / 2, 540);
+        let (x, y, _, _, _) = dock_bounds(0, 0, 1920, 1080, 1.0, 720.0, 52.0, 8, DockEdge::Top, false);
+        assert_eq!(y, 8);
+        assert_eq!(x + 720 / 2, 960);
+        let (nx, ny) = dock_unoverlap(DockEdge::Bottom, (1400, 1020, 400, 52), (1600, 1020, 280, 52));
+        assert_eq!((nx, ny), (1192, 1020));
+        let apps = (600, 1020, 720, 52);
+        assert_eq!(dock_beside(apps, (180, 52), ToolsPlace::Right, 8), (1328, 1020));
+        assert_eq!(dock_beside(apps, (180, 52), ToolsPlace::Left, 8), (412, 1020));
+        assert_eq!(dock_beside(apps, (180, 40), ToolsPlace::Above, 8), (870, 972));
+        assert_eq!(dock_beside(apps, (180, 40), ToolsPlace::Below, 8), (870, 1080));
     }
 
     #[test]
@@ -2277,6 +2777,9 @@ mod tests {
         let (y, h) = dock_applied_box(1020, 52, 8, 4, true, false);
         assert_eq!((y, h), (1076, 4));
         assert_eq!(y + h, 1080);
+        let (hidden_y, hidden_h) = dock_applied_box(1020, 52, 8, 0, true, false);
+        assert_eq!((hidden_y, hidden_h), (1088, 1));
+        assert!(hidden_y > 1080);
         assert_eq!(dock_applied_box(1020, 52, 8, 4, true, true), (1020, 60));
         assert_eq!(dock_applied_box(1020, 52, 8, 4, false, true), (1020, 52));
     }
@@ -2379,19 +2882,19 @@ mod tests {
 
     #[test]
     fn dock_uses_monitor_scale_not_window_scale() {
-        let (x, y, w, h, _) = dock_bounds(0, 0, 2560, 1440, 1.5, 720.0, 52.0, 8);
+        let (x, y, w, h, _) = dock_bounds(0, 0, 2560, 1440, 1.5, 720.0, 52.0, 8, DockEdge::Bottom, false);
         assert_eq!((x, y, w, h), (740, 1350, 1080, 78));
     }
 
     #[test]
     fn dock_stays_on_a_monitor_left_of_the_origin() {
-        let (x, y, w, h, _) = dock_bounds(-1920, 0, 1920, 1080, 1.0, 720.0, 52.0, 8);
+        let (x, y, w, h, _) = dock_bounds(-1920, 0, 1920, 1080, 1.0, 720.0, 52.0, 8, DockEdge::Bottom, false);
         assert_eq!((x, y, w, h), (-1320, 1020, 720, 52));
     }
 
     #[test]
     fn wide_dock_is_capped_and_still_centered() {
-        let (x, y, w, h, logical) = dock_bounds(0, 0, 800, 600, 1.0, 4000.0, 52.0, 8);
+        let (x, y, w, h, logical) = dock_bounds(0, 0, 800, 600, 1.0, 4000.0, 52.0, 8, DockEdge::Bottom, false);
         assert_eq!((x, y, w, h), (4, 540, 792, 52));
         assert!((logical - 792.0).abs() < 0.01);
     }

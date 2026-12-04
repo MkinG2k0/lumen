@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Lumen main window",
-  "windows": ["main", "clipboard", "copied", "studio"],
+  "windows": ["main", "clipboard", "copied", "studio", "dock", "dock-tools"],
   "permissions": [
     "core:default",
     "core:window:allow-close",
@@ -16,6 +16,7 @@
     "core:window:allow-cursor-position",
     "core:window:allow-scale-factor",
     "core:window:allow-set-always-on-top",
+    "core:window:allow-set-ignore-cursor-events",
     "core:window:allow-unminimize",
     "core:window:allow-is-visible",
     "core:window:allow-start-dragging",

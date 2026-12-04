@@ -298,7 +298,7 @@ pub fn clipboard_list(
     Ok(sorted(&state.root, &store))
 }
 
-fn write_clip(state: &AppState, clips: &ClipboardState, id: &str) -> Result<(), String> {
+fn write_clip(state: &AppState, clips: &ClipboardState, id: &str) -> Result<Option<String>, String> {
     let store = guard(&clips.clips);
     let item = store
         .items
@@ -320,12 +320,12 @@ fn write_clip(state: &AppState, clips: &ClipboardState, id: &str) -> Result<(), 
                 bytes: image.into_raw().into(),
             })
             .map_err(|e| e.to_string())?;
+        Ok(None)
     } else {
-        clipboard
-            .set_text(item.text.unwrap_or_default())
-            .map_err(|e| e.to_string())?;
+        let text = item.text.unwrap_or_default();
+        clipboard.set_text(&text).map_err(|e| e.to_string())?;
+        Ok(Some(text))
     }
-    Ok(())
 }
 
 #[tauri::command]
@@ -335,7 +335,8 @@ pub fn clipboard_copy(
     id: String,
 ) -> Result<(), String> {
     crate::catalog::require(&state, "clipboard")?;
-    write_clip(&state, &clips, &id)
+    write_clip(&state, &clips, &id)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -346,15 +347,19 @@ pub fn clipboard_paste(
     id: String,
 ) -> Result<(), String> {
     crate::catalog::require(&state, "clipboard")?;
-    write_clip(&state, &clips, &id)?;
+    let text = write_clip(&state, &clips, &id)?;
     let hwnd = *guard(&state.paste_hwnd);
-    if let Some(window) = app.get_webview_window("clipboard") {
-        let _ = window.hide();
+    let focus = *guard(&state.paste_focus);
+    let stream = std::mem::take(&mut *guard(&state.paste_stream));
+    let plan = crate::paste::focus_for_paste(hwnd, focus, stream, text.as_deref());
+    let close_popup = guard(&state.prefs).clipboard_close_on_paste;
+    if close_popup {
+        crate::window::hide_clipboard(&app);
     }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }
-    crate::paste::paste_into(hwnd)
+    plan.and_then(|plan| crate::paste::commit_paste(hwnd, plan))
 }
 
 #[tauri::command]

@@ -81,7 +81,12 @@ export function LoadView({
         <div className="flex items-start justify-between gap-3">
           <div>
             <p className="text-[12px] text-faint">Процессор</p>
-            <p className={`m-0 font-mono text-[48px] font-[420] leading-[0.92] tracking-[-0.05em] text-ink tabular-nums mt-1${cpuTone(cpu)}`}>
+            {stats.cpuName ? (
+              <p className="mt-1 truncate text-[13.5px] tracking-tight text-ink" title={stats.cpuName}>
+                {stats.cpuName}
+              </p>
+            ) : null}
+            <p className={`m-0 font-mono text-[48px] font-[420] leading-[0.92] tracking-[-0.05em] text-ink tabular-nums ${stats.cpuName ? "mt-2" : "mt-1"}${cpuTone(cpu)}`}>
               {cpu}
               <span className="ml-[0.5em] text-[16px] font-[450] tracking-normal text-faint">%</span>
             </p>

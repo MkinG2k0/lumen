@@ -7,10 +7,14 @@ type Props = {
   snapshot: DockSnapshot;
   interactive: boolean;
   showHidden: boolean;
+  role?: "apps" | "tools";
+  side?: boolean;
   barRef?: Ref<HTMLDivElement>;
   onActivate?: (hwnd: string, active: boolean) => void;
+  onLaunch?: (path: string) => void;
   onClose?: (hwnd: string) => void;
   onStart?: () => void;
+  onSearch?: () => void;
   onTray?: (id: string) => void;
   onToggleHidden?: () => void;
 };
@@ -20,10 +24,14 @@ export function DockBar({
   snapshot,
   interactive,
   showHidden,
+  role = "apps",
+  side = false,
   barRef,
   onActivate,
+  onLaunch,
   onClose,
   onStart,
+  onSearch,
   onTray,
   onToggleHidden,
 }: Props) {
@@ -33,12 +41,15 @@ export function DockBar({
     return () => window.clearInterval(id);
   }, []);
   const tray = snapshot.tray.filter((icon) => showHidden || prefs.trayHidden || !icon.hidden);
-  const parts = dockParts(prefs, snapshot.apps.length);
+  const parts = dockParts(prefs, snapshot.apps.length).filter((part) =>
+    role === "apps" ? part === "start" || part === "apps" : part === "tray" || part === "clock",
+  );
+  if (role === "apps" && prefs.search && !parts.includes("start")) parts.unshift("start");
 
   return (
     <div
       ref={barRef}
-      className={`dock${prefs.blur ? " is-blur" : ""}${interactive ? "" : " is-preview"}`}
+      className={`dock${prefs.blur ? " is-blur" : ""}${interactive ? "" : " is-preview"}${side ? " is-side" : ""}`}
       style={{
         ["--dock-h" as string]: `${prefs.height}px`,
         ["--dock-icon" as string]: `${prefs.icon}px`,
@@ -51,9 +62,18 @@ export function DockBar({
         <Fragment key={part}>
           {index > 0 ? <i className="dock-sep" /> : null}
           {part === "start" ? (
-            <button type="button" className="dock-start" title="Пуск" aria-label="Пуск" onClick={onStart}>
-              <WinMark />
-            </button>
+            <span className="dock-apps">
+              {prefs.start ? (
+                <button type="button" className="dock-start" title="Пуск" aria-label="Пуск" onClick={onStart}>
+                  <WinMark />
+                </button>
+              ) : null}
+              {prefs.search ? (
+                <button type="button" className="dock-start" title="Поиск" aria-label="Поиск" onClick={onSearch}>
+                  <SearchMark />
+                </button>
+              ) : null}
+            </span>
           ) : null}
           {part === "apps" ? (
             <div className="dock-apps">
@@ -64,9 +84,12 @@ export function DockBar({
                   className="dock-app"
                   title={app.title}
                   aria-label={app.title}
-                  onClick={() => onActivate?.(app.hwnd, app.active)}
+                  onClick={() => {
+                    if (app.hwnd.startsWith("pin:")) onLaunch?.(app.launch ?? "");
+                    else onActivate?.(app.hwnd, app.active);
+                  }}
                   onAuxClick={(event) => {
-                    if (event.button === 1) onClose?.(app.hwnd);
+                    if (event.button === 1 && !app.hwnd.startsWith("pin:")) onClose?.(app.hwnd);
                   }}
                 >
                   {app.icon ? (
@@ -138,6 +161,15 @@ function WinMark() {
       <rect x="9" y="0" width="7" height="7" rx="0.6" fill="#0682E4" />
       <rect x="0" y="9" width="7" height="7" rx="0.6" fill="#0682E4" />
       <rect x="9" y="9" width="7" height="7" rx="0.6" fill="#0682E4" />
+    </svg>
+  );
+}
+
+function SearchMark() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" strokeWidth="1.6" />
+      <path d="M10.2 10.2 13.4 13.4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
     </svg>
   );
 }

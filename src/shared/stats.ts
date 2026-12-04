@@ -6,6 +6,7 @@ import type { MachineStats } from "../types";
 
 export const emptyStats: MachineStats = {
   cpu: 0,
+  cpuName: "",
   cpuTemp: null,
   cpuWatts: null,
   cpuMhz: 0,
@@ -45,6 +46,7 @@ function hitsSame(a: MachineStats["cpuTop"], b: MachineStats["cpuTop"]) {
 export function statsNearlySame(a: MachineStats, b: MachineStats) {
   return (
     a.cpu === b.cpu &&
+    a.cpuName === b.cpuName &&
     a.cpuTemp === b.cpuTemp &&
     a.cpuWatts === b.cpuWatts &&
     a.cpuMhz === b.cpuMhz &&

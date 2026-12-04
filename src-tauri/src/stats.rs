@@ -36,6 +36,7 @@ pub fn spawn(app: AppHandle) {
     thread::spawn(move || {
         let mut system = System::new();
         let mut sensors = Sensors::open();
+        let mut cpu_name = String::new();
         let mut previous = if crate::catalog::enabled(&app, "load") {
             system.refresh_memory();
             system.refresh_processes_specifics(ProcessesToUpdate::All, true, proc_kind());
@@ -50,6 +51,13 @@ pub fn spawn(app: AppHandle) {
             }
             system.refresh_memory();
             system.refresh_cpu_frequency();
+            if cpu_name.is_empty() {
+                cpu_name = system
+                    .cpus()
+                    .first()
+                    .map(|cpu| cpu_model(cpu.brand()))
+                    .unwrap_or_default();
+            }
             sensors.collect();
             let current = read_processors();
             let (cpu, cores) = match (&previous, &current) {
@@ -73,6 +81,7 @@ pub fn spawn(app: AppHandle) {
             let tops = crate::tops::collect(&mut system, &gpu_procs);
             let stats = MachineStats {
                 cpu,
+                cpu_name: cpu_name.clone(),
                 cpu_temp: sensors.cpu_temp(),
                 cpu_watts: sensors.cpu_watts(),
                 cpu_mhz,
@@ -246,6 +255,30 @@ fn read_core_kinds() -> Vec<u8> {
             None => 0,
         })
         .collect()
+}
+
+/// CPUID brand без (R)/(TM) и хвоста «CPU @ 3.20GHz» — частота уже отдельной ячейкой.
+fn cpu_model(brand: &str) -> String {
+    let cleaned = brand
+        .replace("(R)", "")
+        .replace("(TM)", "")
+        .replace("(tm)", "")
+        .replace('®', "")
+        .replace('™', "");
+    let mut name = String::new();
+    for word in cleaned.split_whitespace() {
+        if !name.is_empty() {
+            name.push(' ');
+        }
+        name.push_str(word);
+    }
+    if let Some(at) = name.find(" @ ") {
+        name.truncate(at);
+    }
+    if let Some(stripped) = name.strip_suffix(" CPU") {
+        name.truncate(stripped.len());
+    }
+    name
 }
 
 fn share(busy: u64, total: u64) -> f32 {

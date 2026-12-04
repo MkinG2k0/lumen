@@ -8,6 +8,7 @@ export type DockPrefs = {
   margin: number;
   gap: number;
   start: boolean;
+  search: boolean;
   label: boolean;
   labelLen: number;
   date: boolean;
@@ -24,16 +25,23 @@ export type DockPrefs = {
   showMs: number;
   hideMs: number;
   revealZone: number;
+  peek: number;
   monitor: "primary" | "cursor";
+  appsEdge: DockEdge;
+  toolsPlace: ToolsPlace;
   accentSystem: boolean;
   accent: string;
 };
+
+export type DockEdge = "bottom" | "top" | "left" | "right";
+export type ToolsPlace = "right" | "left" | "above" | "below";
 
 export type DockApp = {
   hwnd: string;
   title: string;
   icon: string;
   active: boolean;
+  launch?: string;
 };
 
 export type DockTray = {
@@ -70,6 +78,7 @@ export function defaultDock(): DockPrefs {
     margin: 8,
     gap: 2,
     start: true,
+    search: false,
     label: true,
     labelLen: 18,
     date: true,
@@ -86,10 +95,25 @@ export function defaultDock(): DockPrefs {
     showMs: 200,
     hideMs: 200,
     revealZone: 32,
+    peek: 0,
     monitor: "primary",
+    appsEdge: "bottom",
+    toolsPlace: "right",
     accentSystem: true,
     accent: "#EABB39",
   };
+}
+
+export function clampEdge(value: string | undefined): DockEdge {
+  return value === "top" || value === "left" || value === "right" ? value : "bottom";
+}
+
+export function edgeIsSide(edge: DockEdge) {
+  return edge === "left" || edge === "right";
+}
+
+export function clampToolsPlace(value: string | undefined): ToolsPlace {
+  return value === "left" || value === "above" || value === "below" ? value : "right";
 }
 
 function clamp(value: number, min: number, max: number) {
@@ -109,7 +133,11 @@ export function clampDock(value: Partial<DockPrefs>): DockPrefs {
   next.showMs = clamp(Math.round(Number.isFinite(next.showMs) ? next.showMs : 200), 0, 1500);
   next.hideMs = clamp(Math.round(Number.isFinite(next.hideMs) ? next.hideMs : 200), 0, 1500);
   next.revealZone = clamp(Math.round(Number.isFinite(next.revealZone) ? next.revealZone : 32), 8, 240);
+  next.peek = clamp(Math.round(Number.isFinite(next.peek) ? next.peek : 0), 0, 24);
   next.monitor = next.monitor === "cursor" ? "cursor" : "primary";
+  next.search = Boolean(next.search);
+  next.appsEdge = clampEdge(next.appsEdge);
+  next.toolsPlace = clampToolsPlace(next.toolsPlace);
   next.accent = /^#[0-9a-fA-F]{6}$/.test(next.accent) ? next.accent : "#EABB39";
   return next;
 }
