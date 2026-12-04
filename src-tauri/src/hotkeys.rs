@@ -8,9 +8,13 @@ use crate::models::{Features, WindowPrefs};
 use crate::state::{guard, AppState};
 use crate::window;
 
+/// Сочетание вне списка действий: перезагружает зависшее окно, даже если JS не крутится.
+pub const RELOAD_SHORTCUT: &str = "ctrl+alt+r";
+
 const ACTIONS: &[&str] = &[
     "panel.toggle",
     "clipboard.open",
+    "audio.open",
     "load.open",
     "devices.open",
     "dispatcher.open",
@@ -33,6 +37,7 @@ pub fn default_hotkey(action: &str) -> &'static str {
     match action {
         "panel.toggle" => "alt+x",
         "clipboard.open" => "alt+v",
+        "audio.open" => "alt+a",
         "translate.overlay" => "ctrl+shift+t",
         "translate.copy" => "ctrl+shift+e",
         "translate.repeat" => "ctrl+shift+y",
@@ -116,6 +121,11 @@ pub fn validate_unique(prefs: &WindowPrefs) -> Result<(), String> {
         let Some(id) = shortcut_id(&value) else {
             return Err(format!("Некорректное сочетание ({action}): {value}"));
         };
+        if shortcut_id(RELOAD_SHORTCUT) == Some(id) {
+            return Err(format!(
+                "Сочетание {value} занято перезагрузкой окна ({RELOAD_SHORTCUT})."
+            ));
+        }
         if let Some(other) = seen.insert(id, (*action).to_string()) {
             return Err(format!(
                 "Сочетание {value} уже занято ({other}). Выберите другое."
@@ -130,6 +140,10 @@ pub fn install(app: &AppHandle) {
         tauri_plugin_global_shortcut::Builder::new()
             .with_handler(|app, shortcut, event| {
                 if event.state != ShortcutState::Pressed {
+                    return;
+                }
+                if shortcut_id(RELOAD_SHORTCUT) == Some(shortcut.id()) {
+                    window::reload_focused(app);
                     return;
                 }
                 let Some(state) = app.try_state::<AppState>() else {
@@ -174,6 +188,7 @@ pub fn apply(app: &AppHandle) {
 
     if let Err(err) = validate_unique(&prefs) {
         *guard(&state.shortcut_error) = Some(err);
+        register_reload(app);
         return;
     }
 
@@ -187,11 +202,31 @@ pub fn apply(app: &AppHandle) {
             errors.push(format!("{value} ({action}): {err}"));
         }
     }
+    register_reload(app);
     if !errors.is_empty() {
-        *guard(&state.shortcut_error) = Some(format!(
+        let line = format!(
             "Часть хоткеев не зарегистрировалась: {}. Закройте ScreenLingo или смените сочетания в настройках.",
             errors.join("; ")
-        ));
+        );
+        let mut slot = guard(&state.shortcut_error);
+        *slot = Some(match slot.take() {
+            Some(prev) => format!("{prev} {line}"),
+            None => line,
+        });
+    }
+}
+
+fn register_reload(app: &AppHandle) {
+    if let Err(err) = app.global_shortcut().register(RELOAD_SHORTCUT) {
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        let line = format!("Перезагрузка окна ({RELOAD_SHORTCUT}) не включилась: {err}");
+        let mut slot = guard(&state.shortcut_error);
+        *slot = Some(match slot.take() {
+            Some(prev) => format!("{prev} {line}"),
+            None => line,
+        });
     }
 }
 
@@ -220,6 +255,11 @@ fn dispatch(app: &AppHandle, action: &str) {
         "clipboard.open" => {
             if features.on("clipboard") {
                 window::toggle_clipboard(app);
+            }
+        }
+        "audio.open" => {
+            if features.on("audio") {
+                window::toggle_audio(app);
             }
         }
         "translate.overlay" => crate::screen_translate::start_from_hotkey(
@@ -327,9 +367,29 @@ mod tests {
     }
 
     #[test]
+    fn reload_chord_is_reserved() {
+        use super::validate_unique;
+        use crate::models::WindowPrefs;
+
+        let mut prefs = WindowPrefs::default();
+        prefs
+            .hotkeys
+            .insert("panel.toggle".into(), "ctrl+alt+r".into());
+        let err = validate_unique(&prefs).expect_err("chord");
+        assert!(err.contains("перезагрузкой"));
+        prefs
+            .hotkeys
+            .insert("panel.toggle".into(), "alt+x".into());
+        assert!(validate_unique(&prefs).is_ok());
+    }
+
+    #[test]
     fn every_open_action_except_panel_and_clipboard_popup_is_gated() {
         for action in ACTIONS {
-            if *action == "panel.toggle" || *action == "clipboard.open" || translate_action(action)
+            if *action == "panel.toggle"
+                || *action == "clipboard.open"
+                || *action == "audio.open"
+                || translate_action(action)
             {
                 assert_eq!(gated_mode(action, &Features::default()), None, "{action}");
             } else {

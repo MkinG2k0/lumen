@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import isBoolean from "lodash/isBoolean";
 import isString from "lodash/isString";
 import { HashRouter } from "react-router";
 
 import { api, desktop } from "./api";
+import { devLog } from "./lib/dev-log";
 import { beep } from "./lib/beep";
+import { AudioScreen } from "./features/audio/screen";
 import { ClipboardScreen } from "./features/clipboard/screen";
 import { clampDock, defaultDock, type DockPrefs } from "./features/taskbar/model";
-import type { Hotkeys } from "./lib/hotkeys";
+import { resolveHotkey, type Hotkeys } from "./lib/hotkeys";
 import { applyTheme, readStoredTheme, writeStoredTheme } from "./lib/theme";
 import { PanelStudio } from "./platform/panel/studio";
 import { RegionSelect } from "./shared/region";
@@ -26,6 +29,7 @@ import {
   type FeatureId,
   type Features,
   type KeyStatus,
+  type WindowPrefs,
   type Mode,
   type OcrResult,
   type TimerState,
@@ -33,6 +37,20 @@ import {
 } from "./types";
 
 const HOTKEY_HINTS_KEY = "lumen.hotkeyHints";
+
+/** Пока Rust не положил файл в состояние, ответ без ширины. Ждём, не подставляя 460×640. */
+async function loadSavedPrefs(): Promise<WindowPrefs | null> {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      const prefs = await api.windowPrefs();
+      if (typeof prefs.w === "number" && typeof prefs.h === "number") return prefs;
+    } catch {
+      /* состояние ещё не зарегистрировано */
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 50));
+  }
+  return null;
+}
 
 function readHotkeyHints(): boolean {
   try {
@@ -58,6 +76,7 @@ export default function App() {
   const params = !desktop() ? new URLSearchParams(window.location.search) : null;
   const studio = label === "studio" || params?.get("studio") === "1";
   const clipboardWin = label === "clipboard" || params?.get("clipboard") === "1";
+  const audioWin = label === "audio" || params?.get("audio") === "1";
   const [featureSettings, setFeatureSettings] = useState<FeatureId | null>(null);
   const [keyStatus, setKeyStatus] = useState<KeyStatus | null>(null);
   const [keyBusy, setKeyBusy] = useState(false);
@@ -80,6 +99,7 @@ export default function App() {
   const [navOrder, setNavOrder] = useState<Mode[]>(readNavOrder);
   const [clipboardLayout, setClipboardLayout] = useState<ClipboardLayout>(defaultClipboardLayout);
   const [clipboardCloseOnPaste, setClipboardCloseOnPaste] = useState(true);
+  const [audioFollowPlug, setAudioFollowPlug] = useState(true);
   const [autostart, setAutostart] = useState(false);
   const [windowWidth, setWindowWidth] = useState(460);
   const [windowHeight, setWindowHeight] = useState(640);
@@ -92,7 +112,7 @@ export default function App() {
   const [winMenuBusy, setWinMenuBusy] = useState(false);
   const [dock, setDock] = useState<DockPrefs>(defaultDock);
   const [features, setFeatures] = useState<Features>(defaultFeatures);
-  const welcomeGate = !studio && !clipboardWin && isWelcomeEnabled();
+  const welcomeGate = !studio && !clipboardWin && !audioWin && isWelcomeEnabled();
   const welcome = useWelcome(welcomeGate);
   const [timer, setTimer] = useState<TimerState>({
     running: false,
@@ -126,15 +146,19 @@ export default function App() {
 
   useEffect(() => {
     void api.status().then((status) => setShortcutError(status.shortcutError)).catch(() => undefined);
-    void api
-      .windowPrefs()
+    void loadSavedPrefs()
       .then((prefs) => {
+        if (!prefs) {
+          welcome.resolve(undefined);
+          return;
+        }
+        devLog(`размер ${prefs.w}×${prefs.h} из файла`);
         setPinned(prefs.pinned);
         setCloseOutside(prefs.closeOutside);
         setRememberLastMode(Boolean(prefs.rememberLastMode));
         setAutostart(prefs.autostart);
-        setWindowWidth(typeof prefs.w === "number" ? prefs.w : 460);
-        setWindowHeight(typeof prefs.h === "number" ? prefs.h : 640);
+        setWindowWidth(prefs.w ?? 460);
+        setWindowHeight(prefs.h ?? 640);
         if (typeof prefs.obsidianPath === "string") setObsidianPath(prefs.obsidianPath);
         if (typeof prefs.obsidianAppendLast === "boolean") {
           setObsidianAppendLast(prefs.obsidianAppendLast);
@@ -164,17 +188,15 @@ export default function App() {
           setClipboardLayout(prefs.clipboardLayout);
         }
         setClipboardCloseOnPaste(prefs.clipboardCloseOnPaste !== false);
+        setAudioFollowPlug(prefs.audioFollowPlug !== false);
         if (prefs.hotkeys && typeof prefs.hotkeys === "object") {
           setHotkeys(prefs.hotkeys as Hotkeys);
         }
-      })
-      .catch(() => {
-        welcome.resolve(undefined);
       });
   }, [welcome.resolve]);
 
   useEffect(() => {
-    if (!desktop() || studio || clipboardWin) return;
+    if (!desktop() || studio || clipboardWin || audioWin) return;
     const subs = [
       listen<string>("screen-select-start", (event) => {
         const purpose = event.payload === "copy" ? "copy" : "overlay";
@@ -189,7 +211,7 @@ export default function App() {
     return () => {
       void Promise.all(subs).then((stops) => stops.forEach((stop) => stop()));
     };
-  }, [say, studio, clipboardWin]);
+  }, [say, studio, clipboardWin, audioWin]);
 
   useEffect(() => {
     if (!timer.running || timer.endsAt == null) {
@@ -261,6 +283,16 @@ export default function App() {
     };
   }, [clipboardWin]);
 
+  useEffect(() => {
+    if (!desktop()) return;
+    const sub = listen<boolean>("audio-follow", (event) => {
+      if (isBoolean(event.payload)) setAudioFollowPlug(event.payload);
+    });
+    return () => {
+      void sub.then((stop) => stop());
+    };
+  }, []);
+
   const cancelSelect = useCallback(() => {
     setSelecting(false);
     const purpose = screenPurpose;
@@ -274,6 +306,12 @@ export default function App() {
 
   if (studio) {
     return <PanelStudio />;
+  }
+
+  if (audioWin) {
+    return (
+      <AudioScreen popup hotkey={resolveHotkey(hotkeys, "audio.open")} onHide={() => void api.hide()} />
+    );
   }
 
   if (clipboardWin) {
@@ -320,6 +358,8 @@ export default function App() {
     setClipboardLayout,
     clipboardCloseOnPaste,
     setClipboardCloseOnPaste,
+    audioFollowPlug,
+    setAudioFollowPlug,
     obsidianPath,
     setObsidianPath,
     obsidianAppendLast,

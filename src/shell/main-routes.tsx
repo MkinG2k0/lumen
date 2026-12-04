@@ -2,6 +2,7 @@ import type { ReactElement } from "react";
 import { Navigate, Route, Routes } from "react-router";
 
 import { api } from "../api";
+import { AudioScreen } from "../features/audio/screen";
 import { CaptureView } from "../features/capture/view";
 import { ChatScreen } from "../features/chat/screen";
 import { ClipboardScreen } from "../features/clipboard/screen";
@@ -14,7 +15,7 @@ import { NotesScreen } from "../features/notes/screen";
 import { ObsidianScreen } from "../features/obsidian/screen";
 import { ToolsView } from "../features/tools/view";
 import { TranslateView } from "../features/translate/view";
-import { translateHotkeyHint } from "../lib/hotkeys";
+import { resolveHotkey, translateHotkeyHint } from "../lib/hotkeys";
 import { PanelView } from "../platform/panel/view";
 import { MODES, type Mode } from "../types";
 import { Home } from "./home";
@@ -28,6 +29,7 @@ import { useGoTab } from "./use-go-tab";
 const tabs: Record<Mode, ReactElement> = {
   home: <HomeTab />,
   clipboard: <ClipboardTab />,
+  audio: <AudioTab />,
   load: <LoadTab />,
   devices: <DevicesTab />,
   dispatcher: <DispatcherTab />,
@@ -83,6 +85,13 @@ function ClipboardTab() {
       showAppendLast={state.features.obsidian && state.obsidianAppendLast}
       onToast={state.say}
     />
+  );
+}
+
+function AudioTab() {
+  const state = useMainState();
+  return (
+    <AudioScreen hotkey={resolveHotkey(state.hotkeys, "audio.open")} />
   );
 }
 

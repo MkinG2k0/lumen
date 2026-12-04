@@ -8,6 +8,7 @@ export const NAV: { id: Mode; label: string }[] = [
   { id: "clipboard", label: "Буфер" },
   { id: "load", label: "Нагрузка" },
   { id: "devices", label: "Устройства" },
+  { id: "audio", label: "Аудио" },
   { id: "dispatcher", label: "Диспетчер" },
   { id: "translate", label: "Перевод" },
   { id: "capture", label: "Снимок" },

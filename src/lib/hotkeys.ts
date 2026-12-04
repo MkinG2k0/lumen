@@ -4,6 +4,7 @@ import { FEATURES } from "../types";
 export type HotkeyActionId =
   | "panel.toggle"
   | "clipboard.open"
+  | "audio.open"
   | "load.open"
   | "devices.open"
   | "dispatcher.open"
@@ -31,6 +32,7 @@ export type Hotkeys = Partial<Record<HotkeyActionId, string>>;
 export const DEFAULT_HOTKEYS: Record<HotkeyActionId, string> = {
   "panel.toggle": "alt+x",
   "clipboard.open": "alt+v",
+  "audio.open": "alt+a",
   "load.open": "",
   "devices.open": "",
   "dispatcher.open": "",
@@ -61,6 +63,7 @@ const SLOT_LABEL: Record<string, string> = {
 const ACTION_LABELS: Record<HotkeyActionId, string> = {
   "panel.toggle": "Панель (скрыть/показать)",
   "clipboard.open": "Буфер",
+  "audio.open": "Аудио",
   "load.open": "Нагрузка",
   "devices.open": "Устройства",
   "dispatcher.open": "Диспетчер",

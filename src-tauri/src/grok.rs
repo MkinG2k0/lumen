@@ -354,12 +354,14 @@ fn schedule_grok(app: AppHandle, root: PathBuf) {
         grok_refreshing().store(false, Ordering::SeqCst);
         match result {
             Ok(usage) => {
+                crate::debug::event(format!("grok {:.0}%", usage.used_percent));
                 if let Some(state) = app.try_state::<GrokState>() {
                     *guard(&state.cache) = Some((Instant::now(), usage.clone()));
                 }
                 let _ = app.emit("grok-updated", &usage);
             }
             Err(err) => {
+                crate::debug::event(format!("grok: {err}"));
                 let _ = app.emit("grok-error", err);
             }
         }

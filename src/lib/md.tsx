@@ -156,11 +156,11 @@ function Block({
     return <h4 className="m-0 mb-2 text-[14px] font-semibold tracking-[-0.02em]">{text}</h4>;
   }
   if (block.kind === "code") {
-    return <pre className="m-0 mb-2.5 overflow-auto rounded-[10px] border border-line bg-[#0c0c0e] px-3 py-2.5 font-mono text-[12px] leading-[1.45] whitespace-pre-wrap">{block.text}</pre>;
+    return <pre className="m-0 mb-2.5 overflow-auto rounded-[10px] border border-line bg-surface px-3 py-2.5 font-mono text-[12px] leading-[1.45] whitespace-pre-wrap">{block.text}</pre>;
   }
   if (block.kind === "quote") {
     return (
-      <blockquote className="m-0 mb-2.5 border-l-2 border-[#3f3f46] pl-2.5 text-muted [&_p]:m-0 [&_p]:mb-1">
+      <blockquote className="m-0 mb-2.5 border-l-2 border-line pl-2.5 text-muted [&_p]:m-0 [&_p]:mb-1">
         {block.lines.map((line, index) => (
           <p key={index}>{inline(line, resolveAsset)}</p>
         ))}
@@ -225,7 +225,7 @@ function VaultImage({
   }
   return (
     <img
-      className="mb-3 block rounded-[10px] bg-[#0c0c0e] object-contain"
+      className="mb-3 block rounded-[10px] bg-surface object-contain"
       src={src}
       alt={embed.name}
       style={{

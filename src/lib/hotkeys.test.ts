@@ -9,6 +9,7 @@ describe("hotkeys", () => {
     expect(resolveHotkey({}, "panel.toggle")).toBe("alt+x");
     expect(resolveHotkey({ "panel.toggle": "" }, "panel.toggle")).toBe("");
     expect(resolveHotkey({ "clipboard.open": "alt+c" }, "clipboard.open")).toBe("alt+c");
+    expect(resolveHotkey({}, "audio.open")).toBe("alt+a");
   });
 
   it("gives translate several slots and taskbar none", () => {

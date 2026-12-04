@@ -270,6 +270,15 @@ fn schedule_refresh(app: AppHandle) {
             return;
         }
         let status = compute_status();
+        crate::debug::event(format!(
+            "cursor {} proc={} total={}",
+            if status.running { "запущен" } else { "нет" },
+            status.process_count,
+            status
+                .total_percent
+                .map(|pct| format!("{pct:.0}%"))
+                .unwrap_or_else(|| "—".into())
+        ));
         if let Some(state) = app.try_state::<CursorState>() {
             *guard(&state.cache) = Some((Instant::now(), status.clone()));
         }

@@ -273,6 +273,8 @@ pub fn spawn(app: AppHandle) {
             if let Err(err) = ingest(&app) {
                 eprintln!("lumen clipboard: {err}");
                 crate::debug::note("warn", format!("clipboard: {err}"));
+            } else {
+                crate::debug::event("буфер новый");
             }
         }
     });

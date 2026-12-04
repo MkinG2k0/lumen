@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { api, desktop } from "../../api";
+import { devLog } from "../../lib/dev-log";
 import { usePanelMetrics } from "./metrics";
 import { captureJpeg } from "../../lib/glass-capture";
 import {
@@ -44,6 +45,7 @@ export function BoardStream() {
   const { stats, cursor, grok } = usePanelMetrics();
   const glass = useRef<HTMLDivElement>(null);
   const busy = useRef(false);
+  const stuckAt = useRef(0);
   const [layout, setLayout] = useState<PanelLayout>(defaultLayout);
   const [live, setLive] = useState<PanelLive>(emptyLive);
   const [page, setPage] = useState(0);
@@ -71,10 +73,22 @@ export function BoardStream() {
   useEffect(() => {
     if (!desktop()) return;
     const tick = () => {
-      if (busy.current || !glass.current) return;
+      if (busy.current || !glass.current) {
+        const nowMs = Date.now();
+        if (busy.current && nowMs - stuckAt.current > 2000) {
+          stuckAt.current = nowMs;
+          devLog("кадр панели всё ещё снимается");
+        }
+        return;
+      }
       busy.current = true;
+      const started = performance.now();
       void captureJpeg(glass.current, 0.7)
-        .then((b64) => api.panelPushFrame(b64))
+        .then((b64) => {
+          const ms = Math.round(performance.now() - started);
+          if (ms > 400) devLog(`кадр панели ${ms} мс`);
+          return api.panelPushFrame(b64);
+        })
         .catch(() => undefined)
         .finally(() => {
           busy.current = false;

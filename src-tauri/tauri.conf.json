@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Lumen",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "identifier": "app.lumen.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -23,6 +23,23 @@
         "transparent": true,
         "alwaysOnTop": true,
         "skipTaskbar": true,
+        "visible": false,
+        "shadow": false,
+        "center": false,
+        "dragDropEnabled": false
+      },
+      {
+        "label": "audio",
+        "title": "Аудио",
+        "url": "index.html?audio=1",
+        "width": 380,
+        "height": 480,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focusable": false,
         "visible": false,
         "shadow": false,
         "center": false,

@@ -496,6 +496,7 @@ pub fn toggle_watch(app: &AppHandle) {
             fail(&handle, err);
             break;
         }
+        crate::debug::event("перевод области");
         let _ = handle.emit("screen-watch-tick", ());
     });
 }

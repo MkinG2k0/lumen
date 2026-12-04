@@ -106,9 +106,28 @@ pub fn spawn(app: AppHandle) {
             if let Some(state) = app.try_state::<StatsState>() {
                 *guard(&state.stats) = stats.clone();
             }
+            crate::debug::event(format!(
+                "нагрузка cpu={:.0}% {}МГц {} gpu={} ram={}/{}ГБ",
+                stats.cpu,
+                stats.cpu_mhz,
+                stats
+                    .cpu_temp
+                    .map(|temp| format!("{temp:.0}°"))
+                    .unwrap_or_else(|| "—".into()),
+                stats
+                    .gpu_load
+                    .map(|load| format!("{load:.0}%"))
+                    .unwrap_or_else(|| "—".into()),
+                gib(stats.mem_used),
+                gib(stats.mem_total),
+            ));
             let _ = app.emit("stats-tick", stats);
         }
     });
+}
+
+fn gib(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / 1_073_741_824.0)
 }
 
 fn proc_kind() -> ProcessRefreshKind {

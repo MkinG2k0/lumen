@@ -126,7 +126,7 @@ pub fn ensure_listening() {
     }
     std::thread::spawn(|| {
         if let Err(err) = run_watcher() {
-            eprintln!("airpods watcher failed: {err}");
+            crate::debug::note("error", format!("airpods: {err}"));
             listening().store(false, Ordering::SeqCst);
         }
     });
@@ -256,6 +256,7 @@ fn run_watcher() -> WinResult<()> {
     });
     watcher.Received(&handler)?;
     watcher.Start()?;
+    crate::debug::event("airpods слушает");
 
     if let Ok(mut slot) = watcher_slot().lock() {
         *slot = Some(watcher);
@@ -277,6 +278,7 @@ fn run_watcher() -> WinResult<()> {
             });
         if !ok {
             listening().store(false, Ordering::SeqCst);
+            crate::debug::event("airpods слушатель остановился");
             break;
         }
     }

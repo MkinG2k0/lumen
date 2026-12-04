@@ -580,6 +580,9 @@ pub struct WindowPrefs {
     /// Попап буфера прячется после вставки. Выкл — окно остаётся, можно вставить ещё.
     #[serde(default = "default_true")]
     pub clipboard_close_on_paste: bool,
+    /// Новое устройство воспроизведения сразу становится выходом по умолчанию.
+    #[serde(default = "default_true")]
+    pub audio_follow_plug: bool,
     /// Горячие клавиши: actionId → "ctrl+shift+t" или "" (выкл). Нет ключа = дефолт.
     #[serde(default)]
     pub hotkeys: std::collections::HashMap<String, String>,
@@ -612,6 +615,7 @@ impl Default for WindowPrefs {
             theme: default_theme(),
             clipboard_layout: default_clipboard_layout(),
             clipboard_close_on_paste: true,
+            audio_follow_plug: true,
             hotkeys: std::collections::HashMap::new(),
             welcomed: false,
         }

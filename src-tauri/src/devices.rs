@@ -224,6 +224,7 @@ pub fn devices_remove(
     let devices = present(stored);
     write_live_cache(&devices);
     let _ = app.emit("devices-updated", &devices);
+    crate::debug::event(battery_log("батарея", &devices));
     Ok(devices)
 }
 
@@ -277,6 +278,7 @@ fn apply_airpods_reading(root: &Path, reading: &crate::airpods::AirPodsReading, 
     }
     write_live_cache(&devices);
     let _ = app.emit("devices-updated", &devices);
+    crate::debug::event(battery_log("батарея ble", &devices));
 }
 
 /// Returns `true` when a scan is running or was just started.
@@ -320,6 +322,30 @@ fn run_scan(app: &AppHandle, root: &Path, announce: bool) {
     if changed || announce {
         let _ = app.emit("devices-updated", &devices);
     }
+    crate::debug::event(battery_log("батарея", &devices));
+}
+
+fn battery_log(prefix: &str, devices: &[DeviceBattery]) -> String {
+    if devices.is_empty() {
+        return format!("{prefix} 0");
+    }
+    let parts: Vec<String> = devices
+        .iter()
+        .map(|device| {
+            let name: String = device.name.chars().take(24).collect();
+            let level = match (device.left_percent, device.right_percent, device.case_percent) {
+                (Some(left), Some(right), Some(case)) => format!("L{left}/R{right}/C{case}"),
+                _ => device
+                    .percent
+                    .map(|pct| format!("{pct}%"))
+                    .unwrap_or_else(|| "—".into()),
+            };
+            let charge = if device.charging { "+" } else { "" };
+            let link = if device.connected { "" } else { " offline" };
+            format!("{name} {level}{charge}{link}")
+        })
+        .collect();
+    format!("{prefix} {}: {}", devices.len(), parts.join(", "))
 }
 
 fn scan() -> Vec<DeviceBattery> {

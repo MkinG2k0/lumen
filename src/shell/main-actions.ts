@@ -1,4 +1,5 @@
 import { api, desktop } from "../api";
+import { devLog } from "../lib/dev-log";
 import type { HotkeyActionId } from "../lib/hotkeys";
 import { applyTheme, writeStoredTheme } from "../lib/theme";
 import {
@@ -101,6 +102,15 @@ export async function applyObsidianAppendLast(state: MainState, value: boolean) 
   );
 }
 
+export async function applyAudioFollowPlug(state: MainState, value: boolean) {
+  if (!desktop()) {
+    state.setAudioFollowPlug(value);
+    return;
+  }
+  const next = await api.setAudioFollowPlug(value);
+  state.setAudioFollowPlug(next.audioFollowPlug !== false);
+}
+
 export async function applyLoadColorApps(state: MainState, value: boolean) {
   if (!desktop()) {
     state.setLoadColorApps(value);
@@ -152,15 +162,22 @@ export async function applyHotkeyHints(state: MainState, value: boolean) {
   }
 }
 
+let windowSizeEpoch = 0;
+
 export async function applyWindowSize(state: MainState, width: number, height: number) {
-  if (!desktop()) {
-    state.setWindowWidth(width);
-    state.setWindowHeight(height);
+  const epoch = ++windowSizeEpoch;
+  devLog(`размер ${width}×${height} →`);
+  state.setWindowWidth(width);
+  state.setWindowHeight(height);
+  if (!desktop()) return;
+  const next = await api.setWindowSize(width, height);
+  if (epoch !== windowSizeEpoch) {
+    devLog(`размер ${width}×${height} устарел`);
     return;
   }
-  const next = await api.setWindowSize(width, height);
   state.setWindowWidth(typeof next.w === "number" ? next.w : width);
   state.setWindowHeight(typeof next.h === "number" ? next.h : height);
+  devLog(`размер ${next.w}×${next.h} ←`);
 }
 
 export async function applyAutostart(state: MainState, value: boolean) {

@@ -38,6 +38,13 @@ function featurePaths(id: FeatureId): ReactNode {
       );
     case "load":
       return <path d="M22 12h-4l-3 9L9 3l-3 9H2" />;
+    case "audio":
+      return (
+        <>
+          <path d="M4 10v4h4l5 4V6L8 10H4z" />
+          <path d="M16 9a5 5 0 0 1 0 6" />
+        </>
+      );
     case "devices":
       return (
         <>
@@ -155,6 +162,7 @@ function featurePaths(id: FeatureId): ReactNode {
 function modePaths(mode: Mode): ReactNode {
   switch (mode) {
     case "clipboard":
+    case "audio":
     case "load":
     case "devices":
     case "dispatcher":
@@ -237,6 +245,17 @@ export function HideIcon() {
     <Glyph>
       <path d="M6 6l12 12" />
       <path d="M18 6 6 18" />
+    </Glyph>
+  );
+}
+
+export function ReloadIcon() {
+  return (
+    <Glyph>
+      <path d="M21 12a9 9 0 0 1-15.4 6.4" />
+      <path d="M3 12a9 9 0 0 1 15.4-6.4" />
+      <path d="M18 2.5V8h-5.5" />
+      <path d="M6 21.5V16h5.5" />
     </Glyph>
   );
 }

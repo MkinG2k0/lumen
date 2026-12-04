@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { NavLink } from "react-router";
 
 import { FeatureIcon, HideIcon, ModeIcon, PinIcon, SettingsIcon } from "../icons";
+import { ReloadButton } from "../shared/reload";
 import { featureLabel, formatHotkey, resolveHotkey, type Hotkeys } from "../lib/hotkeys";
 import { FEATURES, type FeatureId, type Features, type Mode } from "../types";
 import { NAV, visibleNav } from "./nav";
@@ -106,6 +107,7 @@ export function Shell({
               ))}
             </div>
           ) : null}
+          <ReloadButton />
           <button
             className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
             title={pinned ? "Открепить" : "Закрепить"}
@@ -136,6 +138,13 @@ export function Shell({
               prefix="/"
             />
           ) : null}
+          {features.audio ? (
+            <HotkeyHint
+              value={resolveHotkey(hotkeys, "audio.open")}
+              label="аудио"
+              prefix="/"
+            />
+          ) : null}
           {status ? <span className="ml-auto truncate text-muted">{status}</span> : null}
         </footer>
       )}
@@ -152,7 +161,7 @@ function NavButton({ id, label }: { id: Mode; label: string }) {
     <NavLink
       to={tabPath(id)}
       end
-      className="inline-flex h-9 min-w-10 flex-1 cursor-pointer items-center justify-center rounded-[10px] border-0 bg-transparent p-0 text-muted no-underline [&_svg]:size-5 aria-[current=page]:bg-[color-mix(in_srgb,var(--color-signal)_18%,transparent)] aria-[current=page]:text-signal"
+      className="inline-flex h-9 min-w-10 flex-1 cursor-pointer items-center justify-center rounded-[10px] border-0 bg-transparent p-0 text-muted no-underline [&_svg]:size-5 aria-[current=page]:bg-[color-mix(in_srgb,var(--color-signal)_34%,transparent)] aria-[current=page]:text-signal"
       title={label}
       aria-label={label}
     >
@@ -189,7 +198,7 @@ function HotkeyHint({
     <>
       {prefix ? <span className="mx-1 text-faint">{prefix}</span> : null}
       {parts.map((part) => (
-        <span key={`${label}-${part}`} className="inline-flex min-w-4 items-center justify-center rounded-[5px] border border-[#34343a] bg-gradient-to-b from-[#222226] to-[#161618] px-[5px] py-px font-mono text-[10px] tracking-[0.04em] text-[#d4d4d8] shadow-[inset_0_-1px_0_rgba(0,0,0,0.55),0_1px_0_rgba(255,255,255,0.04)]">
+        <span key={`${label}-${part}`} className="inline-flex min-w-4 items-center justify-center rounded-[5px] border border-line bg-gradient-to-b from-raised to-glyph px-[5px] py-px font-mono text-[10px] tracking-[0.04em] text-ink shadow-[inset_0_1px_0_var(--color-sheen)]">
           {part.toLowerCase()}
         </span>
       ))}

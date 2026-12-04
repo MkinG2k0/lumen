@@ -10,6 +10,7 @@ import {
   TrashIcon,
 } from "../../icons";
 import { ago } from "../../lib/format";
+import { ReloadButton } from "../../shared/reload";
 import type { Clip, ClipboardLayout } from "../../types";
 
 type Props = {
@@ -67,6 +68,7 @@ export function ClipboardView({
           >
             Очистить все
           </button>
+          <ReloadButton className="ml-auto" />
           {onHide && (
             <button className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted outline-none focus-visible:outline-none hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink" title="Скрыть" aria-label="Скрыть" onClick={onHide}>
               <HideIcon />

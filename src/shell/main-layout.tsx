@@ -4,11 +4,13 @@ import isString from "lodash/isString";
 import { Outlet, useLocation, useNavigate } from "react-router";
 
 import { api, desktop } from "../api";
+import { devLog } from "../lib/dev-log";
 import { isMode, modeAllowed } from "../types";
 import { BoardStream } from "../platform/panel/board-stream";
 import { FeatureSettingsHost } from "./settings";
 import { Shell } from "./frame";
 import {
+  applyAudioFollowPlug,
   applyClipboardCloseOnPaste,
   applyClipboardLayout,
   applyHotkey,
@@ -46,6 +48,7 @@ export function MainLayout() {
   useEffect(() => {
     if (!desktop()) return;
     const tab = tabFromPathname(pathname);
+    devLog(`вкладка ${tab ?? pathname}`);
     if (!tab) return;
     if (skipLastMode.current) {
       skipLastMode.current = false;
@@ -53,6 +56,16 @@ export function MainLayout() {
     }
     void api.setLastMode(tab).catch(() => undefined);
   }, [pathname]);
+
+  useEffect(() => {
+    if (!desktop()) return;
+    let beat = 0;
+    const id = window.setInterval(() => {
+      beat += 1;
+      devLog(`beat ${beat}`);
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     if (!desktop()) return;
@@ -90,6 +103,7 @@ export function MainLayout() {
           loadColorApps={state.loadColorApps}
           clipboardLayout={state.clipboardLayout}
           clipboardCloseOnPaste={state.clipboardCloseOnPaste}
+          audioFollowPlug={state.audioFollowPlug}
           onClose={() => state.setFeatureSettings(null)}
           onHotkey={(action, value) => {
             void applyHotkey(state, action, value);
@@ -108,6 +122,9 @@ export function MainLayout() {
           }}
           onClipboardCloseOnPaste={(value) => {
             void applyClipboardCloseOnPaste(state, value);
+          }}
+          onAudioFollowPlug={(value) => {
+            void applyAudioFollowPlug(state, value);
           }}
         />
       ) : null}

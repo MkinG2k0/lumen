@@ -39,7 +39,7 @@ function LiveDock() {
         if (dockPrefsKey(next) !== dockPrefsKey(prefsRef.current) || live.taskbarShown !== shownRef.current) {
           applyLive(live, setPrefs, setShown);
         }
-      });
+      }).catch(() => undefined);
     };
     pull();
     const unlisten = listen<DockLive>("dock-prefs", (event) => {
@@ -48,7 +48,7 @@ function LiveDock() {
     const tick = () => {
       void api.dockSnapshot().then((next) => {
         if (!stop) setSnap(next);
-      });
+      }).catch(() => undefined);
     };
     tick();
     const snapId = window.setInterval(tick, 700);

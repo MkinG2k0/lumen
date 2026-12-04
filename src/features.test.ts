@@ -6,6 +6,7 @@ import { FEATURES, defaultFeatures, modeAllowed, type FeatureId, type Mode } fro
 const modes: Mode[] = [
   "home",
   "clipboard",
+  "audio",
   "load",
   "devices",
   "dispatcher",

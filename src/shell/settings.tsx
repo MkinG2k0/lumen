@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ExpandIcon, FeatureIcon, ModeIcon, SettingsIcon } from "../icons";
 import {
@@ -36,11 +36,11 @@ import {
 } from "../types";
 import { moveNav, visibleNav } from "./nav";
 
-const THEME_SWATCHES: Record<UiTheme, [string, string, string]> = {
-  graphite: ["#101012", "#2a2a2e", "#d5ddd0"],
-  midnight: ["#0c1220", "#243049", "#a8c0ff"],
-  ember: ["#14100e", "#332b25", "#e8c4a0"],
-  chalk: ["#f4f4f5", "#d4d4d8", "#3f4a3c"],
+const THEME_SWATCHES: Record<UiTheme, [string, string, string, string]> = {
+  graphite: ["#101012", "#f4f4f5", "#2a2a2e", "#d5ddd0"],
+  midnight: ["#0c1220", "#e8eefc", "#243049", "#a8c0ff"],
+  ember: ["#14100e", "#f6efe8", "#332b25", "#e8c4a0"],
+  chalk: ["#f4f4f5", "#18181b", "#d4d4d8", "#3f4a3c"],
 };
 
 const MIN_W = 420;
@@ -60,6 +60,7 @@ export function SettingsView({
   theme,
   clipboardLayout,
   clipboardCloseOnPaste,
+  audioFollowPlug,
   autostart,
   windowWidth,
   windowHeight,
@@ -74,6 +75,7 @@ export function SettingsView({
   onTheme,
   onClipboardLayout,
   onClipboardCloseOnPaste,
+  onAudioFollowPlug,
   onAutostart,
   onWindowSize,
   onFeature,
@@ -99,6 +101,7 @@ export function SettingsView({
   theme: UiTheme;
   clipboardLayout: ClipboardLayout;
   clipboardCloseOnPaste: boolean;
+  audioFollowPlug: boolean;
   autostart: boolean;
   windowWidth: number;
   windowHeight: number;
@@ -113,6 +116,7 @@ export function SettingsView({
   onTheme: (value: UiTheme) => Promise<void>;
   onClipboardLayout: (value: ClipboardLayout) => Promise<void>;
   onClipboardCloseOnPaste: (value: boolean) => Promise<void>;
+  onAudioFollowPlug: (value: boolean) => Promise<void>;
   onAutostart: (value: boolean) => Promise<void>;
   onWindowSize: (width: number, height: number) => Promise<void>;
   onFeature: (id: FeatureId, value: boolean) => Promise<void>;
@@ -138,6 +142,7 @@ export function SettingsView({
   const [error, setError] = useState("");
   const [widthDraft, setWidthDraft] = useState(String(windowWidth));
   const [heightDraft, setHeightDraft] = useState(String(windowHeight));
+  const sizeFocus = useRef<"w" | "h" | null>(null);
   const [customOpen, setCustomOpen] = useState(false);
   const [navOrderOpen, setNavOrderOpen] = useState(false);
   const [customThemes, setCustomThemes] = useState<CustomTheme[]>(() => readStoredCustomThemes());
@@ -157,8 +162,8 @@ export function SettingsView({
   }, [obsidianPath]);
 
   useEffect(() => {
-    setWidthDraft(String(windowWidth));
-    setHeightDraft(String(windowHeight));
+    if (sizeFocus.current !== "w") setWidthDraft(String(windowWidth));
+    if (sizeFocus.current !== "h") setHeightDraft(String(windowHeight));
   }, [windowWidth, windowHeight]);
 
   const run = (action: () => Promise<void>) => {
@@ -168,18 +173,27 @@ export function SettingsView({
     });
   };
 
-  const commitSize = () => {
-    const width = Number(widthDraft);
-    const height = Number(heightDraft);
+  const applySize = (widthText: string, heightText: string, clamp: boolean) => {
+    const width = Number(widthText);
+    const height = Number(heightText);
     if (!Number.isFinite(width) || !Number.isFinite(height)) {
-      setWidthDraft(String(windowWidth));
-      setHeightDraft(String(windowHeight));
+      if (clamp) {
+        setWidthDraft(String(windowWidth));
+        setHeightDraft(String(windowHeight));
+      }
       return;
     }
-    const nextW = Math.round(Math.min(MAX_W, Math.max(MIN_W, width)));
-    const nextH = Math.round(Math.min(MAX_H, Math.max(MIN_H, height)));
-    setWidthDraft(String(nextW));
-    setHeightDraft(String(nextH));
+    const roundedW = Math.round(width);
+    const roundedH = Math.round(height);
+    const inRange =
+      roundedW >= MIN_W && roundedW <= MAX_W && roundedH >= MIN_H && roundedH <= MAX_H;
+    if (!inRange && !clamp) return;
+    const nextW = Math.min(MAX_W, Math.max(MIN_W, roundedW));
+    const nextH = Math.min(MAX_H, Math.max(MIN_H, roundedH));
+    if (clamp) {
+      setWidthDraft(String(nextW));
+      setHeightDraft(String(nextH));
+    }
     if (nextW === windowWidth && nextH === windowHeight) return;
     run(() => onWindowSize(nextW, nextH));
   };
@@ -203,7 +217,7 @@ export function SettingsView({
         </div>
         <div className="grid grid-cols-2 gap-2 mt-1">
           {UI_THEMES.map((item) => {
-            const [panel, line, signal] = THEME_SWATCHES[item.id];
+            const [panel, ink, line, signal] = THEME_SWATCHES[item.id];
             const pressed = !activeCustomId && theme === item.id;
             return (
               <button
@@ -217,8 +231,9 @@ export function SettingsView({
                   run(() => onTheme(item.id));
                 }}
               >
-                <span className="grid h-9 grid-cols-[1.4fr_1fr_0.7fr] overflow-hidden rounded-lg border border-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] [&_i]:block" aria-hidden="true">
+                <span className="grid h-9 grid-cols-4 overflow-hidden rounded-lg border border-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] [&_i]:block" aria-hidden="true">
                   <i style={{ background: panel }} />
+                  <i style={{ background: ink }} />
                   <i style={{ background: line }} />
                   <i style={{ background: signal }} />
                 </span>
@@ -402,7 +417,7 @@ export function SettingsView({
       <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
         <span className="block text-[13px] tracking-tight text-ink">Размер окна</span>
         <span className="mt-1 block text-[12px] leading-relaxed text-faint">
-          Фиксированная ширина и высота. Без закрепа Alt+X ставит окно по центру монитора курсора; для своей точки — закрепи.
+          Ширина и высота меняются сразу. Без закрепа Alt+X ставит окно по центру монитора курсора; для своей точки — закрепи.
         </span>
         <div className="mt-3 flex items-center gap-3">
           <label className="flex min-w-0 flex-1 flex-col gap-1">
@@ -415,8 +430,18 @@ export function SettingsView({
               max={MAX_W}
               step={10}
               value={widthDraft}
-              onChange={(event) => setWidthDraft(event.target.value)}
-              onBlur={commitSize}
+              onFocus={() => {
+                sizeFocus.current = "w";
+              }}
+              onChange={(event) => {
+                const value = event.target.value;
+                setWidthDraft(value);
+                applySize(value, heightDraft, false);
+              }}
+              onBlur={(event) => {
+                sizeFocus.current = null;
+                applySize(event.currentTarget.value, heightDraft, true);
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.currentTarget.blur();
@@ -434,8 +459,18 @@ export function SettingsView({
               max={MAX_H}
               step={10}
               value={heightDraft}
-              onChange={(event) => setHeightDraft(event.target.value)}
-              onBlur={commitSize}
+              onFocus={() => {
+                sizeFocus.current = "h";
+              }}
+              onChange={(event) => {
+                const value = event.target.value;
+                setHeightDraft(value);
+                applySize(widthDraft, value, false);
+              }}
+              onBlur={(event) => {
+                sizeFocus.current = null;
+                applySize(widthDraft, event.currentTarget.value, true);
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.currentTarget.blur();
@@ -444,9 +479,6 @@ export function SettingsView({
             />
           </label>
         </div>
-        <span className="mt-2 block font-mono text-[11px] text-faint">
-          {MIN_W}–{MAX_W} × {MIN_H}–{MAX_H}
-        </span>
       </section>
 
       <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3 !p-1.5">
@@ -522,6 +554,7 @@ export function SettingsView({
                 loadColorApps={loadColorApps}
                 clipboardLayout={clipboardLayout}
                 clipboardCloseOnPaste={clipboardCloseOnPaste}
+                audioFollowPlug={audioFollowPlug}
                 onObsidianDraft={setObsidianDraft}
                 onClose={() => setFeatureSettings(null)}
                 onHotkey={(action, value) => run(() => onHotkey(action, value))}
@@ -530,6 +563,7 @@ export function SettingsView({
                 onLoadColorApps={(value) => run(() => onLoadColorApps(value))}
                 onClipboardLayout={(value) => run(() => onClipboardLayout(value))}
                 onClipboardCloseOnPaste={(value) => run(() => onClipboardCloseOnPaste(value))}
+                onAudioFollowPlug={(value) => run(() => onAudioFollowPlug(value))}
               />
             ) : null}
           </>
@@ -721,6 +755,7 @@ function FeatureSettingsModal({
   loadColorApps,
   clipboardLayout,
   clipboardCloseOnPaste,
+  audioFollowPlug,
   onObsidianDraft,
   onClose,
   onHotkey,
@@ -729,6 +764,7 @@ function FeatureSettingsModal({
   onLoadColorApps,
   onClipboardLayout,
   onClipboardCloseOnPaste,
+  onAudioFollowPlug,
 }: {
   featureId: FeatureId;
   hotkeys: Hotkeys;
@@ -738,6 +774,7 @@ function FeatureSettingsModal({
   loadColorApps: boolean;
   clipboardLayout: ClipboardLayout;
   clipboardCloseOnPaste: boolean;
+  audioFollowPlug: boolean;
   onObsidianDraft: (value: string) => void;
   onClose: () => void;
   onHotkey: (action: HotkeyActionId, value: string) => void;
@@ -746,6 +783,7 @@ function FeatureSettingsModal({
   onLoadColorApps: (value: boolean) => void;
   onClipboardLayout: (value: ClipboardLayout) => void;
   onClipboardCloseOnPaste: (value: boolean) => void;
+  onAudioFollowPlug: (value: boolean) => void;
 }) {
   const slots = featureHotkeys(featureId);
   const [localError, setLocalError] = useState("");
@@ -851,6 +889,27 @@ function FeatureSettingsModal({
             </div>
           ) : null}
 
+          {featureId === "audio" ? (
+            <div className="border-t border-line pt-3">
+              <button
+                type="button"
+                className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-3 py-3 text-left hover:bg-[var(--color-hover)]"
+                aria-pressed={audioFollowPlug}
+                onClick={() => onAudioFollowPlug(!audioFollowPlug)}
+              >
+                <span className="min-w-0">
+                  <span className="block text-[13px] text-ink">На новое устройство</span>
+                  <span className="mt-1 block text-[12px] leading-relaxed text-faint">
+                    Когда подключаются наушники или колонки, звук сам переходит на них.
+                  </span>
+                </span>
+                <span className={`inline-flex items-center rounded-full px-[7px] py-px text-[10px] tracking-[0.01em] shrink-0 ${audioFollowPlug ? "bg-[color-mix(in_srgb,var(--color-signal)_14%,transparent)] text-signal" : "bg-[var(--color-hover)] text-muted"}`}>
+                  {audioFollowPlug ? "вкл" : "выкл"}
+                </span>
+              </button>
+            </div>
+          ) : null}
+
           {featureId === "load" ? (
             <div className="flex flex-col gap-0.5 border-t border-line pt-3">
               <button
@@ -929,6 +988,7 @@ export function FeatureSettingsHost({
   loadColorApps,
   clipboardLayout,
   clipboardCloseOnPaste,
+  audioFollowPlug,
   onClose,
   onHotkey,
   onObsidianPath,
@@ -936,6 +996,7 @@ export function FeatureSettingsHost({
   onLoadColorApps,
   onClipboardLayout,
   onClipboardCloseOnPaste,
+  onAudioFollowPlug,
 }: {
   featureId: FeatureId;
   hotkeys: Hotkeys;
@@ -944,6 +1005,7 @@ export function FeatureSettingsHost({
   loadColorApps: boolean;
   clipboardLayout: ClipboardLayout;
   clipboardCloseOnPaste: boolean;
+  audioFollowPlug: boolean;
   onClose: () => void;
   onHotkey: (action: HotkeyActionId, value: string) => void;
   onObsidianPath: (path: string) => void;
@@ -951,6 +1013,7 @@ export function FeatureSettingsHost({
   onLoadColorApps: (value: boolean) => void;
   onClipboardLayout: (value: ClipboardLayout) => void;
   onClipboardCloseOnPaste: (value: boolean) => void;
+  onAudioFollowPlug: (value: boolean) => void;
 }) {
   const [obsidianDraft, setObsidianDraft] = useState(obsidianPath);
 
@@ -968,6 +1031,7 @@ export function FeatureSettingsHost({
       loadColorApps={loadColorApps}
       clipboardLayout={clipboardLayout}
       clipboardCloseOnPaste={clipboardCloseOnPaste}
+      audioFollowPlug={audioFollowPlug}
       onObsidianDraft={setObsidianDraft}
       onClose={onClose}
       onHotkey={onHotkey}
@@ -976,6 +1040,7 @@ export function FeatureSettingsHost({
       onLoadColorApps={onLoadColorApps}
       onClipboardLayout={onClipboardLayout}
       onClipboardCloseOnPaste={onClipboardCloseOnPaste}
+      onAudioFollowPlug={onAudioFollowPlug}
     />
   );
 }

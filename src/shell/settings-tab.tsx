@@ -2,6 +2,7 @@ import { useLocation } from "react-router";
 
 import { SettingsView } from "./settings";
 import {
+  applyAudioFollowPlug,
   applyAutostart,
   applyClipboardCloseOnPaste,
   applyClipboardLayout,
@@ -44,6 +45,7 @@ export function SettingsTab() {
       theme={state.theme}
       clipboardLayout={state.clipboardLayout}
       clipboardCloseOnPaste={state.clipboardCloseOnPaste}
+      audioFollowPlug={state.audioFollowPlug}
       autostart={state.autostart}
       windowWidth={state.windowWidth}
       windowHeight={state.windowHeight}
@@ -56,6 +58,7 @@ export function SettingsTab() {
       onHotkey={(action, value) => applyHotkey(state, action, value)}
       onClipboardLayout={(value) => applyClipboardLayout(state, value)}
       onClipboardCloseOnPaste={(value) => applyClipboardCloseOnPaste(state, value)}
+      onAudioFollowPlug={(value) => applyAudioFollowPlug(state, value)}
       onTheme={(value) => applyThemeChoice(state, value)}
       onObsidianPath={(path) => applyObsidianPath(state, path)}
       onObsidianAppendLast={(value) => applyObsidianAppendLast(state, value)}

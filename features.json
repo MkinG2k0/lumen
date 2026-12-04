@@ -24,6 +24,14 @@
     "hotkeys": [{ "id": "devices.open", "kind": "mode" }]
   },
   {
+    "id": "audio",
+    "label": "Аудио",
+    "default": true,
+    "mode": "audio",
+    "background": "none",
+    "hotkeys": [{ "id": "audio.open", "kind": "popup" }]
+  },
+  {
     "id": "dispatcher",
     "label": "Диспетчер",
     "default": true,

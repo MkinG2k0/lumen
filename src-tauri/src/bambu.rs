@@ -47,8 +47,16 @@ pub fn spawn(app: AppHandle) {
         .ok();
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Idle {
+    None,
+    Config,
+    Panel,
+}
+
 fn run(app: AppHandle) {
     let mut now = PrintNow::default();
+    let mut idle = Idle::None;
     loop {
         let Some(root) = app.try_state::<AppState>().map(|state| state.root.clone()) else {
             thread::sleep(Duration::from_secs(2));
@@ -56,16 +64,39 @@ fn run(app: AppHandle) {
         };
         let cfg = load(&root);
         if !cfg.ready() {
+            if idle != Idle::Config {
+                crate::debug::event("bambu нет настроек");
+                idle = Idle::Config;
+            }
             now = PrintNow::default();
             publish(&app, &now, false);
             thread::sleep(Duration::from_secs(3));
             continue;
         }
-        if session(&app, &cfg, &mut now).is_err() && now.state.is_empty() {
-            publish(&app, &now, false);
+        if !panel_up(&app) {
+            if idle != Idle::Panel {
+                crate::debug::event("bambu ждёт панель");
+                idle = Idle::Panel;
+                now = PrintNow::default();
+                publish(&app, &now, false);
+            }
+            thread::sleep(Duration::from_secs(2));
+            continue;
         }
-        thread::sleep(Duration::from_secs(5));
+        idle = Idle::None;
+        if session(&app, &cfg, &mut now).is_err() && panel_up(&app) {
+            crate::debug::event("bambu обрыв");
+            if now.state.is_empty() {
+                publish(&app, &now, false);
+            }
+            thread::sleep(Duration::from_secs(5));
+        }
     }
+}
+
+fn panel_up(app: &AppHandle) -> bool {
+    app.try_state::<crate::state::PanelState>()
+        .is_some_and(|state| guard(&state.live).linked)
 }
 
 fn publish(app: &AppHandle, now: &PrintNow, linked: bool) {
@@ -93,6 +124,9 @@ fn publish(app: &AppHandle, now: &PrintNow, linked: bool) {
 }
 
 fn session(app: &AppHandle, cfg: &BambuConfig, now: &mut PrintNow) -> Result<(), ()> {
+    if !panel_up(app) {
+        return Ok(());
+    }
     let host = cfg.host.trim();
     let serial = cfg.serial.trim();
     let addr = (host, 8883u16)
@@ -123,8 +157,16 @@ fn session(app: &AppHandle, cfg: &BambuConfig, now: &mut PrintNow) -> Result<(),
     stream
         .write_all(&publish_packet(&ask, push))
         .map_err(|_| ())?;
+    crate::debug::event(format!("bambu сессия {host}"));
     loop {
-        let (kind, body) = read_packet(&mut stream)?;
+        if !panel_up(app) {
+            return Ok(());
+        }
+        let (kind, body) = match read_packet(&mut stream) {
+            Ok(packet) => packet,
+            Err(()) if !panel_up(app) => return Ok(()),
+            Err(()) => return Err(()),
+        };
         if kind & 0xF0 != 0x30 || body.len() < 2 {
             continue;
         }
@@ -141,6 +183,19 @@ fn session(app: &AppHandle, cfg: &BambuConfig, now: &mut PrintNow) -> Result<(),
         };
         if merge(now, &value) {
             publish(app, now, true);
+            crate::debug::event(format!(
+                "bambu {} {}% сопло={} стол={}",
+                now.state,
+                now.pct
+                    .map(|pct| pct.to_string())
+                    .unwrap_or_else(|| "—".into()),
+                now.nozzle
+                    .map(|temp| format!("{temp:.0}"))
+                    .unwrap_or_else(|| "—".into()),
+                now.bed
+                    .map(|temp| format!("{temp:.0}"))
+                    .unwrap_or_else(|| "—".into()),
+            ));
         }
     }
 }

@@ -42,6 +42,8 @@ const MAX_H: f64 = 1200.0;
 /// Компактный буфер как Win+V — отдельное окно, не main.
 const CLIP_W: f64 = 360.0;
 const CLIP_H: f64 = 480.0;
+const AUDIO_W: f64 = 380.0;
+const AUDIO_H: f64 = 480.0;
 const COPIED_W: f64 = 280.0;
 const COPIED_H: f64 = 112.0;
 static COPIED_GEN: AtomicU64 = AtomicU64::new(0);
@@ -49,6 +51,8 @@ static COPIED_GEN: AtomicU64 = AtomicU64::new(0);
 static MAIN_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
 static CLIP_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
 static CLIP_WATCH: AtomicU64 = AtomicU64::new(0);
+static AUDIO_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
+static AUDIO_WATCH: AtomicU64 = AtomicU64::new(0);
 
 fn clamp_size(width: f64, height: f64) -> (f64, f64) {
     (width.clamp(MIN_W, MAX_W), height.clamp(MIN_H, MAX_H))
@@ -173,6 +177,29 @@ fn near_field(
     (x, y)
 }
 
+/// Центр окна на курсоре. Вылезло за рабочую область — сдвиг к ближайшему краю, целиком внутри.
+fn center_on_cursor(
+    area_left: f64,
+    area_top: f64,
+    area_right: f64,
+    area_bottom: f64,
+    cursor_x: f64,
+    cursor_y: f64,
+    width: f64,
+    height: f64,
+) -> (f64, f64) {
+    clamp_in_monitor(
+        area_left,
+        area_top,
+        area_right - area_left,
+        area_bottom - area_top,
+        cursor_x - width / 2.0,
+        cursor_y - height / 2.0,
+        width,
+        height,
+    )
+}
+
 /// Окно у курсора, если поле не выбрано. Не влезло справа или снизу — в другую сторону.
 fn near_cursor(
     mon_left: f64,
@@ -204,6 +231,9 @@ fn near_cursor(
 fn window_fixed_size(window: &WebviewWindow) -> (f64, f64) {
     if window.label() == "clipboard" {
         return (CLIP_W, CLIP_H);
+    }
+    if window.label() == "audio" {
+        return (AUDIO_W, AUDIO_H);
     }
     window
         .app_handle()
@@ -310,12 +340,29 @@ fn adopt_taskbar_screen(prefs: &mut WindowPrefs, legacy: bool) -> bool {
 }
 
 pub fn load_prefs(root: &Path) -> WindowPrefs {
-    let value = std::fs::read(root.join("window.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
-    let parsed = value
-        .as_ref()
-        .and_then(|item| serde_json::from_value::<WindowPrefs>(item.clone()).ok());
+    let raw = std::fs::read(root.join("window.json")).ok();
+    let value = match raw.as_ref() {
+        Some(bytes) => match serde_json::from_slice::<serde_json::Value>(bytes) {
+            Ok(item) => Some(item),
+            Err(err) => {
+                crate::debug::note("error", format!("window.json: {err}"));
+                None
+            }
+        },
+        None => None,
+    };
+    let parsed = match value.as_ref() {
+        Some(item) => match serde_json::from_value::<WindowPrefs>(item.clone()) {
+            Ok(prefs) => Some(prefs),
+            Err(err) => {
+                crate::debug::note("error", format!("window.json: {err}"));
+                None
+            }
+        },
+        None => None,
+    };
+    // Битый файл не затираем дефолтом 460×640 — иначе сохранённый размер пропадает.
+    let broken = raw.is_some() && parsed.is_none();
     let mut prefs = parsed.clone().unwrap_or_default();
     let legacy = parsed.is_some()
         && value
@@ -334,7 +381,7 @@ pub fn load_prefs(root: &Path) -> WindowPrefs {
     prefs.h = Some(height);
     prefs.theme = theme;
     prefs.clipboard_layout = clipboard_layout;
-    if mutated {
+    if mutated && !broken {
         let _ = write_prefs(root, &prefs);
     }
     prefs
@@ -962,6 +1009,71 @@ fn place_near_cursor(window: &WebviewWindow) {
     );
 }
 
+fn place_audio_at_cursor(window: &WebviewWindow) {
+    let Some(monitor) = monitor_under_cursor(window) else {
+        return;
+    };
+    let scale = monitor.scale_factor().max(0.5);
+    let (width, height) = window_fixed_size(window);
+    let width_px = width * scale;
+    let height_px = height * scale;
+    let mon_pos = monitor.position();
+    let mon_size = monitor.size();
+    let (cursor_x, cursor_y) = window.cursor_position().map(|point| (point.x, point.y)).map_or(
+        (
+            mon_pos.x as f64 + mon_size.width as f64 / 2.0,
+            mon_pos.y as f64 + mon_size.height as f64 / 2.0,
+        ),
+        |(x, y)| (x, y),
+    );
+    let (area_left, area_top, area_right, area_bottom) =
+        work_bounds(POINT {
+            x: cursor_x.round() as i32,
+            y: cursor_y.round() as i32,
+        })
+        .unwrap_or((
+            mon_pos.x as f64,
+            mon_pos.y as f64,
+            mon_pos.x as f64 + mon_size.width as f64,
+            mon_pos.y as f64 + mon_size.height as f64,
+        ));
+    let (x, y) = center_on_cursor(
+        area_left,
+        area_top,
+        area_right,
+        area_bottom,
+        cursor_x,
+        cursor_y,
+        width_px,
+        height_px,
+    );
+    let _ = window.set_size(LogicalSize::new(width, height));
+    set_outer_pos(window, x.round() as i32, y.round() as i32);
+}
+
+fn work_bounds(cursor: POINT) -> Option<(f64, f64, f64, f64)> {
+    unsafe {
+        let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        if monitor.is_invalid() {
+            return None;
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..MONITORINFO::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return None;
+        }
+        let work = info.rcWork;
+        Some((
+            work.left as f64,
+            work.top as f64,
+            work.right as f64,
+            work.bottom as f64,
+        ))
+    }
+}
+
 /// Alt+V: компактное окно буфера (как Win+V). В main буфер — через open(..., "clipboard").
 pub fn open_clipboard(app: &AppHandle) {
     if clipboard_blocked(app, "clipboard") {
@@ -995,6 +1107,86 @@ pub fn toggle_clipboard(app: &AppHandle) {
     open_clipboard(app);
 }
 
+pub fn hide_audio(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("audio") {
+        if let Ok(foreign) = window.hwnd() {
+            unsafe {
+                let _ = ShowWindow(HWND(foreign.0), SW_HIDE);
+            }
+        }
+        let _ = window.hide();
+    }
+}
+
+/// Alt+A: компактное окно выхода и микшера, центр на курсоре.
+pub fn open_audio(app: &AppHandle) {
+    if app
+        .try_state::<AppState>()
+        .is_some_and(|state| !guard(&state.prefs).features.on("audio"))
+    {
+        return;
+    }
+    let Some(window) = app.get_webview_window("audio") else {
+        return;
+    };
+    place_audio_at_cursor(&window);
+    show_clip_window(&window);
+    place_audio_at_cursor(&window);
+    watch_audio_dismiss(app.clone());
+    nudge_audio(window.clone());
+    let _ = app.emit("audio-open", ());
+}
+
+pub fn toggle_audio(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("audio") {
+        if window.is_visible().unwrap_or(false) {
+            hide_audio(app);
+            return;
+        }
+    }
+    open_audio(app);
+}
+
+fn watch_audio_dismiss(app: AppHandle) {
+    let gen = AUDIO_WATCH.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::spawn(move || {
+        let mut was_down = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
+        while AUDIO_WATCH.load(Ordering::SeqCst) == gen {
+            std::thread::sleep(Duration::from_millis(30));
+            let Some(window) = app.get_webview_window("audio") else {
+                return;
+            };
+            if !window.is_visible().unwrap_or(false) {
+                return;
+            }
+            let down = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
+            if down && !was_down && !cursor_in_clip(&window) {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || hide_audio(&handle));
+                return;
+            }
+            was_down = down;
+        }
+    });
+}
+
+fn nudge_audio(window: WebviewWindow) {
+    let boot = AUDIO_PLACE_BOOT.swap(false, Ordering::SeqCst);
+    let app = window.app_handle().clone();
+    std::thread::spawn(move || {
+        let delays: &[u64] = if boot { &[16, 64, 160] } else { &[32] };
+        for delay in delays {
+            std::thread::sleep(Duration::from_millis(*delay));
+            let win = window.clone();
+            let _ = app.run_on_main_thread(move || {
+                if win.is_visible().unwrap_or(false) {
+                    place_audio_at_cursor(&win);
+                }
+            });
+        }
+    });
+}
+
 pub fn open(app: &AppHandle, mode: &str) {
     let mode = if clipboard_blocked(app, mode) {
         "home"
@@ -1003,6 +1195,7 @@ pub fn open(app: &AppHandle, mode: &str) {
     };
     // Пока фокус ещё в чужом окне — запомнить цель вставки.
     remember_paste_target(app);
+    crate::debug::note("info", format!("open {mode}"));
     if let Some(state) = app.try_state::<AppState>() {
         *guard(&state.open_mode) = mode.to_string();
         *guard(&state.blur_after) = Instant::now() + Duration::from_millis(280);
@@ -1042,13 +1235,16 @@ pub fn open(app: &AppHandle, mode: &str) {
         OpenPlace::SizeOnly => apply_fixed_size(window),
         OpenPlace::Leave => {}
     };
+    crate::debug::note("info", format!("open {mode} → place"));
     apply_place(&window);
     let _ = window.unminimize();
     let _ = window.set_always_on_top(true);
     let _ = window.set_ignore_cursor_events(false);
+    crate::debug::note("info", format!("open {mode} → fit"));
     fit_shape(&window, true);
     let _ = window.show();
     let _ = window.set_focus();
+    crate::debug::note("info", format!("open {mode} shown"));
     if matches!(place_kind, OpenPlace::Place | OpenPlace::Restore) {
         apply_place(&window);
         if matches!(place_kind, OpenPlace::Place) {
@@ -1067,6 +1263,7 @@ fn is_known_mode(mode: &str) -> bool {
         mode,
         "home"
             | "clipboard"
+            | "audio"
             | "load"
             | "devices"
             | "dispatcher"
@@ -1117,8 +1314,9 @@ pub fn toggle(app: &AppHandle) {
 pub fn install_tray(app: &AppHandle) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "Показать", true, None::<&str>)?;
     let buffer = MenuItem::with_id(app, "clipboard", "Буфер", true, None::<&str>)?;
+    let audio = MenuItem::with_id(app, "audio", "Аудио", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &buffer, &quit])?;
+    let menu = Menu::with_items(app, &[&show, &buffer, &audio, &quit])?;
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
     TrayIconBuilder::new()
         .icon(icon)
@@ -1128,6 +1326,7 @@ pub fn install_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => open_menu(app),
             "clipboard" => open(app, "clipboard"),
+            "audio" => open_audio(app),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -1156,10 +1355,37 @@ pub fn hold_dismiss(state: tauri::State<'_, AppState>, hold: bool) {
     arm_dismiss(&state);
 }
 
+/// Нативная перезагрузка webview: контекст JS сбрасывается, даже если поток страницы завис.
+pub fn reload_focused(app: &AppHandle) {
+    let windows = app.webview_windows();
+    let picked = windows
+        .iter()
+        .find(|(_, window)| window.is_focused().unwrap_or(false))
+        .or_else(|| windows.iter().find(|(label, _)| label.as_str() == "main"));
+    let Some((label, window)) = picked else {
+        return;
+    };
+    if let Err(err) = reload_labeled(label, window) {
+        crate::debug::note("error", format!("reload {label}: {err}"));
+    }
+}
+
+#[tauri::command]
+pub fn reload_window(window: WebviewWindow) -> Result<(), String> {
+    let label = window.label().to_string();
+    reload_labeled(&label, &window)
+}
+
+fn reload_labeled(label: &str, window: &WebviewWindow) -> Result<(), String> {
+    crate::debug::note("info", format!("reload {label}"));
+    window.reload().map_err(|err| err.to_string())
+}
+
 #[tauri::command]
 pub fn hide_window(app: AppHandle, label: Option<String>) {
     match label.as_deref() {
         Some("clipboard") => hide_clipboard(&app),
+        Some("audio") => hide_audio(&app),
         Some("copied") => hide_copied(&app),
         _ => hide_main(&app),
     }
@@ -1174,6 +1400,26 @@ pub fn show_window(app: AppHandle, mode: String) {
 #[tauri::command]
 pub fn open_clipboard_popup(app: AppHandle) {
     open_clipboard(&app);
+}
+
+#[tauri::command]
+pub fn open_audio_popup(app: AppHandle) {
+    open_audio(&app);
+}
+
+#[tauri::command]
+pub fn set_audio_follow_plug(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    value: bool,
+) -> Result<WindowPrefs, String> {
+    let mut prefs = guard(&state.prefs);
+    prefs.audio_follow_plug = value;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    drop(prefs);
+    let _ = app.emit("audio-follow", value);
+    Ok(snapshot)
 }
 
 pub fn hide_studio(app: &AppHandle) {
@@ -1255,13 +1501,16 @@ pub fn set_last_mode(
     if !is_known_mode(&mode) {
         return Err(format!("Неизвестный раздел: {mode}"));
     }
+    crate::debug::note("info", format!("last-mode {mode} →"));
     let mut prefs = guard(&state.prefs);
     if prefs.last_mode == mode {
+        crate::debug::note("info", format!("last-mode {mode} same"));
         return Ok(prefs.clone());
     }
-    prefs.last_mode = mode;
+    prefs.last_mode = mode.clone();
     let snapshot = prefs.clone();
     write_prefs(&state.root, &snapshot)?;
+    crate::debug::note("info", format!("last-mode {mode} saved"));
     Ok(snapshot)
 }
 
@@ -1351,24 +1600,29 @@ pub fn set_window_size(
     height: f64,
 ) -> Result<WindowPrefs, String> {
     let (width, height) = clamp_size(width, height);
+    crate::debug::note("info", format!("size {width:.0}×{height:.0} →"));
     let snapshot = {
         let mut prefs = guard(&state.prefs);
         prefs.w = Some(width);
         prefs.h = Some(height);
-        let snapshot = prefs.clone();
-        write_prefs(&state.root, &snapshot)?;
-        snapshot
+        prefs.clone()
     };
     if let Some(window) = app.get_webview_window("main") {
+        crate::debug::note("info", format!("size {width:.0}×{height:.0} → set_size"));
         let _ = window.set_size(LogicalSize::new(width, height));
+        crate::debug::note("info", format!("size {width:.0}×{height:.0} set_size"));
         if snapshot.pinned {
             if let (Some(x), Some(y)) = (snapshot.x, snapshot.y) {
                 let (x, y) = clamp_on_screen(&window, x, y, width, height);
                 let _ = window.set_position(LogicalPosition::new(x, y));
             }
         }
+        crate::debug::note("info", format!("size {width:.0}×{height:.0} → fit"));
         fit_shape(&window, true);
+        crate::debug::note("info", format!("size {width:.0}×{height:.0} fit"));
     }
+    write_prefs(&state.root, &snapshot)?;
+    crate::debug::note("info", format!("size {width:.0}×{height:.0} saved"));
     Ok(snapshot)
 }
 
@@ -1541,10 +1795,10 @@ pub fn app_status(state: tauri::State<'_, AppState>) -> crate::models::AppStatus
 #[cfg(test)]
 mod tests {
     use super::{
-        adopt_taskbar_screen, center_top, clamp_in_monitor, clamp_size, decide_clipboard_place,
-        decide_open_place, dismiss_armed, near_cursor, near_field, prefs_size, ClipPlace, OpenPlace,
-        CLIP_H,
-        CLIP_W, DEFAULT_H, DEFAULT_W, INPUT_GAP, MAX_H, MAX_W, MIN_H, MIN_W,
+        adopt_taskbar_screen, center_on_cursor, center_top, clamp_in_monitor, clamp_size,
+        decide_clipboard_place,
+        decide_open_place, dismiss_armed, load_prefs, near_cursor, near_field, prefs_size, ClipPlace,
+        OpenPlace, CLIP_H, CLIP_W, DEFAULT_H, DEFAULT_W, INPUT_GAP, MAX_H, MAX_W, MIN_H, MIN_W,
     };
     use crate::models::WindowPrefs;
 
@@ -1574,6 +1828,35 @@ mod tests {
         prefs.w = Some(800.0);
         prefs.h = Some(900.0);
         assert_eq!(prefs_size(&prefs), (800.0, 900.0));
+    }
+
+    #[test]
+    fn load_prefs_keeps_saved_size() {
+        let dir = std::env::temp_dir().join(format!("lumen-prefs-{}-keep", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut prefs = WindowPrefs::default();
+        prefs.w = Some(520.0);
+        prefs.h = Some(890.0);
+        super::write_prefs(&dir, &prefs).unwrap();
+        let loaded = load_prefs(&dir);
+        assert_eq!(loaded.w, Some(520.0));
+        assert_eq!(loaded.h, Some(890.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn broken_window_json_is_left_on_disk() {
+        let dir = std::env::temp_dir().join(format!("lumen-prefs-{}-broken", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("window.json");
+        let raw = b"{\"w\":";
+        std::fs::write(&path, raw).unwrap();
+        let loaded = load_prefs(&dir);
+        assert_eq!(loaded.w, Some(DEFAULT_W));
+        assert_eq!(std::fs::read(&path).unwrap(), raw);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1632,6 +1915,30 @@ mod tests {
     fn clipboard_popup_prefers_anchor_else_cursor() {
         assert_eq!(decide_clipboard_place(true), ClipPlace::NearAnchor);
         assert_eq!(decide_clipboard_place(false), ClipPlace::NearCursor);
+    }
+
+    #[test]
+    fn audio_popup_centers_on_cursor() {
+        let (x, y) = center_on_cursor(0.0, 0.0, 1920.0, 1080.0, 960.0, 540.0, 380.0, 480.0);
+        assert!((x - 770.0).abs() < 0.01);
+        assert!((y - 300.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn audio_popup_slides_to_the_nearest_edge() {
+        let (x, y) = center_on_cursor(0.0, 0.0, 1920.0, 1080.0, 10.0, 8.0, 380.0, 480.0);
+        assert!((x - 0.0).abs() < 0.01);
+        assert!((y - 0.0).abs() < 0.01);
+        let (x, y) = center_on_cursor(0.0, 0.0, 1920.0, 1080.0, 1900.0, 1050.0, 380.0, 480.0);
+        assert!((x - 1540.0).abs() < 0.01);
+        assert!((y - 600.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn audio_popup_stays_on_its_monitor() {
+        let (x, y) = center_on_cursor(1920.0, -200.0, 3840.0, 880.0, 1930.0, -180.0, 380.0, 480.0);
+        assert!((x - 1920.0).abs() < 0.01);
+        assert!((y + 200.0).abs() < 0.01);
     }
 
     #[test]

@@ -175,15 +175,20 @@ fn serial_loop(app: AppHandle) {
             force_stream = true;
             stream_fp.clear();
             remember_frame(&app, None, None, None, Some("ресинк…".into()));
+            crate::debug::event("панель ресинк");
         }
         if port.is_none() && wait.elapsed() >= Duration::from_secs(4) {
             wait = Instant::now();
             port = claim(&app);
-            if port.is_some() {
+            if let Some(link) = port.as_ref() {
+                let name = link.name().unwrap_or_else(|| "порт".into());
+                crate::debug::event(format!("панель {name} открыт"));
                 force_lay = true;
                 force_stream = true;
                 stream_fp.clear();
                 remember_frame(&app, None, None, None, None);
+            } else {
+                crate::debug::event("панель порт не открылся");
             }
         }
         disk_tick = disk_tick.wrapping_add(1);
@@ -211,6 +216,7 @@ fn serial_loop(app: AppHandle) {
                 pull_page_file(&app);
                 if let Some(page) = take_page_request(&app) {
                     crate::panel_stream::set_page(page);
+                    crate::debug::event(format!("панель страница {page}"));
                     let cmd = format!("PAGE {page}\n");
                     failed = link.write_all(cmd.as_bytes()).is_err() || link.flush().is_err();
                 }
@@ -233,22 +239,31 @@ fn serial_loop(app: AppHandle) {
             if !failed {
                 drain_touch(&app, &mut **link);
             }
+            let mut frame_note: Option<String> = None;
             if !failed {
                 snap_tick = snap_tick.wrapping_add(1);
                 if snap_tick % 3 == 0 {
                     match pull_snap(&mut **link, 2) {
                         Ok((w, h, jpeg)) => {
-                            remember_frame(&app, Some(jpeg), Some(w), Some(h), None)
+                            frame_note = Some(format!("{w}×{h}"));
+                            remember_frame(&app, Some(jpeg), Some(w), Some(h), None);
                         }
                         Err(err) => {
                             let _ = link.set_timeout(Duration::from_millis(80));
+                            frame_note = Some(err.clone());
                             remember_frame(&app, None, None, None, Some(err));
                         }
                     }
                     let _ = link.set_timeout(Duration::from_millis(80));
                 }
             }
+            if !failed {
+                let name = link.name().unwrap_or_else(|| "порт".into());
+                let frame = frame_note.as_deref().unwrap_or("—");
+                crate::debug::event(format!("панель {name} кадр={frame}"));
+            }
             if failed {
+                crate::debug::event("панель порт потерян");
                 port = None;
                 force_lay = true;
                 remember_live(&app, disk_used, disk_total, None);
@@ -296,6 +311,7 @@ fn push_stream_config(
         return Err(());
     }
     *sent_fp = fp;
+    crate::debug::event(format!("панель поток {ip}"));
     Ok(())
 }
 
@@ -312,6 +328,7 @@ fn drain_touch(app: &AppHandle, port: &mut dyn SerialPort) {
                     let line = acc[..idx].trim().trim_end_matches('\r').to_string();
                     acc = acc[idx + 1..].to_string();
                     if let Some(rest) = line.strip_prefix("TOUCH ") {
+                        crate::debug::event(format!("панель касание {}", rest.trim()));
                         let side = rest.trim().parse::<i8>().unwrap_or(1);
                         let dir = if side == 0 { -1 } else { 1 };
                         let count = app
@@ -601,10 +618,12 @@ fn feeds_loop(app: AppHandle) {
                     if let Some(state) = app.try_state::<PanelState>() {
                         apply_weather(&mut guard(&state.live), hit);
                     }
+                    crate::debug::event(format!("погода {city}"));
                     weather_city = city.clone();
                     weather_at = Instant::now() + Duration::from_secs(15 * 60);
                 }
-                Err(_) => {
+                Err(err) => {
+                    crate::debug::event(format!("погода {city}: {err}"));
                     weather_at = Instant::now() + Duration::from_secs(120);
                 }
             }
@@ -615,10 +634,12 @@ fn feeds_loop(app: AppHandle) {
                     if let Some(state) = app.try_state::<PanelState>() {
                         apply_prayer(&mut guard(&state.live), times);
                     }
+                    crate::debug::event(format!("намаз {city}"));
                     prayer_city = city;
                     prayer_at = Instant::now() + Duration::from_secs(6 * 60 * 60);
                 }
-                Err(_) => {
+                Err(err) => {
+                    crate::debug::event(format!("намаз {city}: {err}"));
                     prayer_at = Instant::now() + Duration::from_secs(120);
                 }
             }
@@ -629,12 +650,16 @@ fn feeds_loop(app: AppHandle) {
                 drop(state);
                 match crate::grok::fetch_usage(&root) {
                     Ok(usage) => {
+                        crate::debug::event(format!("grok {:.0}%", usage.used_percent));
                         if let Some(state) = app.try_state::<GrokState>() {
                             *guard(&state.cache) = Some((Instant::now(), usage));
                         }
                         grok_at = Instant::now() + Duration::from_secs(15 * 60);
                     }
-                    Err(_) => grok_at = Instant::now() + Duration::from_secs(5 * 60),
+                    Err(err) => {
+                        crate::debug::event(format!("grok: {err}"));
+                        grok_at = Instant::now() + Duration::from_secs(5 * 60);
+                    }
                 }
             }
         }

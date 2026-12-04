@@ -371,11 +371,12 @@ function Slider({
       <span className="w-[148px] shrink-0 text-[12px] text-ink">{label}</span>
       <input
         type="range"
-        className="dock-range min-w-0 flex-1"
+        className="min-w-0 flex-1"
         min={min}
         max={max}
         value={value}
         aria-label={label}
+        style={{ "--fill": `${max === min ? 0 : ((value - min) / (max - min)) * 100}%` }}
         onChange={(event) => onChange(Number(event.target.value))}
       />
       <input

@@ -1,4 +1,5 @@
 mod ai;
+mod audio;
 mod airpods;
 mod autostart;
 mod bambu;
@@ -57,16 +58,36 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("lumen"));
+            // Страница может вызвать window_prefs, как только состояние
+            // зарегистрировано. Размер читаем до этого, иначе поля видят 460×640.
             std::fs::create_dir_all(root.join("images")).ok();
             std::fs::create_dir_all(root.join("note-images")).ok();
+            debug::install(&root);
+            let prefs = window::load_prefs(&root);
+            let autostart = prefs.autostart;
+            if let (Some(width), Some(height)) = (prefs.w, prefs.h) {
+                debug::note("info", format!("размер {width:.0}×{height:.0} из файла"));
+            }
+            app.manage(AppState {
+                root: root.clone(),
+                shortcut_error: Mutex::new(None),
+                paste_hwnd: Mutex::new(0),
+                paste_focus: Mutex::new(0),
+                paste_stream: Mutex::new(0),
+                dismiss_on_blur: Mutex::new(false),
+                blur_after: Mutex::new(std::time::Instant::now()),
+                focus_gen: Mutex::new(0),
+                hold_dismiss: Mutex::new(false),
+                prefs: Mutex::new(prefs),
+                open_mode: Mutex::new(String::from("home")),
+            });
+            let _ = autostart::apply(autostart);
             let clips = clipboard::load(&root);
             let notes = vault::load(&root);
             let chats = chat::load(&root);
-            let prefs = window::load_prefs(&root);
             let panel = panel_layout::load(&root);
             panel_profiles::ensure(&root, &panel);
             let panel_port = panel::load_port_pref(&root);
-            let _ = autostart::apply(prefs.autostart);
             app.manage(ClipboardState {
                 clips: Mutex::new(clips),
             });
@@ -99,19 +120,6 @@ pub fn run() {
                 resync: std::sync::atomic::AtomicBool::new(false),
                 page_req: Mutex::new(None),
             });
-            app.manage(AppState {
-                root,
-                shortcut_error: Mutex::new(None),
-                paste_hwnd: Mutex::new(0),
-                paste_focus: Mutex::new(0),
-                paste_stream: Mutex::new(0),
-                dismiss_on_blur: Mutex::new(false),
-                blur_after: Mutex::new(std::time::Instant::now()),
-                focus_gen: Mutex::new(0),
-                hold_dismiss: Mutex::new(false),
-                prefs: Mutex::new(prefs),
-                open_mode: Mutex::new(String::from("home")),
-            });
 
             if let Some(studio) = app.get_webview_window("studio") {
                 let handle = app.handle().clone();
@@ -130,6 +138,17 @@ pub fn run() {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
                         window::hide_copied(&handle);
+                    }
+                });
+            }
+
+            if let Some(audio_win) = app.get_webview_window("audio") {
+                let handle = app.handle().clone();
+                window::fit_shape(&audio_win, true);
+                audio_win.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        window::hide_audio(&handle);
                     }
                 });
             }
@@ -191,6 +210,7 @@ pub fn run() {
             }
             debug::note("info", format!("старт Lumen {}", env!("CARGO_PKG_VERSION")));
             clipboard::spawn(app.handle().clone());
+            audio::spawn(app.handle().clone());
             stats::spawn(app.handle().clone());
             panel::spawn(app.handle().clone());
             bambu::spawn(app.handle().clone());
@@ -274,8 +294,15 @@ pub fn run() {
             panel_stream::panel_wifi_set,
             window::hold_dismiss,
             window::hide_window,
+            window::reload_window,
             window::show_window,
             window::open_clipboard_popup,
+            window::open_audio_popup,
+            audio::audio_snapshot,
+            audio::audio_set_device,
+            audio::audio_set_level,
+            audio::audio_set_muted,
+            window::set_audio_follow_plug,
             window::open_panel_studio,
             window::close_panel_studio,
             window::window_prefs,

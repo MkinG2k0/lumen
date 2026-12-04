@@ -1987,17 +1987,95 @@ fn path_icons() -> &'static Mutex<HashMap<String, String>> {
 }
 
 fn file_icon(path: &str) -> Option<String> {
-    // Оболочка даёт тот же знак, что панель задач. Из exe часто вылезает чужая картинка.
-    shell_icon(path).or_else(|| extract_icon(path))
+    // У пакета Store знак в манифесте: у WhatsApp.Root.exe оболочка даёт чужую картинку.
+    // Дальше оболочка, как у панели задач. Из exe часто вылезает не тот ресурс.
+    package_icon(path).or_else(|| shell_icon(path)).or_else(|| extract_icon(path))
+}
+
+fn package_icon(path: &str) -> Option<String> {
+    let root = package_root(path)?;
+    let manifest = std::fs::read_to_string(format!("{root}\\AppxManifest.xml")).ok()?;
+    let logo = square_logo(&manifest)?;
+    for rel in asset_candidates(logo) {
+        if rel.split(['\\', '/']).any(|part| part == "..") {
+            continue;
+        }
+        let full = format!("{root}\\{}", rel.replace('/', "\\"));
+        let Ok(bytes) = std::fs::read(&full) else {
+            continue;
+        };
+        if let Some(icon) = png_data_url(&bytes) {
+            return Some(icon);
+        }
+    }
+    None
+}
+
+fn package_root(path: &str) -> Option<String> {
+    let marker = "\\windowsapps\\";
+    let lower = path.to_ascii_lowercase();
+    let at = lower.find(marker)?;
+    let rest = &path[at + marker.len()..];
+    let slash = rest.find('\\').or_else(|| rest.find('/'))?;
+    if slash == 0 {
+        return None;
+    }
+    Some(path[..at + marker.len() + slash].to_string())
+}
+
+fn square_logo(manifest: &str) -> Option<&str> {
+    let key = "Square44x44Logo=\"";
+    let start = manifest.find(key)? + key.len();
+    let rest = manifest.get(start..)?;
+    let end = rest.find('"')?;
+    let value = rest.get(..end)?.trim();
+    if value.is_empty() { None } else { Some(value) }
+}
+
+fn asset_candidates(logo: &str) -> Vec<String> {
+    let logo = logo.replace('/', "\\");
+    let Some((stem, ext)) = logo.rsplit_once('.') else {
+        return vec![logo];
+    };
+    let mut files = Vec::new();
+    for qual in [
+        "scale-200",
+        "scale-400",
+        "scale-150",
+        "scale-125",
+        "scale-100",
+        "targetsize-256",
+        "targetsize-48",
+        "targetsize-32",
+        "targetsize-24",
+    ] {
+        files.push(format!("{stem}.{qual}.{ext}"));
+    }
+    files.push(logo);
+    files
+}
+
+fn png_data_url(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
 }
 
 fn extract_icon(path: &str) -> Option<String> {
+    extract_icon_index(path, 0)
+}
+
+fn extract_icon_index(path: &str, index: i32) -> Option<String> {
     let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         let mut icon = HICON::default();
         let got = SHDefExtractIconW(
             windows::core::PCWSTR(wide.as_ptr()),
-            0,
+            index,
             0,
             Some(&mut icon),
             None,
@@ -2007,6 +2085,14 @@ fn extract_icon(path: &str) -> Option<String> {
             return None;
         }
         hicon_png(icon, true)
+    }
+}
+
+pub(crate) fn icon_at(path: &str, index: i32) -> Option<String> {
+    if index == 0 {
+        file_icon(path)
+    } else {
+        extract_icon_index(path, index).or_else(|| file_icon(path))
     }
 }
 
@@ -2158,6 +2244,45 @@ fn disc_icon(seed: &str) -> String {
         "data:image/png;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(buf)
     )
+}
+
+pub(crate) fn parent_pid(pid: u32) -> Option<u32> {
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct Basic {
+        exit_status: i32,
+        peb: *mut core::ffi::c_void,
+        affinity: usize,
+        base_priority: i32,
+        unique: usize,
+        parent: usize,
+    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(
+            process: windows::Win32::Foundation::HANDLE,
+            class: u32,
+            info: *mut core::ffi::c_void,
+            len: u32,
+            ret_len: *mut u32,
+        ) -> i32;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut info = std::mem::zeroed::<Basic>();
+        let status = NtQueryInformationProcess(
+            handle,
+            0,
+            &mut info as *mut Basic as *mut core::ffi::c_void,
+            std::mem::size_of::<Basic>() as u32,
+            std::ptr::null_mut(),
+        );
+        let _ = CloseHandle(handle);
+        if status < 0 || info.parent == 0 {
+            return None;
+        }
+        Some(info.parent as u32)
+    }
 }
 
 pub(crate) fn process_path(pid: u32) -> Option<String> {
@@ -2696,6 +2821,73 @@ mod tests {
         dock_peek_y, dock_unoverlap, dock_visible, dock_wants_open, lang_name, prefer_saved_height,
         task_window_flags, DockApp, DockEdge, ToolsPlace,
     };
+
+    #[test]
+    fn package_root_stops_at_the_store_folder() {
+        let path = r"C:\Program Files\WindowsApps\5319275A.WhatsAppDesktop_2.2647.101.0_x64__cv1g1gvanyjgm\WhatsApp.Root.exe";
+        assert_eq!(
+            super::package_root(path).as_deref(),
+            Some(r"C:\Program Files\WindowsApps\5319275A.WhatsAppDesktop_2.2647.101.0_x64__cv1g1gvanyjgm")
+        );
+        assert!(super::package_root(r"C:\Program Files\Yandex\browser.exe").is_none());
+    }
+
+    #[test]
+    fn store_logo_prefers_the_scaled_app_list() {
+        let manifest = r#"<uap:VisualElements Square150x150Logo="Assets\MedTile.png" Square44x44Logo="Assets\AppList.png">"#;
+        assert_eq!(super::square_logo(manifest), Some(r"Assets\AppList.png"));
+        let files = super::asset_candidates(r"Assets\AppList.png");
+        assert_eq!(files[0], r"Assets\AppList.scale-200.png");
+        assert_eq!(files.last().map(String::as_str), Some(r"Assets\AppList.png"));
+    }
+
+    #[test]
+    fn package_icon_reads_the_scaled_png() {
+        use base64::Engine;
+        use image::ImageEncoder;
+
+        let dir = std::env::temp_dir().join(format!("lumen-pkg-{}", std::process::id()));
+        let root = dir.join("WindowsApps").join("Pkg");
+        let assets = root.join("Assets");
+        std::fs::create_dir_all(&assets).expect("dir");
+        std::fs::write(
+            root.join("AppxManifest.xml"),
+            r#"<Application><uap:VisualElements Square44x44Logo="Assets\AppList.png" /></Application>"#,
+        )
+        .expect("manifest");
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&[37, 211, 102, 255], 1, 1, image::ExtendedColorType::Rgba8)
+            .expect("png");
+        std::fs::write(assets.join("AppList.scale-200.png"), &png).expect("logo");
+        let exe = root.join("WhatsApp.Root.exe");
+        let icon = super::package_icon(exe.to_str().expect("utf8")).expect("icon");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(icon.starts_with("data:image/png;base64,"));
+        assert!(icon.contains(&base64::engine::general_purpose::STANDARD.encode(&png)));
+        assert!(super::package_icon(r"C:\Program Files\Yandex\browser.exe").is_none());
+    }
+
+    #[test]
+    fn installed_whatsapp_logo_is_a_png() {
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", "(Get-AppxPackage *WhatsAppDesktop).InstallLocation"])
+            .output();
+        let Ok(output) = output else {
+            return;
+        };
+        let loc = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if loc.is_empty() {
+            return;
+        }
+        let exe = format!("{loc}\\WhatsApp.Root.exe");
+        if !std::path::Path::new(&exe).exists() {
+            return;
+        }
+        let icon = super::package_icon(&exe).expect("логотип пакета");
+        assert!(icon.starts_with("data:image/png;base64,"));
+        assert!(icon.len() > 500);
+    }
 
     fn app(hwnd: &str) -> DockApp {
         DockApp {

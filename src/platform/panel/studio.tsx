@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { api, desktop } from "../../api";
+import { ReloadButton } from "../../shared/reload";
 import { usePanelMetrics } from "./metrics";
 import { defaultLayout, widgetMeta, withTheme, type PanelLayout, type PanelLive, type ProfileIndex } from "../../panel";
 import { usePointerDrag, type DragPayload } from "../../lib/drag";
@@ -154,6 +155,7 @@ export function PanelStudio() {
           <p className="text-[13px] text-muted">Превью платы · сетка 4×N · 800×480</p>
           <div className="flex min-w-0 items-center gap-3">
             <p className="truncate text-[12px] text-muted">{note || link}</p>
+            <ReloadButton />
             <button type="button" className="border-0 bg-transparent p-0 text-[12px] text-muted transition-colors duration-150 hover:text-ink shrink-0" onClick={() => void api.closePanelStudio()}>
               закрыть
             </button>

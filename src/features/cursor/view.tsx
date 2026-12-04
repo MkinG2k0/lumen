@@ -125,7 +125,7 @@ function Bar({ label, value }: { label: string; value: number | null }) {
 
 function Cell({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-xl border border-line bg-[var(--color-sheen)] px-2.5 py-2">
+    <div className="rounded-xl border border-line bg-raised px-2.5 py-2">
       <div className="text-[11px] text-faint">{label}</div>
       <div className="mt-1 font-mono text-[12px] text-ink tabular-nums">{value}</div>
     </div>

@@ -13,7 +13,7 @@ import {
   type PanelWifiConfig,
 } from "./panel";
 import { defaultDock, type DockLive, type DockPrefs, type DockSnapshot } from "./features/taskbar/model";
-import { DEFAULT_AI_ENDPOINT, defaultFeatures, defaultUiTheme, type AiConfigStatus, type ChatThread, type ChatTurn, type Clip, type ClipboardLayout, type CursorStatus, type DebugSnapshot, type DeviceBattery, type FeatureId, type Features, type GrokUsage, type KeyStatus, type KillResult, type MachineStats, type Note, type ObsidianNote, type OcrResult, type UiTheme, type WindowPrefs } from "./types";
+import { DEFAULT_AI_ENDPOINT, defaultFeatures, defaultUiTheme, type AiConfigStatus, type AudioSnapshot, type ChatThread, type ChatTurn, type Clip, type ClipboardLayout, type CursorStatus, type DebugSnapshot, type DeviceBattery, type FeatureId, type Features, type GrokUsage, type KeyStatus, type KillResult, type MachineStats, type Note, type ObsidianNote, type OcrResult, type UiTheme, type WindowPrefs } from "./types";
 
 export function desktop(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -506,10 +506,28 @@ export const api = {
     desktop()
       ? call<void>("hide_window", { label: getCurrentWindow().label })
       : Promise.resolve(),
+  reloadWindow: () => (desktop() ? call<void>("reload_window") : Promise.resolve()),
   show: (mode: string) => (desktop() ? call<void>("show_window", { mode }) : Promise.resolve()),
   /** Компактный попап буфера (как Alt+V). Для режима внутри main — `show("clipboard")`. */
   openClipboardPopup: () =>
     desktop() ? call<void>("open_clipboard_popup") : Promise.resolve(),
+  openAudioPopup: () => (desktop() ? call<void>("open_audio_popup") : Promise.resolve()),
+  audioSnapshot: () =>
+    desktop()
+      ? call<AudioSnapshot>("audio_snapshot")
+      : Promise.resolve({
+          devices: [],
+          sessions: [],
+          master: 0,
+          masterMuted: false,
+          followPlug: true,
+        }),
+  audioSetDevice: (id: string) => (desktop() ? call<void>("audio_set_device", { id }) : Promise.resolve()),
+  audioSetLevel: (id: string, level: number) =>
+    desktop() ? call<void>("audio_set_level", { id, level }) : Promise.resolve(),
+  audioSetMuted: (id: string, muted: boolean) =>
+    desktop() ? call<void>("audio_set_muted", { id, muted }) : Promise.resolve(),
+  setAudioFollowPlug: (value: boolean) => call<WindowPrefs>("set_audio_follow_plug", { value }),
   holdDismiss: (hold: boolean) =>
     desktop() ? call<void>("hold_dismiss", { hold }) : Promise.resolve(),
   dragWindow: () => (desktop() ? getCurrentWindow().startDragging() : Promise.resolve()),
@@ -536,6 +554,7 @@ export const api = {
           theme: defaultUiTheme(),
           clipboardLayout: "grid",
           clipboardCloseOnPaste: true,
+          audioFollowPlug: true,
           hotkeys: {},
           welcomed: true,
         }),

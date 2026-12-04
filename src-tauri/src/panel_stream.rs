@@ -119,11 +119,12 @@ fn serve(h: Arc<Hub>, app: AppHandle) {
     let listener = match TcpListener::bind(&bind) {
         Ok(l) => l,
         Err(err) => {
-            eprintln!("panel stream bind {bind}: {err}");
+            crate::debug::note("error", format!("поток {bind}: {err}"));
             h.running.store(false, Ordering::SeqCst);
             return;
         }
     };
+    crate::debug::event(format!("поток слушает {bind}"));
     let _ = listener.set_nonblocking(false);
     loop {
         let Ok((stream, _)) = listener.accept() else {
@@ -145,6 +146,8 @@ fn handle_client(mut stream: TcpStream, h: Arc<Hub>, app: AppHandle) {
     };
     let req = String::from_utf8_lossy(&buf[..n]);
     let line = req.lines().next().unwrap_or("");
+    let path = line.split_whitespace().nth(1).unwrap_or(line);
+    crate::debug::event(format!("поток {path}"));
     if line.starts_with("GET /frame.jpg") || line.starts_with("GET /frame") {
         let jpeg = {
             let slot = h.frame.lock().unwrap_or_else(|e| e.into_inner());

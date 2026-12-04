@@ -6,6 +6,7 @@ export type { DockPrefs };
 export const MODES = [
   "home",
   "clipboard",
+  "audio",
   "load",
   "devices",
   "dispatcher",
@@ -284,10 +285,37 @@ export type WindowPrefs = {
   clipboardLayout?: string;
   /** Попап буфера прячется после вставки. Нет поля = вкл. */
   clipboardCloseOnPaste?: boolean;
+  /** Новое устройство сразу становится выходом. Нет поля = вкл. */
+  audioFollowPlug?: boolean;
   /** actionId → "ctrl+shift+t" или "" (выкл). Отсутствует = дефолт. */
   hotkeys?: Record<string, string>;
   /** false — показать приветствие. Нет поля у старых prefs = уже видели. */
   welcomed?: boolean;
+};
+
+export type AudioForm = "headphones" | "speakers" | "display";
+
+export type AudioDevice = {
+  id: string;
+  name: string;
+  form: AudioForm;
+  selected: boolean;
+};
+
+export type AudioApp = {
+  id: string;
+  name: string;
+  icon: string;
+  volume: number;
+  muted: boolean;
+};
+
+export type AudioSnapshot = {
+  devices: AudioDevice[];
+  sessions: AudioApp[];
+  master: number;
+  masterMuted: boolean;
+  followPlug: boolean;
 };
 
 export type OcrResult = {

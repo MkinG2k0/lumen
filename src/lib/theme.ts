@@ -133,6 +133,24 @@ function isLightPanel(panel: string): boolean {
   return relativeLuminance(panel) > 0.42;
 }
 
+function contrastRatio(a: string, b: string): number {
+  const left = relativeLuminance(a);
+  const right = relativeLuminance(b);
+  const hi = Math.max(left, right);
+  const lo = Math.min(left, right);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** How far cards step from the page toward the line color, without losing the text. */
+function lineStep(panel: string, line: string, ink: string): number {
+  const apart = contrastRatio(panel, line) >= 1.55;
+  let amount = apart ? 0.62 : 0.3;
+  while (amount > 0.18 && contrastRatio(ink, mixHex(panel, line, amount)) < 4.5) {
+    amount -= 0.08;
+  }
+  return amount;
+}
+
 function rgbaFromHex(hex: string, alpha: number): string {
   const c = parseHex(hex);
   if (!c) return `rgba(128,128,128,${alpha})`;
@@ -153,19 +171,14 @@ export function deriveThemeVariables(colors: CustomThemeColors): Record<string, 
   if (!base) return {};
   const { panel, ink, line, signal } = base;
   const light = isLightPanel(panel);
-
-  const voidColor = light ? mixHex(panel, "#000000", 0.08) : mixHex(panel, "#000000", 0.35);
-  const surface = light ? mixHex(panel, "#ffffff", 0.55) : mixHex(panel, "#000000", 0.12);
-  const raised = light ? "#ffffff" : mixHex(panel, "#ffffff", 0.09);
-  const muted = mixHex(ink, panel, light ? 0.38 : 0.42);
-  const faint = mixHex(ink, panel, light ? 0.58 : 0.62);
-  const glyph = light ? mixHex(panel, "#000000", 0.04) : mixHex(panel, "#000000", 0.22);
-  const glyphEdge = mixHex(line, ink, light ? 0.15 : 0.12);
-  const softBtn = light ? mixHex(panel, line, 0.35) : mixHex(panel, line, 0.45);
-  const meter = light ? mixHex(panel, line, 0.45) : mixHex(panel, "#000000", 0.28);
-  const meterFill = light ? mixHex(ink, panel, 0.25) : mixHex(ink, "#ffffff", 0.12);
-  const hoverInk = light ? ink : "#ffffff";
-  const hoverSignal = signal;
+  const step = lineStep(panel, line, ink);
+  const surface = mixHex(panel, line, step);
+  const raised = mixHex(panel, line, step * 0.42);
+  const voidColor = mixHex(panel, line, Math.min(0.88, step + 0.16));
+  const muted = mixHex(ink, surface, light ? 0.38 : 0.42);
+  const faint = mixHex(ink, surface, light ? 0.55 : 0.62);
+  const glyph = mixHex(panel, line, Math.min(0.75, step * 0.8));
+  const softBtn = mixHex(panel, line, step * 0.5);
 
   return {
     "--color-panel": panel,
@@ -177,15 +190,15 @@ export function deriveThemeVariables(colors: CustomThemeColors): Record<string, 
     "--color-signal": signal,
     "--color-raised": raised,
     "--color-void": voidColor,
-    "--color-hover": rgbaFromHex(hoverSignal, light ? 0.06 : 0.08),
-    "--color-hover-strong": rgbaFromHex(hoverSignal, light ? 0.1 : 0.12),
-    "--color-sheen": rgbaFromHex(hoverInk, light ? 0.02 : 0.025),
+    "--color-hover": rgbaFromHex(signal, light ? 0.12 : 0.16),
+    "--color-hover-strong": rgbaFromHex(signal, light ? 0.2 : 0.26),
+    "--color-sheen": rgbaFromHex(ink, light ? 0.04 : 0.05),
     "--color-glyph": glyph,
-    "--color-glyph-edge": glyphEdge,
+    "--color-glyph-edge": line,
     "--color-soft-btn": softBtn,
-    "--color-selection": rgbaFromHex(signal, light ? 0.22 : 0.28),
-    "--color-meter": meter,
-    "--color-meter-fill": meterFill,
+    "--color-selection": rgbaFromHex(signal, light ? 0.28 : 0.36),
+    "--color-meter": line,
+    "--color-meter-fill": signal,
   };
 }
 

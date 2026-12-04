@@ -45,6 +45,8 @@ export type MainState = {
   setClipboardLayout: Dispatch<SetStateAction<ClipboardLayout>>;
   clipboardCloseOnPaste: boolean;
   setClipboardCloseOnPaste: Dispatch<SetStateAction<boolean>>;
+  audioFollowPlug: boolean;
+  setAudioFollowPlug: Dispatch<SetStateAction<boolean>>;
   obsidianPath: string;
   setObsidianPath: Dispatch<SetStateAction<string>>;
   obsidianAppendLast: boolean;
