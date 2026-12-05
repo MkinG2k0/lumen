@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { Markdown } from "../../lib/md";
-import { ago } from "../../lib/format";
-import type { ObsidianNote } from "../../types";
+import { Markdown } from "@shared/lib/md";
+import { ago } from "@shared/lib/format";
+import type { ObsidianNote } from "@shared/model/types";
 
 type NoteMode = "read" | "edit";
 

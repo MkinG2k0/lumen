@@ -1,0 +1,132 @@
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { listen } from "@tauri-apps/api/event";
+
+import { api, desktop } from "@shared/api";
+import type { DockFlyoutEvent, DockFlyoutKind, DockPrefs } from "@shared/model/types";
+import { clampDock, defaultDock } from "../model";
+import { deriveDockThemeVars } from "../themes";
+import { prewarmFlyoutCache, selectTrayIcons, setCachedTray } from "./cache";
+import { CalendarFlyout } from "./calendar-flyout";
+import { LangFlyout } from "./lang-flyout";
+import { QuickFlyout } from "./quick-flyout";
+import { TrayFlyout } from "./tray-flyout";
+
+function previewKindFromUrl(): DockFlyoutKind | null {
+  const raw = new URLSearchParams(window.location.search).get("kind");
+  if (raw === "lang" || raw === "tray" || raw === "calendar" || raw === "quick") {
+    return raw;
+  }
+  return "lang";
+}
+
+type RenderedFlyout = {
+  kind: DockFlyoutKind;
+  seq: number;
+};
+
+export function DockFlyoutScreen() {
+  const live = desktop();
+  const [prefs, setPrefs] = useState<DockPrefs>(defaultDock);
+  const [rendered, setRendered] = useState<RenderedFlyout | null>(() => {
+    if (live) return null;
+    const initial = previewKindFromUrl();
+    return initial ? { kind: initial, seq: 0 } : null;
+  });
+  const [closing, setClosing] = useState(false);
+  const closeTimerRef = useRef<number | null>(null);
+  const openRef = useRef(false);
+  openRef.current = rendered !== null && !closing;
+
+  useEffect(() => {
+    if (!live) return;
+    let stop = false;
+    prewarmFlyoutCache();
+
+    const clearCloseTimer = () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    };
+
+    void api
+      .dockBoot()
+      .then((boot) => {
+        if (!stop) setPrefs(clampDock(boot.dock));
+      })
+      .catch(() => undefined);
+    void api
+      .dockFlyoutState()
+      .then((openKind) => {
+        if (!stop && openKind) {
+          clearCloseTimer();
+          setClosing(false);
+          setRendered((cur) => (cur?.kind === openKind ? cur : { kind: openKind, seq: 0 }));
+        }
+      })
+      .catch(() => undefined);
+
+    const warmTrayId = window.setInterval(() => {
+      if (openRef.current) return;
+      void api
+        .dockSnapshot()
+        .then((snap) => {
+          if (!stop) setCachedTray(selectTrayIcons(snap.tray));
+        })
+        .catch(() => undefined);
+    }, 4000);
+
+    const subPrefs = listen<{ dock: DockPrefs }>("dock-prefs", (event) => {
+      if (!stop) setPrefs(clampDock(event.payload.dock));
+    });
+    const subFlyout = listen<DockFlyoutEvent>("dock-flyout", (event) => {
+      if (stop) return;
+      const nextKind = event.payload.kind;
+      const nextSeq = event.payload.seq;
+      if (nextKind) {
+        clearCloseTimer();
+        setClosing(false);
+        setRendered({ kind: nextKind, seq: nextSeq });
+      } else {
+        setRendered((cur) => {
+          if (!cur) return null;
+          clearCloseTimer();
+          setClosing(true);
+          closeTimerRef.current = window.setTimeout(() => {
+            closeTimerRef.current = null;
+            if (!stop) {
+              setClosing(false);
+              setRendered(null);
+            }
+          }, 140);
+          return cur;
+        });
+      }
+    });
+    return () => {
+      stop = true;
+      clearCloseTimer();
+      window.clearInterval(warmTrayId);
+      void subPrefs.then((drop) => drop());
+      void subFlyout.then((drop) => drop());
+    };
+  }, [live]);
+
+  if (!rendered) return null;
+
+  const style = deriveDockThemeVars(prefs) as CSSProperties;
+
+  return (
+    <div className="flyout-stage" data-edge={prefs.appsEdge} style={style}>
+      <div
+        key={`${rendered.kind}-${rendered.seq}`}
+        className={`flyout-anim${closing ? " is-closing" : ""}`}
+      >
+        {rendered.kind === "lang" ? <LangFlyout seq={rendered.seq} /> : null}
+        {rendered.kind === "tray" ? <TrayFlyout seq={rendered.seq} /> : null}
+        {rendered.kind === "calendar" ? <CalendarFlyout seq={rendered.seq} /> : null}
+        {rendered.kind === "quick" ? <QuickFlyout seq={rendered.seq} /> : null}
+      </div>
+    </div>
+  );
+}

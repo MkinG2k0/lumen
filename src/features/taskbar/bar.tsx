@@ -1,6 +1,8 @@
-import { Fragment, useEffect, useState, type Ref } from "react";
+import { Fragment, useEffect, useState, type CSSProperties, type Ref } from "react";
 
-import { dockParts, formatDockDate, formatDockTime, type DockPrefs, type DockSnapshot } from "./model";
+import type { DockApp, DockFlyoutKind, DockPrefs, DockSnapshot } from "@shared/model/types";
+import { dockParts, formatDockDate, formatDockTime } from "./model";
+import { deriveDockThemeVars } from "./themes";
 
 type Props = {
   prefs: DockPrefs;
@@ -9,14 +11,22 @@ type Props = {
   showHidden: boolean;
   role?: "apps" | "tools";
   side?: boolean;
+  activeFlyout?: DockFlyoutKind | null;
   barRef?: Ref<HTMLDivElement>;
   onActivate?: (hwnd: string, active: boolean) => void;
   onLaunch?: (path: string) => void;
   onClose?: (hwnd: string) => void;
+  onAppHover?: (app: DockApp, anchorX: number, anchorY: number) => void;
+  onAppLeave?: () => void;
   onStart?: () => void;
   onSearch?: () => void;
   onTray?: (id: string) => void;
+  onTrayContext?: (id: string) => void;
   onToggleHidden?: () => void;
+  onOpenTray?: () => void;
+  onOpenLang?: () => void;
+  onOpenQuick?: () => void;
+  onOpenCalendar?: () => void;
 };
 
 export function DockBar({
@@ -26,50 +36,76 @@ export function DockBar({
   showHidden,
   role = "apps",
   side = false,
+  activeFlyout = null,
   barRef,
   onActivate,
   onLaunch,
   onClose,
+  onAppHover,
+  onAppLeave,
   onStart,
   onSearch,
   onTray,
+  onTrayContext,
   onToggleHidden,
+  onOpenTray,
+  onOpenLang,
+  onOpenQuick,
+  onOpenCalendar,
 }: Props) {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(id);
   }, []);
+
   const tray = snapshot.tray.filter((icon) => showHidden || prefs.trayHidden || !icon.hidden);
   const parts = dockParts(prefs, snapshot.apps.length).filter((part) =>
     role === "apps" ? part === "start" || part === "apps" : part === "tray" || part === "clock",
   );
   if (role === "apps" && prefs.search && !parts.includes("start")) parts.unshift("start");
 
+  const themeVars = deriveDockThemeVars(prefs);
+  const trayExpanded = activeFlyout === "tray" || showHidden;
+  const dockStyle = {
+    ...themeVars,
+    "--dock-h": `${prefs.height}px`,
+    "--dock-icon": `${prefs.icon}px`,
+    "--dock-radius": `${prefs.radius}px`,
+    "--dock-gap": `${prefs.gap}px`,
+    "--dock-alpha": String(prefs.opacity / 100),
+  } as CSSProperties;
+
   return (
     <div
       ref={barRef}
-      className={`dock${prefs.blur ? " is-blur" : ""}${interactive ? "" : " is-preview"}${side ? " is-side" : ""}`}
-      style={{
-        ["--dock-h" as string]: `${prefs.height}px`,
-        ["--dock-icon" as string]: `${prefs.icon}px`,
-        ["--dock-radius" as string]: `${prefs.radius}px`,
-        ["--dock-gap" as string]: `${prefs.gap}px`,
-        ["--dock-alpha" as string]: String(prefs.opacity / 100),
-      }}
+      className={`dock${prefs.blur ? " is-blur" : ""}${interactive ? "" : " is-preview"}${side ? " is-side" : ""}${role === "tools" ? " is-tools" : ""}`}
+      style={dockStyle}
     >
       {parts.map((part, index) => (
         <Fragment key={part}>
-          {index > 0 ? <i className="dock-sep" /> : null}
+          {index > 0 && part !== "clock" ? <i className="dock-sep" /> : null}
           {part === "start" ? (
             <span className="dock-apps">
               {prefs.start ? (
-                <button type="button" className="dock-start" title="Пуск" aria-label="Пуск" onClick={onStart}>
+                <button
+                  type="button"
+                  className="dock-start"
+                  title="Пуск"
+                  aria-label="Пуск"
+                  onClick={onStart}
+                >
                   <WinMark />
                 </button>
               ) : null}
               {prefs.search ? (
-                <button type="button" className="dock-start" title="Поиск" aria-label="Поиск" onClick={onSearch}>
+                <button
+                  type="button"
+                  className="dock-start"
+                  title="Поиск"
+                  aria-label="Поиск"
+                  onClick={onSearch}
+                >
                   <SearchMark />
                 </button>
               ) : null}
@@ -77,28 +113,41 @@ export function DockBar({
           ) : null}
           {part === "apps" ? (
             <div className="dock-apps">
-              {snapshot.apps.map((app) => (
-                <button
-                  key={app.hwnd}
-                  type="button"
-                  className="dock-app"
-                  title={app.title}
-                  aria-label={app.title}
-                  onClick={() => {
-                    if (app.hwnd.startsWith("pin:")) onLaunch?.(app.launch ?? "");
-                    else onActivate?.(app.hwnd, app.active);
-                  }}
-                  onAuxClick={(event) => {
-                    if (event.button === 1 && !app.hwnd.startsWith("pin:")) onClose?.(app.hwnd);
-                  }}
-                >
-                  {app.icon ? (
-                    <img src={app.icon} alt="" draggable={false} />
-                  ) : (
-                    <span className="dock-fallback">{app.title.slice(0, 1)}</span>
-                  )}
-                </button>
-              ))}
+              {snapshot.apps.map((app) => {
+                const pinnedOnly = app.hwnd.startsWith("pin:");
+                const running = !pinnedOnly;
+                return (
+                  <button
+                    key={app.hwnd}
+                    type="button"
+                    className={`dock-app${running ? " is-running" : ""}${app.active ? " is-active" : ""}`}
+                    title={running && prefs.preview && interactive ? undefined : app.title}
+                    aria-label={app.title}
+                    onMouseEnter={(event) => {
+                      if (!running || !prefs.preview || !onAppHover) return;
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      onAppHover(app, rect.left + rect.width / 2, rect.top + rect.height / 2);
+                    }}
+                    onMouseLeave={() => {
+                      if (running) onAppLeave?.();
+                    }}
+                    onClick={() => {
+                      if (pinnedOnly) onLaunch?.(app.launch ?? "");
+                      else onActivate?.(app.hwnd, app.active);
+                    }}
+                    onAuxClick={(event) => {
+                      if (event.button === 1 && !pinnedOnly) onClose?.(app.hwnd);
+                    }}
+                  >
+                    {app.icon ? (
+                      <img src={app.icon} alt="" draggable={false} />
+                    ) : (
+                      <span className="dock-fallback">{app.title.slice(0, 1)}</span>
+                    )}
+                    {running ? <span className="dock-indicator" aria-hidden="true" /> : null}
+                  </button>
+                );
+              })}
             </div>
           ) : null}
           {part === "tray" ? (
@@ -106,13 +155,13 @@ export function DockBar({
               {prefs.tray ? (
                 <button
                   type="button"
-                  className="dock-sys"
+                  className={`dock-sys dock-chevron${trayExpanded ? " is-open" : ""}`}
                   title="Скрытые значки"
                   aria-label="Скрытые значки"
-                  aria-pressed={showHidden || prefs.trayHidden}
-                  onClick={onToggleHidden}
+                  aria-pressed={trayExpanded}
+                  onClick={() => (onOpenTray ? onOpenTray() : onToggleHidden?.())}
                 >
-                  <Chevron />
+                  <Chevron flipped={trayExpanded} />
                 </button>
               ) : null}
               {prefs.tray
@@ -124,29 +173,70 @@ export function DockBar({
                       title={icon.tip || "Значок"}
                       aria-label={icon.tip || "Значок"}
                       onClick={() => onTray?.(icon.id)}
+                      onContextMenu={(event) => {
+                        if (!onTrayContext) return;
+                        event.preventDefault();
+                        onTrayContext(icon.id);
+                      }}
                     >
-                      {icon.icon ? <img src={icon.icon} alt="" draggable={false} /> : <span className="dock-dot" />}
+                      {icon.icon ? (
+                        <img src={icon.icon} alt="" draggable={false} />
+                      ) : (
+                        <span className="dock-dot" />
+                      )}
                     </button>
                   ))
                 : null}
-              {prefs.lang ? <span className="dock-lang">{snapshot.lang || "—"}</span> : null}
-              {prefs.network ? (
-                <span className="dock-sys" title={snapshot.online ? "Сеть есть" : "Сеть нет"}>
-                  <Wifi on={snapshot.online} />
-                </span>
+              {prefs.lang ? (
+                <button
+                  type="button"
+                  className={`dock-lang${activeFlyout === "lang" ? " is-open" : ""}`}
+                  title="Раскладка клавиатуры"
+                  aria-label="Раскладка клавиатуры"
+                  aria-pressed={activeFlyout === "lang"}
+                  onClick={onOpenLang}
+                >
+                  {snapshot.lang || "—"}
+                </button>
               ) : null}
-              {prefs.volume ? (
-                <span className="dock-sys" title={snapshot.muted ? "Звук выключен" : `Звук ${snapshot.volume}%`}>
-                  <Speaker level={snapshot.volume} muted={snapshot.muted} />
-                </span>
+              {prefs.network || prefs.volume ? (
+                <button
+                  type="button"
+                  className={`dock-quick${activeFlyout === "quick" ? " is-open" : ""}`}
+                  title="Сеть и звук"
+                  aria-label="Сеть и звук"
+                  aria-pressed={activeFlyout === "quick"}
+                  onClick={onOpenQuick}
+                >
+                  {prefs.network ? (
+                    <span className="dock-quick-glyph" title={snapshot.online ? "Сеть есть" : "Сеть нет"}>
+                      <Wifi on={snapshot.online} />
+                    </span>
+                  ) : null}
+                  {prefs.volume ? (
+                    <span
+                      className="dock-quick-glyph"
+                      title={snapshot.muted ? "Звук выключен" : `Звук ${snapshot.volume}%`}
+                    >
+                      <Speaker level={snapshot.volume} muted={snapshot.muted} />
+                    </span>
+                  ) : null}
+                </button>
               ) : null}
             </div>
           ) : null}
           {part === "clock" ? (
-            <div className="dock-clock">
+            <button
+              type="button"
+              className={`dock-clock${activeFlyout === "calendar" ? " is-open" : ""}`}
+              title="Дата, время и уведомления"
+              aria-label="Дата, время и уведомления"
+              aria-pressed={activeFlyout === "calendar"}
+              onClick={onOpenCalendar}
+            >
               <b>{formatDockTime(now, prefs.hour24, prefs.seconds)}</b>
               {prefs.date ? <small>{formatDockDate(now)}</small> : null}
-            </div>
+            </button>
           ) : null}
         </Fragment>
       ))}
@@ -174,17 +264,31 @@ function SearchMark() {
   );
 }
 
-function Chevron() {
+function Chevron({ flipped }: { flipped: boolean }) {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M3.2 9.4 8 4.6l4.8 4.8" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      className="dock-chevron-svg"
+      style={{ transform: flipped ? "rotate(180deg)" : "rotate(0deg)" }}
+    >
+      <path
+        d="M3.4 9.6 8 5l4.6 4.6"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }
 
 function Wifi({ on }: { on: boolean }) {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" opacity={on ? 1 : 0.45}>
+    <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" opacity={on ? 1 : 0.45}>
       <path d="M1.15 6.15a10.2 10.2 0 0 1 13.7 0" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
       <path d="M3.15 8.45a7 7 0 0 1 9.7 0" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
       <path d="M5.15 10.7a3.9 3.9 0 0 1 5.7 0" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
@@ -196,7 +300,7 @@ function Wifi({ on }: { on: boolean }) {
 function Speaker({ level, muted }: { level: number; muted: boolean }) {
   const waves = muted || level <= 0 ? 0 : level < 34 ? 1 : level < 67 ? 2 : 3;
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+    <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
       <path d="M2.1 6.15h2.15L7.7 3.35v9.3L4.25 9.85H2.1Z" fill="currentColor" />
       {waves > 0 ? <path d="M9.35 6.35a2.7 2.7 0 0 1 0 3.3" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" /> : null}
       {waves > 1 ? <path d="M10.85 4.85a5 5 0 0 1 0 6.3" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" /> : null}

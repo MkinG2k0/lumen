@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 
-import { api, desktop } from "../../api";
-import type { AudioSnapshot } from "../../types";
+import { api, desktop } from "@shared/api";
+import type { AudioSnapshot } from "@shared/model/types";
 import { AudioView } from "./view";
 
 const SAMPLE: AudioSnapshot = {
   devices: [
-    { id: "pro", name: "Наушники (PRO X 2 LIGHTSPEED)", form: "headphones", selected: true },
-    { id: "pods", name: "Наушники (AirPods Pro)", form: "headphones", selected: false },
-    { id: "panel", name: "Odyssey G93SC (NVIDIA High Definition Audio)", form: "display", selected: false },
+    { id: "headset", name: "Наушники (Wireless Headset)", form: "headphones", selected: true },
+    { id: "earbuds", name: "Наушники (Bluetooth Earbuds)", form: "headphones", selected: false },
+    { id: "display", name: "Монитор (Display Audio)", form: "display", selected: false },
   ],
   sessions: [
     { id: "tg", name: "Telegram", icon: "", volume: 70, muted: false },

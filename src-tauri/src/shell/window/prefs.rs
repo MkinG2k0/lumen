@@ -1,0 +1,133 @@
+use std::path::Path;
+
+use tauri::WebviewWindow;
+
+use super::geometry::prefs_size;
+use crate::core::debug;
+use crate::core::models::{normalize_clipboard_layout, normalize_theme, WindowPrefs};
+
+/// Раньше `features.taskbar` прятал панель Windows. Теперь это флаг экрана,
+/// а видимость панели лежит в `taskbarShown`.
+pub fn adopt_taskbar_screen(prefs: &mut WindowPrefs, legacy: bool) -> bool {
+    if !legacy {
+        return false;
+    }
+    prefs.taskbar_shown = prefs.features.on("taskbar");
+    prefs.features.set_flag("taskbar", true).ok();
+    true
+}
+
+pub fn load_prefs(root: &Path) -> WindowPrefs {
+    let raw = std::fs::read(root.join("window.json")).ok();
+    let value = match raw.as_ref() {
+        Some(bytes) => match serde_json::from_slice::<serde_json::Value>(bytes) {
+            Ok(item) => Some(item),
+            Err(err) => {
+                debug::note("error", format!("window.json: {err}"));
+                None
+            }
+        },
+        None => None,
+    };
+    let parsed = match value.as_ref() {
+        Some(item) => match serde_json::from_value::<WindowPrefs>(item.clone()) {
+            Ok(prefs) => Some(prefs),
+            Err(err) => {
+                debug::note("error", format!("window.json: {err}"));
+                None
+            }
+        },
+        None => None,
+    };
+    // Битый файл не затираем дефолтом 460×640 — иначе сохранённый размер пропадает.
+    let broken = raw.is_some() && parsed.is_none();
+    let mut prefs = parsed.clone().unwrap_or_default();
+    let legacy = parsed.is_some()
+        && value
+            .as_ref()
+            .is_some_and(|item| item.get("taskbarShown").is_none());
+    let migrated = adopt_taskbar_screen(&mut prefs, legacy);
+    let (width, height) = prefs_size(&prefs);
+    let theme = normalize_theme(&prefs.theme);
+    let clipboard_layout = normalize_clipboard_layout(&prefs.clipboard_layout);
+    let mutated = migrated
+        || prefs.w != Some(width)
+        || prefs.h != Some(height)
+        || prefs.theme != theme
+        || prefs.clipboard_layout != clipboard_layout;
+    prefs.w = Some(width);
+    prefs.h = Some(height);
+    prefs.theme = theme;
+    prefs.clipboard_layout = clipboard_layout;
+    if mutated && !broken {
+        let _ = write_prefs(root, &prefs);
+    }
+    prefs
+}
+
+pub(crate) fn write_prefs(root: &Path, prefs: &WindowPrefs) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(prefs).map_err(|err| err.to_string())?;
+    std::fs::write(root.join("window.json"), bytes).map_err(|err| err.to_string())
+}
+
+pub(crate) fn read_geometry(window: &WebviewWindow) -> Option<(f64, f64)> {
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let pos = window.outer_position().ok()?;
+    Some((pos.x as f64 / scale, pos.y as f64 / scale))
+}
+
+pub(crate) fn apply_geometry(pos: Option<(f64, f64)>, prefs: &mut WindowPrefs) {
+    if let Some((x, y)) = pos {
+        prefs.x = Some(x);
+        prefs.y = Some(y);
+    }
+    // Size is fixed in settings — do not overwrite w/h from live window.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{adopt_taskbar_screen, load_prefs, write_prefs};
+    use crate::core::models::WindowPrefs;
+    use crate::shell::window::geometry::DEFAULT_W;
+
+    #[test]
+    fn legacy_taskbar_flag_becomes_screen_and_keeps_visibility() {
+        let mut prefs = WindowPrefs::default();
+        prefs.features.set_flag("taskbar", false).unwrap();
+        prefs.taskbar_shown = true;
+        assert!(adopt_taskbar_screen(&mut prefs, true));
+        assert!(prefs.features.on("taskbar"));
+        assert!(!prefs.taskbar_shown);
+        assert!(!adopt_taskbar_screen(&mut prefs, false));
+        assert!(!prefs.taskbar_shown);
+    }
+
+    #[test]
+    fn load_prefs_keeps_saved_size() {
+        let dir = std::env::temp_dir().join(format!("lumen-prefs-{}-keep", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut prefs = WindowPrefs::default();
+        prefs.w = Some(520.0);
+        prefs.h = Some(890.0);
+        write_prefs(&dir, &prefs).unwrap();
+        let loaded = load_prefs(&dir);
+        assert_eq!(loaded.w, Some(520.0));
+        assert_eq!(loaded.h, Some(890.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn broken_window_json_is_left_on_disk() {
+        let dir = std::env::temp_dir().join(format!("lumen-prefs-{}-broken", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("window.json");
+        let raw = b"{\"w\":";
+        std::fs::write(&path, raw).unwrap();
+        let loaded = load_prefs(&dir);
+        assert_eq!(loaded.w, Some(DEFAULT_W));
+        assert_eq!(std::fs::read(&path).unwrap(), raw);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

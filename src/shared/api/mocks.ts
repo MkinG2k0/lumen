@@ -1,0 +1,472 @@
+import catalog from "../../../features.json";
+import type { PanelLayout, PanelLive, PanelStreamStatus } from "@entities/panel";
+import {
+  DEFAULT_AI_ENDPOINT,
+  defaultUiTheme,
+  type AiConfigStatus,
+  type AudioSnapshot,
+  type ChatThread,
+  type ChatTurn,
+  type Clip,
+  type CursorStatus,
+  type DebugSnapshot,
+  type DeviceBattery,
+  type DockPrefs,
+  type DockSnapshot,
+  type FeatureId,
+  type Features,
+  type GrokUsage,
+  type KeyStatus,
+  type MachineStats,
+  type Note,
+  type WindowPrefs,
+} from "@shared/model/types";
+
+function mockDefaultFeatures(): Features {
+  const features = {} as Features;
+  for (const entry of catalog) {
+    features[entry.id as FeatureId] = entry.default;
+  }
+  return features;
+}
+
+function mockDefaultDock(): DockPrefs {
+  return {
+    enabled: true,
+    height: 52,
+    icon: 22,
+    radius: 14,
+    opacity: 92,
+    blur: true,
+    margin: 8,
+    gap: 2,
+    start: true,
+    search: false,
+    label: true,
+    labelLen: 18,
+    date: true,
+    seconds: false,
+    hour24: false,
+    lang: true,
+    network: true,
+    volume: true,
+    tray: true,
+    trayHidden: false,
+    minimizeActive: true,
+    preview: true,
+    overFullscreen: false,
+    autoHide: false,
+    showMs: 200,
+    hideMs: 200,
+    revealZone: 32,
+    peek: 0,
+    monitor: "primary",
+    appsEdge: "bottom",
+    toolsPlace: "right",
+    accentSystem: true,
+    accent: "#EABB39",
+    theme: "windows",
+    customTheme: null,
+  };
+}
+
+export const sampleClips: Clip[] = [
+  {
+    id: "a",
+    kind: "text",
+    text: "Собрать панель так, чтобы она появлялась сверху и не спорила с тем, что уже на экране.",
+    pinned: true,
+    createdAt: Date.now() - 60_000,
+  },
+  {
+    id: "b",
+    kind: "text",
+    text: "Alt+V открывает буфер. Alt+X прячет окно.",
+    pinned: false,
+    createdAt: Date.now() - 3_600_000,
+  },
+];
+
+export const sampleNotes: Note[] = [
+  { id: "n", text: "Проверить перевод снимка на русском интерфейсе Windows.", createdAt: Date.now() },
+];
+
+export const sampleStats: MachineStats = {
+  cpu: 18,
+  cpuName: "Intel Core i7-14700KF",
+  cpuTemp: 42,
+  cpuWatts: 36,
+  cpuMhz: 4800,
+  cores: [
+    22, 18, 40, 12, 9, 15, 11, 8, 30, 6, 14, 20, 4, 28, 10, 16, 12, 8, 6, 18, 5, 9, 11, 7, 14, 3,
+    8, 22,
+  ],
+  coreKinds: [],
+  memUsed: 12_400_000_000,
+  memTotal: 32_000_000_000,
+  gpuName: "NVIDIA GeForce RTX 4080 SUPER",
+  gpuLoad: 26,
+  gpuTemp: 36,
+  gpuWatts: 34,
+  gpuMemUsed: 1_500_000_000,
+  gpuMemTotal: 16_000_000_000,
+  gpuMhz: 1005,
+  uptimeSecs: 36_000,
+  nodeMem: 1_840_000_000,
+  nodeTop: [
+    { name: "Vite", cpu: 0, memory: 920_000_000, gpu: 0, gpuMem: 0 },
+    { name: "TypeScript", cpu: 0, memory: 640_000_000, gpu: 0, gpuMem: 0 },
+    { name: "ESLint", cpu: 0, memory: 180_000_000, gpu: 0, gpuMem: 0 },
+    { name: "Playwright", cpu: 0, memory: 96_000_000, gpu: 0, gpuMem: 0 },
+  ],
+  cpuTop: [
+    { name: "Cursor", cpu: 11, memory: 0, gpu: 0, gpuMem: 0 },
+    { name: "Chrome", cpu: 6, memory: 0, gpu: 0, gpuMem: 0 },
+    { name: "Signalrgb", cpu: 3, memory: 0, gpu: 0, gpuMem: 0 },
+    { name: "Discord", cpu: 2, memory: 0, gpu: 0, gpuMem: 0 },
+  ],
+  ramTop: [
+    { name: "Chrome", cpu: 0, memory: 4_200_000_000, gpu: 0, gpuMem: 0 },
+    { name: "Cursor", cpu: 0, memory: 2_100_000_000, gpu: 0, gpuMem: 0 },
+    { name: "Browser", cpu: 0, memory: 1_400_000_000, gpu: 0, gpuMem: 0 },
+    { name: "Telegram", cpu: 0, memory: 680_000_000, gpu: 0, gpuMem: 0 },
+  ],
+  gpuTop: [
+    { name: "Chrome", cpu: 0, memory: 0, gpu: 14, gpuMem: 980_000_000 },
+    { name: "Cursor", cpu: 0, memory: 0, gpu: 8, gpuMem: 420_000_000 },
+    { name: "Nvidia overlay", cpu: 0, memory: 0, gpu: 0, gpuMem: 260_000_000 },
+    { name: "Рабочий стол", cpu: 0, memory: 0, gpu: 16, gpuMem: 120_000_000 },
+  ],
+};
+
+export const sampleUsage: GrokUsage = {
+  usedPercent: 36,
+  periodEnd: "2026-11-26T00:00:00Z",
+  products: [
+    { name: "Cursor", percent: 36 },
+    { name: "GrokBot", percent: 0 },
+  ],
+  extraUsd: 0,
+  extraCapUsd: null,
+  creditUsd: 0,
+};
+
+export const sampleDebug: DebugSnapshot = {
+  version: "0.5.0",
+  os: "windows",
+  arch: "x86_64",
+  pid: 4242,
+  root: String.raw`C:\Users\demo\AppData\Roaming\app.lumen.desktop`,
+  exePath: String.raw`C:\Users\demo\lumen.exe`,
+  openMode: "debug",
+  pinned: false,
+  closeOutside: false,
+  autostart: false,
+  hotkeyHints: true,
+  theme: "graphite",
+  windowW: 460,
+  windowH: 640,
+  obsidianPath: String.raw`C:\Notes\Vault`,
+  features: Object.entries(mockDefaultFeatures()).map(([id, on]) => ({ id, on })),
+  clips: 2,
+  notes: 1,
+  chats: 0,
+  panelLinked: false,
+  panelPort: null,
+  panelPortPref: null,
+  panelHost: "",
+  panelFrameErr: null,
+  shortcutError: null,
+  windows: ["main:visible", "clipboard:hidden", "studio:hidden"],
+  lumenProcessCount: 1,
+  lumenMemory: 180_000_000,
+  lumenCpu: 2.4,
+  processes: [
+    {
+      pid: 4242,
+      name: "lumen.exe",
+      cpu: 2.4,
+      memory: 180_000_000,
+      path: String.raw`C:\Users\demo\lumen.exe`,
+      selfProcess: true,
+    },
+  ],
+  system: sampleStats,
+  logs: [
+    { at: Date.now() - 12_000, level: "info", message: "старт Lumen 0.5.0" },
+    { at: Date.now() - 2_000, level: "info", message: "snapshot: lumen=1 mem=180000000 cpu=2.4%" },
+  ],
+  collectedAt: Date.now(),
+};
+
+export const sampleKey: KeyStatus = { saved: true, hint: "••••demo" };
+export const sampleAi: AiConfigStatus = {
+  saved: false,
+  hint: "",
+  endpoint: DEFAULT_AI_ENDPOINT,
+};
+
+export const sampleDevices: DeviceBattery[] = [
+  {
+    id: "bt:001122334455",
+    name: "AirPods Pro",
+    kind: "earbuds",
+    percent: 95,
+    charging: false,
+    source: "airpods",
+    connected: true,
+    leftPercent: 95,
+    rightPercent: 95,
+    casePercent: null,
+  },
+  {
+    id: "logi:b042:0:00",
+    name: "Wireless Mouse",
+    kind: "mouse",
+    percent: 15,
+    charging: false,
+    source: "logitech",
+    connected: true,
+  },
+  {
+    id: "centurion:0af7",
+    name: "Wireless Headset",
+    kind: "headset",
+    percent: 76,
+    charging: false,
+    source: "logitech",
+    connected: true,
+  },
+  {
+    id: "logi:b042:1:00",
+    name: "Backup Mouse",
+    kind: "mouse",
+    percent: 90,
+    charging: false,
+    source: "logitech",
+    connected: false,
+  },
+];
+
+export const sampleCursor: CursorStatus = {
+  running: true,
+  processCount: 6,
+  memoryMb: 980,
+  plan: "premium",
+  subscription: "active",
+  autoPercent: 42,
+  apiPercent: 18,
+  totalPercent: 36,
+  unlimited: false,
+  cycleEnd: null,
+  onDemand: "выключен",
+  note: "Пример для предпросмотра в браузере. В окне Lumen здесь будут данные этой машины.",
+};
+
+export const samplePanelLive: PanelLive = {
+  temp: 18,
+  condition: "облачно",
+  place: "Demo City",
+  humidity: 64,
+  feels: 17,
+  wind: 4,
+  uv: 2,
+  devices: [],
+  prayer: "05:26,11:37,14:37,16:19,17:42",
+  printPct: 42,
+  printLeft: 95,
+  printName: "demo_part",
+  printState: "run",
+  printNozzle: 215,
+  printBed: 58,
+  printError: false,
+  diskUsed: 400_000_000_000,
+  diskTotal: 1_000_000_000_000,
+  host: "PC",
+  linked: false,
+  frameJpeg: null,
+  frameErr: "в браузере снимка с платы нет",
+  page: 0,
+  streamUrl: null,
+  streamSeq: null,
+  wifiSsid: null,
+};
+
+export const samplePanelStreamStatus: PanelStreamStatus = {
+  url: "http://127.0.0.1:17865/frame.jpg",
+  lanIp: "127.0.0.1",
+  port: 17865,
+  seq: 0,
+  ageMs: null,
+  bytes: 0,
+  wifi: { ssid: "", pass: "" },
+  page: 0,
+};
+
+export function samplePanelLayout(): PanelLayout {
+  const opts = {
+    showLabel: true,
+    seconds: true,
+    weekday: true,
+    place: true,
+    condition: true,
+    humidity: true,
+    feels: true,
+    wind: true,
+    uv: true,
+    detail: true,
+    temp: true,
+    watts: true,
+    bar: true,
+    bytes: true,
+    shape: "bar" as const,
+    font: "inherit" as const,
+    fontSize: 0,
+    pe: true,
+  };
+  return {
+    city: "",
+    weatherLang: "ru",
+    prayerMethod: 14,
+    prayerSchool: 1,
+    theme: { font: "consola", ink: "F4F4F5", bg: "09090B", card: "101012", accent: "D5DDD0" },
+    chrome: { header: true, title: true, dots: true, clock: true },
+    pages: [
+      {
+        title: "Время",
+        widgets: [
+          { kind: "clock", col: 0, row: 0, w: 4, h: 2, label: "", opts },
+          { kind: "date", col: 0, row: 2, w: 2, h: 1, label: "", opts },
+          { kind: "uptime", col: 2, row: 2, w: 2, h: 1, label: "", opts },
+          { kind: "weather", col: 0, row: 3, w: 4, h: 1, label: "", opts },
+          { kind: "prayer", col: 0, row: 4, w: 4, h: 2, label: "", opts },
+        ],
+      },
+      {
+        title: "Нагрузка",
+        widgets: [
+          { kind: "cpu", col: 0, row: 0, w: 2, h: 2, label: "", opts },
+          { kind: "gpu", col: 2, row: 0, w: 2, h: 2, label: "", opts },
+          { kind: "ram", col: 0, row: 2, w: 2, h: 2, label: "", opts },
+          { kind: "vram", col: 2, row: 2, w: 2, h: 2, label: "", opts },
+          { kind: "disk", col: 0, row: 4, w: 2, h: 2, label: "", opts },
+          { kind: "board", col: 2, row: 4, w: 2, h: 2, label: "", opts },
+        ],
+      },
+    ],
+  };
+}
+
+let browserPrefs: WindowPrefs = {
+  closeOutside: false,
+  pinned: false,
+  autostart: false,
+  hotkeyHints: true,
+  rememberLastMode: false,
+  lastMode: "home",
+  w: 460,
+  h: 640,
+  features: mockDefaultFeatures(),
+  obsidianPath: "",
+  obsidianAppendLast: true,
+  loadColorApps: false,
+  taskbarShown: true,
+  winMenu: true,
+  dock: mockDefaultDock(),
+  theme: defaultUiTheme(),
+  clipboardLayout: "grid",
+  clipboardCloseOnPaste: true,
+  audioFollowPlug: true,
+  hotkeys: {},
+  welcomed: true,
+  panelIgnoredPorts: [],
+};
+
+export function getSampleWindowPrefs(): WindowPrefs {
+  return browserPrefs;
+}
+
+export function patchSampleWindowPrefs(patch: Partial<WindowPrefs>): WindowPrefs {
+  browserPrefs = { ...browserPrefs, ...patch };
+  return browserPrefs;
+}
+
+export const sampleAudioSnapshot: AudioSnapshot = {
+  devices: [],
+  sessions: [],
+  master: 0,
+  masterMuted: false,
+  followPlug: true,
+};
+
+export const sampleDockSnapshot: DockSnapshot = {
+  apps: [],
+  tray: [],
+  lang: "РУС",
+  online: true,
+  volume: 40,
+  muted: false,
+  accent: "#EABB39",
+  fullscreen: false,
+};
+
+const CHAT_STORE = "lumen.chats";
+
+function emptyChat(): ChatThread {
+  return { id: `c${Date.now().toString(36)}`, title: "Новый", updatedAt: Date.now(), messages: [] };
+}
+
+export function readChats(): ChatThread[] {
+  try {
+    const raw = localStorage.getItem(CHAT_STORE);
+    if (raw) {
+      const parsed = JSON.parse(raw) as ChatThread[];
+      if (parsed.length > 0) return parsed;
+    }
+  } catch {
+    /* ниже создаём пустой чат */
+  }
+  const created = [emptyChat()];
+  localStorage.setItem(CHAT_STORE, JSON.stringify(created));
+  return created;
+}
+
+function writeChats(chats: ChatThread[], activeId: string): ChatTurn {
+  const next = chats.length > 0 ? chats : [emptyChat()];
+  localStorage.setItem(CHAT_STORE, JSON.stringify(next));
+  return { chats: next, activeId: activeId || next[0].id };
+}
+
+export function browserNew(): ChatTurn {
+  const chats = readChats();
+  const blank = chats.find((chat) => chat.messages.length === 0);
+  if (blank) return { chats, activeId: blank.id };
+  const created = emptyChat();
+  return writeChats([created, ...chats], created.id);
+}
+
+export function browserDelete(id: string): ChatTurn {
+  const next = readChats().filter((chat) => chat.id !== id);
+  const saved = next.length > 0 ? next : [emptyChat()];
+  return writeChats(saved, saved[0].id);
+}
+
+export function browserSend(id: string, text: string, images: string[]): ChatTurn {
+  const chats = readChats();
+  const chat = chats.find((item) => item.id === id) ?? chats[0];
+  const now = Date.now();
+  chat.messages.push({ id: `m${now}`, role: "user", text, images, createdAt: now });
+  chat.messages.push({
+    id: `a${now}`,
+    role: "assistant",
+    text: "В браузере Grok не отвечает. В окне Lumen чат идёт с ключом из настроек.",
+    images: [],
+    createdAt: now,
+  });
+  if (chat.title === "Новый") {
+    const line = text.trim().split(/\s+/).join(" ");
+    chat.title = (line || (images.length > 0 ? "Фото" : "Новый")).slice(0, 42);
+  }
+  chat.updatedAt = now;
+  return writeChats(chats, chat.id);
+}

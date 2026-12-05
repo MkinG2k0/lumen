@@ -1,0 +1,1100 @@
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{mpsc, Mutex, OnceLock};
+use std::time::Duration;
+
+use tauri::{AppHandle, Manager};
+use windows::core::{w, BOOL, PCWSTR};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmSetWindowAttribute,
+    DwmUnregisterThumbnail, DwmUpdateThumbnailProperties, DWMWA_BORDER_COLOR,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY,
+    DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
+};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
+    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect,
+    LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
+    DT_VCENTER, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_NULL, PS_SOLID, SRCCOPY, TRANSPARENT,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, DrawIconEx,
+    GetClassLongPtrW, GetClientRect, GetCursorPos, GetMessageW, GetWindowThreadProcessId,
+    IsIconic, IsWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SendMessageTimeoutW, SetTimer, SetWindowPos, ShowWindow, ShowWindowAsync, TranslateMessage,
+    CS_HREDRAW, CS_VREDRAW, DI_NORMAL, GCLP_HICON, GCLP_HICONSM, HICON, HWND_TOPMOST, MSG,
+    SMTO_ABORTIFHUNG, SMTO_BLOCK, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, WM_CLOSE,
+    WM_DESTROY, WM_GETICON, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_TIMER,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+
+use super::layout::{edge_from, DockEdge};
+use super::win32::{focus_window, parse_hwnd, process_path};
+use super::{placed_get, APPS_LABEL, SHOWN};
+use crate::core::models::{DockPrefs, DockThemeColors};
+use crate::core::state::{guard, AppState};
+
+const CARD_W: f64 = 248.0;
+const HEADER_H: f64 = 36.0;
+const PAD: f64 = 10.0;
+const CARD_H: f64 = 178.0;
+const GAP: f64 = 10.0;
+
+const WM_APP_WAKE: u32 = 0x8001;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const HIDE_TIMER_ID: usize = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PreviewPalette {
+    pub(crate) bg: u32,
+    pub(crate) ink: u32,
+    pub(crate) border: u32,
+    pub(crate) well: u32,
+    pub(crate) is_dark: bool,
+}
+
+enum PreviewCmd {
+    Show {
+        target_hwnd: isize,
+        title: String,
+        rect: (i32, i32, i32, i32),
+        scale: f64,
+        palette: PreviewPalette,
+    },
+    ScheduleHide {
+        delay_ms: u32,
+    },
+    HideNow,
+    Shutdown,
+}
+
+struct PreviewState {
+    hwnd_raw: isize,
+    thumb: isize,
+    target_hwnd: isize,
+    title: String,
+    icon_raw: isize,
+    icon_owned: bool,
+    scale: f64,
+    palette: PreviewPalette,
+    thumb_rect: RECT,
+    close_rect: RECT,
+    close_hovered: bool,
+    tracking_leave: bool,
+}
+
+impl Default for PreviewState {
+    fn default() -> Self {
+        Self {
+            hwnd_raw: 0,
+            thumb: 0,
+            target_hwnd: 0,
+            title: String::new(),
+            icon_raw: 0,
+            icon_owned: false,
+            scale: 1.0,
+            palette: theme_palette("windows", None),
+            thumb_rect: RECT::default(),
+            close_rect: RECT::default(),
+            close_hovered: false,
+            tracking_leave: false,
+        }
+    }
+}
+
+fn as_hwnd(raw: isize) -> HWND {
+    HWND(raw as *mut std::ffi::c_void)
+}
+
+fn as_hicon(raw: isize) -> HICON {
+    HICON(raw as *mut std::ffi::c_void)
+}
+
+static PREVIEW_HOVERED: AtomicBool = AtomicBool::new(false);
+static PREVIEW_HWND: AtomicIsize = AtomicIsize::new(0);
+static GATE: Mutex<()> = Mutex::new(());
+
+fn channel_slot() -> &'static Mutex<Option<mpsc::Sender<PreviewCmd>>> {
+    static SLOT: OnceLock<Mutex<Option<mpsc::Sender<PreviewCmd>>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn state_cell() -> &'static Mutex<PreviewState> {
+    static CELL: OnceLock<Mutex<PreviewState>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(PreviewState::default()))
+}
+
+pub(crate) fn is_hovered() -> bool {
+    PREVIEW_HOVERED.load(Ordering::SeqCst)
+}
+
+fn rgb(r: u8, g: u8, b: u8) -> u32 {
+    u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16)
+}
+
+fn parse_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
+    let raw = hex.trim().strip_prefix('#')?;
+    if raw.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&raw[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&raw[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&raw[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+pub(crate) fn theme_palette(theme: &str, custom: Option<&DockThemeColors>) -> PreviewPalette {
+    if let Some(c) = custom {
+        if let (Some((br, bg, bb)), Some((ir, ig, ib))) =
+            (parse_hex_rgb(&c.bg), parse_hex_rgb(&c.ink))
+        {
+            let luma = 0.2126 * f64::from(br) + 0.7152 * f64::from(bg) + 0.0722 * f64::from(bb);
+            let is_dark = luma < 128.0;
+            let shift = |v: u8, delta: i16| -> u8 {
+                (i16::from(v) + delta).clamp(0, 255) as u8
+            };
+            let well = if is_dark {
+                rgb(shift(br, -10), shift(bg, -10), shift(bb, -10))
+            } else {
+                rgb(shift(br, -14), shift(bg, -14), shift(bb, -14))
+            };
+            let border = if is_dark {
+                rgb(shift(br, 24), shift(bg, 24), shift(bb, 24))
+            } else {
+                rgb(shift(br, -32), shift(bg, -32), shift(bb, -32))
+            };
+            return PreviewPalette {
+                bg: rgb(br, bg, bb),
+                ink: rgb(ir, ig, ib),
+                border,
+                well,
+                is_dark,
+            };
+        }
+    }
+    match theme {
+        "windows-light" => PreviewPalette {
+            bg: rgb(0xF3, 0xF3, 0xF3),
+            ink: rgb(0x1A, 0x1A, 0x1A),
+            border: rgb(0xD0, 0xD0, 0xD0),
+            well: rgb(0xE6, 0xE6, 0xE6),
+            is_dark: false,
+        },
+        "lumen" => PreviewPalette {
+            bg: rgb(0x18, 0x18, 0x1B),
+            ink: rgb(0xF4, 0xF4, 0xF5),
+            border: rgb(0x32, 0x32, 0x38),
+            well: rgb(0x10, 0x10, 0x13),
+            is_dark: true,
+        },
+        "midnight" => PreviewPalette {
+            bg: rgb(0x10, 0x16, 0x22),
+            ink: rgb(0xED, 0xF2, 0xFF),
+            border: rgb(0x28, 0x34, 0x4A),
+            well: rgb(0x0B, 0x10, 0x19),
+            is_dark: true,
+        },
+        _ => PreviewPalette {
+            bg: rgb(0x24, 0x24, 0x24),
+            ink: rgb(0xF3, 0xF3, 0xF3),
+            border: rgb(0x3E, 0x3E, 0x42),
+            well: rgb(0x1A, 0x1A, 0x1A),
+            is_dark: true,
+        },
+    }
+}
+
+pub(crate) fn preview_rect(
+    slot_rect: (i32, i32, i32, i32),
+    mon: (i32, i32, i32, i32),
+    scale: f64,
+    edge: DockEdge,
+    anchor_x: f64,
+    anchor_y: f64,
+) -> (i32, i32, i32, i32) {
+    let scale = if scale.is_finite() {
+        scale.max(0.5)
+    } else {
+        1.0
+    };
+    let (ax, ay, aw, ah) = slot_rect;
+    let (mx, my, mw, mh) = mon;
+    let w = (CARD_W * scale).round() as i32;
+    let h = (CARD_H * scale).round() as i32;
+    let gap = (GAP * scale).round() as i32;
+    let margin = (8.0 * scale).round() as i32;
+
+    let min_x = mx + margin;
+    let max_x = mx + mw - margin - w;
+    let min_y = my + margin;
+    let max_y = my + mh - margin - h;
+    let clamp_x = |x: i32| if max_x >= min_x { x.clamp(min_x, max_x) } else { min_x };
+    let clamp_y = |y: i32| if max_y >= min_y { y.clamp(min_y, max_y) } else { min_y };
+
+    let cx = ax + (anchor_x * scale).round() as i32;
+    let cy = ay + (anchor_y * scale).round() as i32;
+
+    let (x, y) = match edge {
+        DockEdge::Bottom => (clamp_x(cx - w / 2), clamp_y(ay - gap - h)),
+        DockEdge::Top => (clamp_x(cx - w / 2), clamp_y(ay + ah + gap)),
+        DockEdge::Left => (clamp_x(ax + aw + gap), clamp_y(cy - h / 2)),
+        DockEdge::Right => (clamp_x(ax - gap - w), clamp_y(cy - h / 2)),
+    };
+    (x, y, w, h)
+}
+
+pub(crate) fn fit_thumbnail_rect(src_w: i32, src_h: i32, box_rect: RECT) -> RECT {
+    let bw = (box_rect.right - box_rect.left).max(1);
+    let bh = (box_rect.bottom - box_rect.top).max(1);
+    if src_w <= 0 || src_h <= 0 {
+        return box_rect;
+    }
+    let scale_x = f64::from(bw) / f64::from(src_w);
+    let scale_y = f64::from(bh) / f64::from(src_h);
+    let s = scale_x.min(scale_y);
+    let rw = ((f64::from(src_w) * s).round() as i32).clamp(1, bw);
+    let rh = ((f64::from(src_h) * s).round() as i32).clamp(1, bh);
+    let left = box_rect.left + (bw - rw) / 2;
+    let top = box_rect.top + (bh - rh) / 2;
+    RECT {
+        left,
+        top,
+        right: left + rw,
+        bottom: top + rh,
+    }
+}
+
+fn ensure_thread() -> Option<mpsc::Sender<PreviewCmd>> {
+    let _gate = GATE.lock().unwrap_or_else(|err| err.into_inner());
+    {
+        let slot = channel_slot().lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(tx) = slot.as_ref() {
+            let raw = PREVIEW_HWND.load(Ordering::SeqCst);
+            if raw != 0 && unsafe { IsWindow(Some(HWND(raw as *mut _))).as_bool() } {
+                return Some(tx.clone());
+            }
+        }
+    }
+
+    let (tx, rx) = mpsc::channel::<PreviewCmd>();
+    let (ready_tx, ready_rx) = mpsc::sync_channel::<isize>(1);
+    let tx_clone = tx.clone();
+    if std::thread::Builder::new()
+        .name("lumen-dock-preview".into())
+        .spawn(move || run_preview_loop(rx, ready_tx))
+        .is_err()
+    {
+        return None;
+    }
+    let raw = ready_rx.recv_timeout(Duration::from_secs(2)).unwrap_or(0);
+    if raw == 0 {
+        return None;
+    }
+    let mut slot = channel_slot().lock().unwrap_or_else(|err| err.into_inner());
+    *slot = Some(tx_clone);
+    Some(tx)
+}
+
+fn send_cmd(cmd: PreviewCmd) {
+    let tx = {
+        let slot = channel_slot().lock().unwrap_or_else(|err| err.into_inner());
+        slot.clone()
+    };
+    let Some(tx) = tx else {
+        return;
+    };
+    if tx.send(cmd).is_ok() {
+        let raw = PREVIEW_HWND.load(Ordering::SeqCst);
+        if raw != 0 {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(raw as *mut std::ffi::c_void)),
+                    WM_APP_WAKE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
+}
+
+pub(crate) fn hide_now() {
+    PREVIEW_HOVERED.store(false, Ordering::SeqCst);
+    send_cmd(PreviewCmd::HideNow);
+}
+
+pub(crate) fn schedule_hide(delay_ms: u32) {
+    if delay_ms == 0 {
+        hide_now();
+    } else {
+        send_cmd(PreviewCmd::ScheduleHide { delay_ms });
+    }
+}
+
+pub(crate) fn shutdown() {
+    PREVIEW_HOVERED.store(false, Ordering::SeqCst);
+    let _gate = GATE.lock().unwrap_or_else(|err| err.into_inner());
+    let tx = {
+        channel_slot()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take()
+    };
+    if let Some(tx) = tx {
+        let _ = tx.send(PreviewCmd::Shutdown);
+        let raw = PREVIEW_HWND.swap(0, Ordering::SeqCst);
+        if raw != 0 {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(raw as *mut std::ffi::c_void)),
+                    WM_APP_WAKE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
+}
+
+fn run_preview_loop(rx: mpsc::Receiver<PreviewCmd>, ready_tx: mpsc::SyncSender<isize>) {
+    unsafe {
+        let Ok(instance) = GetModuleHandleW(None) else {
+            let _ = ready_tx.send(0);
+            return;
+        };
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(preview_wnd_proc),
+            hInstance: instance.into(),
+            lpszClassName: w!("LumenDockPreview"),
+            ..Default::default()
+        };
+        let _ = RegisterClassExW(&wc);
+
+        let Ok(hwnd) = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("LumenDockPreview"),
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            248,
+            178,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        ) else {
+            let _ = ready_tx.send(0);
+            return;
+        };
+        if hwnd.0.is_null() {
+            let _ = ready_tx.send(0);
+            return;
+        }
+
+        let round = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &round as *const _ as *const _,
+            std::mem::size_of_val(&round) as u32,
+        );
+
+        {
+            let mut st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
+            st.hwnd_raw = hwnd.0 as isize;
+        }
+        PREVIEW_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+        let _ = ready_tx.send(hwnd.0 as isize);
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if msg.message == WM_APP_WAKE {
+                drain_commands(&rx);
+            } else {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        cleanup_resources();
+        PREVIEW_HWND.store(0, Ordering::SeqCst);
+    }
+}
+
+unsafe fn drain_commands(rx: &mpsc::Receiver<PreviewCmd>) {
+    while let Ok(cmd) = rx.try_recv() {
+        match cmd {
+            PreviewCmd::Show {
+                target_hwnd,
+                title,
+                rect,
+                scale,
+                palette,
+            } => handle_show(target_hwnd, title, rect, scale, palette),
+            PreviewCmd::ScheduleHide { delay_ms } => handle_schedule_hide(delay_ms),
+            PreviewCmd::HideNow => hide_internal(),
+            PreviewCmd::Shutdown => {
+                hide_internal();
+                let hwnd_raw = state_cell()
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .hwnd_raw;
+                if hwnd_raw != 0 {
+                    let _ = DestroyWindow(as_hwnd(hwnd_raw));
+                }
+                return;
+            }
+        }
+    }
+}
+
+unsafe fn cleanup_resources() {
+    let mut st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
+    if st.thumb != 0 {
+        let _ = DwmUnregisterThumbnail(st.thumb);
+        st.thumb = 0;
+    }
+    if st.icon_owned && st.icon_raw != 0 {
+        let _ = DestroyIcon(as_hicon(st.icon_raw));
+    }
+    st.icon_raw = 0;
+    st.icon_owned = false;
+    st.target_hwnd = 0;
+}
+
+unsafe fn hide_internal() {
+    PREVIEW_HOVERED.store(false, Ordering::SeqCst);
+    let mut st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
+    if st.hwnd_raw != 0 {
+        let hwnd = as_hwnd(st.hwnd_raw);
+        let _ = KillTimer(Some(hwnd), HIDE_TIMER_ID);
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+    if st.thumb != 0 {
+        let _ = DwmUnregisterThumbnail(st.thumb);
+        st.thumb = 0;
+    }
+    if st.icon_owned && st.icon_raw != 0 {
+        let _ = DestroyIcon(as_hicon(st.icon_raw));
+    }
+    st.icon_raw = 0;
+    st.icon_owned = false;
+    st.target_hwnd = 0;
+    st.close_hovered = false;
+    st.tracking_leave = false;
+}
+
+unsafe fn handle_schedule_hide(delay_ms: u32) {
+    let hwnd_raw = state_cell()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .hwnd_raw;
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = as_hwnd(hwnd_raw);
+    if cursor_in_window(hwnd) {
+        return;
+    }
+    let _ = SetTimer(Some(hwnd), HIDE_TIMER_ID, delay_ms.max(30), None);
+}
+
+unsafe fn cursor_in_window(hwnd: HWND) -> bool {
+    let mut pt = POINT::default();
+    if GetCursorPos(&mut pt).is_err() {
+        return false;
+    }
+    let mut rc = RECT::default();
+    if windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rc).is_err() {
+        return false;
+    }
+    pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom
+}
+
+unsafe fn resolve_small_icon(target: HWND) -> (HICON, bool) {
+    for kind in [2usize, 0, 1] {
+        let mut res = 0usize;
+        let code = SendMessageTimeoutW(
+            target,
+            WM_GETICON,
+            WPARAM(kind),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            40,
+            Some(&mut res),
+        );
+        if code != LRESULT(0) && res != 0 {
+            return (HICON(res as *mut _), false);
+        }
+    }
+    for index in [GCLP_HICONSM, GCLP_HICON] {
+        let bits = GetClassLongPtrW(target, index);
+        if bits != 0 {
+            return (HICON(bits as *mut _), false);
+        }
+    }
+    let mut pid = 0u32;
+    let _ = GetWindowThreadProcessId(target, Some(&mut pid));
+    if pid != 0 {
+        if let Some(path) = process_path(pid) {
+            let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut info = SHFILEINFOW::default();
+            let got = SHGetFileInfoW(
+                PCWSTR(wide.as_ptr()),
+                windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(0),
+                Some(&mut info),
+                std::mem::size_of::<SHFILEINFOW>() as u32,
+                SHGFI_ICON | SHGFI_SMALLICON,
+            );
+            if got != 0 && !info.hIcon.0.is_null() {
+                return (info.hIcon, true);
+            }
+        }
+    }
+    (HICON::default(), false)
+}
+
+unsafe fn handle_show(
+    target_raw: isize,
+    title: String,
+    rect: (i32, i32, i32, i32),
+    scale: f64,
+    palette: PreviewPalette,
+) {
+    let target = HWND(target_raw as *mut std::ffi::c_void);
+    if target.0.is_null() || !IsWindow(Some(target)).as_bool() {
+        hide_internal();
+        return;
+    }
+
+    let (x, y, w, h) = rect;
+    let pad = (PAD * scale).round() as i32;
+    let header_h = (HEADER_H * scale).round() as i32;
+    let close_sz = (24.0 * scale).round() as i32;
+    let close_rect = RECT {
+        left: w - pad - close_sz,
+        top: (header_h - close_sz) / 2,
+        right: w - pad,
+        bottom: (header_h - close_sz) / 2 + close_sz,
+    };
+    let box_rect = RECT {
+        left: pad,
+        top: header_h,
+        right: (w - pad).max(pad + 1),
+        bottom: (h - pad).max(header_h + 1),
+    };
+
+    let (hwnd, old_thumb, border_changed) = {
+        let mut st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
+        if st.hwnd_raw == 0 {
+            return;
+        }
+        let hwnd = as_hwnd(st.hwnd_raw);
+        let _ = KillTimer(Some(hwnd), HIDE_TIMER_ID);
+        let border_changed = st.palette.border != palette.border;
+        st.scale = scale;
+        st.palette = palette;
+        st.title = title;
+        st.close_rect = close_rect;
+
+        let changed = st.target_hwnd != target_raw;
+        let old_thumb = if changed {
+            let t = st.thumb;
+            st.thumb = 0;
+            if st.icon_owned && st.icon_raw != 0 {
+                let _ = DestroyIcon(as_hicon(st.icon_raw));
+            }
+            st.icon_raw = 0;
+            st.icon_owned = false;
+            st.target_hwnd = target_raw;
+            t
+        } else {
+            0
+        };
+        (hwnd, old_thumb, border_changed)
+    };
+
+    if old_thumb != 0 {
+        let _ = DwmUnregisterThumbnail(old_thumb);
+    }
+
+    if border_changed {
+        let border = palette.border;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border as *const _ as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+
+    let need_icon = state_cell()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .icon_raw
+        == 0;
+    if need_icon {
+        let (icon, owned) = resolve_small_icon(target);
+        let mut st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
+        if st.target_hwnd == target_raw {
+            st.icon_raw = icon.0 as isize;
+            st.icon_owned = owned;
+        } else if owned && !icon.0.is_null() {
+            let _ = DestroyIcon(icon);
+        }
+    }
+
+    let mut thumb = state_cell()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .thumb;
+    if thumb == 0 {
+        if let Ok(new_thumb) = DwmRegisterThumbnail(hwnd, target) {
+            thumb = new_thumb;
+            state_cell()
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .thumb = thumb;
+        }
+    }
+
+    let _ = SetWindowPos(
+        hwnd,
+        Some(HWND_TOPMOST),
+        x,
+        y,
+        w.max(1),
+        h.max(1),
+        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+    );
+
+    let dest_rect = if thumb != 0 {
+        let (sw, sh) = DwmQueryThumbnailSourceSize(thumb)
+            .map(|sz| (sz.cx, sz.cy))
+            .unwrap_or((0, 0));
+        let dest = fit_thumbnail_rect(sw, sh, box_rect);
+        let props = DWM_THUMBNAIL_PROPERTIES {
+            dwFlags: DWM_TNP_RECTDESTINATION
+                | DWM_TNP_VISIBLE
+                | DWM_TNP_OPACITY
+                | DWM_TNP_SOURCECLIENTAREAONLY,
+            rcDestination: dest,
+            rcSource: RECT::default(),
+            opacity: 255,
+            fVisible: BOOL(1),
+            fSourceClientAreaOnly: BOOL(0),
+        };
+        let _ = DwmUpdateThumbnailProperties(thumb, &props);
+        dest
+    } else {
+        box_rect
+    };
+
+    {
+        let mut st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
+        st.thumb_rect = dest_rect;
+    }
+    let _ = InvalidateRect(Some(hwnd), None, false);
+}
+
+unsafe extern "system" fn preview_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_MOUSEMOVE => {
+            PREVIEW_HOVERED.store(true, Ordering::SeqCst);
+            let _ = KillTimer(Some(hwnd), HIDE_TIMER_ID);
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let (need_track, hover_changed) = {
+                let mut st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
+                let need_track = !st.tracking_leave;
+                if need_track {
+                    st.tracking_leave = true;
+                }
+                let in_close = x >= st.close_rect.left
+                    && x < st.close_rect.right
+                    && y >= st.close_rect.top
+                    && y < st.close_rect.bottom;
+                let changed = in_close != st.close_hovered;
+                st.close_hovered = in_close;
+                (need_track, changed)
+            };
+            if need_track {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+            }
+            if hover_changed {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            PREVIEW_HOVERED.store(false, Ordering::SeqCst);
+            let changed = {
+                let mut st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
+                st.tracking_leave = false;
+                let c = st.close_hovered;
+                st.close_hovered = false;
+                c
+            };
+            if changed {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            let _ = SetTimer(Some(hwnd), HIDE_TIMER_ID, 220, None);
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == HIDE_TIMER_ID {
+                let _ = KillTimer(Some(hwnd), HIDE_TIMER_ID);
+                if !cursor_in_window(hwnd) {
+                    hide_internal();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let (target_raw, in_close) = {
+                let st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
+                let in_close = x >= st.close_rect.left
+                    && x < st.close_rect.right
+                    && y >= st.close_rect.top
+                    && y < st.close_rect.bottom;
+                (st.target_hwnd, in_close)
+            };
+            hide_internal();
+            if target_raw != 0 {
+                let target = HWND(target_raw as *mut std::ffi::c_void);
+                if IsWindow(Some(target)).as_bool() {
+                    if in_close {
+                        let _ = PostMessageW(Some(target), WM_CLOSE, WPARAM(0), LPARAM(0));
+                    } else {
+                        if IsIconic(target).as_bool() {
+                            let _ = ShowWindowAsync(target, SW_RESTORE);
+                        }
+                        focus_window(target);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MBUTTONUP => {
+            let target_raw = state_cell()
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .target_hwnd;
+            hide_internal();
+            if target_raw != 0 {
+                let target = HWND(target_raw as *mut std::ffi::c_void);
+                if IsWindow(Some(target)).as_bool() {
+                    let _ = PostMessageW(Some(target), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            }
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            paint_preview(hwnd);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn paint_preview(hwnd: HWND) {
+    let mut ps = PAINTSTRUCT::default();
+    let hdc = BeginPaint(hwnd, &mut ps);
+    let mut client = RECT::default();
+    let _ = GetClientRect(hwnd, &mut client);
+    let w = (client.right - client.left).max(1);
+    let h = (client.bottom - client.top).max(1);
+
+    let mem = CreateCompatibleDC(Some(hdc));
+    let bmp = CreateCompatibleBitmap(hdc, w, h);
+    let old_bmp = SelectObject(mem, bmp.into());
+
+    let (title, icon_raw, scale, palette, close_rect, close_hovered, thumb_rect) = {
+        let st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
+        (
+            st.title.clone(),
+            st.icon_raw,
+            st.scale,
+            st.palette,
+            st.close_rect,
+            st.close_hovered,
+            st.thumb_rect,
+        )
+    };
+
+    let bg_brush = CreateSolidBrush(COLORREF(palette.bg));
+    let _ = FillRect(mem, &client, bg_brush);
+    let _ = DeleteObject(bg_brush.into());
+
+    if thumb_rect.right > thumb_rect.left && thumb_rect.bottom > thumb_rect.top {
+        let well_brush = CreateSolidBrush(COLORREF(palette.well));
+        let _ = FillRect(mem, &thumb_rect, well_brush);
+        let _ = DeleteObject(well_brush.into());
+    }
+
+    let pad = (PAD * scale).round() as i32;
+    let header_h = (HEADER_H * scale).round() as i32;
+    let icon_sz = (16.0 * scale).round() as i32;
+    let mut text_left = pad;
+    if icon_raw != 0 {
+        let iy = (header_h - icon_sz) / 2;
+        let _ = DrawIconEx(
+            mem,
+            pad,
+            iy,
+            as_hicon(icon_raw),
+            icon_sz,
+            icon_sz,
+            0,
+            None,
+            DI_NORMAL,
+        );
+        text_left += icon_sz + (8.0 * scale).round() as i32;
+    }
+
+    let font_h = -((12.5 * scale).round() as i32);
+    let font = CreateFontW(
+        font_h,
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY,
+        0,
+        w!("Segoe UI"),
+    );
+    let old_font = SelectObject(mem, font.into());
+    let _ = SetBkMode(mem, TRANSPARENT);
+    let _ = SetTextColor(mem, COLORREF(palette.ink));
+    let mut text_rc = RECT {
+        left: text_left,
+        top: 0,
+        right: (close_rect.left - (6.0 * scale).round() as i32).max(text_left + 1),
+        bottom: header_h,
+    };
+    let mut wide: Vec<u16> = title.encode_utf16().collect();
+    if !wide.is_empty() {
+        let _ = DrawTextW(
+            mem,
+            &mut wide,
+            &mut text_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
+    }
+    let _ = SelectObject(mem, old_font);
+    let _ = DeleteObject(font.into());
+
+    if close_hovered {
+        let red = CreateSolidBrush(COLORREF(rgb(196, 43, 28)));
+        let null_pen = CreatePen(PS_NULL, 0, COLORREF(0));
+        let old_b = SelectObject(mem, red.into());
+        let old_p = SelectObject(mem, null_pen.into());
+        let rad = (6.0 * scale).round() as i32;
+        let _ = RoundRect(
+            mem,
+            close_rect.left,
+            close_rect.top,
+            close_rect.right,
+            close_rect.bottom,
+            rad,
+            rad,
+        );
+        let _ = SelectObject(mem, old_b);
+        let _ = SelectObject(mem, old_p);
+        let _ = DeleteObject(red.into());
+        let _ = DeleteObject(null_pen.into());
+    }
+
+    let x_color = if close_hovered {
+        rgb(255, 255, 255)
+    } else if palette.is_dark {
+        rgb(190, 190, 196)
+    } else {
+        rgb(96, 96, 102)
+    };
+    let x_pen = CreatePen(
+        PS_SOLID,
+        (1.25 * scale).round().max(1.0) as i32,
+        COLORREF(x_color),
+    );
+    let old_p = SelectObject(mem, x_pen.into());
+    let cx = (close_rect.left + close_rect.right) / 2;
+    let cy = (close_rect.top + close_rect.bottom) / 2;
+    let arm = (4.0 * scale).round().max(3.0) as i32;
+    let _ = MoveToEx(mem, cx - arm, cy - arm, None);
+    let _ = LineTo(mem, cx + arm + 1, cy + arm + 1);
+    let _ = MoveToEx(mem, cx + arm, cy - arm, None);
+    let _ = LineTo(mem, cx - arm - 1, cy + arm + 1);
+    let _ = SelectObject(mem, old_p);
+    let _ = DeleteObject(x_pen.into());
+
+    let _ = BitBlt(hdc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
+    let _ = SelectObject(mem, old_bmp);
+    let _ = DeleteObject(bmp.into());
+    let _ = DeleteDC(mem);
+    let _ = EndPaint(hwnd, &ps);
+}
+
+#[tauri::command]
+pub async fn dock_preview_show(
+    app: AppHandle,
+    hwnd: String,
+    title: String,
+    anchor_x: f64,
+    anchor_y: f64,
+) -> Result<(), String> {
+    let prefs: DockPrefs = {
+        let state = app.state::<AppState>();
+        let dock = guard(&state.prefs).dock.clone();
+        dock
+    };
+    if !prefs.preview || !SHOWN.load(Ordering::SeqCst) || super::flyout::is_open() {
+        hide_now();
+        return Ok(());
+    }
+    let Some(target) = parse_hwnd(&hwnd) else {
+        return Ok(());
+    };
+    if unsafe { !IsWindow(Some(target)).as_bool() } {
+        return Ok(());
+    }
+    let Some(slot) = placed_get(APPS_LABEL) else {
+        return Ok(());
+    };
+    let scale = if slot.scale.is_finite() {
+        slot.scale.max(0.5)
+    } else {
+        1.0
+    };
+    let rect = preview_rect(
+        (slot.rest_x, slot.rest_y, slot.rest_w, slot.rest_h),
+        (slot.mon_x, slot.mon_y, slot.mon_w, slot.mon_h),
+        scale,
+        edge_from(slot.edge),
+        anchor_x,
+        anchor_y,
+    );
+    let palette = theme_palette(&prefs.theme, prefs.custom_theme.as_ref());
+    if ensure_thread().is_some() {
+        send_cmd(PreviewCmd::Show {
+            target_hwnd: target.0 as isize,
+            title,
+            rect,
+            scale,
+            palette,
+        });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn dock_preview_hide(delay_ms: Option<u32>) -> Result<(), String> {
+    schedule_hide(delay_ms.unwrap_or(0));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_rect_positions_beside_all_edges_and_clamps_to_monitor() {
+        let mon = (0, 0, 1920, 1080);
+        // Bottom dock: button near left edge should clamp to min_x = 8
+        let (x, y, w, h) = preview_rect((400, 1020, 800, 52), mon, 1.0, DockEdge::Bottom, 10.0, 26.0);
+        assert_eq!((w, h), (248, 178));
+        // cx = 410, x = 410 - 124 = 286, y = 1020 - 10 - 178 = 832
+        assert_eq!((x, y), (286, 832));
+
+        // Clamp to left monitor margin when near edge
+        let (lx, _, _, _) = preview_rect((8, 1020, 400, 52), mon, 1.0, DockEdge::Bottom, 20.0, 26.0);
+        assert_eq!(lx, 8);
+
+        // Top dock
+        let (_, ty, _, _) = preview_rect((400, 8, 800, 52), mon, 1.0, DockEdge::Top, 100.0, 26.0);
+        assert_eq!(ty, 8 + 52 + 10);
+
+        // Left dock
+        let (lx2, ly2, _, _) = preview_rect((8, 200, 52, 600), mon, 1.0, DockEdge::Left, 26.0, 100.0);
+        assert_eq!((lx2, ly2), (8 + 52 + 10, 300 - 178 / 2));
+
+        // Right dock
+        let (rx, _, _, _) = preview_rect((1860, 200, 52, 600), mon, 1.0, DockEdge::Right, 26.0, 100.0);
+        assert_eq!(rx, 1860 - 10 - 248);
+    }
+
+    #[test]
+    fn fit_thumbnail_rect_preserves_aspect_ratio_for_wide_and_tall_windows() {
+        let box_rc = RECT {
+            left: 10,
+            top: 36,
+            right: 238,
+            bottom: 168,
+        };
+        // Wide 1920x1080 -> fits width 228, height = round(228 * 1080 / 1920) = 128
+        let wide = fit_thumbnail_rect(1920, 1080, box_rc);
+        assert_eq!(wide.right - wide.left, 228);
+        assert_eq!(wide.bottom - wide.top, 128);
+        assert_eq!(wide.left, 10);
+        assert_eq!(wide.top, 36 + (132 - 128) / 2);
+
+        // Tall 400x800 -> fits height 132, width = round(132 * 400 / 800) = 66
+        let tall = fit_thumbnail_rect(400, 800, box_rc);
+        assert_eq!(tall.bottom - tall.top, 132);
+        assert_eq!(tall.right - tall.left, 66);
+        assert_eq!(tall.top, 36);
+        assert_eq!(tall.left, 10 + (228 - 66) / 2);
+
+        // Zero size falls back to box
+        let fallback = fit_thumbnail_rect(0, 0, box_rc);
+        assert_eq!(fallback, box_rc);
+    }
+
+    #[test]
+    fn theme_palette_resolves_builtin_and_custom_themes() {
+        assert!(theme_palette("windows", None).is_dark);
+        assert!(!theme_palette("windows-light", None).is_dark);
+        assert!(theme_palette("lumen", None).is_dark);
+        assert!(theme_palette("midnight", None).is_dark);
+
+        let custom = DockThemeColors {
+            bg: "#fafafa".into(),
+            ink: "#111111".into(),
+            surface: "#eeeeee".into(),
+            accent: "#0066cc".into(),
+        };
+        let p = theme_palette("windows", Some(&custom));
+        assert!(!p.is_dark);
+        assert_eq!(p.bg, rgb(0xFA, 0xFA, 0xFA));
+        assert_eq!(p.ink, rgb(0x11, 0x11, 0x11));
+    }
+}

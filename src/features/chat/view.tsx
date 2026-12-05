@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import { api } from "../../api";
-import { toJpeg } from "../../lib/image";
-import type { ChatMessage } from "../../types";
+import { api } from "@shared/api";
+import { toJpeg } from "@shared/lib/image";
+import type { ChatMessage } from "@shared/model/types";
 import {
   applyChatTurn,
   getChatStoreSnapshot,

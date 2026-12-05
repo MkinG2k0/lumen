@@ -1,49 +1,28 @@
-mod ai;
-mod audio;
-mod airpods;
-mod autostart;
-mod bambu;
-mod capture;
-mod catalog;
-mod chat;
-mod clipboard;
-mod cursorinfo;
-mod debug;
-mod devices;
-mod dispatcher;
-mod dock;
-mod grok;
-mod hotkeys;
-mod models;
-mod obsidian;
-mod overlay_render;
-mod overlay_win;
-mod panel;
-mod panel_layout;
-mod panel_profiles;
-mod panel_stream;
-mod paste;
-mod screen_ocr;
-mod screen_translate;
-mod sensors;
-mod state;
-mod stats;
-mod task_apps;
-mod taskbar;
-mod tops;
-mod translate;
-mod vault;
-mod window;
-mod winkey;
+mod core;
+mod features;
+mod shell;
 
 use std::sync::Mutex;
 
 use tauri::{Manager, WindowEvent};
 
-use state::{
+use core::debug;
+use core::models::MachineStats;
+use core::state::{
     guard, AppState, CaptureState, ChatState, ClipboardState, CursorState, GrokState, NotesState,
     PanelState, StatsState,
 };
+use features::{audio, clipboard, devices};
+use features::ai::{chat, config as ai, cursor as cursorinfo, grok};
+use features::notes::{obsidian, vault};
+use features::panel::{bambu, layout as panel_layout, profiles as panel_profiles, serial as panel, stream as panel_stream};
+use features::system::{dispatcher, stats};
+use features::translate::{capture, screen as screen_translate, text as translate};
+use shell::{autostart, dock, hotkeys, taskbar, window, winkey};
+
+pub fn maybe_run_taskbar_guardian() -> bool {
+    shell::taskbar::maybe_run_guardian()
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -101,7 +80,7 @@ pub fn run() {
                 session: Mutex::new(None),
             });
             app.manage(StatsState {
-                stats: Mutex::new(models::MachineStats::empty()),
+                stats: Mutex::new(MachineStats::empty()),
             });
             app.manage(CursorState {
                 cache: Mutex::new(None),
@@ -112,9 +91,9 @@ pub fn run() {
             app.manage(PanelState {
                 layout: Mutex::new(panel),
                 rev: Mutex::new(1),
-                live: Mutex::new(models::PanelLive {
+                live: Mutex::new(core::models::PanelLive {
                     port_pref: panel_port.clone(),
-                    ..models::PanelLive::default()
+                    ..core::models::PanelLive::default()
                 }),
                 port: Mutex::new(panel_port),
                 resync: std::sync::atomic::AtomicBool::new(false),
@@ -167,7 +146,7 @@ pub fn run() {
                 });
             }
 
-            for label in ["dock", "dock-tools"] {
+            for label in ["dock", "dock-tools", "dock-flyout"] {
                 let Some(dock) = app.get_webview_window(label) else {
                     continue;
                 };
@@ -176,7 +155,9 @@ pub fn run() {
                 dock.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
-                        if let Some(window) = handle.get_webview_window(&name) {
+                        if name == "dock-flyout" {
+                            dock::flyout::close(&handle);
+                        } else if let Some(window) = handle.get_webview_window(&name) {
                             let _ = window.hide();
                         }
                     }
@@ -292,50 +273,79 @@ pub fn run() {
             panel_stream::panel_stream_status,
             panel_stream::panel_wifi_get,
             panel_stream::panel_wifi_set,
-            window::hold_dismiss,
-            window::hide_window,
-            window::reload_window,
-            window::show_window,
-            window::open_clipboard_popup,
-            window::open_audio_popup,
+            shell::window::commands::hold_dismiss,
+            shell::window::commands::hide_window,
+            shell::window::commands::reload_window,
+            shell::window::commands::show_window,
+            shell::window::commands::open_clipboard_popup,
+            shell::window::commands::open_audio_popup,
             audio::audio_snapshot,
             audio::audio_set_device,
             audio::audio_set_level,
             audio::audio_set_muted,
-            window::set_audio_follow_plug,
-            window::open_panel_studio,
-            window::close_panel_studio,
-            window::window_prefs,
-            window::set_close_outside,
-            window::set_remember_last_mode,
-            window::set_last_mode,
-            window::set_hotkey_hints,
-            window::set_hotkey,
-            window::set_theme,
-            window::set_clipboard_layout,
-            window::set_clipboard_close_on_paste,
-            window::set_window_size,
-            window::set_autostart,
-            window::set_pinned,
-            window::set_feature,
-            window::finish_welcome,
-            window::set_taskbar_shown,
-            window::set_win_menu,
-            dock::dock_boot,
-            dock::dock_snapshot,
-            dock::dock_activate,
-            dock::dock_launch,
-            dock::dock_close,
-            dock::dock_start,
-            dock::dock_search,
-            dock::dock_tray_click,
-            dock::dock_place,
-            dock::dock_reveal,
-            dock::set_dock,
-            window::set_obsidian_path,
-            window::set_obsidian_append_last,
-            window::set_load_color_apps,
-            window::app_status,
+            shell::window::commands::set_audio_follow_plug,
+            shell::window::commands::open_panel_studio,
+            shell::window::commands::close_panel_studio,
+            shell::window::commands::window_prefs,
+            shell::window::commands::set_close_outside,
+            shell::window::commands::set_remember_last_mode,
+            shell::window::commands::set_last_mode,
+            shell::window::commands::set_hotkey_hints,
+            shell::window::commands::set_hotkey,
+            shell::window::commands::set_theme,
+            shell::window::commands::set_clipboard_layout,
+            shell::window::commands::set_clipboard_close_on_paste,
+            shell::window::commands::set_window_size,
+            shell::window::commands::set_autostart,
+            shell::window::commands::set_pinned,
+            shell::window::commands::set_feature,
+            shell::window::commands::finish_welcome,
+            shell::window::commands::set_taskbar_shown,
+            shell::window::commands::set_win_menu,
+            shell::dock::commands::dock_boot,
+            shell::dock::commands::dock_snapshot,
+            shell::dock::commands::dock_activate,
+            shell::dock::commands::dock_launch,
+            shell::dock::commands::dock_close,
+            shell::dock::commands::dock_start,
+            shell::dock::commands::dock_search,
+            shell::dock::commands::dock_tray_click,
+            shell::dock::commands::dock_tray_action,
+            shell::dock::commands::dock_place,
+            shell::dock::commands::dock_reveal,
+            shell::dock::commands::set_dock,
+            shell::dock::flyout::dock_flyout_toggle,
+            shell::dock::flyout::dock_flyout_resize,
+            shell::dock::flyout::dock_flyout_close,
+            shell::dock::flyout::dock_flyout_focusable,
+            shell::dock::flyout::dock_flyout_state,
+            shell::dock::flyout::dock_open_settings,
+            shell::dock::preview_win::dock_preview_show,
+            shell::dock::preview_win::dock_preview_hide,
+            shell::dock::lang::dock_lang_list,
+            shell::dock::lang::dock_lang_set,
+            shell::dock::notifications::dock_notifications_list,
+            shell::dock::notifications::dock_notification_dismiss,
+            shell::dock::notifications::dock_notifications_clear,
+            shell::dock::notifications::dock_dnd_set,
+            shell::dock::quick::dock_quick_state,
+            shell::dock::quick::dock_wifi_toggle,
+            shell::dock::quick::dock_wifi_list,
+            shell::dock::quick::dock_wifi_connect,
+            shell::dock::quick::dock_wifi_disconnect,
+            shell::dock::quick::dock_bt_toggle,
+            shell::dock::quick::dock_bt_list,
+            shell::dock::quick::dock_bt_toggle_device,
+            shell::dock::quick::dock_night_light_toggle,
+            shell::dock::quick::dock_volume_set,
+            shell::dock::quick::dock_volume_mute,
+            shell::dock::quick::dock_audio_outputs,
+            shell::dock::quick::dock_audio_select,
+            shell::window::commands::set_obsidian_path,
+            shell::window::commands::set_obsidian_append_last,
+            shell::window::commands::set_load_color_apps,
+            shell::window::commands::set_panel_ignored_ports,
+            shell::window::commands::app_status,
         ])
         .build(tauri::generate_context!())
         .expect("lumen")
@@ -355,8 +365,13 @@ pub fn run() {
                     }
                 }
             }
+            tauri::RunEvent::ExitRequested { .. } => {
+                taskbar::restore_on_exit();
+            }
             tauri::RunEvent::Exit => {
                 winkey::shutdown();
+                dock::preview_win::shutdown();
+                dock::tray::stop();
                 taskbar::restore_on_exit();
             }
             _ => {}

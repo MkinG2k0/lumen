@@ -1,0 +1,1438 @@
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize};
+use windows::core::BOOL;
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetColorizationColor, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMNCRP_DISABLED,
+    DWMWA_CLOAKED, DWMWA_NCRENDERING_POLICY, DWMWINDOWATTRIBUTE,
+};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
+};
+use windows::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
+    PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyboardLayout, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LWIN, VK_MENU,
+};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::{
+    BeginDeferWindowPos, BringWindowToTop, DeferWindowPos, EndDeferWindowPos, GetAncestor,
+    GetCursorPos, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindow,
+    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindow, IsWindowVisible, SendMessageTimeoutW, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, SetWindowTextW, ShowWindow, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV,
+    HWND_TOPMOST, SC_MINIMIZE, SIZE_MINIMIZED, SMTO_ABORTIFHUNG, SMTO_BLOCK, SWP_FRAMECHANGED,
+    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOWNOACTIVATE, WINDOWPOS, WM_NCDESTROY, WM_SIZE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGING,
+    WS_CAPTION, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_NOACTIVATE, WS_EX_STATICEDGE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZE,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+};
+
+use super::layout::{
+    bar_place, dock_applied_rect, dock_beside, dock_bounds, dock_ease, dock_hot, dock_iconic_park,
+    dock_margin_px, dock_peek_px, dock_visible, edge_from, parse_place,
+};
+use super::{
+    hwnd_labels, place_seqs, placed_get, placed_map, placed_set, Bounds, Placed, APPS_LABEL,
+    DOCK_HWND, EPOCH, RESTORING, REVEALED, SHOWN, SLIDE_GEN, TOOLS_LABEL,
+};
+use crate::core::models::DockPrefs;
+use crate::core::state::{guard, AppState};
+
+const DOCK_BAR_SUBCLASS: usize = 0x4C55_4D44;
+const WM_NCCALCSIZE: u32 = 0x0083;
+const WM_MOUSEACTIVATE: u32 = 0x0021;
+const WM_NCACTIVATE: u32 = 0x0086;
+const MA_NOACTIVATE: isize = 3;
+static INTENTIONAL_HIDE: AtomicBool = AtomicBool::new(false);
+
+fn hide_dock_hwnd(hwnd: HWND) {
+    INTENTIONAL_HIDE.store(true, Ordering::SeqCst);
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+    INTENTIONAL_HIDE.store(false, Ordering::SeqCst);
+}
+
+pub(crate) fn claim_place_seq(label: &str, seq: u64) -> bool {
+    let mut map = place_seqs().lock().unwrap_or_else(|err| err.into_inner());
+    let current = map.get(label).copied().unwrap_or(0);
+    if seq < current {
+        return false;
+    }
+    map.insert(label.to_string(), seq);
+    true
+}
+
+pub(crate) fn remembered_logical(label: &str) -> f64 {
+    placed_get(label).map(|slot| slot.logical_w).unwrap_or(0.0)
+}
+
+pub(crate) fn remembered_size(label: &str, fallback_h: u32) -> (f64, f64) {
+    placed_get(label)
+        .map(|slot| (slot.logical_w, slot.logical_h))
+        .unwrap_or(if label == TOOLS_LABEL {
+            (280.0, fallback_h as f64)
+        } else {
+            (720.0, fallback_h as f64)
+        })
+}
+
+/// Панель у выбранного края. Приложения по центру, значки у конца края.
+/// LogicalPosition до первого show берёт scale 1 и поднимает окно вверх,
+/// а WebView2 после show иногда возвращает позицию по умолчанию.
+pub(crate) fn place_dock(
+    window: &tauri::WebviewWindow,
+    prefs: &DockPrefs,
+    width: f64,
+    height: f64,
+) -> Option<f64> {
+    if !width.is_finite() || !height.is_finite() || width < 8.0 || height < 8.0 {
+        return None;
+    }
+    let Some(monitor) = dock_monitor(window, &prefs.monitor) else {
+        return None;
+    };
+    SLIDE_GEN.fetch_add(1, Ordering::SeqCst);
+    let label = window.label().to_string();
+    let (edge, end) = bar_place(&label, prefs);
+    let pos = monitor.position();
+    let size = monitor.size();
+    let scale = monitor.scale_factor();
+    let scale = if scale.is_finite() {
+        scale.max(0.5)
+    } else {
+        1.0
+    };
+    let (mut x, mut y, w, h, logical) = dock_bounds(
+        pos.x,
+        pos.y,
+        size.width,
+        size.height,
+        scale,
+        width,
+        height,
+        prefs.margin,
+        edge,
+        end,
+    );
+    let apps_slot = placed_get(APPS_LABEL);
+    let mut edge = edge;
+    if label == TOOLS_LABEL {
+        if let Some(apps) = apps_slot {
+            let gap = (8.0 * scale).round().max(4.0) as i32;
+            let (bx, by) = dock_beside(
+                (apps.rest_x, apps.rest_y, apps.rest_w, apps.rest_h),
+                (w, h),
+                parse_place(&prefs.tools_place),
+                gap,
+            );
+            x = bx;
+            y = by;
+            edge = edge_from(apps.edge);
+        }
+    }
+    let margin_px = dock_margin_px(prefs.margin, scale, edge, size.width, size.height, w, h);
+    let peek_px = dock_peek_px(prefs.peek, scale);
+    let revealed = !prefs.auto_hide || REVEALED.load(Ordering::SeqCst);
+    let (applied_x, applied_y, applied_w, applied_h) = if label == TOOLS_LABEL {
+        if let Some(apps) = placed_get(APPS_LABEL) {
+            follow_apps(&apps, (x, y, w, h), prefs.auto_hide, revealed)
+        } else {
+            dock_applied_rect(x, y, w, h, edge, margin_px, peek_px, prefs.auto_hide, revealed)
+        }
+    } else {
+        dock_applied_rect(x, y, w, h, edge, margin_px, peek_px, prefs.auto_hide, revealed)
+    };
+    let span = size.height.max(size.width).max(1) as f64;
+    let zone_px = (prefs.reveal_zone as f64 * scale)
+        .round()
+        .clamp(1.0, span) as i32;
+    let placed = Placed {
+        scale,
+        logical_w: width,
+        logical_h: height,
+        rest_x: x,
+        rest_y: y,
+        rest_w: w,
+        rest_h: h,
+        margin_px,
+        peek_px,
+        mon_x: pos.x,
+        mon_y: pos.y,
+        mon_w: size.width.max(1) as i32,
+        mon_h: size.height.max(1) as i32,
+        zone_px,
+        edge: edge as u8,
+        bounds: Bounds {
+            x: applied_x,
+            y: applied_y,
+            w: applied_w,
+            h: applied_h,
+        },
+    };
+    placed_set(&label, placed);
+    if let Ok(foreign) = window.hwnd() {
+        hwnd_labels()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .insert(foreign.0 as isize, label.clone());
+        DOCK_HWND.store(foreign.0 as isize, Ordering::SeqCst);
+    }
+    apply_bounds(window, placed.bounds);
+    if label == APPS_LABEL {
+        stick_tools(window, &placed, prefs, scale);
+    }
+    Some(logical)
+}
+
+fn stick_tools(window: &tauri::WebviewWindow, apps: &Placed, prefs: &DockPrefs, scale: f64) {
+    let Some(mut tools) = placed_get(TOOLS_LABEL) else {
+        return;
+    };
+    let gap = (8.0 * scale).round().max(4.0) as i32;
+    let (x, y) = dock_beside(
+        (apps.rest_x, apps.rest_y, apps.rest_w, apps.rest_h),
+        (tools.rest_w, tools.rest_h),
+        parse_place(&prefs.tools_place),
+        gap,
+    );
+    tools.scale = scale;
+    tools.rest_x = x;
+    tools.rest_y = y;
+    tools.edge = apps.edge;
+    let revealed = !prefs.auto_hide || REVEALED.load(Ordering::SeqCst);
+    let (ax, ay, aw, ah) = follow_apps(
+        apps,
+        (x, y, tools.rest_w, tools.rest_h),
+        prefs.auto_hide,
+        revealed,
+    );
+    tools.bounds = Bounds {
+        x: ax,
+        y: ay,
+        w: aw,
+        h: ah,
+    };
+    placed_set(TOOLS_LABEL, tools);
+    if let Some(tools_window) = window.app_handle().get_webview_window(TOOLS_LABEL) {
+        apply_bounds(&tools_window, tools.bounds);
+    }
+}
+
+fn follow_apps(
+    apps: &Placed,
+    tools: (i32, i32, i32, i32),
+    auto_hide: bool,
+    revealed: bool,
+) -> (i32, i32, i32, i32) {
+    let (ax, ay, _, _) = dock_applied_rect(
+        apps.rest_x,
+        apps.rest_y,
+        apps.rest_w,
+        apps.rest_h,
+        edge_from(apps.edge),
+        apps.margin_px,
+        apps.peek_px,
+        auto_hide,
+        revealed,
+    );
+    let (x, y, w, h) = tools;
+    (x + ax - apps.rest_x, y + ay - apps.rest_y, w, h)
+}
+
+pub(crate) fn arm_hotzone(app: &AppHandle) {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut hide_at: Option<Instant> = None;
+        loop {
+            std::thread::sleep(Duration::from_millis(40));
+            if !SHOWN.load(Ordering::SeqCst) {
+                hide_at = None;
+                continue;
+            }
+            let Some(state) = app.try_state::<AppState>() else {
+                continue;
+            };
+            let (auto, shown, enabled) = {
+                let prefs = guard(&state.prefs);
+                (
+                    prefs.dock.auto_hide,
+                    prefs.taskbar_shown,
+                    prefs.dock.enabled,
+                )
+            };
+            if !dock_visible(shown, enabled) {
+                hide_at = None;
+                continue;
+            }
+            if dock_hwnd_needs_restore(auto) {
+                let _ = app.clone().run_on_main_thread(move || {
+                    if SHOWN.load(Ordering::SeqCst) {
+                        pull_dock_back(auto);
+                    }
+                });
+            }
+            if !auto {
+                hide_at = None;
+                continue;
+            }
+            if super::flyout::is_open() || super::preview_win::is_hovered() {
+                hide_at = None;
+                if !REVEALED.load(Ordering::SeqCst) {
+                    REVEALED.store(true, Ordering::SeqCst);
+                    post_slide(&app, true);
+                }
+                continue;
+            }
+            let Some(hot) = cursor_wants_dock() else {
+                continue;
+            };
+            if hot {
+                hide_at = None;
+                if !REVEALED.load(Ordering::SeqCst) {
+                    REVEALED.store(true, Ordering::SeqCst);
+                    post_slide(&app, true);
+                }
+            } else if REVEALED.load(Ordering::SeqCst) {
+                let due =
+                    hide_at.get_or_insert_with(|| Instant::now() + Duration::from_millis(300));
+                if Instant::now() >= *due {
+                    hide_at = None;
+                    REVEALED.store(false, Ordering::SeqCst);
+                    post_slide(&app, false);
+                }
+            } else {
+                hide_at = None;
+            }
+        }
+    });
+}
+
+fn cursor_wants_dock() -> Option<bool> {
+    let slots: Vec<Placed> = placed_map()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .values()
+        .copied()
+        .collect();
+    if slots.is_empty() {
+        return None;
+    }
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point).ok()? };
+    let revealed = REVEALED.load(Ordering::SeqCst);
+    Some(slots.iter().any(|slot| {
+        let edge = edge_from(slot.edge);
+        let pad = if revealed { slot.margin_px.max(0) } else { 0 };
+        let hitbox = match edge {
+            super::layout::DockEdge::Bottom => {
+                (slot.bounds.x, slot.bounds.y, slot.bounds.w, slot.bounds.h + pad)
+            }
+            super::layout::DockEdge::Top => (
+                slot.bounds.x,
+                slot.bounds.y.saturating_sub(pad),
+                slot.bounds.w,
+                slot.bounds.h + pad,
+            ),
+            super::layout::DockEdge::Left => (
+                slot.bounds.x.saturating_sub(pad),
+                slot.bounds.y,
+                slot.bounds.w + pad,
+                slot.bounds.h,
+            ),
+            super::layout::DockEdge::Right => {
+                (slot.bounds.x, slot.bounds.y, slot.bounds.w + pad, slot.bounds.h)
+            }
+        };
+        dock_hot(
+            point.x,
+            point.y,
+            slot.mon_x,
+            slot.mon_y,
+            slot.mon_w,
+            slot.mon_h,
+            slot.zone_px,
+            edge,
+            hitbox,
+        )
+    }))
+}
+
+fn post_slide(app: &AppHandle, open: bool) {
+    let app = app.clone();
+    let _ = app.clone().run_on_main_thread(move || {
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        let (auto, ms, shown, enabled) = {
+            let prefs = guard(&state.prefs);
+            let ms = if open {
+                prefs.dock.show_ms
+            } else {
+                prefs.dock.hide_ms
+            };
+            (
+                prefs.dock.auto_hide,
+                ms,
+                prefs.taskbar_shown,
+                prefs.dock.enabled,
+            )
+        };
+        if !SHOWN.load(Ordering::SeqCst) || !auto || !dock_visible(shown, enabled) {
+            return;
+        }
+        slide_dock(&app, open, ms.min(1500), true);
+    });
+}
+
+pub(crate) fn dock_monitor(window: &tauri::WebviewWindow, which: &str) -> Option<tauri::Monitor> {
+    let Ok(monitors) = window.available_monitors() else {
+        return None;
+    };
+    if which == "cursor" {
+        if let Ok(cursor) = window.cursor_position() {
+            if let Some(hit) = monitors.iter().find(|monitor| {
+                let pos = monitor.position();
+                let size = monitor.size();
+                cursor.x >= pos.x as f64
+                    && cursor.x < pos.x as f64 + size.width as f64
+                    && cursor.y >= pos.y as f64
+                    && cursor.y < pos.y as f64 + size.height as f64
+            }) {
+                return Some(hit.clone());
+            }
+        }
+    }
+    window
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| monitors.into_iter().next())
+}
+
+fn apply_bounds(window: &tauri::WebviewWindow, bounds: Bounds) {
+    if !bounds_match(window, bounds) {
+        let _ = window.set_size(PhysicalSize::new(
+            bounds.w.max(1) as u32,
+            bounds.h.max(1) as u32,
+        ));
+        let _ = window.set_position(PhysicalPosition::new(bounds.x, bounds.y));
+        if let Ok(foreign) = window.hwnd() {
+            unsafe {
+                let _ = SetWindowPos(
+                    HWND(foreign.0),
+                    None,
+                    bounds.x,
+                    bounds.y,
+                    bounds.w.max(1),
+                    bounds.h.max(1),
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+    if let Ok(foreign) = window.hwnd() {
+        strip_chrome(HWND(foreign.0));
+    }
+}
+
+fn bounds_match(window: &tauri::WebviewWindow, bounds: Bounds) -> bool {
+    let Ok(foreign) = window.hwnd() else {
+        return false;
+    };
+    let mut rect = RECT::default();
+    if window_rect(HWND(foreign.0), &mut rect).is_err() {
+        return false;
+    }
+    (rect.left - bounds.x).abs() <= 1
+        && (rect.top - bounds.y).abs() <= 1
+        && ((rect.right - rect.left) - bounds.w).abs() <= 1
+        && ((rect.bottom - rect.top) - bounds.h).abs() <= 1
+}
+
+fn reveal(app: &AppHandle, window: &tauri::WebviewWindow) {
+    let _ = window.set_always_on_top(true);
+    let _ = window.show();
+    present_without_focus(window);
+    let app = app.clone();
+    let window = window.clone();
+    let focus = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        present_without_focus(&window);
+        let Some(main) = focus.get_webview_window("main") else {
+            return;
+        };
+        if main.is_visible().unwrap_or(false) {
+            let _ = main.set_focus();
+        }
+    });
+}
+
+#[link(name = "uxtheme")]
+extern "system" {
+    fn SetWindowTheme(hwnd: HWND, sub_app: *const u16, sub_id: *const u16) -> i32;
+}
+
+/// Win11 рисует свернуть / развернуть / закрыть под полупрозрачным webview.
+pub(crate) fn strip_chrome(hwnd: HWND) {
+    unsafe {
+        let root = GetAncestor(hwnd, GA_ROOT);
+        apply_strip(if root.0.is_null() { hwnd } else { root });
+    }
+}
+
+fn apply_strip(hwnd: HWND) {
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let stripped = (style
+            & !(WS_CAPTION.0
+                | WS_THICKFRAME.0
+                | WS_SYSMENU.0
+                | WS_MINIMIZEBOX.0
+                | WS_MAXIMIZEBOX.0
+                | WS_MINIMIZE.0))
+            | WS_POPUP.0;
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        // Панель, не приложение: Win+D перебирает окна без WS_EX_TOOLWINDOW.
+        let ex_stripped = (ex
+            & !(WS_EX_WINDOWEDGE.0 | WS_EX_CLIENTEDGE.0 | WS_EX_STATICEDGE.0 | WS_EX_APPWINDOW.0))
+            | WS_EX_TOOLWINDOW.0
+            | WS_EX_NOACTIVATE.0;
+        let blanked = blank_caption(hwnd);
+        if stripped != style {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, stripped as isize);
+        }
+        if ex_stripped != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_stripped as isize);
+        }
+        let policy = DWMNCRP_DISABLED.0;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY,
+            &policy as *const _ as *const _,
+            std::mem::size_of_val(&policy) as u32,
+        );
+        // Угол и цвет рамки: иначе DWM оставляет кнопки заливки за прозрачным фоном.
+        dwm_i32(hwnd, 33, 1);
+        dwm_u32(hwnd, 34, 0xFFFF_FFFE);
+        dwm_u32(hwnd, 35, 0xFFFF_FFFE);
+        dwm_u32(hwnd, 36, 0);
+        let changed = blanked || stripped != style || ex_stripped != ex;
+        if changed || chrome_unflushed(hwnd) {
+            let empty = [0u16];
+            let _ = SetWindowTheme(hwnd, empty.as_ptr(), empty.as_ptr());
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+    install_dock_subclass(hwnd);
+}
+
+fn blank_caption(hwnd: HWND) -> bool {
+    unsafe {
+        if GetWindowTextLengthW(hwnd) <= 0 {
+            return false;
+        }
+        SetWindowTextW(hwnd, windows::core::w!("")).is_ok()
+    }
+}
+
+fn subclassed_hwnds() -> &'static Mutex<HashSet<isize>> {
+    static SET: OnceLock<Mutex<HashSet<isize>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn install_dock_subclass(hwnd: HWND) {
+    let key = hwnd.0 as isize;
+    if key == 0 {
+        return;
+    }
+    {
+        let mut set = subclassed_hwnds()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if !set.insert(key) {
+            return;
+        }
+    }
+    let ok = unsafe { SetWindowSubclass(hwnd, Some(dock_bar_proc), DOCK_BAR_SUBCLASS, 0) };
+    if !ok.as_bool() {
+        subclassed_hwnds()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .remove(&key);
+    }
+}
+
+unsafe extern "system" fn dock_bar_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    match msg {
+        // Клик не должен включать рамку окна: сверху вспыхивает полоса заголовка.
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE),
+        WM_NCACTIVATE => return LRESULT(1),
+        WM_NCCALCSIZE if wparam.0 != 0 => return LRESULT(0),
+        WM_SYSCOMMAND if wparam.0 & 0xFFF0 == SC_MINIMIZE as usize => return LRESULT(0),
+        WM_WINDOWPOSCHANGING => {
+            let pos = unsafe { &mut *(lparam.0 as *mut WINDOWPOS) };
+            if dock_iconic_park(pos.x, pos.y) {
+                pos.flags |= SWP_NOMOVE | SWP_NOSIZE;
+                pos.flags &= !SWP_HIDEWINDOW;
+            }
+            if SHOWN.load(Ordering::SeqCst)
+                && !INTENTIONAL_HIDE.load(Ordering::SeqCst)
+                && (pos.flags & SWP_HIDEWINDOW).0 != 0
+            {
+                pos.flags &= !SWP_HIDEWINDOW;
+            }
+        }
+        WM_SIZE if wparam.0 == SIZE_MINIMIZED as usize => pull_dock_hwnd(hwnd, false),
+        WM_NCDESTROY => {
+            subclassed_hwnds()
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .remove(&(hwnd.0 as isize));
+            if DOCK_HWND.load(Ordering::SeqCst) == hwnd.0 as isize {
+                DOCK_HWND.store(0, Ordering::SeqCst);
+            }
+            unsafe {
+                let _ = RemoveWindowSubclass(hwnd, Some(dock_bar_proc), DOCK_BAR_SUBCLASS);
+            }
+        }
+        _ => {}
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+fn is_desktop_cover_class(class: &str) -> bool {
+    matches!(class, "WorkerW" | "Progman")
+}
+
+fn is_desktop_or_shell_class(class: &str) -> bool {
+    matches!(
+        class,
+        "Progman"
+            | "WorkerW"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+            | "TopLevelWindowForOverflowXamlIsland"
+            | "Shell_InputSwitchTopLevelWindow"
+            | "MultitaskingViewFrame"
+            | "ForegroundStaging"
+            | "TaskListThumbnailWnd"
+            | "Dwm"
+            | "Windows.UI.Core.CoreWindow"
+    )
+}
+
+fn buried_under_desktop(hwnd: HWND) -> bool {
+    let mut cur = hwnd;
+    for _ in 0..64 {
+        let Ok(prev) = (unsafe { GetWindow(cur, GW_HWNDPREV) }) else {
+            break;
+        };
+        if prev.0.is_null() {
+            break;
+        }
+        cur = prev;
+        if unsafe { !IsWindowVisible(cur).as_bool() } {
+            continue;
+        }
+        if is_desktop_cover_class(&super::windows::class_name(cur)) {
+            let mut rect = RECT::default();
+            if window_rect(cur, &mut rect).is_ok()
+                && rect.right > rect.left
+                && rect.bottom > rect.top
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn hwnd_hidden_parked(raw: isize, auto_hide: bool) -> bool {
+    if !auto_hide || REVEALED.load(Ordering::SeqCst) {
+        return false;
+    }
+    let label = hwnd_labels()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .get(&raw)
+        .cloned()
+        .unwrap_or_else(|| APPS_LABEL.to_string());
+    placed_get(&label).is_some_and(|slot| slot.peek_px == 0)
+}
+
+fn dock_hwnd_needs_restore(auto_hide: bool) -> bool {
+    if RESTORING.load(Ordering::SeqCst) {
+        return false;
+    }
+    let raws: Vec<isize> = hwnd_labels()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .keys()
+        .copied()
+        .collect();
+    raws.into_iter().any(|raw| hwnd_needs_restore(raw, auto_hide))
+}
+
+fn hwnd_needs_restore(raw: isize, auto_hide: bool) -> bool {
+    if raw == 0 {
+        return false;
+    }
+    let hwnd = HWND(raw as *mut std::ffi::c_void);
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return false;
+        }
+        if IsIconic(hwnd).as_bool() {
+            return true;
+        }
+        let mut rect = RECT::default();
+        if window_rect(hwnd, &mut rect).is_ok() && dock_iconic_park(rect.left, rect.top) {
+            return true;
+        }
+        if !hwnd_hidden_parked(raw, auto_hide) {
+            if !IsWindowVisible(hwnd).as_bool() {
+                return true;
+            }
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            if (ex & WS_EX_TOPMOST.0) == 0 {
+                return true;
+            }
+            if buried_under_desktop(hwnd) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn pull_dock_back(auto_hide: bool) {
+    let raws: Vec<isize> = hwnd_labels()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .keys()
+        .copied()
+        .collect();
+    for raw in raws {
+        pull_dock_hwnd(HWND(raw as *mut std::ffi::c_void), auto_hide);
+    }
+}
+
+fn pull_dock_hwnd(hwnd: HWND, auto_hide: bool) {
+    let iconic = unsafe { IsWindow(Some(hwnd)).as_bool() && IsIconic(hwnd).as_bool() };
+    let mut rect = RECT::default();
+    let parked = window_rect(hwnd, &mut rect).is_ok() && dock_iconic_park(rect.left, rect.top);
+    let needs_raise = !iconic && !parked && hwnd_needs_restore(hwnd.0 as isize, auto_hide);
+    if !iconic && !parked && !needs_raise {
+        return;
+    }
+    if RESTORING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if iconic || parked {
+        let label = hwnd_labels()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(&(hwnd.0 as isize))
+            .cloned()
+            .unwrap_or_else(|| APPS_LABEL.to_string());
+        let bounds = placed_get(&label).map(|slot| slot.bounds);
+        if let Some(bounds) = bounds {
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    bounds.x,
+                    bounds.y,
+                    bounds.w.max(1),
+                    bounds.h.max(1),
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+            strip_chrome(hwnd);
+        }
+    } else {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+        strip_chrome(hwnd);
+    }
+    RESTORING.store(false, Ordering::SeqCst);
+}
+
+fn chrome_unflushed(hwnd: HWND) -> bool {
+    static SEEN: OnceLock<Mutex<HashSet<isize>>> = OnceLock::new();
+    let seen = SEEN.get_or_init(|| Mutex::new(HashSet::new()));
+    seen.lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .insert(hwnd.0 as isize)
+}
+
+fn dwm_i32(hwnd: HWND, attr: i32, value: i32) {
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(attr),
+            &value as *const _ as *const _,
+            std::mem::size_of_val(&value) as u32,
+        );
+    }
+}
+
+fn dwm_u32(hwnd: HWND, attr: i32, value: u32) {
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(attr),
+            &value as *const _ as *const _,
+            std::mem::size_of_val(&value) as u32,
+        );
+    }
+}
+
+fn clear_native_shadow(hwnd: HWND) {
+    strip_chrome(hwnd);
+}
+
+pub(crate) fn present_without_focus(window: &tauri::WebviewWindow) {
+    let Ok(foreign) = window.hwnd() else {
+        return;
+    };
+    unsafe {
+        let hwnd = HWND(foreign.0);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        clear_native_shadow(hwnd);
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+
+pub(crate) fn show_placed(app: &AppHandle, window: &tauri::WebviewWindow) {
+    let Some(slot) = placed_get(window.label()) else {
+        return;
+    };
+    let hidden_park = app
+        .try_state::<AppState>()
+        .is_some_and(|state| guard(&state.prefs).dock.auto_hide)
+        && !REVEALED.load(Ordering::SeqCst)
+        && slot.peek_px == 0;
+    apply_bounds(window, slot.bounds);
+    if hidden_park {
+        if let Ok(foreign) = window.hwnd() {
+            hide_dock_hwnd(HWND(foreign.0));
+        }
+        return;
+    }
+    if window.is_visible().unwrap_or(false) {
+        return;
+    }
+    reveal(app, window);
+    apply_bounds(window, slot.bounds);
+}
+
+pub(crate) fn settle(app: AppHandle, epoch: u64) {
+    std::thread::spawn(move || {
+        for delay_ms in [16u64, 64, 160, 320] {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+            if EPOCH.load(Ordering::SeqCst) != epoch {
+                return;
+            }
+            let app = app.clone();
+            let snap = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if EPOCH.load(Ordering::SeqCst) != epoch || !SHOWN.load(Ordering::SeqCst) {
+                    return;
+                }
+                snap_back(&snap);
+            });
+        }
+    });
+}
+
+fn snap_back(app: &AppHandle) {
+    for label in [APPS_LABEL, TOOLS_LABEL] {
+        let Some(window) = app.get_webview_window(label) else {
+            continue;
+        };
+        if placed_get(label).is_some() {
+            show_placed(app, &window);
+            continue;
+        }
+        if let Some(state) = app.try_state::<AppState>() {
+            let prefs = guard(&state.prefs).dock.clone();
+            let (width, height) = remembered_size(label, prefs.height);
+            if place_dock(&window, &prefs, width, height).is_some() {
+                show_placed(app, &window);
+            }
+        }
+    }
+}
+
+pub(crate) fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) {
+    let gen = SLIDE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let mut motions = Vec::new();
+    let mut hide_at_end = auto_hide && !open;
+    for label in [APPS_LABEL, TOOLS_LABEL] {
+        let Some(window) = app.get_webview_window(label) else {
+            continue;
+        };
+        let Some(slot) = placed_get(label) else {
+            continue;
+        };
+        if slot.peek_px > 0 {
+            hide_at_end = false;
+        }
+        let revealed = !auto_hide || open;
+        let (to_x, to_y, _, _) = match (label == TOOLS_LABEL, placed_get(APPS_LABEL)) {
+            (true, Some(apps)) => follow_apps(
+                &apps,
+                (slot.rest_x, slot.rest_y, slot.rest_w, slot.rest_h),
+                auto_hide,
+                revealed,
+            ),
+            _ => dock_applied_rect(
+                slot.rest_x,
+                slot.rest_y,
+                slot.rest_w,
+                slot.rest_h,
+                edge_from(slot.edge),
+                slot.margin_px,
+                slot.peek_px,
+                auto_hide,
+                revealed,
+            ),
+        };
+        let visible_now = window.is_visible().unwrap_or(false);
+        let frame = if visible_now {
+            window_frame(&window)
+        } else {
+            None
+        };
+        let from_x = frame.map(|rect| rect.left).unwrap_or(slot.bounds.x);
+        let from_y = frame.map(|rect| rect.top).unwrap_or(slot.bounds.y);
+        if revealed && !visible_now {
+            if let Ok(foreign) = window.hwnd() {
+                unsafe {
+                    let _ = SetWindowPos(
+                        HWND(foreign.0),
+                        Some(HWND_TOPMOST),
+                        from_x,
+                        from_y,
+                        slot.rest_w.max(1),
+                        slot.rest_h.max(1),
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                }
+            }
+        }
+        motions.push((label.to_string(), (from_x, from_y), (to_x, to_y)));
+    }
+    if motions.is_empty() {
+        return;
+    }
+    let settled = motions
+        .iter()
+        .all(|(_, (fx, fy), (tx, ty))| (fx - tx).abs() <= 1 && (fy - ty).abs() <= 1);
+    if ms == 0 || settled {
+        let final_pos: Vec<(String, i32, i32)> = motions
+            .iter()
+            .map(|(label, _, (tx, ty))| (label.clone(), *tx, *ty))
+            .collect();
+        move_dock_frame(app, &final_pos);
+        if hide_at_end {
+            hide_dock_windows(app);
+        }
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let start = Instant::now();
+        let dur = (ms as f64).max(1.0);
+        loop {
+            if SLIDE_GEN.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            let t = (start.elapsed().as_secs_f64() * 1000.0 / dur).clamp(0.0, 1.0);
+            let eased = dock_ease(t);
+            let frame: Vec<(String, i32, i32)> = motions
+                .iter()
+                .map(|(label, (fx, fy), (tx, ty))| {
+                    (
+                        label.clone(),
+                        fx + ((*tx - *fx) as f64 * eased).round() as i32,
+                        fy + ((*ty - *fy) as f64 * eased).round() as i32,
+                    )
+                })
+                .collect();
+            let done = t >= 1.0;
+            let step = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if SLIDE_GEN.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                move_dock_frame(&step, &frame);
+                if done && hide_at_end {
+                    hide_dock_windows(&step);
+                }
+            });
+            if done {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    });
+}
+
+fn hide_dock_windows(app: &AppHandle) {
+    for label in [APPS_LABEL, TOOLS_LABEL] {
+        if let Some(window) = app.get_webview_window(label) {
+            if let Ok(foreign) = window.hwnd() {
+                hide_dock_hwnd(HWND(foreign.0));
+            }
+        }
+    }
+}
+
+fn window_frame(window: &tauri::WebviewWindow) -> Option<RECT> {
+    let foreign = window.hwnd().ok()?;
+    let mut rect = RECT::default();
+    window_rect(HWND(foreign.0), &mut rect).ok()?;
+    Some(rect)
+}
+
+fn move_dock_frame(app: &AppHandle, items: &[(String, i32, i32)]) {
+    let mut targets: Vec<(HWND, i32, i32)> = Vec::with_capacity(items.len());
+    for (label, x, y) in items {
+        if let Some(mut slot) = placed_get(label) {
+            slot.bounds.x = *x;
+            slot.bounds.y = *y;
+            placed_set(label, slot);
+        }
+        if let Some(window) = app.get_webview_window(label) {
+            if let Ok(foreign) = window.hwnd() {
+                targets.push((HWND(foreign.0), *x, *y));
+            }
+        }
+    }
+    if targets.is_empty() {
+        return;
+    }
+    unsafe {
+        if let Ok(mut hdwp) = BeginDeferWindowPos(targets.len() as i32) {
+            let mut ok = true;
+            for &(hwnd, x, y) in &targets {
+                match DeferWindowPos(
+                    hdwp,
+                    hwnd,
+                    None,
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                ) {
+                    Ok(next) => hdwp = next,
+                    Err(_) => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok && EndDeferWindowPos(hdwp).is_ok() {
+                return;
+            }
+        }
+        for (hwnd, x, y) in targets {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+pub(crate) fn com_init() {
+    use std::cell::Cell;
+    thread_local! {
+        static READY: Cell<bool> = const { Cell::new(false) };
+    }
+    READY.with(|flag| {
+        if flag.get() {
+            return;
+        }
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        flag.set(true);
+    });
+}
+
+pub(crate) fn parse_hwnd(value: &str) -> Option<HWND> {
+    let bits: usize = value.parse().ok()?;
+    let hwnd = HWND(bits as *mut std::ffi::c_void);
+    (!hwnd.0.is_null()).then_some(hwnd)
+}
+
+pub(crate) fn hwnd_key(hwnd: HWND) -> String {
+    format!("{}", hwnd.0 as usize)
+}
+
+pub(crate) fn lang_name(lang_id: u32) -> &'static str {
+    match lang_id & 0x3ff {
+        0x19 => "РУС",
+        0x09 => "ENG",
+        0x22 => "УКР",
+        0x07 => "DEU",
+        0x0c => "FRA",
+        0x0a => "ESP",
+        0x10 => "ITA",
+        0x15 => "POL",
+        0x04 => "中文",
+        0x11 => "日本",
+        0x12 => "한글",
+        _ => "—",
+    }
+}
+
+pub(crate) fn parent_pid(pid: u32) -> Option<u32> {
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct Basic {
+        exit_status: i32,
+        peb: *mut core::ffi::c_void,
+        affinity: usize,
+        base_priority: i32,
+        unique: usize,
+        parent: usize,
+    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(
+            process: windows::Win32::Foundation::HANDLE,
+            class: u32,
+            info: *mut core::ffi::c_void,
+            len: u32,
+            ret_len: *mut u32,
+        ) -> i32;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut info = std::mem::zeroed::<Basic>();
+        let status = NtQueryInformationProcess(
+            handle,
+            0,
+            &mut info as *mut Basic as *mut core::ffi::c_void,
+            std::mem::size_of::<Basic>() as u32,
+            std::ptr::null_mut(),
+        );
+        let _ = CloseHandle(handle);
+        if status < 0 || info.parent == 0 {
+            return None;
+        }
+        Some(info.parent as u32)
+    }
+}
+
+pub(crate) fn process_path(pid: u32) -> Option<String> {
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_FORMAT(0),
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(handle);
+        ok.ok()?;
+        Some(String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
+pub(crate) fn current_lang() -> String {
+    unsafe {
+        let foreground = GetForegroundWindow();
+        let thread = GetWindowThreadProcessId(foreground, None);
+        let layout = GetKeyboardLayout(thread);
+        lang_name(layout.0 as usize as u32).to_string()
+    }
+}
+
+pub(crate) fn net_online() -> bool {
+    unsafe {
+        let mut flags = windows::Win32::Networking::WinInet::INTERNET_CONNECTION(0);
+        windows::Win32::Networking::WinInet::InternetGetConnectedState(&mut flags, Some(0)).is_ok()
+    }
+}
+
+pub(crate) fn volume_state() -> (u8, bool) {
+    com_init();
+    unsafe {
+        let enumerator: windows::Win32::Media::Audio::IMMDeviceEnumerator = match CoCreateInstance(
+            &windows::Win32::Media::Audio::MMDeviceEnumerator,
+            None,
+            CLSCTX_ALL,
+        ) {
+            Ok(value) => value,
+            Err(_) => return (0, false),
+        };
+        let device = match enumerator.GetDefaultAudioEndpoint(
+            windows::Win32::Media::Audio::eRender,
+            windows::Win32::Media::Audio::eConsole,
+        ) {
+            Ok(value) => value,
+            Err(_) => return (0, false),
+        };
+        let volume = match device
+            .Activate::<windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume>(
+                CLSCTX_ALL, None,
+            ) {
+            Ok(value) => value,
+            Err(_) => return (0, false),
+        };
+        let level = volume.GetMasterVolumeLevelScalar().unwrap_or(0.0);
+        let muted = volume.GetMute().map(|flag| flag.as_bool()).unwrap_or(false);
+        ((level.clamp(0.0, 1.0) * 100.0).round() as u8, muted)
+    }
+}
+
+pub(crate) fn system_accent() -> String {
+    unsafe {
+        let mut color = 0u32;
+        let mut opaque = BOOL(0);
+        if DwmGetColorizationColor(&mut color, &mut opaque).is_err() {
+            return "#EABB39".into();
+        }
+        let r = (color >> 16) & 0xff;
+        let g = (color >> 8) & 0xff;
+        let b = color & 0xff;
+        format!("#{r:02X}{g:02X}{b:02X}")
+    }
+}
+
+pub(crate) fn foreground_covers() -> bool {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() || hwnd == GetDesktopWindow() || hwnd == GetShellWindow() {
+            return false;
+        }
+        let mut pid = 0u32;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == std::process::id() {
+            return false;
+        }
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return false;
+        }
+        let mut cloaked = 0u32;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut _,
+            std::mem::size_of::<u32>() as u32,
+        )
+        .is_ok()
+            && cloaked != 0
+        {
+            return false;
+        }
+        if is_desktop_or_shell_class(&super::windows::class_name(hwnd)) {
+            return false;
+        }
+        let root = GetAncestor(hwnd, GA_ROOT);
+        if !root.0.is_null()
+            && root != hwnd
+            && (root == GetDesktopWindow()
+                || root == GetShellWindow()
+                || is_desktop_or_shell_class(&super::windows::class_name(root)))
+        {
+            return false;
+        }
+        let mut window = RECT::default();
+        if window_rect(hwnd, &mut window).is_err() {
+            return false;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return false;
+        }
+        let mon = info.rcMonitor;
+        if let Some(slot) = placed_get(APPS_LABEL) {
+            if mon.left != slot.mon_x || mon.top != slot.mon_y {
+                return false;
+            }
+        }
+        (window.right - window.left) >= (mon.right - mon.left) - 2
+            && (window.bottom - window.top) >= (mon.bottom - mon.top) - 2
+    }
+}
+
+pub(crate) fn window_rect(hwnd: HWND, rect: &mut RECT) -> windows::core::Result<()> {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, rect) }
+}
+
+pub(crate) fn focus_window(target: HWND) {
+    unsafe {
+        let current = GetCurrentThreadId();
+        let foreground = GetForegroundWindow();
+        let foreground_thread = GetWindowThreadProcessId(foreground, None);
+        let target_thread = GetWindowThreadProcessId(target, None);
+        let _ = AttachThreadInput(current, target_thread, true);
+        let _ = AttachThreadInput(foreground_thread, target_thread, true);
+        let alt_down = alt_key(false);
+        let _ = SendInput(&[alt_down], std::mem::size_of::<INPUT>() as i32);
+        let _ = BringWindowToTop(target);
+        let _ = SetForegroundWindow(target);
+        let alt_up = alt_key(true);
+        let _ = SendInput(&[alt_up], std::mem::size_of::<INPUT>() as i32);
+        let _ = AttachThreadInput(current, target_thread, false);
+        let _ = AttachThreadInput(foreground_thread, target_thread, false);
+    }
+}
+
+pub(crate) fn alt_key(up: bool) -> INPUT {
+    key(VK_MENU, up)
+}
+
+pub(crate) fn win_key(up: bool) -> INPUT {
+    key(VK_LWIN, up)
+}
+
+pub(crate) fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    KEYBD_EVENT_FLAGS::default()
+                },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+pub(crate) fn send_timeout(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<usize> {
+    let mut result = 0usize;
+    let code = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            msg,
+            wparam,
+            lparam,
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            150,
+            Some(&mut result),
+        )
+    };
+    (code != LRESULT(0)).then_some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_desktop_cover_class, is_desktop_or_shell_class, lang_name};
+
+    #[test]
+    fn russian_layout_is_cyrillic_label() {
+        assert_eq!(lang_name(0x0419), "РУС");
+        assert_eq!(lang_name(0x0409), "ENG");
+    }
+
+    #[test]
+    fn desktop_and_shell_classes_are_not_treated_as_fullscreen_apps() {
+        for class in [
+            "Progman",
+            "WorkerW",
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "Windows.UI.Core.CoreWindow",
+            "ForegroundStaging",
+            "MultitaskingViewFrame",
+            "Dwm",
+        ] {
+            assert!(is_desktop_or_shell_class(class), "{class} should match");
+        }
+        for class in [
+            "Chrome_WidgetWin_1",
+            "ApplicationFrameWindow",
+            "UnrealWindow",
+            "SDL_app",
+        ] {
+            assert!(!is_desktop_or_shell_class(class), "{class} should not match");
+        }
+    }
+
+    #[test]
+    fn desktop_cover_classes_match_workerw_and_progman_only() {
+        assert!(is_desktop_cover_class("WorkerW"));
+        assert!(is_desktop_cover_class("Progman"));
+        assert!(!is_desktop_cover_class("Shell_TrayWnd"));
+        assert!(!is_desktop_cover_class("Chrome_WidgetWin_1"));
+    }
+}

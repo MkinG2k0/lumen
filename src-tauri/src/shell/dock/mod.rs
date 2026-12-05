@@ -1,0 +1,213 @@
+//! Свой тулбар на месте панели Windows.
+//! Окно `dock` показывается только когда панель Windows скрыта и тулбар включён.
+//! Это не окно: без подписи, не в панели задач и не сворачивается по Win+D.
+//! Календарь, сеть и звук здесь только значки: выезжающие панели не делаем.
+
+pub mod commands;
+pub mod flyout;
+pub mod icons;
+pub mod lang;
+pub mod layout;
+pub mod notifications;
+pub mod pins;
+pub mod preview_win;
+pub mod profiles;
+pub mod quick;
+pub mod tray;
+pub mod win32;
+pub mod windows;
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager};
+
+pub(crate) use icons::icon_at;
+pub(crate) use win32::{parent_pid, process_path};
+
+use crate::core::models::{DockPrefs, WindowPrefs};
+use layout::dock_visible;
+use win32::{arm_hotzone, place_dock, remembered_size, settle, show_placed};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockApp {
+    pub hwnd: String,
+    pub title: String,
+    pub icon: String,
+    pub active: bool,
+    /// Ярлык закреплённой кнопки без открытого окна.
+    #[serde(default)]
+    pub launch: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockTray {
+    pub id: String,
+    pub tip: String,
+    pub icon: String,
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockSnapshot {
+    pub apps: Vec<DockApp>,
+    pub tray: Vec<DockTray>,
+    pub lang: String,
+    pub online: bool,
+    pub volume: u8,
+    pub muted: bool,
+    pub accent: String,
+    pub fullscreen: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockLive {
+    pub(crate) taskbar_shown: bool,
+    pub(crate) dock: DockPrefs,
+}
+
+pub(crate) static ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
+pub(crate) static SHOWN: AtomicBool = AtomicBool::new(false);
+pub(crate) static EPOCH: AtomicU64 = AtomicU64::new(0);
+pub(crate) static REVEALED: AtomicBool = AtomicBool::new(true);
+pub(crate) static SLIDE_GEN: AtomicU64 = AtomicU64::new(0);
+pub(crate) static ARMED: AtomicBool = AtomicBool::new(false);
+pub(crate) static DOCK_HWND: AtomicIsize = AtomicIsize::new(0);
+pub(crate) static RESTORING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) const APPS_LABEL: &str = "dock";
+pub(crate) const TOOLS_LABEL: &str = "dock-tools";
+pub(crate) const FLYOUT_LABEL: &str = "dock-flyout";
+
+#[derive(Clone, Copy)]
+pub(crate) struct Bounds {
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+    pub(crate) w: i32,
+    pub(crate) h: i32,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Placed {
+    pub(crate) scale: f64,
+    pub(crate) logical_w: f64,
+    pub(crate) logical_h: f64,
+    pub(crate) rest_x: i32,
+    pub(crate) rest_y: i32,
+    pub(crate) rest_w: i32,
+    pub(crate) rest_h: i32,
+    pub(crate) margin_px: i32,
+    pub(crate) peek_px: i32,
+    pub(crate) mon_x: i32,
+    pub(crate) mon_y: i32,
+    pub(crate) mon_w: i32,
+    pub(crate) mon_h: i32,
+    pub(crate) zone_px: i32,
+    /// 0 низ, 1 верх, 2 лево, 3 право.
+    pub(crate) edge: u8,
+    pub(crate) bounds: Bounds,
+}
+
+pub(crate) fn placed_map() -> &'static Mutex<HashMap<String, Placed>> {
+    static MAP: OnceLock<Mutex<HashMap<String, Placed>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn place_seqs() -> &'static Mutex<HashMap<String, u64>> {
+    static MAP: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn hwnd_labels() -> &'static Mutex<HashMap<isize, String>> {
+    static MAP: OnceLock<Mutex<HashMap<isize, String>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn placed_get(label: &str) -> Option<Placed> {
+    placed_map()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .get(label)
+        .copied()
+}
+
+pub(crate) fn placed_set(label: &str, slot: Placed) {
+    placed_map()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .insert(label.to_string(), slot);
+}
+
+pub(crate) fn icon_cache() -> &'static Mutex<HashMap<String, String>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TrayTarget {
+    pub(crate) hwnd: usize,
+    pub(crate) callback: u32,
+    pub(crate) uid: u32,
+    pub(crate) version: u32,
+}
+
+pub(crate) fn tray_slot() -> &'static Mutex<HashMap<String, TrayTarget>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, TrayTarget>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
+    if !ARMED.swap(true, Ordering::SeqCst) && prefs.dock.auto_hide {
+        REVEALED.store(false, Ordering::SeqCst);
+    }
+    let show = dock_visible(prefs.taskbar_shown, prefs.dock.enabled);
+    let fresh = show && !SHOWN.swap(true, Ordering::SeqCst);
+    if !show && SHOWN.swap(false, Ordering::SeqCst) {
+        EPOCH.fetch_add(1, Ordering::SeqCst);
+    }
+    if show {
+        tray::ensure_started();
+        if !prefs.dock.preview {
+            preview_win::hide_now();
+        }
+    } else {
+        preview_win::hide_now();
+        tray::stop();
+        flyout::close_immediate(app);
+    }
+    for label in [APPS_LABEL, TOOLS_LABEL] {
+        let Some(window) = app.get_webview_window(label) else {
+            continue;
+        };
+        if show {
+            let (width, _) = remembered_size(label, prefs.dock.height);
+            let height = prefs.dock.height as f64;
+            if place_dock(&window, &prefs.dock, width, height).is_some() {
+                show_placed(app, &window);
+            }
+        } else {
+            let _ = window.hide();
+        }
+    }
+    if fresh {
+        let epoch = EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
+        settle(app.clone(), epoch);
+    }
+    arm_hotzone(app);
+    let live = DockLive {
+        taskbar_shown: prefs.taskbar_shown,
+        dock: prefs.dock.clone(),
+    };
+    let _ = app.emit("dock-prefs", &live);
+    for label in [APPS_LABEL, TOOLS_LABEL, FLYOUT_LABEL] {
+        if let Some(dock) = app.get_webview_window(label) {
+            let _ = dock.emit("dock-prefs", &live);
+        }
+    }
+}

@@ -1,0 +1,28 @@
+export { DockBar } from "./bar";
+export {
+  SAMPLE_DOCK,
+  clampDock,
+  clampEdge,
+  clampToolsPlace,
+  defaultDock,
+  dockFace,
+  dockParts,
+  dockPrefsKey,
+  edgeIsSide,
+  formatDockDate,
+  formatDockTime,
+  shortTitle,
+  type DockApp,
+  type DockEdge,
+  type DockLive,
+  type DockPart,
+  type DockPrefs,
+  type DockSnapshot,
+  type DockThemeColors,
+  type DockTray,
+  type ToolsPlace,
+} from "./model";
+export { deriveDockThemeVars, DOCK_THEMES } from "./themes";
+export { DockFlyoutScreen } from "./flyout/screen";
+export { TaskbarView } from "./view";
+export { DockScreen } from "./window";

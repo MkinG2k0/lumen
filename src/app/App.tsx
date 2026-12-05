@@ -1,0 +1,258 @@
+import { useCallback, useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { HashRouter } from "react-router";
+
+import { MainStateProvider, type MainState } from "@entities/app";
+import { defaultFeatures } from "@entities/feature";
+import { AudioScreen } from "@features/audio";
+import { ClipboardScreen } from "@features/clipboard";
+import { PanelStudio } from "@features/panel";
+import { WelcomeView, isWelcomeEnabled, useWelcome } from "@pages/welcome";
+import { api, desktop } from "@shared/api";
+import { isString } from "@shared/lib/guards";
+import { resolveHotkey } from "@shared/lib/hotkeys";
+import type {
+  AiConfigStatus,
+  FeatureId,
+  KeyStatus,
+  OcrResult,
+} from "@shared/model/types";
+import { RegionSelect } from "@shared/ui";
+import { useAppPrefs } from "./hooks/use-app-prefs";
+import { useTimer } from "./hooks/use-timer";
+import { MainRoutes } from "./main-routes";
+
+export default function App() {
+  const label = desktop() ? getCurrentWindow().label : "";
+  const params = !desktop() ? new URLSearchParams(window.location.search) : null;
+  const studio = label === "studio" || params?.get("studio") === "1";
+  const clipboardWin = label === "clipboard" || params?.get("clipboard") === "1";
+  const audioWin = label === "audio" || params?.get("audio") === "1";
+
+  const welcomeGate = !studio && !clipboardWin && !audioWin && isWelcomeEnabled();
+  const welcome = useWelcome(welcomeGate);
+  const prefs = useAppPrefs(clipboardWin, welcome.resolve);
+
+  const [featureSettings, setFeatureSettings] = useState<FeatureId | null>(null);
+  const [keyStatus, setKeyStatus] = useState<KeyStatus | null>(null);
+  const [keyBusy, setKeyBusy] = useState(false);
+  const [aiStatus, setAiStatus] = useState<AiConfigStatus | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [ocr, setOcr] = useState<OcrResult | null>(null);
+  const [captureError, setCaptureError] = useState("");
+  const [captureBusy, setCaptureBusy] = useState(false);
+  const [selecting, setSelecting] = useState(false);
+  const [screenPurpose, setScreenPurpose] = useState<"overlay" | "copy" | null>(null);
+  const [toast, setToast] = useState("");
+
+  const say = useCallback((text: string, ms = 1400) => {
+    setToast(text);
+    window.setTimeout(() => setToast((current) => (current === text ? "" : current)), ms);
+  }, []);
+
+  const copyText = useCallback(
+    async (text: string) => {
+      await api.writeText(text);
+      say("Скопировано");
+    },
+    [say],
+  );
+
+  const refreshGrok = useCallback(
+    (saved: boolean, force = false) => {
+      if (!saved || !prefs.features.chat) return;
+      void api.grokUsage(force).catch(() => undefined);
+    },
+    [prefs.features.chat],
+  );
+
+  const { timer, setTimer } = useTimer(prefs.features.timer, say);
+
+  useEffect(() => {
+    if (!desktop() || studio || clipboardWin || audioWin) return;
+    const subs = [
+      listen<string>("screen-select-start", (event) => {
+        const purpose = event.payload === "copy" ? "copy" : "overlay";
+        setScreenPurpose(purpose);
+        setSelecting(true);
+        setCaptureError("");
+      }),
+      listen<string>("screen-toast", (event) => {
+        if (isString(event.payload) && event.payload) say(event.payload, 4200);
+      }),
+    ];
+    return () => {
+      void Promise.all(subs).then((stops) => stops.forEach((stop) => stop()));
+    };
+  }, [say, studio, clipboardWin, audioWin]);
+
+  useEffect(() => {
+    if (studio || selecting) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (featureSettings) {
+        setFeatureSettings(null);
+        return;
+      }
+      void api.hide();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [featureSettings, selecting, studio]);
+
+  const cancelSelect = useCallback(() => {
+    setSelecting(false);
+    const purpose = screenPurpose;
+    setScreenPurpose(null);
+    if (purpose) {
+      void api.screenTranslateCancel();
+    } else {
+      void api.cancelCapture();
+    }
+  }, [screenPurpose]);
+
+  if (studio) {
+    return <PanelStudio />;
+  }
+
+  if (audioWin) {
+    return (
+      <AudioScreen
+        popup
+        hotkey={resolveHotkey(prefs.hotkeys, "audio.open")}
+        onHide={() => void api.hide()}
+      />
+    );
+  }
+
+  if (clipboardWin) {
+    return (
+      <ClipboardScreen
+        popup
+        layout={prefs.clipboardLayout}
+        showObsidian={prefs.features.obsidian}
+        showAppendLast={prefs.features.obsidian && prefs.obsidianAppendLast}
+        onHide={() => void api.hide()}
+        onToast={say}
+      />
+    );
+  }
+
+  const mainState: MainState = {
+    toast,
+    ...prefs,
+    featureSettings,
+    setFeatureSettings,
+    say,
+    copyText,
+    refreshGrok,
+    draft,
+    setDraft,
+    captureError,
+    setCaptureError,
+    captureBusy,
+    setCaptureBusy,
+    setSelecting,
+    ocr,
+    timer,
+    setTimer,
+    keyStatus,
+    setKeyStatus,
+    keyBusy,
+    setKeyBusy,
+    aiStatus,
+    setAiStatus,
+    aiBusy,
+    setAiBusy,
+    onHide: () => {
+      void api.hide();
+    },
+    onPin: () => {
+      const next = !prefs.pinned;
+      if (!desktop()) {
+        prefs.setPinned(next);
+        return;
+      }
+      void api
+        .setPinned(next)
+        .then((nextPrefs) => prefs.setPinned(nextPrefs.pinned))
+        .catch((reason: unknown) => {
+          say(reason instanceof Error ? reason.message : "Не закрепилось");
+        });
+    },
+    onDrag: () => {
+      if (!prefs.pinned) return;
+      void api.dragWindow();
+    },
+  };
+
+  return (
+    <MainStateProvider value={mainState}>
+      <HashRouter>
+        <MainRoutes />
+        {welcome.phase === "pending" ? (
+          <section className="fixed inset-0 z-40 rounded-[18px] bg-panel" />
+        ) : null}
+        {welcome.phase === "open" ? (
+          <WelcomeView
+            busy={welcome.busy}
+            features={welcome.pick}
+            className="z-40"
+            onNext={() => {
+              void welcome
+                .finish()
+                .then((nextPrefs) => {
+                  prefs.setFeatures({ ...defaultFeatures(), ...nextPrefs.features });
+                  welcome.dismiss();
+                })
+                .catch((reason: unknown) => {
+                  say(reason instanceof Error ? reason.message : "Не сохранилось");
+                });
+            }}
+            onToggle={welcome.toggle}
+          />
+        ) : null}
+        {selecting ? (
+          <div className="fixed inset-0 z-50 [transform:translateZ(0)]">
+            <RegionSelect
+              onCancel={cancelSelect}
+              onSelect={(rect) => {
+                const purpose = screenPurpose;
+                setSelecting(false);
+                setScreenPurpose(null);
+                setCaptureBusy(true);
+                setCaptureError("");
+                if (purpose) {
+                  void api
+                    .screenTranslateRegion(rect)
+                    .catch((reason: unknown) => {
+                      say(reason instanceof Error ? reason.message : "Перевод области не получился");
+                    })
+                    .finally(() => setCaptureBusy(false));
+                  return;
+                }
+                void api
+                  .recognize(rect)
+                  .then((result) => {
+                    setOcr(result);
+                    if (result.error && !result.text) setCaptureError(result.error);
+                  })
+                  .catch((reason: unknown) => {
+                    setCaptureError(
+                      reason instanceof Error ? reason.message : "Снимок не получился",
+                    );
+                  })
+                  .finally(() => {
+                    setCaptureBusy(false);
+                    void api.show("capture");
+                  });
+              }}
+            />
+          </div>
+        ) : null}
+      </HashRouter>
+    </MainStateProvider>
+  );
+}

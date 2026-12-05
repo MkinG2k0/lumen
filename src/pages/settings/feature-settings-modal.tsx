@@ -1,0 +1,350 @@
+import { useEffect, useState } from "react";
+
+import {
+  applyAudioFollowPlug,
+  applyClipboardCloseOnPaste,
+  applyClipboardLayout,
+  applyHotkey,
+  applyLoadColorApps,
+  applyObsidianAppendLast,
+  applyObsidianPath,
+  applyPanelIgnoredPorts,
+  useMainState,
+} from "@entities/app";
+import {
+  actionLabel,
+  featureHotkeys,
+  featureLabel,
+  findHotkeyConflict,
+  formatHotkey,
+  resolveHotkey,
+} from "@shared/lib/hotkeys";
+import { CLIPBOARD_LAYOUTS, type FeatureId } from "@shared/model/types";
+import { FeatureIcon } from "@shared/ui";
+import {
+  HotkeyField,
+  primaryButtonClass,
+  rowButtonClass,
+  settingsInputClass,
+  statusBadgeClass,
+} from "./controls";
+
+export function FeatureSettingsHost({
+  featureId,
+  onClose,
+}: {
+  featureId: FeatureId;
+  onClose: () => void;
+}) {
+  const state = useMainState();
+  const [obsidianDraft, setObsidianDraft] = useState(state.obsidianPath);
+  const [portDraft, setPortDraft] = useState("");
+  const [localError, setLocalError] = useState("");
+  const slots = featureHotkeys(featureId);
+
+  useEffect(() => {
+    setObsidianDraft(state.obsidianPath);
+  }, [state.obsidianPath]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const runAction = (action: Promise<void>) => {
+    setLocalError("");
+    void action.catch((reason: unknown) => {
+      setLocalError(reason instanceof Error ? reason.message : "Не сохранилось");
+    });
+  };
+
+  const addIgnoredPort = () => {
+    const normalized = portDraft.trim().toUpperCase();
+    if (!normalized) return;
+    if (state.panelIgnoredPorts.some((port) => port.toUpperCase() === normalized)) {
+      setPortDraft("");
+      return;
+    }
+    setPortDraft("");
+    runAction(applyPanelIgnoredPorts(state, [...state.panelIgnoredPorts, normalized]));
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-40 flex items-center justify-center p-[18px]"
+      role="presentation"
+    >
+      <button
+        type="button"
+        className="absolute inset-0 cursor-default border-0 bg-void/70"
+        aria-label="Закрыть"
+        onClick={onClose}
+      />
+      <div
+        className="relative z-[1] flex max-h-[min(78vh,640px)] w-full max-w-[420px] flex-col overflow-hidden rounded-2xl border-2 border-line bg-panel shadow-[0_18px_48px_rgba(0,0,0,0.45)]"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Настройки: ${featureLabel(featureId)}`}
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-line px-3 pt-3 pb-2.5">
+          <span className="flex items-center gap-2 text-[13px] text-ink">
+            <FeatureIcon id={featureId} />
+            {featureLabel(featureId)}
+          </span>
+          <button
+            type="button"
+            className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
+            title="Закрыть"
+            aria-label="Закрыть"
+            onClick={onClose}
+          >
+            ×
+          </button>
+        </div>
+
+        <div className="flex flex-col gap-3 overflow-auto p-3">
+          {localError ? (
+            <p className="m-0 text-[12px] leading-relaxed text-[color:var(--color-warn,#e8a0a0)]">
+              {localError}
+            </p>
+          ) : null}
+
+          {slots.length > 0 ? (
+            <>
+              <span className="block text-[12px] leading-relaxed text-faint">
+                Сочетание клавиш для быстрого вызова. Нельзя назначить одно и то же разным
+                действиям.
+              </span>
+              <div className="flex flex-col gap-2">
+                {slots.map((slot) => (
+                  <HotkeyField
+                    key={slot.id}
+                    label={slot.label}
+                    value={resolveHotkey(state.hotkeys, slot.id)}
+                    onChange={(next) => {
+                      setLocalError("");
+                      if (next) {
+                        const conflict = findHotkeyConflict(state.hotkeys, slot.id, next);
+                        if (conflict) {
+                          setLocalError(
+                            `${formatHotkey(next)} уже занято: ${actionLabel(conflict)}`,
+                          );
+                          return;
+                        }
+                      }
+                      runAction(applyHotkey(state, slot.id, next));
+                    }}
+                  />
+                ))}
+              </div>
+            </>
+          ) : null}
+
+          {featureId === "clipboard" ? (
+            <div className="flex flex-col gap-2 border-t border-line pt-3">
+              <span className="block text-[13px] text-ink">Вид буфера</span>
+              <span className="block text-[12px] leading-relaxed text-faint">
+                Сетка показывает больше записей сразу. Список — как раньше, на всю ширину.
+              </span>
+              <div
+                className="flex gap-0.5 rounded-[10px] bg-surface p-0.5"
+                role="group"
+                aria-label="Вид буфера"
+              >
+                {CLIPBOARD_LAYOUTS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-[12px] text-muted aria-pressed:bg-raised aria-pressed:text-ink"
+                    aria-pressed={state.clipboardLayout === item.id}
+                    title={item.hint}
+                    onClick={() => {
+                      if (state.clipboardLayout === item.id) return;
+                      runAction(applyClipboardLayout(state, item.id));
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-0 py-[9px] text-left transition-[background-color] duration-150 enabled:hover:bg-[var(--color-hover)]"
+                aria-pressed={state.clipboardCloseOnPaste}
+                onClick={() =>
+                  runAction(applyClipboardCloseOnPaste(state, !state.clipboardCloseOnPaste))
+                }
+              >
+                <span className="min-w-0">
+                  <span className="block text-[13px] text-ink">Закрывать после вставки</span>
+                  <span className="mt-1 block text-[12px] leading-relaxed text-faint">
+                    Окно буфера прячется, как только запись уходит в поле. Выключите, чтобы
+                    вставлять несколько раз подряд.
+                  </span>
+                </span>
+                <span className={statusBadgeClass(state.clipboardCloseOnPaste)}>
+                  {state.clipboardCloseOnPaste ? "вкл" : "выкл"}
+                </span>
+              </button>
+            </div>
+          ) : null}
+
+          {featureId === "audio" ? (
+            <div className="border-t border-line pt-3">
+              <button
+                type="button"
+                className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-3 py-3 text-left hover:bg-[var(--color-hover)]"
+                aria-pressed={state.audioFollowPlug}
+                onClick={() => runAction(applyAudioFollowPlug(state, !state.audioFollowPlug))}
+              >
+                <span className="min-w-0">
+                  <span className="block text-[13px] text-ink">На новое устройство</span>
+                  <span className="mt-1 block text-[12px] leading-relaxed text-faint">
+                    Когда подключаются наушники или колонки, звук сам переходит на них.
+                  </span>
+                </span>
+                <span className={statusBadgeClass(state.audioFollowPlug)}>
+                  {state.audioFollowPlug ? "вкл" : "выкл"}
+                </span>
+              </button>
+            </div>
+          ) : null}
+
+          {featureId === "load" ? (
+            <div className="flex flex-col gap-0.5 border-t border-line pt-3">
+              <button
+                type="button"
+                className={`${rowButtonClass} !px-0`}
+                aria-pressed={state.loadColorApps}
+                onClick={() => runAction(applyLoadColorApps(state, !state.loadColorApps))}
+              >
+                <span className="min-w-0">
+                  <span className="block text-[13px] text-ink">Цвет приложений</span>
+                  <span className="mt-1 block text-[12px] leading-relaxed text-faint">
+                    У каждого приложения свой цвет: кружок слева от названия и его доля на полосе.
+                    Полоса по умолчанию белая.
+                  </span>
+                </span>
+                <span className={statusBadgeClass(state.loadColorApps)}>
+                  {state.loadColorApps ? "вкл" : "выкл"}
+                </span>
+              </button>
+            </div>
+          ) : null}
+
+          {featureId === "obsidian" ? (
+            <div className="flex flex-col gap-0.5 border-t border-line pt-3">
+              <span className="block text-[13px] text-ink">Путь к vault Obsidian</span>
+              <span className="mt-1 block text-[12px] leading-relaxed text-faint">
+                Локальная папка с заметками. Из буфера можно создать новую заметку (текст или фото)
+                и дописать в последнюю.
+              </span>
+              <input
+                className={`${settingsInputClass} mt-2`}
+                spellCheck={false}
+                placeholder={String.raw`C:\Users\...\Obsidian Vault`}
+                value={obsidianDraft}
+                onChange={(event) => setObsidianDraft(event.target.value)}
+                onBlur={() => {
+                  const next = obsidianDraft.trim();
+                  if (next === state.obsidianPath.trim()) return;
+                  runAction(applyObsidianPath(state, next));
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.currentTarget.blur();
+                }}
+              />
+              <button
+                type="button"
+                className={`${rowButtonClass} mt-1 !px-0`}
+                aria-pressed={state.obsidianAppendLast}
+                onClick={() =>
+                  runAction(applyObsidianAppendLast(state, !state.obsidianAppendLast))
+                }
+              >
+                <span className="min-w-0">
+                  <span className="block text-[13px] text-ink">В последнюю заметку</span>
+                  <span className="mt-1 block text-[12px] leading-relaxed text-faint">
+                    Кнопка в карточке буфера: дописать текст или фото в самую свежую .md.
+                  </span>
+                </span>
+                <span className={statusBadgeClass(state.obsidianAppendLast)}>
+                  {state.obsidianAppendLast ? "вкл" : "выкл"}
+                </span>
+              </button>
+            </div>
+          ) : null}
+
+          {featureId === "panel" ? (
+            <div className="flex flex-col gap-2.5">
+              <span className="block text-[13px] text-ink">Игнорируемые COM-порты</span>
+              <span className="block text-[12px] leading-relaxed text-faint">
+                Порты, которые Lumen не опрашивает при поиске платы (например, COM13 от другого
+                устройства).
+              </span>
+              <div className="flex items-center gap-2">
+                <input
+                  className={settingsInputClass}
+                  spellCheck={false}
+                  placeholder="COM13"
+                  value={portDraft}
+                  onChange={(event) => setPortDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      addIgnoredPort();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className={`${primaryButtonClass} shrink-0`}
+                  disabled={portDraft.trim().length === 0}
+                  onClick={addIgnoredPort}
+                >
+                  Добавить
+                </button>
+              </div>
+              {state.panelIgnoredPorts.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {state.panelIgnoredPorts.map((port) => (
+                    <span
+                      key={port}
+                      className="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-2.5 py-1 font-mono text-[11px] text-ink"
+                    >
+                      {port}
+                      <button
+                        type="button"
+                        className="inline-flex size-4 items-center justify-center rounded-full border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink"
+                        aria-label={`Удалить ${port}`}
+                        onClick={() =>
+                          runAction(
+                            applyPanelIgnoredPorts(
+                              state,
+                              state.panelIgnoredPorts.filter((item) => item !== port),
+                            ),
+                          )
+                        }
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="m-0 text-[11px] text-faint">Список пуст.</p>
+              )}
+              <p className="m-0 border-t border-line pt-2.5 text-[11px] leading-relaxed text-faint">
+                Город, язык погоды, метод расчёта намаза и настройки принтера Bambu Lab находятся в
+                окне «Кастомизация экрана» (Studio).
+              </p>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}

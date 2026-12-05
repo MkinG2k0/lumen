@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { api } from "../../api";
-import type { ObsidianNote } from "../../types";
+import { api } from "@shared/api";
+import type { ObsidianNote } from "@shared/model/types";
 import { ObsidianView } from "./view";
 
 export function ObsidianScreen({

@@ -1,5 +1,5 @@
-import { api } from "../../api";
-import { useMachineStats } from "../../shared/stats";
+import { api } from "@shared/api";
+import { useMachineStats } from "@shared/ui";
 import { LoadView } from "./view";
 
 export function LoadScreen({

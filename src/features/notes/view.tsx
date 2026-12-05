@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 
-import { ago } from "../../lib/format";
-import { toJpeg } from "../../lib/image";
-import type { Note } from "../../types";
+import { ago } from "@shared/lib/format";
+import { toJpeg } from "@shared/lib/image";
+import type { Note } from "@shared/model/types";
 import type { NoteImageUpdate } from "./screen";
 
 const DRAFT_KEY = "lumen.notes.draft";

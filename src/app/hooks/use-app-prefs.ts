@@ -1,0 +1,228 @@
+import { useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+
+import { defaultFeatures, readNavOrder } from "@entities/feature";
+import { clampDock, defaultDock } from "@features/taskbar";
+import { api, desktop } from "@shared/api";
+import { devLog } from "@shared/lib/dev-log";
+import { isBoolean } from "@shared/lib/guards";
+import type { Hotkeys } from "@shared/lib/hotkeys";
+import { applyTheme, readStoredTheme, writeStoredTheme } from "@shared/lib/theme";
+import {
+  defaultClipboardLayout,
+  isClipboardLayout,
+  isUiTheme,
+  type ClipboardLayout,
+  type DockPrefs,
+  type Features,
+  type Mode,
+  type UiTheme,
+  type WindowPrefs,
+} from "@shared/model/types";
+
+const HOTKEY_HINTS_KEY = "lumen.hotkeyHints";
+
+/** Пока Rust не положил файл в состояние, ответ без ширины. Ждём, не подставляя 460×640. */
+async function loadSavedPrefs(): Promise<WindowPrefs | null> {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      const prefs = await api.windowPrefs();
+      if (typeof prefs.w === "number" && typeof prefs.h === "number") return prefs;
+    } catch {
+      /* состояние ещё не зарегистрировано */
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 50));
+  }
+  return null;
+}
+
+function readHotkeyHints(): boolean {
+  try {
+    const raw = window.localStorage.getItem(HOTKEY_HINTS_KEY);
+    if (raw === "0") return false;
+    if (raw === "1") return true;
+  } catch {
+    /* ignore */
+  }
+  return true;
+}
+
+function writeHotkeyHints(value: boolean) {
+  try {
+    window.localStorage.setItem(HOTKEY_HINTS_KEY, value ? "1" : "0");
+  } catch {
+    /* ignore */
+  }
+}
+
+export function useAppPrefs(
+  clipboardWin: boolean,
+  resolveWelcome: (welcomed: boolean | undefined) => void,
+) {
+  const [shortcutError, setShortcutError] = useState<string | null>(null);
+  const [pinned, setPinned] = useState(false);
+  const [closeOutside, setCloseOutside] = useState(false);
+  const [rememberLastMode, setRememberLastMode] = useState(false);
+  const [hotkeyHints, setHotkeyHints] = useState(() => readHotkeyHints());
+  const [hotkeys, setHotkeys] = useState<Hotkeys>({});
+  const [theme, setTheme] = useState<UiTheme>(() => readStoredTheme());
+  const [navOrder, setNavOrder] = useState<Mode[]>(readNavOrder);
+  const [clipboardLayout, setClipboardLayout] = useState<ClipboardLayout>(defaultClipboardLayout);
+  const [clipboardCloseOnPaste, setClipboardCloseOnPaste] = useState(true);
+  const [audioFollowPlug, setAudioFollowPlug] = useState(true);
+  const [autostart, setAutostart] = useState(false);
+  const [windowWidth, setWindowWidth] = useState(460);
+  const [windowHeight, setWindowHeight] = useState(640);
+  const [obsidianPath, setObsidianPath] = useState("");
+  const [obsidianAppendLast, setObsidianAppendLast] = useState(true);
+  const [loadColorApps, setLoadColorApps] = useState(false);
+  const [panelIgnoredPorts, setPanelIgnoredPorts] = useState<string[]>([]);
+  const [taskbarShown, setTaskbarShown] = useState(true);
+  const [taskbarBusy, setTaskbarBusy] = useState(false);
+  const [winMenu, setWinMenu] = useState(true);
+  const [winMenuBusy, setWinMenuBusy] = useState(false);
+  const [dock, setDock] = useState<DockPrefs>(defaultDock);
+  const [features, setFeatures] = useState<Features>(defaultFeatures);
+
+  useEffect(() => {
+    void api
+      .status()
+      .then((status) => setShortcutError(status.shortcutError))
+      .catch(() => undefined);
+    void loadSavedPrefs().then((prefs) => {
+      if (!prefs) {
+        resolveWelcome(undefined);
+        return;
+      }
+      devLog(`размер ${prefs.w}×${prefs.h} из файла`);
+      setPinned(prefs.pinned);
+      setCloseOutside(prefs.closeOutside);
+      setRememberLastMode(Boolean(prefs.rememberLastMode));
+      setAutostart(prefs.autostart);
+      setWindowWidth(prefs.w ?? 460);
+      setWindowHeight(prefs.h ?? 640);
+      if (typeof prefs.obsidianPath === "string") setObsidianPath(prefs.obsidianPath);
+      if (typeof prefs.obsidianAppendLast === "boolean") {
+        setObsidianAppendLast(prefs.obsidianAppendLast);
+      }
+      setLoadColorApps(prefs.loadColorApps === true);
+      if (Array.isArray(prefs.panelIgnoredPorts)) {
+        setPanelIgnoredPorts(prefs.panelIgnoredPorts);
+      }
+      if (typeof prefs.taskbarShown === "boolean") setTaskbarShown(prefs.taskbarShown);
+      setWinMenu(prefs.winMenu !== false);
+      if (prefs.dock) setDock(clampDock(prefs.dock));
+      setFeatures({ ...defaultFeatures(), ...prefs.features });
+      resolveWelcome(prefs.welcomed);
+      let hints = readHotkeyHints();
+      try {
+        if (window.localStorage.getItem(HOTKEY_HINTS_KEY) == null && prefs.hotkeyHints != null) {
+          hints = Boolean(prefs.hotkeyHints);
+          writeHotkeyHints(hints);
+        }
+      } catch {
+        if (prefs.hotkeyHints != null) hints = Boolean(prefs.hotkeyHints);
+      }
+      setHotkeyHints(hints);
+      if (typeof prefs.theme === "string" && isUiTheme(prefs.theme)) {
+        setTheme(prefs.theme);
+        applyTheme(prefs.theme);
+        writeStoredTheme(prefs.theme);
+      }
+      if (typeof prefs.clipboardLayout === "string" && isClipboardLayout(prefs.clipboardLayout)) {
+        setClipboardLayout(prefs.clipboardLayout);
+      }
+      setClipboardCloseOnPaste(prefs.clipboardCloseOnPaste !== false);
+      setAudioFollowPlug(prefs.audioFollowPlug !== false);
+      if (prefs.hotkeys && typeof prefs.hotkeys === "object") {
+        setHotkeys(prefs.hotkeys as Hotkeys);
+      }
+    });
+  }, [resolveWelcome]);
+
+  useEffect(() => {
+    if (!clipboardWin) return;
+    const applyPrefs = () => {
+      void api
+        .windowPrefs()
+        .then((prefs) => {
+          setFeatures({ ...defaultFeatures(), ...prefs.features });
+          if (typeof prefs.obsidianPath === "string") setObsidianPath(prefs.obsidianPath);
+          if (typeof prefs.obsidianAppendLast === "boolean") {
+            setObsidianAppendLast(prefs.obsidianAppendLast);
+          }
+          if (typeof prefs.clipboardLayout === "string" && isClipboardLayout(prefs.clipboardLayout)) {
+            setClipboardLayout(prefs.clipboardLayout);
+          }
+        })
+        .catch(() => undefined);
+    };
+    applyPrefs();
+    if (!desktop()) return;
+    const sub = listen("clipboard-open", applyPrefs);
+    return () => {
+      void sub.then((stop) => stop());
+    };
+  }, [clipboardWin]);
+
+  useEffect(() => {
+    if (!desktop()) return;
+    const sub = listen<boolean>("audio-follow", (event) => {
+      if (isBoolean(event.payload)) setAudioFollowPlug(event.payload);
+    });
+    return () => {
+      void sub.then((stop) => stop());
+    };
+  }, []);
+
+  return {
+    shortcutError,
+    setShortcutError,
+    pinned,
+    setPinned,
+    closeOutside,
+    setCloseOutside,
+    rememberLastMode,
+    setRememberLastMode,
+    hotkeyHints,
+    setHotkeyHints,
+    hotkeys,
+    setHotkeys,
+    theme,
+    setTheme,
+    navOrder,
+    setNavOrder,
+    clipboardLayout,
+    setClipboardLayout,
+    clipboardCloseOnPaste,
+    setClipboardCloseOnPaste,
+    audioFollowPlug,
+    setAudioFollowPlug,
+    autostart,
+    setAutostart,
+    windowWidth,
+    setWindowWidth,
+    windowHeight,
+    setWindowHeight,
+    obsidianPath,
+    setObsidianPath,
+    obsidianAppendLast,
+    setObsidianAppendLast,
+    loadColorApps,
+    setLoadColorApps,
+    panelIgnoredPorts,
+    setPanelIgnoredPorts,
+    taskbarShown,
+    setTaskbarShown,
+    taskbarBusy,
+    setTaskbarBusy,
+    winMenu,
+    setWinMenu,
+    winMenuBusy,
+    setWinMenuBusy,
+    dock,
+    setDock,
+    features,
+    setFeatures,
+  };
+}

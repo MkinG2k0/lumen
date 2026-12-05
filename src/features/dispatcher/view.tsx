@@ -1,8 +1,8 @@
 import { useState } from "react";
 
-import { formatBytes } from "../../lib/format";
-import type { KillResult, MachineStats } from "../../types";
-import { memItems, TopRows } from "../../shared/top-load";
+import { formatBytes } from "@shared/lib/format";
+import type { KillResult, MachineStats } from "@shared/model/types";
+import { memItems, TopRows } from "@shared/ui";
 
 type Props = {
   stats: MachineStats;

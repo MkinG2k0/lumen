@@ -1,5 +1,5 @@
-import { api } from "../../api";
-import type { ChatThread, ChatTurn } from "../../types";
+import { api } from "@shared/api";
+import type { ChatThread, ChatTurn } from "@shared/model/types";
 
 export const CHAT_DRAFT_KEY = "lumen.chat.draft";
 

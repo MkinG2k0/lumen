@@ -1,4 +1,4 @@
-import type { CursorStatus, GrokUsage } from "../../types";
+import type { CursorStatus, GrokUsage } from "@shared/model/types";
 
 const PRODUCTS: Record<string, string> = {
   Cursor: "Cursor",

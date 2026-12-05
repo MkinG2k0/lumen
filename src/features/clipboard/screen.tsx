@@ -1,8 +1,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 
-import { api, desktop } from "../../api";
-import type { Clip, ClipboardLayout } from "../../types";
+import { api, desktop } from "@shared/api";
+import type { Clip, ClipboardLayout } from "@shared/model/types";
 import { ClipboardView } from "./view";
 
 type Props = {

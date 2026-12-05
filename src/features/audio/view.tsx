@@ -1,7 +1,6 @@
-import { HideIcon } from "../../icons";
-import { ReloadButton } from "../../shared/reload";
-import { formatHotkey } from "../../lib/hotkeys";
-import type { AudioApp, AudioDevice, AudioForm } from "../../types";
+import { HideIcon, ReloadButton } from "@shared/ui";
+import { formatHotkey } from "@shared/lib/hotkeys";
+import type { AudioApp, AudioDevice, AudioForm } from "@shared/model/types";
 
 type Props = {
   popup?: boolean;

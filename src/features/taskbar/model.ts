@@ -1,70 +1,24 @@
-export type DockPrefs = {
-  enabled: boolean;
-  height: number;
-  icon: number;
-  radius: number;
-  opacity: number;
-  blur: boolean;
-  margin: number;
-  gap: number;
-  start: boolean;
-  search: boolean;
-  label: boolean;
-  labelLen: number;
-  date: boolean;
-  seconds: boolean;
-  hour24: boolean;
-  lang: boolean;
-  network: boolean;
-  volume: boolean;
-  tray: boolean;
-  trayHidden: boolean;
-  minimizeActive: boolean;
-  overFullscreen: boolean;
-  autoHide: boolean;
-  showMs: number;
-  hideMs: number;
-  revealZone: number;
-  peek: number;
-  monitor: "primary" | "cursor";
-  appsEdge: DockEdge;
-  toolsPlace: ToolsPlace;
-  accentSystem: boolean;
-  accent: string;
-};
+import type {
+  DockApp,
+  DockEdge,
+  DockLive,
+  DockPrefs,
+  DockSnapshot,
+  DockThemeColors,
+  DockTray,
+  ToolsPlace,
+} from "@shared/model/types";
+import { isDockThemeId, sanitizeDockThemeColors } from "./themes";
 
-export type DockEdge = "bottom" | "top" | "left" | "right";
-export type ToolsPlace = "right" | "left" | "above" | "below";
-
-export type DockApp = {
-  hwnd: string;
-  title: string;
-  icon: string;
-  active: boolean;
-  launch?: string;
-};
-
-export type DockTray = {
-  id: string;
-  tip: string;
-  icon: string;
-  hidden: boolean;
-};
-
-export type DockSnapshot = {
-  apps: DockApp[];
-  tray: DockTray[];
-  lang: string;
-  online: boolean;
-  volume: number;
-  muted: boolean;
-  accent: string;
-  fullscreen: boolean;
-};
-
-export type DockLive = {
-  taskbarShown: boolean;
-  dock: DockPrefs;
+export type {
+  DockApp,
+  DockEdge,
+  DockLive,
+  DockPrefs,
+  DockSnapshot,
+  DockThemeColors,
+  DockTray,
+  ToolsPlace,
 };
 
 export function defaultDock(): DockPrefs {
@@ -90,6 +44,7 @@ export function defaultDock(): DockPrefs {
     tray: true,
     trayHidden: false,
     minimizeActive: true,
+    preview: true,
     overFullscreen: false,
     autoHide: false,
     showMs: 200,
@@ -101,6 +56,8 @@ export function defaultDock(): DockPrefs {
     toolsPlace: "right",
     accentSystem: true,
     accent: "#EABB39",
+    theme: "windows",
+    customTheme: null,
   };
 }
 
@@ -122,23 +79,26 @@ function clamp(value: number, min: number, max: number) {
 
 export function clampDock(value: Partial<DockPrefs>): DockPrefs {
   const next = { ...defaultDock(), ...value };
-  next.height = clamp(next.height, 40, 72);
-  next.icon = clamp(next.icon, 16, 32);
-  next.radius = clamp(next.radius, 0, 36);
-  next.opacity = clamp(next.opacity, 40, 100);
-  next.margin = clamp(next.margin, 0, 32);
-  next.gap = clamp(next.gap, 0, 16);
-  next.labelLen = clamp(next.labelLen, 4, 36);
+  next.height = clamp(Math.round(Number.isFinite(next.height) ? next.height : 52), 16, 400);
+  next.icon = clamp(Math.round(Number.isFinite(next.icon) ? next.icon : 22), 4, 256);
+  next.radius = clamp(Math.round(Number.isFinite(next.radius) ? next.radius : 14), 0, 200);
+  next.opacity = clamp(Math.round(Number.isFinite(next.opacity) ? next.opacity : 92), 0, 100);
+  next.margin = clamp(Math.round(Number.isFinite(next.margin) ? next.margin : 8), 0, 400);
+  next.gap = clamp(Math.round(Number.isFinite(next.gap) ? next.gap : 2), 0, 200);
+  next.labelLen = clamp(Math.round(Number.isFinite(next.labelLen) ? next.labelLen : 18), 1, 200);
   next.autoHide = Boolean(next.autoHide);
-  next.showMs = clamp(Math.round(Number.isFinite(next.showMs) ? next.showMs : 200), 0, 1500);
-  next.hideMs = clamp(Math.round(Number.isFinite(next.hideMs) ? next.hideMs : 200), 0, 1500);
-  next.revealZone = clamp(Math.round(Number.isFinite(next.revealZone) ? next.revealZone : 32), 8, 240);
-  next.peek = clamp(Math.round(Number.isFinite(next.peek) ? next.peek : 0), 0, 24);
+  next.preview = Boolean(next.preview);
+  next.showMs = clamp(Math.round(Number.isFinite(next.showMs) ? next.showMs : 200), 0, 10000);
+  next.hideMs = clamp(Math.round(Number.isFinite(next.hideMs) ? next.hideMs : 200), 0, 10000);
+  next.revealZone = clamp(Math.round(Number.isFinite(next.revealZone) ? next.revealZone : 32), 1, 1000);
+  next.peek = clamp(Math.round(Number.isFinite(next.peek) ? next.peek : 0), 0, 400);
   next.monitor = next.monitor === "cursor" ? "cursor" : "primary";
   next.search = Boolean(next.search);
   next.appsEdge = clampEdge(next.appsEdge);
   next.toolsPlace = clampToolsPlace(next.toolsPlace);
   next.accent = /^#[0-9a-fA-F]{6}$/.test(next.accent) ? next.accent : "#EABB39";
+  next.theme = isDockThemeId(next.theme) ? next.theme : "windows";
+  next.customTheme = sanitizeDockThemeColors(next.customTheme);
   return next;
 }
 
@@ -147,7 +107,11 @@ export type DockPart = "start" | "apps" | "tray" | "clock";
 export function dockPrefsKey(prefs: DockPrefs): string {
   return (Object.keys(defaultDock()) as (keyof DockPrefs)[])
     .sort()
-    .map((key) => `${key}:${String(prefs[key])}`)
+    .map((key) =>
+      key === "customTheme"
+        ? `${key}:${JSON.stringify(prefs[key] ?? null)}`
+        : `${key}:${String(prefs[key])}`,
+    )
     .join("|");
 }
 
@@ -232,7 +196,7 @@ export const SAMPLE_DOCK: DockSnapshot = {
   apps: [
     {
       hwnd: "1",
-      title: "mk - File Explorer",
+      title: "Документы - File Explorer",
       active: true,
       icon: svg(
         `<path fill="#F2C14E" d="M2 7h8l2 2h10v9H2z"/><path fill="#E2AE32" d="M2 10h20v8H2z"/>`,
@@ -285,10 +249,28 @@ export const SAMPLE_DOCK: DockSnapshot = {
   ],
   tray: [
     {
+      id: "incy",
+      tip: "IN CY",
+      hidden: false,
+      icon: svg(`<rect x="4" y="4" width="16" height="16" rx="4" fill="#182315"/><text x="12" y="15.5" text-anchor="middle" font-size="8" font-weight="700" fill="#A3E635">IN</text>`),
+    },
+    {
       id: "bee",
       tip: "Пчела",
       hidden: false,
       icon: svg(`<circle cx="12" cy="12" r="7" fill="#F5C451"/><path stroke="#222" stroke-width="1.4" d="M8 12h8M9 9.5h6M9 14.5h6"/>`),
+    },
+    {
+      id: "tg",
+      tip: "Telegram",
+      hidden: true,
+      icon: svg(`<circle cx="12" cy="12" r="9" fill="#2AABEE"/><path fill="#fff" d="M7 12.2 16.5 8.5 14.2 16l-2.6-2-1.8 1.7z"/>`),
+    },
+    {
+      id: "nv",
+      tip: "NVIDIA",
+      hidden: true,
+      icon: svg(`<rect x="4" y="5" width="16" height="14" rx="3" fill="#76B900"/><path fill="#111" d="M7 12c2.5-3 6.5-3 9 0-2.5 3-6.5 3-9 0z"/>`),
     },
   ],
 };

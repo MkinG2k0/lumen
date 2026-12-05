@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { api } from "../../api";
-import { formatBytes } from "../../lib/format";
-import type { DebugSnapshot } from "../../types";
+import { api } from "@shared/api";
+import { formatBytes } from "@shared/lib/format";
+import type { DebugSnapshot } from "@shared/model/types";
 
 export function DebugView({ onToast }: { onToast: (text: string) => void }) {
   const [snap, setSnap] = useState<DebugSnapshot | null>(null);

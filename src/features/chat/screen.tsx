@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { api } from "../../api";
+import { api } from "@shared/api";
 import { ChatView } from "./view";
 
 export function ChatScreen({ onSettings }: { onSettings: () => void }) {

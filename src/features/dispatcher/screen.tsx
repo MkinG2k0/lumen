@@ -1,5 +1,5 @@
-import { api } from "../../api";
-import { useStatsSnapshot } from "../../shared/stats";
+import { api } from "@shared/api";
+import { useStatsSnapshot } from "@shared/ui";
 import { DispatcherView } from "./view";
 
 export function DispatcherScreen({ onToast }: { onToast: (text: string) => void }) {

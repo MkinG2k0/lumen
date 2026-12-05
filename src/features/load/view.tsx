@@ -1,8 +1,8 @@
 import { useState } from "react";
 
-import { formatBytes, percent } from "../../lib/format";
-import type { KillResult, MachineStats } from "../../types";
-import { appColor, cpuItems, gpuItems, memItems, shareSlices, TopRows } from "../../shared/top-load";
+import { formatBytes, percent } from "@shared/lib/format";
+import type { KillResult, MachineStats } from "@shared/model/types";
+import { appColor, cpuItems, gpuItems, memItems, shareSlices, TopRows } from "@shared/ui";
 
 export function LoadView({
   stats,

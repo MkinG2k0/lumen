@@ -1,8 +1,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 
-import { api, desktop } from "../../api";
-import type { DeviceBattery } from "../../types";
+import { api, desktop } from "@shared/api";
+import type { DeviceBattery } from "@shared/model/types";
 import { DevicesView } from "./view";
 
 export function DevicesScreen({ onToast }: { onToast: (text: string) => void }) {

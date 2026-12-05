@@ -115,6 +115,23 @@
         "dragDropEnabled": false
       },
       {
+        "label": "dock-flyout",
+        "title": "",
+        "url": "index.html?dock-flyout=1",
+        "width": 384,
+        "height": 460,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focusable": false,
+        "visible": false,
+        "shadow": false,
+        "center": false,
+        "dragDropEnabled": false
+      },
+      {
         "label": "studio",
         "title": "Кастомизация экрана",
         "url": "index.html",
@@ -132,7 +149,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://open.er-api.com https://api.frankfurter.dev; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
     }
   },
   "bundle": {

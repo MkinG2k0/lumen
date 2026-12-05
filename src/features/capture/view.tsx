@@ -1,4 +1,4 @@
-import type { OcrResult } from "../../types";
+import type { OcrResult } from "@shared/model/types";
 
 type Props = {
   busy: boolean;

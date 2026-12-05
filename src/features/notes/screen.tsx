@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
-import { api, desktop } from "../../api";
-import type { Note } from "../../types";
+import { api, desktop } from "@shared/api";
+import type { Note } from "@shared/model/types";
 import { NotesView } from "./view";
 
 export type NoteImageUpdate = { image?: string; removeImage?: boolean };

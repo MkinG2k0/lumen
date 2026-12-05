@@ -2,8 +2,13 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
-import { api, desktop } from "../../api";
+import { api, desktop } from "@shared/api";
+import type { DockApp, DockFlyoutEvent, DockFlyoutKind } from "@shared/model/types";
 import { DockBar } from "./bar";
+import { CALENDAR_FLYOUT_DEFAULT_HEIGHT, CALENDAR_FLYOUT_WIDTH } from "./flyout/calendar-flyout";
+import { LANG_FLYOUT_WIDTH, langFlyoutHeight } from "./flyout/lang-flyout";
+import { QUICK_FLYOUT_DEFAULT_HEIGHT, QUICK_FLYOUT_WIDTH } from "./flyout/quick-flyout";
+import { trayFlyoutSize } from "./flyout/tray-flyout";
 import { SAMPLE_DOCK, clampDock, defaultDock, dockPrefsKey, edgeIsSide, type DockLive, type DockPrefs, type DockSnapshot } from "./model";
 
 export function DockScreen() {
@@ -24,6 +29,7 @@ function LiveDock() {
   const [shown, setShown] = useState(true);
   const [snap, setSnap] = useState<DockSnapshot>(SAMPLE_DOCK);
   const [hidden, setHidden] = useState(false);
+  const [activeFlyout, setActiveFlyout] = useState<DockFlyoutKind | null>(null);
 
   const prefsRef = useRef(prefs);
   const shownRef = useRef(shown);
@@ -45,25 +51,66 @@ function LiveDock() {
     const unlisten = listen<DockLive>("dock-prefs", (event) => {
       if (!stop) applyLive(event.payload, setPrefs, setShown);
     });
+    const unlistenFlyout = listen<DockFlyoutEvent>("dock-flyout", (event) => {
+      if (!stop) setActiveFlyout(event.payload.kind);
+    });
+    let snapBusy = false;
     const tick = () => {
-      void api.dockSnapshot().then((next) => {
-        if (!stop) setSnap(next);
-      }).catch(() => undefined);
+      if (snapBusy) return;
+      snapBusy = true;
+      void api
+        .dockSnapshot()
+        .then((next) => {
+          if (!stop) setSnap(next);
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          snapBusy = false;
+        });
     };
     tick();
     const snapId = window.setInterval(tick, 700);
-    const prefsId = window.setInterval(pull, 150);
+    const prefsId = window.setInterval(pull, 5000);
     return () => {
       stop = true;
       window.clearInterval(snapId);
       window.clearInterval(prefsId);
       void unlisten.then((drop) => drop());
+      void unlistenFlyout.then((drop) => drop());
     };
   }, []);
 
   const cover = snap.fullscreen && !prefs.overFullscreen;
   const visible = !shown && prefs.enabled && !cover;
   const placeSeq = useRef(0);
+  const hoverOpenTimer = useRef<number | null>(null);
+  const hoverOffTimer = useRef<number | null>(null);
+  const previewActiveRef = useRef(false);
+
+  const clearHoverTimers = () => {
+    if (hoverOpenTimer.current !== null) {
+      window.clearTimeout(hoverOpenTimer.current);
+      hoverOpenTimer.current = null;
+    }
+    if (hoverOffTimer.current !== null) {
+      window.clearTimeout(hoverOffTimer.current);
+      hoverOffTimer.current = null;
+    }
+  };
+
+  const dismissPreviewNow = () => {
+    clearHoverTimers();
+    previewActiveRef.current = false;
+    void api.dockPreviewHide(0);
+  };
+
+  useEffect(() => clearHoverTimers, []);
+
+  useEffect(() => {
+    if (!visible || !prefs.preview) {
+      dismissPreviewNow();
+    }
+  }, [visible, prefs.preview]);
 
   useEffect(() => {
     const win = getCurrentWindow();
@@ -95,28 +142,63 @@ function LiveDock() {
     snap.tray.map((icon) => `${icon.id}:${icon.hidden ? 1 : 0}`).join("|"),
   ].join("~");
 
+  const lastSizeRef = useRef<{ natural: number; thick: number } | null>(null);
+
   useLayoutEffect(() => {
     const bar = barRef.current;
     if (!bar || !visible) return;
     const edge = prefs.appsEdge;
     const side = edgeIsSide(edge);
-    bar.style.width = side ? `${prefs.height}px` : "max-content";
-    bar.style.height = side ? "max-content" : "";
-    bar.style.maxWidth = "none";
-    bar.style.maxHeight = "none";
-    const natural = side ? bar.scrollHeight : bar.scrollWidth;
-    const thick = side ? Math.max(bar.offsetWidth, prefs.height) : Math.max(bar.offsetHeight, prefs.height);
-    const seq = ++placeSeq.current;
     let cancel = false;
-    void place(natural, thick, seq).then((capped) => {
-      if (cancel || seq !== placeSeq.current || !barRef.current) return;
-      if (capped > 0 && natural > capped + 1) {
-        if (side) barRef.current.style.height = `${Math.round(capped)}px`;
-        else barRef.current.style.width = `${Math.round(capped)}px`;
+
+    const measureAndPlace = (force: boolean) => {
+      const el = barRef.current;
+      if (!el || cancel) return;
+      const prevW = el.style.width;
+      const prevH = el.style.height;
+      el.style.width = side ? `${prefs.height}px` : "max-content";
+      el.style.height = side ? "max-content" : "";
+      el.style.maxWidth = "none";
+      el.style.maxHeight = "none";
+      const rect = el.getBoundingClientRect();
+      const natural =
+        Math.ceil(Math.max(side ? el.scrollHeight : el.scrollWidth, side ? rect.height : rect.width)) +
+        2;
+      const thick = Math.ceil(
+        Math.max(side ? el.offsetWidth : el.offsetHeight, prefs.height),
+      );
+      if (
+        !force &&
+        lastSizeRef.current &&
+        lastSizeRef.current.natural === natural &&
+        lastSizeRef.current.thick === thick
+      ) {
+        el.style.width = prevW;
+        el.style.height = prevH;
+        return;
       }
-    });
+      lastSizeRef.current = { natural, thick };
+      const seq = ++placeSeq.current;
+      void place(natural, thick, seq).then((capped) => {
+        if (cancel || seq !== placeSeq.current || !barRef.current) return;
+        if (capped > 0 && natural > capped + 1) {
+          if (side) barRef.current.style.height = `${Math.round(capped)}px`;
+          else barRef.current.style.width = `${Math.round(capped)}px`;
+        }
+      });
+    };
+
+    measureAndPlace(true);
+
+    const observer =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => measureAndPlace(false))
+        : null;
+    observer?.observe(bar);
+
     return () => {
       cancel = true;
+      observer?.disconnect();
     };
   }, [shape, visible, prefs, role]);
 
@@ -128,22 +210,82 @@ function LiveDock() {
         snapshot={snap}
         role={role}
         side={edgeIsSide(prefs.appsEdge)}
+        activeFlyout={activeFlyout}
         interactive
         showHidden={hidden}
         onToggleHidden={() => setHidden((open) => !open)}
+        onOpenTray={() => {
+          const hiddenCount = snap.tray.filter((icon) => icon.hidden).length;
+          const count = hiddenCount > 0 ? hiddenCount : snap.tray.length;
+          const { width, height } = trayFlyoutSize(count);
+          void api.dockFlyoutToggle("tray", width, height, "left");
+        }}
+        onOpenLang={() => {
+          void api.dockFlyoutToggle("lang", LANG_FLYOUT_WIDTH, langFlyoutHeight(2), "center");
+        }}
+        onOpenQuick={() => {
+          void api.dockFlyoutToggle(
+            "quick",
+            QUICK_FLYOUT_WIDTH,
+            QUICK_FLYOUT_DEFAULT_HEIGHT,
+            "right",
+          );
+        }}
+        onOpenCalendar={() => {
+          void api.dockFlyoutToggle(
+            "calendar",
+            CALENDAR_FLYOUT_WIDTH,
+            CALENDAR_FLYOUT_DEFAULT_HEIGHT,
+            "right",
+          );
+        }}
+        onTrayContext={(id) => {
+          void api.dockTrayAction(id, "right");
+        }}
         onActivate={(hwnd, active) => {
+          dismissPreviewNow();
           void api.dockActivate(hwnd, prefs.minimizeActive && active);
         }}
         onLaunch={(path) => {
+          dismissPreviewNow();
           void api.dockLaunch(path);
         }}
         onClose={(hwnd) => {
+          dismissPreviewNow();
           void api.dockClose(hwnd);
         }}
+        onAppHover={(app: DockApp, anchorX: number, anchorY: number) => {
+          if (!prefs.preview || !visible) return;
+          clearHoverTimers();
+          if (previewActiveRef.current) {
+            void api.dockPreviewShow(app.hwnd, app.title, anchorX, anchorY);
+          } else {
+            hoverOpenTimer.current = window.setTimeout(() => {
+              hoverOpenTimer.current = null;
+              previewActiveRef.current = true;
+              void api.dockPreviewShow(app.hwnd, app.title, anchorX, anchorY);
+            }, 220);
+          }
+        }}
+        onAppLeave={() => {
+          if (hoverOpenTimer.current !== null) {
+            window.clearTimeout(hoverOpenTimer.current);
+            hoverOpenTimer.current = null;
+          }
+          if (previewActiveRef.current) {
+            void api.dockPreviewHide(220);
+            hoverOffTimer.current = window.setTimeout(() => {
+              hoverOffTimer.current = null;
+              previewActiveRef.current = false;
+            }, 240);
+          }
+        }}
         onStart={() => {
+          dismissPreviewNow();
           void api.dockStart();
         }}
         onSearch={() => {
+          dismissPreviewNow();
           void api.dockSearch();
         }}
         onTray={(id) => {

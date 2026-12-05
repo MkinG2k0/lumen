@@ -1,8 +1,8 @@
 import { useEffect, useState, type CSSProperties } from "react";
 
-import { TrashIcon } from "../../icons";
-import { batteryCaption, readBatterySamples, subscribeBatterySamples, type BatterySample } from "../../lib/battery-forecast";
-import type { DeviceBattery } from "../../types";
+import { TrashIcon } from "@shared/ui";
+import { batteryCaption, readBatterySamples, subscribeBatterySamples, type BatterySample } from "@shared/lib/battery-forecast";
+import type { DeviceBattery } from "@shared/model/types";
 
 export function DevicesView({
   devices,
@@ -23,8 +23,8 @@ export function DevicesView({
         <section className="rounded-[14px] border border-line bg-[color-mix(in_srgb,var(--color-void)_70%,var(--color-surface))] p-3">
           <p className="m-0 mb-1.5 text-[13px] text-ink">Устройств с зарядом не видно</p>
           <p className="m-0 text-[12px] leading-[1.55] text-faint">
-            Подключи MX Master, Logitech или AirPods. Мышь — HID++, PRO X 2 — Centurion; AirPods —
-            BLE-реклама как в MagicPods (L / R / кейс).
+            Подключи беспроводную мышь, гарнитуру Logitech или AirPods. Для мышей и гарнитур
+            читается HID++/Centurion, для AirPods — BLE-реклама (L / R / кейс).
           </p>
         </section>
       </div>

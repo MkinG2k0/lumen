@@ -1,0 +1,530 @@
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewWindow};
+
+use super::geometry::{clamp_size, prefs_size};
+use super::lifecycle::{
+    arm_dismiss, hide_audio, hide_clipboard, hide_copied, hide_main, hide_studio, is_known_mode,
+    open, open_audio, open_clipboard, reload_labeled,
+};
+use super::prefs::{apply_geometry, read_geometry, write_prefs};
+use super::win32::{capture_open, clamp_on_screen, fit_shape};
+use crate::core::debug;
+use crate::core::models::{
+    normalize_clipboard_layout, normalize_theme, AppStatus, Features, WindowPrefs,
+};
+use crate::core::state::{guard, AppState, PanelState};
+use crate::shell::{autostart, dock, hotkeys, taskbar, winkey};
+
+#[derive(Debug, Deserialize)]
+pub struct WelcomeFlag {
+    pub id: String,
+    pub on: bool,
+}
+
+fn apply_feature(features: &mut Features, id: &str, value: bool) -> Result<(), String> {
+    features.set_flag(id, value)
+}
+
+pub(crate) fn normalize_ignored_ports(ports: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in ports {
+        let port = raw.trim().to_ascii_uppercase();
+        if port.is_empty() || out.contains(&port) {
+            continue;
+        }
+        out.push(port);
+        if out.len() >= 16 {
+            break;
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub fn hold_dismiss(state: State<'_, AppState>, hold: bool) {
+    *guard(&state.hold_dismiss) = hold;
+    if hold {
+        *guard(&state.blur_after) = Instant::now() + Duration::from_secs(120);
+        return;
+    }
+    *guard(&state.blur_after) = Instant::now() + Duration::from_millis(200);
+    arm_dismiss(&state);
+}
+
+#[tauri::command]
+pub async fn reload_window(window: WebviewWindow) -> Result<(), String> {
+    let app = window.app_handle().clone();
+    let label = window.label().to_string();
+    let handle = app.clone();
+    crate::shell::run_on_main(&app, move || {
+        let Some(win) = handle.get_webview_window(&label) else {
+            return Err("Окно не найдено".into());
+        };
+        reload_labeled(&label, &win)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn hide_window(app: AppHandle, label: Option<String>) -> Result<(), String> {
+    let handle = app.clone();
+    crate::shell::run_on_main(&app, move || match label.as_deref() {
+        Some("clipboard") => hide_clipboard(&handle),
+        Some("audio") => hide_audio(&handle),
+        Some("copied") => hide_copied(&handle),
+        _ => hide_main(&handle),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn show_window(app: AppHandle, mode: String) -> Result<(), String> {
+    let handle = app.clone();
+    crate::shell::run_on_main(&app, move || open(&handle, &mode)).await
+}
+
+/// Компактный попап буфера (Alt+V). Не путать с show_window("clipboard") — тот открывает main.
+#[tauri::command]
+pub async fn open_clipboard_popup(app: AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    crate::shell::run_on_main(&app, move || open_clipboard(&handle)).await
+}
+
+#[tauri::command]
+pub async fn open_audio_popup(app: AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    crate::shell::run_on_main(&app, move || open_audio(&handle)).await
+}
+
+#[tauri::command]
+pub fn set_audio_follow_plug(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    value: bool,
+) -> Result<WindowPrefs, String> {
+    let mut prefs = guard(&state.prefs);
+    prefs.audio_follow_plug = value;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    drop(prefs);
+    let _ = app.emit("audio-follow", value);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn open_panel_studio(app: AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    crate::shell::run_on_main(&app, move || {
+        let Some(window) = handle.get_webview_window("studio") else {
+            return Err("Окно кастомизации не создалось".into());
+        };
+        let _ = window.unminimize();
+        let _ = window.set_always_on_top(false);
+        let _ = window.maximize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        Ok(())
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn close_panel_studio(app: AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    crate::shell::run_on_main(&app, move || hide_studio(&handle)).await
+}
+
+#[tauri::command]
+pub fn window_prefs(state: State<'_, AppState>) -> WindowPrefs {
+    guard(&state.prefs).clone()
+}
+
+#[tauri::command]
+pub fn set_autostart(state: State<'_, AppState>, value: bool) -> Result<WindowPrefs, String> {
+    autostart::apply(value)?;
+    let mut prefs = guard(&state.prefs);
+    prefs.autostart = value;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_close_outside(state: State<'_, AppState>, value: bool) -> Result<WindowPrefs, String> {
+    let snapshot = {
+        let mut prefs = guard(&state.prefs);
+        prefs.close_outside = value;
+        let snapshot = prefs.clone();
+        write_prefs(&state.root, &snapshot)?;
+        snapshot
+    };
+    arm_dismiss(&state);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_remember_last_mode(
+    state: State<'_, AppState>,
+    value: bool,
+) -> Result<WindowPrefs, String> {
+    let mut prefs = guard(&state.prefs);
+    prefs.remember_last_mode = value;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_last_mode(state: State<'_, AppState>, mode: String) -> Result<WindowPrefs, String> {
+    if !is_known_mode(&mode) {
+        return Err(format!("Неизвестный раздел: {mode}"));
+    }
+    debug::note("info", format!("last-mode {mode} →"));
+    let mut prefs = guard(&state.prefs);
+    if prefs.last_mode == mode {
+        debug::note("info", format!("last-mode {mode} same"));
+        return Ok(prefs.clone());
+    }
+    prefs.last_mode = mode.clone();
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    debug::note("info", format!("last-mode {mode} saved"));
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_hotkey_hints(state: State<'_, AppState>, value: bool) -> Result<WindowPrefs, String> {
+    let mut prefs = guard(&state.prefs);
+    prefs.hotkey_hints = value;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn set_hotkey(
+    app: AppHandle,
+    action: String,
+    value: String,
+) -> Result<WindowPrefs, String> {
+    if !hotkeys::known_action(&action) {
+        return Err("Неизвестное действие хоткея".into());
+    }
+    let normalized = hotkeys::normalize(&value);
+    let handle = app.clone();
+    let snapshot = crate::shell::off_ui(move || {
+        let state = handle.state::<AppState>();
+        let snapshot = {
+            let mut prefs = guard(&state.prefs);
+            let previous = prefs.hotkeys.insert(action.clone(), normalized);
+            if let Err(err) = hotkeys::validate_unique(&prefs) {
+                match previous {
+                    Some(old) => {
+                        prefs.hotkeys.insert(action, old);
+                    }
+                    None => {
+                        prefs.hotkeys.remove(&action);
+                    }
+                }
+                return Err(err);
+            }
+            prefs.clone()
+        };
+        write_prefs(&state.root, &snapshot)?;
+        Ok(snapshot)
+    })
+    .await??;
+    let handle = app.clone();
+    crate::shell::run_on_main(&app, move || hotkeys::apply(&handle)).await?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_theme(state: State<'_, AppState>, value: String) -> Result<WindowPrefs, String> {
+    let mut prefs = guard(&state.prefs);
+    prefs.theme = normalize_theme(&value);
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_clipboard_layout(
+    state: State<'_, AppState>,
+    value: String,
+) -> Result<WindowPrefs, String> {
+    let mut prefs = guard(&state.prefs);
+    prefs.clipboard_layout = normalize_clipboard_layout(&value);
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_clipboard_close_on_paste(
+    state: State<'_, AppState>,
+    value: bool,
+) -> Result<WindowPrefs, String> {
+    let mut prefs = guard(&state.prefs);
+    prefs.clipboard_close_on_paste = value;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn set_window_size(
+    app: AppHandle,
+    width: f64,
+    height: f64,
+) -> Result<WindowPrefs, String> {
+    let (width, height) = clamp_size(width, height);
+    debug::note("info", format!("size {width:.0}×{height:.0} →"));
+    let (root, snapshot) = {
+        let state = app.state::<AppState>();
+        let mut prefs = guard(&state.prefs);
+        prefs.w = Some(width);
+        prefs.h = Some(height);
+        (state.root.clone(), prefs.clone())
+    };
+    let handle = app.clone();
+    let snap_for_ui = snapshot.clone();
+    crate::shell::run_on_main(&app, move || {
+        if let Some(window) = handle.get_webview_window("main") {
+            debug::note("info", format!("size {width:.0}×{height:.0} → set_size"));
+            let _ = window.set_size(LogicalSize::new(width, height));
+            debug::note("info", format!("size {width:.0}×{height:.0} set_size"));
+            if snap_for_ui.pinned {
+                if let (Some(x), Some(y)) = (snap_for_ui.x, snap_for_ui.y) {
+                    let (x, y) = clamp_on_screen(&window, x, y, width, height);
+                    let _ = window.set_position(LogicalPosition::new(x, y));
+                }
+            }
+            debug::note("info", format!("size {width:.0}×{height:.0} → fit"));
+            fit_shape(&window, true);
+            debug::note("info", format!("size {width:.0}×{height:.0} fit"));
+        }
+    })
+    .await?;
+    let snap_for_disk = snapshot.clone();
+    crate::shell::off_ui(move || write_prefs(&root, &snap_for_disk)).await??;
+    debug::note("info", format!("size {width:.0}×{height:.0} saved"));
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn set_pinned(app: AppHandle, value: bool) -> Result<WindowPrefs, String> {
+    let handle = app.clone();
+    let (root, snapshot) = crate::shell::run_on_main(&app, move || {
+        let capturing = capture_open(&handle);
+        let window = handle.get_webview_window("main");
+        // Сначала читаем геометрию окна без блокировки state.prefs, чтобы не ловить deadlock.
+        let pos = if !capturing {
+            window.as_ref().and_then(read_geometry)
+        } else {
+            None
+        };
+        let state = handle.state::<AppState>();
+        let (root, snapshot) = {
+            let mut prefs = guard(&state.prefs);
+            prefs.pinned = value;
+            if !capturing {
+                // Без закрепа не двигаем — FancyZones. Только запоминаем текущую точку.
+                apply_geometry(pos, &mut prefs);
+            }
+            (state.root.clone(), prefs.clone())
+        };
+        if !capturing && snapshot.pinned {
+            if let Some(window) = window.as_ref() {
+                let (width, height) = prefs_size(&snapshot);
+                let _ = window.set_size(LogicalSize::new(width, height));
+                if let (Some(x), Some(y)) = (snapshot.x, snapshot.y) {
+                    let (x, y) = clamp_on_screen(window, x, y, width, height);
+                    let _ = window.set_position(LogicalPosition::new(x, y));
+                }
+            }
+        }
+        arm_dismiss(&state);
+        (root, snapshot)
+    })
+    .await?;
+    let snap_for_disk = snapshot.clone();
+    crate::shell::off_ui(move || write_prefs(&root, &snap_for_disk)).await??;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn finish_welcome(
+    state: State<'_, AppState>,
+    features: Vec<WelcomeFlag>,
+) -> Result<WindowPrefs, String> {
+    let snapshot = {
+        let mut prefs = guard(&state.prefs);
+        for feature in &features {
+            apply_feature(&mut prefs.features, &feature.id, feature.on)?;
+        }
+        prefs.welcomed = true;
+        prefs.clone()
+    };
+    write_prefs(&state.root, &snapshot)?;
+    arm_dismiss(&state);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_feature(
+    state: State<'_, AppState>,
+    id: String,
+    value: bool,
+) -> Result<WindowPrefs, String> {
+    let snapshot = {
+        let mut prefs = guard(&state.prefs);
+        apply_feature(&mut prefs.features, &id, value)?;
+        prefs.clone()
+    };
+    write_prefs(&state.root, &snapshot)?;
+    arm_dismiss(&state);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn set_taskbar_shown(app: AppHandle, value: bool) -> Result<WindowPrefs, String> {
+    let handle = app.clone();
+    let snapshot = crate::shell::off_ui(move || {
+        let state = handle.state::<AppState>();
+        let before = guard(&state.prefs).taskbar_shown;
+        taskbar::set_visible(&state.root, value)?;
+        let snapshot = {
+            let mut prefs = guard(&state.prefs);
+            prefs.taskbar_shown = value;
+            prefs.clone()
+        };
+        if let Err(err) = write_prefs(&state.root, &snapshot) {
+            let _ = taskbar::set_visible(&state.root, before);
+            guard(&state.prefs).taskbar_shown = before;
+            return Err(err);
+        }
+        Ok(snapshot)
+    })
+    .await??;
+    let handle = app.clone();
+    let snap_for_sync = snapshot.clone();
+    crate::shell::run_on_main(&app, move || dock::sync(&handle, &snap_for_sync)).await?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_win_menu(state: State<'_, AppState>, value: bool) -> Result<WindowPrefs, String> {
+    let before = guard(&state.prefs).win_menu;
+    if before != value {
+        winkey::set_blocked(!value)?;
+    }
+    let snapshot = {
+        let mut prefs = guard(&state.prefs);
+        prefs.win_menu = value;
+        prefs.clone()
+    };
+    if let Err(err) = write_prefs(&state.root, &snapshot) {
+        if before != value {
+            let _ = winkey::set_blocked(!before);
+        }
+        guard(&state.prefs).win_menu = before;
+        return Err(err);
+    }
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_obsidian_path(state: State<'_, AppState>, path: String) -> Result<WindowPrefs, String> {
+    let trimmed = path.trim().to_string();
+    if !trimmed.is_empty() {
+        let root = std::path::Path::new(&trimmed);
+        if !root.is_dir() {
+            return Err(format!("Папка не найдена: {trimmed}"));
+        }
+    }
+    let mut prefs = guard(&state.prefs);
+    prefs.obsidian_path = trimmed;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_obsidian_append_last(
+    state: State<'_, AppState>,
+    value: bool,
+) -> Result<WindowPrefs, String> {
+    let mut prefs = guard(&state.prefs);
+    prefs.obsidian_append_last = value;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_load_color_apps(
+    state: State<'_, AppState>,
+    value: bool,
+) -> Result<WindowPrefs, String> {
+    let mut prefs = guard(&state.prefs);
+    prefs.load_color_apps = value;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_panel_ignored_ports(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ports: Vec<String>,
+) -> Result<WindowPrefs, String> {
+    let normalized = normalize_ignored_ports(ports);
+    let snapshot = {
+        let mut prefs = guard(&state.prefs);
+        prefs.panel_ignored_ports = normalized;
+        let snapshot = prefs.clone();
+        write_prefs(&state.root, &snapshot)?;
+        snapshot
+    };
+    if let Some(panel) = app.try_state::<PanelState>() {
+        panel.resync.store(true, Ordering::SeqCst);
+    }
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn app_status(state: State<'_, AppState>) -> AppStatus {
+    AppStatus {
+        shortcut_error: guard(&state.shortcut_error).clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_ignored_ports;
+
+    #[test]
+    fn panel_ignored_ports_are_trimmed_uppercased_deduped_and_capped() {
+        let mut raw = vec![
+            " com3 ".to_string(),
+            "".to_string(),
+            "   ".to_string(),
+            "COM3".to_string(),
+            "com10".to_string(),
+        ];
+        for i in 1..=20 {
+            raw.push(format!("com{}", 100 + i));
+        }
+        let normalized = normalize_ignored_ports(raw);
+        assert_eq!(normalized.len(), 16);
+        assert_eq!(normalized[0], "COM3");
+        assert_eq!(normalized[1], "COM10");
+        assert_eq!(normalized[2], "COM101");
+        assert_eq!(normalized[15], "COM114");
+    }
+}

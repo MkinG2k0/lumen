@@ -1,8 +1,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
 
-import { api, desktop } from "../../api";
-import type { CursorStatus, GrokUsage } from "../../types";
+import { api, desktop } from "@shared/api";
+import type { CursorStatus, GrokUsage } from "@shared/model/types";
 import { CursorView } from "./view";
 
 export function CursorScreen({ onSettings }: { onSettings: () => void }) {
