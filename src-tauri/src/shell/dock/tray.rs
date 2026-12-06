@@ -19,8 +19,8 @@ use windows::Win32::System::Memory::{
     VirtualAllocEx, VirtualFreeEx, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE,
 };
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
-    KEY_READ, REG_DWORD, REG_SZ, REG_VALUE_TYPE,
+    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ,
@@ -742,7 +742,180 @@ fn with_promotions<R>(f: impl FnOnce(&PromotionTable) -> R) -> R {
     f(table)
 }
 
-pub(crate) fn list_tray() -> (Vec<DockTray>, HashMap<String, TrayTarget>) {
+pub(crate) fn tray_pref_key(
+    guid: Option<&str>,
+    exe_path: Option<&str>,
+    uid: u32,
+    fallback_id: &str,
+) -> String {
+    if let Some(g) = guid.map(str::trim).filter(|g| !g.is_empty()) {
+        return format!("guid:{}", g.to_ascii_lowercase());
+    }
+    if let Some(path) = exe_path.map(str::trim).filter(|p| !p.is_empty()) {
+        return format!("exe:{}:{uid}", normalize_path(path));
+    }
+    fallback_id.to_string()
+}
+
+pub(crate) fn apply_tray_order(
+    mut items: Vec<(DockTray, String)>,
+    order: &[String],
+) -> Vec<DockTray> {
+    if order.is_empty() {
+        return items.into_iter().map(|(tray, _)| tray).collect();
+    }
+    let pos: HashMap<&str, usize> = order
+        .iter()
+        .enumerate()
+        .map(|(i, key)| (key.as_str(), i))
+        .collect();
+    items.sort_by_key(|(_, key)| pos.get(key.as_str()).copied().unwrap_or(usize::MAX));
+    items.into_iter().map(|(tray, _)| tray).collect()
+}
+
+pub(crate) fn compute_tray_move_order(
+    current: &[(String, String, bool)],
+    prev_order: &[String],
+    moved_id: &str,
+    target_hidden: bool,
+    target_index: Option<usize>,
+) -> Vec<String> {
+    let Some((_, moved_key, _)) = current.iter().find(|(id, _, _)| id == moved_id) else {
+        return prev_order.to_vec();
+    };
+    let moved_key = moved_key.clone();
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(moved_key.clone());
+
+    let mut visible_keys = Vec::new();
+    let mut hidden_keys = Vec::new();
+    for (id, key, hidden) in current {
+        if id == moved_id || !seen.insert(key.clone()) {
+            continue;
+        }
+        if *hidden {
+            hidden_keys.push(key.clone());
+        } else {
+            visible_keys.push(key.clone());
+        }
+    }
+
+    let dest = if target_hidden {
+        &mut hidden_keys
+    } else {
+        &mut visible_keys
+    };
+    let at = target_index.unwrap_or(dest.len()).min(dest.len());
+    dest.insert(at, moved_key);
+
+    let mut out = Vec::with_capacity(visible_keys.len() + hidden_keys.len() + prev_order.len());
+    out.extend(visible_keys);
+    out.extend(hidden_keys);
+    for key in prev_order {
+        if seen.insert(key.clone()) {
+            out.push(key.clone());
+        }
+    }
+    out
+}
+
+pub(crate) fn sync_registry_promotion(
+    guid: Option<&str>,
+    exe_path: Option<&str>,
+    uid: u32,
+    promoted: bool,
+) {
+    let target_guid = guid.map(|g| g.trim().to_ascii_lowercase());
+    let target_exe = exe_path.map(normalize_path);
+    if target_guid.is_none() && target_exe.is_none() {
+        return;
+    }
+    let root_name: Vec<u16> = "Control Panel\\NotifyIconSettings\0".encode_utf16().collect();
+    let val_name: Vec<u16> = "IsPromoted\0".encode_utf16().collect();
+    let dword = if promoted { 1u32 } else { 0u32 }.to_le_bytes();
+    unsafe {
+        let mut root = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(root_name.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut root,
+        )
+        .is_err()
+        {
+            return;
+        }
+        let mut index = 0u32;
+        let mut name_buf = [0u16; 256];
+        loop {
+            let mut name_len = name_buf.len() as u32;
+            let res = RegEnumKeyExW(
+                root,
+                index,
+                Some(PWSTR(name_buf.as_mut_ptr())),
+                &mut name_len,
+                None,
+                None,
+                None,
+                None,
+            );
+            index += 1;
+            if res.is_err() {
+                break;
+            }
+            let subkey_name = &name_buf[..(name_len as usize).min(name_buf.len() - 1)];
+            let mut sub_z = Vec::with_capacity(subkey_name.len() + 1);
+            sub_z.extend_from_slice(subkey_name);
+            sub_z.push(0);
+            let mut sub = HKEY::default();
+            if RegOpenKeyExW(root, PCWSTR(sub_z.as_ptr()), Some(0), KEY_READ, &mut sub).is_ok() {
+                let matches_guid = target_guid.as_deref().is_some_and(|tg| {
+                    reg_read_string(sub, "IconGuid")
+                        .is_some_and(|g| g.trim().to_ascii_lowercase() == tg)
+                });
+                let matches_exe = !matches_guid
+                    && target_exe.as_deref().is_some_and(|te| {
+                        reg_read_string(sub, "ExecutablePath")
+                            .is_some_and(|e| resolve_known_folder_path(&e) == te)
+                            && reg_read_dword(sub, "UID") == Some(uid)
+                    });
+                let _ = RegCloseKey(sub);
+                if matches_guid || matches_exe {
+                    let mut write_sub = HKEY::default();
+                    if RegOpenKeyExW(
+                        root,
+                        PCWSTR(sub_z.as_ptr()),
+                        Some(0),
+                        KEY_SET_VALUE,
+                        &mut write_sub,
+                    )
+                    .is_ok()
+                    {
+                        let _ = RegSetValueExW(
+                            write_sub,
+                            PCWSTR(val_name.as_ptr()),
+                            Some(0),
+                            REG_DWORD,
+                            Some(&dword),
+                        );
+                        let _ = RegCloseKey(write_sub);
+                    }
+                    break;
+                }
+            }
+        }
+        let _ = RegCloseKey(root);
+    }
+    if let Ok(mut guard) = promotion_cache().lock() {
+        *guard = None;
+    }
+}
+
+pub(crate) fn list_tray(
+    visibility: &HashMap<String, bool>,
+    order: &[String],
+) -> (Vec<DockTray>, HashMap<String, TrayTarget>) {
     if super::SHOWN.load(Ordering::SeqCst) {
         ensure_started();
     }
@@ -758,10 +931,10 @@ pub(crate) fn list_tray() -> (Vec<DockTray>, HashMap<String, TrayTarget>) {
 
     if !entries.is_empty() {
         return with_promotions(|promotions| {
-            let mut icons = Vec::new();
+            let mut pairs = Vec::new();
             let mut targets = HashMap::new();
             for entry in entries {
-                if icons.len() >= 48 {
+                if pairs.len() >= 48 {
                     break;
                 }
                 if (entry.state & NIS_HIDDEN) != 0 {
@@ -772,11 +945,23 @@ pub(crate) fn list_tray() -> (Vec<DockTray>, HashMap<String, TrayTarget>) {
                     Some(g) => format!("guid:{g}"),
                     None => format!("hwnd:{:x}:{}", entry.hwnd, entry.uid),
                 };
-                let promoted = promotions.is_promoted(
+                let pref_key = tray_pref_key(
                     entry.guid.as_deref(),
                     entry.exe_path.as_deref(),
                     entry.uid,
+                    &id,
                 );
+                let promoted = visibility
+                    .get(&pref_key)
+                    .copied()
+                    .or_else(|| visibility.get(&id).copied())
+                    .unwrap_or_else(|| {
+                        promotions.is_promoted(
+                            entry.guid.as_deref(),
+                            entry.exe_path.as_deref(),
+                            entry.uid,
+                        )
+                    });
                 let icon = entry
                     .icon
                     .or_else(|| sharp_tray_icon(hwnd))
@@ -788,23 +973,32 @@ pub(crate) fn list_tray() -> (Vec<DockTray>, HashMap<String, TrayTarget>) {
                         callback: entry.callback,
                         uid: entry.uid,
                         version: entry.version,
+                        pref_key: pref_key.clone(),
+                        guid: entry.guid,
+                        exe_path: entry.exe_path,
                     },
                 );
-                icons.push(DockTray {
-                    id,
-                    tip: entry.tip,
-                    icon,
-                    hidden: !promoted,
-                });
+                pairs.push((
+                    DockTray {
+                        id,
+                        tip: entry.tip,
+                        icon,
+                        hidden: !promoted,
+                    },
+                    pref_key,
+                ));
             }
-            (icons, targets)
+            (apply_tray_order(pairs, order), targets)
         });
     }
 
-    list_legacy_tray()
+    list_legacy_tray(visibility, order)
 }
 
-fn list_legacy_tray() -> (Vec<DockTray>, HashMap<String, TrayTarget>) {
+fn list_legacy_tray(
+    visibility: &HashMap<String, bool>,
+    order: &[String],
+) -> (Vec<DockTray>, HashMap<String, TrayTarget>) {
     let mut icons = Vec::new();
     let mut targets = HashMap::new();
     unsafe {
@@ -819,7 +1013,20 @@ fn list_legacy_tray() -> (Vec<DockTray>, HashMap<String, TrayTarget>) {
             read_toolbars(overflow, true, &mut icons, &mut targets);
         }
     }
-    (icons, targets)
+    let pairs: Vec<(DockTray, String)> = icons
+        .into_iter()
+        .map(|mut icon| {
+            let key = targets
+                .get(&icon.id)
+                .map(|t| t.pref_key.clone())
+                .unwrap_or_else(|| icon.id.clone());
+            if let Some(&promoted) = visibility.get(&key).or_else(|| visibility.get(&icon.id)) {
+                icon.hidden = !promoted;
+            }
+            (icon, key)
+        })
+        .collect();
+    (apply_tray_order(pairs, order), targets)
 }
 
 #[repr(C)]
@@ -923,6 +1130,12 @@ pub(crate) fn read_toolbar(
         };
         let id = format!("{}:{}:{}", hwnd_key(toolbar), index, button.command);
         if let Some((hwnd, callback, uid)) = target {
+            let mut target_pid = 0u32;
+            unsafe {
+                let _ = GetWindowThreadProcessId(hwnd, Some(&mut target_pid));
+            }
+            let exe_path = (target_pid != 0).then(|| process_path(target_pid)).flatten();
+            let pref_key = tray_pref_key(None, exe_path.as_deref(), uid as u32, &id);
             targets.insert(
                 id.clone(),
                 TrayTarget {
@@ -930,6 +1143,9 @@ pub(crate) fn read_toolbar(
                     callback,
                     uid: uid as u32,
                     version: 0,
+                    pref_key,
+                    guid: None,
+                    exe_path,
                 },
             );
         }
@@ -1431,5 +1647,91 @@ mod tests {
         assert_eq!(g.data3, 0x444B);
         assert_eq!(g.data4, [0x89, 0x57, 0xA3, 0x77, 0x3F, 0x02, 0x20, 0x0E]);
         assert!(parse_braced_guid("not-a-guid").is_none());
+    }
+
+    #[test]
+    fn tray_pref_key_prefers_guid_then_exe_uid_then_fallback() {
+        assert_eq!(
+            tray_pref_key(
+                Some("{ABCD-1234}"),
+                Some(r"C:\App\app.exe"),
+                9,
+                "hwnd:1:9"
+            ),
+            "guid:{abcd-1234}"
+        );
+        assert_eq!(
+            tray_pref_key(None, Some("C:/App/App.exe"), 7, "hwnd:1:7"),
+            r"exe:c:\app\app.exe:7"
+        );
+        assert_eq!(tray_pref_key(None, None, 0, "hwnd:1:0"), "hwnd:1:0");
+    }
+
+    #[test]
+    fn apply_tray_order_keeps_known_order_and_appends_new_items() {
+        let item = |id: &str, hidden: bool| DockTray {
+            id: id.to_string(),
+            tip: id.to_string(),
+            icon: String::new(),
+            hidden,
+        };
+        let ordered = apply_tray_order(
+            vec![
+                (item("a", false), "k-a".into()),
+                (item("b", false), "k-b".into()),
+                (item("c", false), "k-c".into()),
+                (item("d", false), "k-d".into()),
+            ],
+            &["k-c".into(), "k-a".into()],
+        );
+        let ids: Vec<&str> = ordered.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["c", "a", "b", "d"]);
+    }
+
+    #[test]
+    fn compute_tray_move_order_handles_cross_zone_reorder_and_preserves_offline_keys() {
+        let current = vec![
+            ("v1".into(), "kv1".into(), false),
+            ("v2".into(), "kv2".into(), false),
+            ("h1".into(), "kh1".into(), true),
+            ("h2".into(), "kh2".into(), true),
+        ];
+        let prev = vec!["kv1".into(), "k-offline".into(), "kv2".into()];
+
+        // Move h1 from hidden to visible at start (index 0)
+        assert_eq!(
+            compute_tray_move_order(&current, &prev, "h1", false, Some(0)),
+            vec!["kh1", "kv1", "kv2", "kh2", "k-offline"]
+        );
+
+        // Move h1 from hidden to visible in middle (index 1)
+        assert_eq!(
+            compute_tray_move_order(&current, &prev, "h1", false, Some(1)),
+            vec!["kv1", "kh1", "kv2", "kh2", "k-offline"]
+        );
+
+        // Move h1 from hidden to visible at end (None)
+        assert_eq!(
+            compute_tray_move_order(&current, &prev, "h1", false, None),
+            vec!["kv1", "kv2", "kh1", "kh2", "k-offline"]
+        );
+
+        // Move v1 from visible to hidden at index 1
+        assert_eq!(
+            compute_tray_move_order(&current, &prev, "v1", true, Some(1)),
+            vec!["kv2", "kh1", "kv1", "kh2", "k-offline"]
+        );
+
+        // Reorder within visible (v1 moved to index 1)
+        assert_eq!(
+            compute_tray_move_order(&current, &prev, "v1", false, Some(1)),
+            vec!["kv2", "kv1", "kh1", "kh2", "k-offline"]
+        );
+
+        // Reorder within hidden (h2 moved to index 0)
+        assert_eq!(
+            compute_tray_move_order(&current, &prev, "h2", true, Some(0)),
+            vec!["kv1", "kv2", "kh2", "kh1", "k-offline"]
+        );
     }
 }

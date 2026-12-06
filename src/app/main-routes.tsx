@@ -10,6 +10,8 @@ import { CursorScreen } from "@features/cursor";
 import { DebugView } from "@features/debug";
 import { DevicesScreen } from "@features/devices";
 import { UpsScreen } from "@features/ups";
+import { ClimateScreen } from "@features/climate";
+import { PhoneScreen } from "@features/phone";
 import { DispatcherScreen } from "@features/dispatcher";
 import { LoadScreen } from "@features/load";
 import { NotesScreen } from "@features/notes";
@@ -17,6 +19,7 @@ import { ObsidianScreen } from "@features/obsidian";
 import { PanelView } from "@features/panel";
 import { ToolsView } from "@features/tools";
 import { TranslateView } from "@features/translate";
+import { ZonesView } from "@features/zones";
 import { Home } from "@pages/home";
 import { SettingsPage } from "@pages/settings";
 import { api } from "@shared/api";
@@ -34,6 +37,8 @@ const tabs: Record<Mode, ReactElement> = {
   load: <LoadTab />,
   devices: <DevicesTab />,
   ups: <UpsTab />,
+  climate: <ClimateTab />,
+  phone: <PhoneTab />,
   dispatcher: <DispatcherTab />,
   translate: <TranslateTab />,
   capture: <CaptureTab />,
@@ -45,6 +50,7 @@ const tabs: Record<Mode, ReactElement> = {
   debug: <DebugTab />,
   taskbar: <TaskbarTab />,
   panel: <PanelView />,
+  zones: <ZonesView />,
   settings: <SettingsPage />,
 };
 
@@ -147,6 +153,14 @@ function TranslateTab() {
 
 function UpsTab() {
   return <UpsScreen />;
+}
+
+function ClimateTab() {
+  return <ClimateScreen />;
+}
+
+function PhoneTab() {
+  return <PhoneScreen />;
 }
 
 function CaptureTab() {

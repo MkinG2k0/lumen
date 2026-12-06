@@ -338,6 +338,366 @@ impl DockPrefs {
     }
 }
 
+fn default_start_width() -> u32 {
+    680
+}
+
+fn default_start_height() -> u32 {
+    526
+}
+
+fn default_start_radius() -> u32 {
+    26
+}
+
+fn default_start_opacity() -> u32 {
+    88
+}
+
+fn default_start_margin() -> u32 {
+    12
+}
+
+fn default_start_align() -> String {
+    "center".into()
+}
+
+fn normalize_start_align(value: &str) -> String {
+    if value == "start" {
+        "start".into()
+    } else {
+        default_start_align()
+    }
+}
+
+fn default_start_cols() -> u32 {
+    6
+}
+
+fn default_start_collapsed_rows() -> u32 {
+    3
+}
+
+fn default_start_icon_size() -> u32 {
+    38
+}
+
+fn default_start_all_view() -> String {
+    "categories".into()
+}
+
+fn normalize_start_all_view(value: &str) -> String {
+    match value {
+        "grid" | "list" | "categories" => value.to_string(),
+        _ => default_start_all_view(),
+    }
+}
+
+fn default_start_avatar_color() -> String {
+    "#D91B5C".into()
+}
+
+fn default_start_theme() -> String {
+    "glass".into()
+}
+
+fn normalize_start_theme(value: &str) -> String {
+    match value {
+        "glass" | "windows" | "windows-light" | "lumen" | "midnight" => value.to_string(),
+        _ => default_start_theme(),
+    }
+}
+
+/// Кастомное меню «Пуск».
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StartMenuPrefs {
+    #[serde(default = "default_start_width")]
+    pub width: u32,
+    #[serde(default = "default_start_height")]
+    pub height: u32,
+    #[serde(default = "default_start_radius")]
+    pub radius: u32,
+    #[serde(default = "default_start_opacity")]
+    pub opacity: u32,
+    #[serde(default = "default_true")]
+    pub blur: bool,
+    #[serde(default = "default_start_margin")]
+    pub margin: u32,
+    #[serde(default = "default_start_align")]
+    pub align: String,
+    #[serde(default = "default_start_cols")]
+    pub pinned_cols: u32,
+    #[serde(default = "default_start_collapsed_rows")]
+    pub collapsed_rows: u32,
+    #[serde(default = "default_start_icon_size")]
+    pub icon_size: u32,
+    #[serde(default = "default_start_all_view")]
+    pub all_view: String,
+    #[serde(default = "default_true")]
+    pub show_recommended: bool,
+    #[serde(default = "default_true")]
+    pub show_view_switch: bool,
+    #[serde(default = "default_true")]
+    pub show_all_section: bool,
+    #[serde(default)]
+    pub show_search: bool,
+    #[serde(default)]
+    pub profile_name: String,
+    #[serde(default = "default_start_avatar_color")]
+    pub avatar_color: String,
+    #[serde(default = "default_true")]
+    pub quick_downloads: bool,
+    #[serde(default = "default_true")]
+    pub quick_settings: bool,
+    #[serde(default)]
+    pub quick_explorer: bool,
+    #[serde(default)]
+    pub quick_documents: bool,
+    #[serde(default)]
+    pub quick_pictures: bool,
+    #[serde(default)]
+    pub sync_dock_theme: bool,
+    #[serde(default = "default_start_theme")]
+    pub theme: String,
+    #[serde(default)]
+    pub custom_theme: Option<DockThemeColors>,
+}
+
+impl Default for StartMenuPrefs {
+    fn default() -> Self {
+        Self {
+            width: default_start_width(),
+            height: default_start_height(),
+            radius: default_start_radius(),
+            opacity: default_start_opacity(),
+            blur: true,
+            margin: default_start_margin(),
+            align: default_start_align(),
+            pinned_cols: default_start_cols(),
+            collapsed_rows: default_start_collapsed_rows(),
+            icon_size: default_start_icon_size(),
+            all_view: default_start_all_view(),
+            show_recommended: true,
+            show_view_switch: true,
+            show_all_section: true,
+            show_search: false,
+            profile_name: String::new(),
+            avatar_color: default_start_avatar_color(),
+            quick_downloads: true,
+            quick_settings: true,
+            quick_explorer: false,
+            quick_documents: false,
+            quick_pictures: false,
+            sync_dock_theme: false,
+            theme: default_start_theme(),
+            custom_theme: None,
+        }
+    }
+}
+
+impl StartMenuPrefs {
+    pub fn clamped(mut self) -> Self {
+        self.width = self.width.clamp(520, 960);
+        self.height = self.height.clamp(400, 820);
+        self.radius = self.radius.clamp(0, 40);
+        self.opacity = self.opacity.clamp(30, 100);
+        self.margin = self.margin.clamp(0, 48);
+        self.align = normalize_start_align(&self.align);
+        self.pinned_cols = self.pinned_cols.clamp(4, 8);
+        self.collapsed_rows = self.collapsed_rows.clamp(1, 5);
+        self.icon_size = self.icon_size.clamp(26, 52);
+        self.all_view = normalize_start_all_view(&self.all_view);
+        self.profile_name = self.profile_name.trim().chars().take(64).collect();
+        let avatar = self.avatar_color.trim();
+        self.avatar_color = if is_hex_color(avatar) {
+            avatar.to_ascii_uppercase()
+        } else {
+            default_start_avatar_color()
+        };
+        self.theme = normalize_start_theme(&self.theme);
+        self.custom_theme = self.custom_theme.and_then(|c| c.sanitized());
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct NormZone {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl NormZone {
+    pub fn sanitized(self) -> Option<Self> {
+        if !self.x.is_finite() || !self.y.is_finite() || !self.w.is_finite() || !self.h.is_finite()
+        {
+            return None;
+        }
+        if self.w <= 0.01 || self.h <= 0.01 {
+            return None;
+        }
+        let x = self.x.clamp(0.0, 0.99);
+        let y = self.y.clamp(0.0, 0.99);
+        let w = self.w.clamp(0.01, 1.0 - x);
+        let h = self.h.clamp(0.01, 1.0 - y);
+        Some(Self { x, y, w, h })
+    }
+}
+
+fn default_zones_layout() -> String {
+    "grid-no-space".into()
+}
+
+fn normalize_zones_layout(value: &str) -> String {
+    match value {
+        "grid-no-space" | "priority-grid" | "columns-2" | "columns-3" | "main-side"
+        | "main-stack" | "quad" | "focus" | "custom" => value.to_string(),
+        _ => default_zones_layout(),
+    }
+}
+
+fn default_zones_mode() -> String {
+    "ghost".into()
+}
+
+fn normalize_zones_mode(value: &str) -> String {
+    match value {
+        "ghost" | "live" | "instant" => value.to_string(),
+        _ => default_zones_mode(),
+    }
+}
+
+fn default_zones_duration_ms() -> u32 {
+    220
+}
+
+fn default_zones_fade_ms() -> u32 {
+    55
+}
+
+fn default_zones_blur_in_ms() -> u32 {
+    120
+}
+
+fn default_zones_unblur_ms() -> u32 {
+    160
+}
+
+fn default_zones_gap() -> u32 {
+    0
+}
+
+fn default_zones_easing() -> String {
+    "quint".into()
+}
+
+fn normalize_zones_easing(value: &str) -> String {
+    match value {
+        "quint" | "cubic" | "expo" => value.to_string(),
+        _ => default_zones_easing(),
+    }
+}
+
+fn default_zones_ghost_style() -> String {
+    "blur".into()
+}
+
+fn normalize_zones_ghost_style(value: &str) -> String {
+    match value {
+        "blur" | "glass" | "crop" | "stretch" => value.to_string(),
+        _ => default_zones_ghost_style(),
+    }
+}
+
+/// Плавное перемещение и масштабирование окон по зонам экрана.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ZonesPrefs {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_zones_layout")]
+    pub layout: String,
+    #[serde(default = "default_zones_mode")]
+    pub mode: String,
+    #[serde(default = "default_zones_ghost_style")]
+    pub ghost_style: String,
+    #[serde(default = "default_zones_duration_ms")]
+    pub duration_ms: u32,
+    #[serde(default = "default_zones_fade_ms")]
+    pub fade_ms: u32,
+    #[serde(default = "default_zones_blur_in_ms")]
+    pub blur_in_ms: u32,
+    #[serde(default = "default_zones_unblur_ms")]
+    pub unblur_ms: u32,
+    #[serde(default = "default_zones_gap")]
+    pub gap: u32,
+    #[serde(default)]
+    pub outer_gap: u32,
+    #[serde(default = "default_zones_easing")]
+    pub easing: String,
+    #[serde(default = "default_true")]
+    pub wrap: bool,
+    #[serde(default = "default_true")]
+    pub drag_shift: bool,
+    #[serde(default = "default_true")]
+    pub snap_new_windows: bool,
+    #[serde(default)]
+    pub custom_name: String,
+    #[serde(default)]
+    pub custom_zones: Vec<NormZone>,
+}
+
+impl Default for ZonesPrefs {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            layout: default_zones_layout(),
+            mode: default_zones_mode(),
+            ghost_style: default_zones_ghost_style(),
+            duration_ms: default_zones_duration_ms(),
+            fade_ms: default_zones_fade_ms(),
+            blur_in_ms: default_zones_blur_in_ms(),
+            unblur_ms: default_zones_unblur_ms(),
+            gap: default_zones_gap(),
+            outer_gap: 0,
+            easing: default_zones_easing(),
+            wrap: true,
+            drag_shift: true,
+            snap_new_windows: true,
+            custom_name: String::new(),
+            custom_zones: Vec::new(),
+        }
+    }
+}
+
+impl ZonesPrefs {
+    pub fn clamped(mut self) -> Self {
+        self.custom_zones = self
+            .custom_zones
+            .into_iter()
+            .filter_map(NormZone::sanitized)
+            .take(16)
+            .collect();
+        self.custom_name = self.custom_name.trim().chars().take(64).collect();
+        self.layout = normalize_zones_layout(&self.layout);
+        if self.layout == "custom" && self.custom_zones.is_empty() {
+            self.layout = default_zones_layout();
+        }
+        self.mode = normalize_zones_mode(&self.mode);
+        self.ghost_style = normalize_zones_ghost_style(&self.ghost_style);
+        self.duration_ms = self.duration_ms.clamp(60, 800);
+        self.fade_ms = self.fade_ms.clamp(0, 200);
+        self.blur_in_ms = self.blur_in_ms.clamp(0, 500);
+        self.unblur_ms = self.unblur_ms.clamp(0, 600);
+        self.gap = self.gap.clamp(0, 48);
+        self.outer_gap = self.outer_gap.clamp(0, 48);
+        self.easing = normalize_zones_easing(&self.easing);
+        self
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WindowPrefs {
@@ -373,6 +733,9 @@ pub struct WindowPrefs {
     /// Свой тулбар. Виден на экране, только когда `taskbar_shown == false` и `enabled`.
     #[serde(default)]
     pub dock: DockPrefs,
+    /// Кастомное меню «Пуск».
+    #[serde(default)]
+    pub start_menu: StartMenuPrefs,
     #[serde(default = "default_theme")]
     pub theme: String,
     /// Вид буфера: `grid` или `list`.
@@ -400,6 +763,18 @@ pub struct WindowPrefs {
     /// У новой установки `Default` = false, экран один раз.
     #[serde(default = "default_true")]
     pub welcomed: bool,
+    /// Переопределения видимости значков трея: устойчивый ключ -> true (видимый) / false (скрытый).
+    #[serde(default)]
+    pub dock_tray_visibility: std::collections::HashMap<String, bool>,
+    /// Порядок значков трея (список устойчивых ключей).
+    #[serde(default)]
+    pub dock_tray_order: Vec<String>,
+    /// Настройки плавного перемещения окон по зонам.
+    #[serde(default)]
+    pub zones: ZonesPrefs,
+    /// Одноразовая миграция старых хоткеев зон (Alt+←/→, Alt+[/], Win+↑/↓) на Win+←/→ и Win+PgUp/PgDn.
+    #[serde(default)]
+    pub zones_hotkeys_v2: bool,
 }
 
 impl Default for WindowPrefs {
@@ -422,6 +797,7 @@ impl Default for WindowPrefs {
             taskbar_shown: true,
             win_menu: true,
             dock: DockPrefs::default(),
+            start_menu: StartMenuPrefs::default(),
             theme: default_theme(),
             clipboard_layout: default_clipboard_layout(),
             clipboard_close_on_paste: true,
@@ -431,6 +807,10 @@ impl Default for WindowPrefs {
             ups: UpsLink::default(),
             ups_show_temperature: false,
             welcomed: false,
+            dock_tray_visibility: std::collections::HashMap::new(),
+            dock_tray_order: Vec::new(),
+            zones: ZonesPrefs::default(),
+            zones_hotkeys_v2: true,
         }
     }
 }

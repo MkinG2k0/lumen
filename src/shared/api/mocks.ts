@@ -2,6 +2,7 @@ import catalog from "../../../features.json";
 import type { PanelLayout, PanelLive, PanelStreamStatus } from "@entities/panel";
 import {
   DEFAULT_AI_ENDPOINT,
+  DEFAULT_ZONES_PREFS,
   defaultUiTheme,
   type AiConfigStatus,
   type AudioSnapshot,
@@ -20,6 +21,7 @@ import {
   type KeyStatus,
   type MachineStats,
   type Note,
+  type StartMenuPrefs,
   type WindowPrefs,
 } from "@shared/model/types";
 
@@ -67,6 +69,36 @@ function mockDefaultDock(): DockPrefs {
     accentSystem: true,
     accent: "#EABB39",
     theme: "windows",
+    customTheme: null,
+  };
+}
+
+function mockDefaultStartMenu(): StartMenuPrefs {
+  return {
+    width: 680,
+    height: 526,
+    radius: 26,
+    opacity: 88,
+    blur: true,
+    margin: 12,
+    align: "center",
+    pinnedCols: 6,
+    collapsedRows: 3,
+    iconSize: 38,
+    allView: "categories",
+    showRecommended: true,
+    showViewSwitch: true,
+    showAllSection: true,
+    showSearch: false,
+    profileName: "",
+    avatarColor: "#D91B5C",
+    quickDownloads: true,
+    quickSettings: true,
+    quickExplorer: false,
+    quickDocuments: false,
+    quickPictures: false,
+    syncDockTheme: false,
+    theme: "glass",
     customTheme: null,
   };
 }
@@ -435,6 +467,7 @@ let browserPrefs: WindowPrefs = {
   taskbarShown: true,
   winMenu: true,
   dock: mockDefaultDock(),
+  startMenu: mockDefaultStartMenu(),
   theme: defaultUiTheme(),
   clipboardLayout: "grid",
   clipboardCloseOnPaste: true,
@@ -451,6 +484,7 @@ let browserPrefs: WindowPrefs = {
     password: "",
   },
   upsShowTemperature: false,
+  zones: { ...DEFAULT_ZONES_PREFS },
 };
 
 export function getSampleWindowPrefs(): WindowPrefs {

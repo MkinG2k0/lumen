@@ -418,6 +418,8 @@ pub(crate) fn is_known_mode(mode: &str) -> bool {
             | "load"
             | "devices"
             | "ups"
+            | "climate"
+            | "phone"
             | "dispatcher"
             | "translate"
             | "capture"
@@ -429,6 +431,7 @@ pub(crate) fn is_known_mode(mode: &str) -> bool {
             | "debug"
             | "taskbar"
             | "panel"
+            | "zones"
             | "settings"
     )
 }
@@ -480,6 +483,8 @@ pub fn install_tray(app: &AppHandle) -> tauri::Result<()> {
             "clipboard" => open(app, "clipboard"),
             "audio" => open_audio(app),
             "quit" => {
+                crate::shell::winkey::restore_on_exit();
+                crate::shell::dock::start_menu::hide_immediate(app);
                 crate::shell::taskbar::restore_on_exit();
                 app.exit(0);
             }

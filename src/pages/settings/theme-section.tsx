@@ -1,24 +1,34 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { applyThemeChoice, useMainState } from "@entities/app";
 import {
   applyCustomTheme,
   applyPresetTheme,
   deleteCustomTheme,
+  previewCustomTheme,
   readActiveCustomId,
   readStoredCustomThemes,
+  restoreThemeOnStartup,
   upsertCustomTheme,
   type CustomTheme,
+  type CustomThemeColors,
 } from "@shared/lib/theme";
 import { UI_THEMES, type UiTheme } from "@shared/model/types";
-import { ExpandIcon } from "@shared/ui";
-import { ColorField, primaryButtonClass, settingsCardClass } from "./controls";
+import { EditIcon, ExpandIcon } from "@shared/ui";
+import { ColorField, ghostButtonClass, primaryButtonClass, settingsCardClass } from "./controls";
 
 const THEME_SWATCHES: Record<UiTheme, [string, string, string, string]> = {
   graphite: ["#101012", "#f4f4f5", "#2a2a2e", "#d5ddd0"],
   midnight: ["#0c1220", "#e8eefc", "#243049", "#a8c0ff"],
   ember: ["#14100e", "#f6efe8", "#332b25", "#e8c4a0"],
   chalk: ["#f4f4f5", "#18181b", "#d4d4d8", "#3f4a3c"],
+};
+
+const DEFAULT_CUSTOM_COLORS: CustomThemeColors = {
+  panel: "#101012",
+  ink: "#f4f4f5",
+  line: "#2a2a2e",
+  signal: "#d5ddd0",
 };
 
 export function ThemeSection({
@@ -32,11 +42,66 @@ export function ThemeSection({
   const [customOpen, setCustomOpen] = useState(false);
   const [customThemes, setCustomThemes] = useState<CustomTheme[]>(() => readStoredCustomThemes());
   const [activeCustomId, setActiveCustomId] = useState<string | null>(() => readActiveCustomId());
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [customName, setCustomName] = useState("");
-  const [customPanel, setCustomPanel] = useState("#101012");
-  const [customInk, setCustomInk] = useState("#f4f4f5");
-  const [customLine, setCustomLine] = useState("#2a2a2e");
-  const [customSignal, setCustomSignal] = useState("#d5ddd0");
+  const [customPanel, setCustomPanel] = useState(DEFAULT_CUSTOM_COLORS.panel);
+  const [customInk, setCustomInk] = useState(DEFAULT_CUSTOM_COLORS.ink);
+  const [customLine, setCustomLine] = useState(DEFAULT_CUSTOM_COLORS.line);
+  const [customSignal, setCustomSignal] = useState(DEFAULT_CUSTOM_COLORS.signal);
+  const previewingRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (previewingRef.current) {
+        previewingRef.current = false;
+        restoreThemeOnStartup();
+      }
+    };
+  }, []);
+
+  const resetEditor = (restore: boolean) => {
+    setEditingId(null);
+    setCustomName("");
+    setCustomPanel(DEFAULT_CUSTOM_COLORS.panel);
+    setCustomInk(DEFAULT_CUSTOM_COLORS.ink);
+    setCustomLine(DEFAULT_CUSTOM_COLORS.line);
+    setCustomSignal(DEFAULT_CUSTOM_COLORS.signal);
+    if (restore && previewingRef.current) {
+      previewingRef.current = false;
+      restoreThemeOnStartup();
+    }
+  };
+
+  const startEdit = (item: CustomTheme) => {
+    if (editingId === item.id) {
+      resetEditor(true);
+      return;
+    }
+    setEditingId(item.id);
+    setCustomOpen(true);
+    setCustomName(item.name);
+    setCustomPanel(item.panel);
+    setCustomInk(item.ink);
+    setCustomLine(item.line);
+    setCustomSignal(item.signal);
+    previewingRef.current = true;
+    previewCustomTheme(item);
+  };
+
+  const updateColor = (patch: Partial<CustomThemeColors>) => {
+    const next: CustomThemeColors = {
+      panel: patch.panel ?? customPanel,
+      ink: patch.ink ?? customInk,
+      line: patch.line ?? customLine,
+      signal: patch.signal ?? customSignal,
+    };
+    if (patch.panel !== undefined) setCustomPanel(patch.panel);
+    if (patch.ink !== undefined) setCustomInk(patch.ink);
+    if (patch.line !== undefined) setCustomLine(patch.line);
+    if (patch.signal !== undefined) setCustomSignal(patch.signal);
+    previewingRef.current = true;
+    previewCustomTheme(next);
+  };
 
   return (
     <section className={settingsCardClass}>
@@ -59,6 +124,9 @@ export function ThemeSection({
               className="flex flex-col gap-2 rounded-xl border border-line bg-surface p-2.5 text-left transition-[border-color,background-color] duration-150 hover:border-[color-mix(in_srgb,var(--color-ink)_18%,var(--color-line))] aria-pressed:border-[color-mix(in_srgb,var(--color-signal)_55%,var(--color-line))] aria-pressed:bg-[linear-gradient(180deg,var(--color-sheen),transparent_50%),var(--color-surface)] aria-pressed:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-signal)_25%,transparent)] hover:aria-pressed:border-[color-mix(in_srgb,var(--color-signal)_55%,var(--color-line))]"
               aria-pressed={pressed}
               onClick={() => {
+                previewingRef.current = false;
+                setEditingId(null);
+                setCustomName("");
                 applyPresetTheme(item.id);
                 setActiveCustomId(null);
                 run(() => applyThemeChoice(state, item.id));
@@ -85,7 +153,12 @@ export function ThemeSection({
           type="button"
           className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-0.5 py-1.5 text-left text-[11px] tracking-[0.01em] text-muted transition-[background-color] duration-150 enabled:hover:bg-[var(--color-hover)]"
           aria-expanded={customOpen}
-          onClick={() => setCustomOpen((open) => !open)}
+          onClick={() => {
+            if (customOpen && previewingRef.current) {
+              resetEditor(true);
+            }
+            setCustomOpen((open) => !open);
+          }}
         >
           <span>своя тема</span>
           <ExpandIcon open={customOpen} />
@@ -102,35 +175,68 @@ export function ThemeSection({
                 onChange={(event) => setCustomName(event.target.value)}
               />
               <div className="grid grid-cols-2 gap-2">
-                <ColorField label="фон" value={customPanel} onChange={setCustomPanel} />
-                <ColorField label="текст" value={customInk} onChange={setCustomInk} />
-                <ColorField label="линия" value={customLine} onChange={setCustomLine} />
-                <ColorField label="акцент" value={customSignal} onChange={setCustomSignal} />
+                <ColorField
+                  label="фон"
+                  value={customPanel}
+                  onChange={(panel) => updateColor({ panel })}
+                />
+                <ColorField
+                  label="текст"
+                  value={customInk}
+                  onChange={(ink) => updateColor({ ink })}
+                />
+                <ColorField
+                  label="линия"
+                  value={customLine}
+                  onChange={(line) => updateColor({ line })}
+                />
+                <ColorField
+                  label="акцент"
+                  value={customSignal}
+                  onChange={(signal) => updateColor({ signal })}
+                />
               </div>
-              <button
-                type="button"
-                className={`${primaryButtonClass} self-start`}
-                disabled={customName.trim().length === 0}
-                onClick={() => {
-                  const saved = upsertCustomTheme(customName, {
-                    panel: customPanel,
-                    ink: customInk,
-                    line: customLine,
-                    signal: customSignal,
-                  });
-                  if (!saved) {
-                    onError("Не удалось сохранить тему");
-                    return;
-                  }
-                  const list = readStoredCustomThemes();
-                  setCustomThemes(list);
-                  applyCustomTheme(saved);
-                  setActiveCustomId(saved.id);
-                  setCustomName("");
-                }}
-              >
-                Сохранить
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className={`${primaryButtonClass} self-start`}
+                  disabled={customName.trim().length === 0}
+                  onClick={() => {
+                    const saved = upsertCustomTheme(
+                      customName,
+                      {
+                        panel: customPanel,
+                        ink: customInk,
+                        line: customLine,
+                        signal: customSignal,
+                      },
+                      editingId ?? undefined,
+                    );
+                    if (!saved) {
+                      onError("Не удалось сохранить тему");
+                      return;
+                    }
+                    previewingRef.current = false;
+                    const list = readStoredCustomThemes();
+                    setCustomThemes(list);
+                    applyCustomTheme(saved);
+                    setActiveCustomId(saved.id);
+                    setEditingId(null);
+                    setCustomName("");
+                  }}
+                >
+                  Сохранить
+                </button>
+                {editingId !== null ? (
+                  <button
+                    type="button"
+                    className={ghostButtonClass}
+                    onClick={() => resetEditor(true)}
+                  >
+                    Отмена
+                  </button>
+                ) : null}
+              </div>
             </div>
 
             {customThemes.length > 0 ? (
@@ -144,6 +250,9 @@ export function ThemeSection({
                         className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-line bg-surface px-2.5 py-2 text-left transition-[border-color,background-color] duration-150 hover:border-[color-mix(in_srgb,var(--color-ink)_18%,var(--color-line))] aria-pressed:border-[color-mix(in_srgb,var(--color-signal)_55%,var(--color-line))] aria-pressed:bg-[linear-gradient(180deg,var(--color-sheen),transparent_50%),var(--color-surface)]"
                         aria-pressed={active}
                         onClick={() => {
+                          previewingRef.current = false;
+                          setEditingId(null);
+                          setCustomName("");
                           applyCustomTheme(item);
                           setActiveCustomId(item.id);
                         }}
@@ -161,10 +270,25 @@ export function ThemeSection({
                       </button>
                       <button
                         type="button"
+                        className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border-0 bg-transparent text-muted enabled:hover:bg-[var(--color-hover)] enabled:hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-signal)_16%,transparent)] aria-pressed:text-signal"
+                        aria-pressed={editingId === item.id}
+                        title={`Редактировать: ${item.name}`}
+                        aria-label={`Редактировать: ${item.name}`}
+                        onClick={() => startEdit(item)}
+                      >
+                        <EditIcon />
+                      </button>
+                      <button
+                        type="button"
                         className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border-0 bg-transparent text-[15px] text-muted enabled:hover:bg-[var(--color-hover)] enabled:hover:text-ink"
                         title={`Удалить: ${item.name}`}
                         aria-label={`Удалить: ${item.name}`}
                         onClick={() => {
+                          if (editingId === item.id) {
+                            previewingRef.current = false;
+                            setEditingId(null);
+                            setCustomName("");
+                          }
                           const list = deleteCustomTheme(item.id);
                           setCustomThemes(list);
                           setActiveCustomId(readActiveCustomId());

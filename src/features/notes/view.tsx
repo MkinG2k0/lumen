@@ -8,7 +8,7 @@ import type { NoteImageUpdate } from "./screen";
 const DRAFT_KEY = "lumen.notes.draft";
 
 const fieldClass =
-  "w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-[13px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))] resize-none";
+  "block w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-[13px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))] resize-none";
 
 const primaryClass =
   "inline-flex items-center justify-center rounded-[10px] border border-glyph-edge bg-gradient-to-b from-soft-btn to-glyph px-2.5 py-1.5 text-[12px] text-ink shadow-[inset_0_1px_0_var(--color-sheen)] transition-[border-color,background-color,color] duration-150 enabled:hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]";
@@ -137,7 +137,7 @@ export function NotesView({ notes, onAdd, onUpdate, onDelete, onCopy }: Props) {
 
   return (
     <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
-      <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
+      <section>
         {pendingImage && (
           <div className="mb-2 flex items-start gap-2">
             <button

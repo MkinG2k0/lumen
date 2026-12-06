@@ -91,17 +91,14 @@ pub fn trace(message: impl Into<String>) {
     });
 }
 
-/// Фоновый опрос: файл и терминал `tauri dev`. Кольцо экрана Debug не забивает.
+/// Фоновый опрос: только файл. Кольцо экрана Debug не забивает.
 pub fn event(message: impl Into<String>) {
     let message: String = message.into().chars().take(400).collect();
-    write_line(
-        &DebugLogLine {
-            at: now_ms(),
-            level: "debug".into(),
-            message,
-        },
-        true,
-    );
+    write_line(&DebugLogLine {
+        at: now_ms(),
+        level: "debug".into(),
+        message,
+    });
 }
 
 fn persist(line: &DebugLogLine) {
@@ -109,10 +106,10 @@ fn persist(line: &DebugLogLine) {
 }
 
 fn persist_file(line: &DebugLogLine) {
-    write_line(line, false);
+    write_line(line);
 }
 
-fn write_line(line: &DebugLogLine, mirror: bool) {
+fn write_line(line: &DebugLogLine) {
     use std::io::Write;
 
     let text = format!(
@@ -127,9 +124,6 @@ fn write_line(line: &DebugLogLine, mirror: bool) {
             let _ = file.write_all(text.as_bytes());
             let _ = file.flush();
         }
-    }
-    if cfg!(debug_assertions) && (mirror || line.level != "debug") {
-        eprint!("lumen {text}");
     }
 }
 

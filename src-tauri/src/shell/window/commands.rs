@@ -214,12 +214,17 @@ pub async fn set_hotkey(
         return Err("Неизвестное действие хоткея".into());
     }
     let normalized = hotkeys::normalize(&value);
+    let default_norm = hotkeys::normalize(hotkeys::default_hotkey(&action));
     let handle = app.clone();
     let snapshot = crate::shell::off_ui(move || {
         let state = handle.state::<AppState>();
         let snapshot = {
             let mut prefs = guard(&state.prefs);
-            let previous = prefs.hotkeys.insert(action.clone(), normalized);
+            let previous = if normalized == default_norm {
+                prefs.hotkeys.remove(&action)
+            } else {
+                prefs.hotkeys.insert(action.clone(), normalized)
+            };
             if let Err(err) = hotkeys::validate_unique(&prefs) {
                 match previous {
                     Some(old) => {
@@ -376,6 +381,7 @@ pub fn finish_welcome(
 
 #[tauri::command]
 pub fn set_feature(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     value: bool,
@@ -387,6 +393,11 @@ pub fn set_feature(
     };
     write_prefs(&state.root, &snapshot)?;
     arm_dismiss(&state);
+    if id == "zones" {
+        crate::features::zones::win_snap::sync(crate::features::zones::is_active(&snapshot));
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || hotkeys::apply(&handle));
+    }
     Ok(snapshot)
 }
 
@@ -417,7 +428,11 @@ pub async fn set_taskbar_shown(app: AppHandle, value: bool) -> Result<WindowPref
 }
 
 #[tauri::command]
-pub fn set_win_menu(state: State<'_, AppState>, value: bool) -> Result<WindowPrefs, String> {
+pub fn set_win_menu(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    value: bool,
+) -> Result<WindowPrefs, String> {
     let before = guard(&state.prefs).win_menu;
     if before != value {
         winkey::set_blocked(!value)?;
@@ -433,6 +448,10 @@ pub fn set_win_menu(state: State<'_, AppState>, value: bool) -> Result<WindowPre
         }
         guard(&state.prefs).win_menu = before;
         return Err(err);
+    }
+    if value {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || dock::start_menu::close(&handle));
     }
     Ok(snapshot)
 }

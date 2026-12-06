@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
+import { ghostButtonClass } from "@pages/settings/controls";
 import type { DockPrefs, DockThemeColors } from "@shared/model/types";
-import { ExpandIcon } from "@shared/ui";
+import { EditIcon, ExpandIcon } from "@shared/ui";
 import { ColorField, Slider, dockCardClass, dockPrimaryButtonClass } from "./controls";
 import {
   DOCK_THEMES,
@@ -32,11 +33,17 @@ export function DockThemeSection({
   const initialColors = resolveDockThemeColors(dock);
   const [customOpen, setCustomOpen] = useState(false);
   const [customThemes, setCustomThemes] = useState<CustomDockTheme[]>(() => readStoredDockThemes());
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [customName, setCustomName] = useState("");
   const [customBg, setCustomBg] = useState(initialColors.bg);
   const [customInk, setCustomInk] = useState(initialColors.ink);
   const [customSurface, setCustomSurface] = useState(initialColors.surface);
   const [customAccent, setCustomAccent] = useState(initialColors.accent);
+  const beforeEditRef = useRef<{
+    theme: string;
+    customTheme: DockThemeColors | null;
+    opacity: number;
+  } | null>(null);
 
   const syncCustomInputs = (colors: DockThemeColors) => {
     setCustomBg(colors.bg);
@@ -57,6 +64,49 @@ export function DockThemeSection({
     if (patch.surface !== undefined) setCustomSurface(patch.surface);
     if (patch.accent !== undefined) setCustomAccent(patch.accent);
     onChange({ customTheme: next });
+  };
+
+  const cancelEdit = () => {
+    if (beforeEditRef.current) {
+      const prev = beforeEditRef.current;
+      beforeEditRef.current = null;
+      syncCustomInputs(resolveDockThemeColors(prev));
+      onChange({
+        theme: prev.theme,
+        customTheme: prev.customTheme,
+        opacity: prev.opacity,
+      });
+    }
+    setEditingId(null);
+    setCustomName("");
+  };
+
+  const startEdit = (item: CustomDockTheme) => {
+    if (editingId === item.id) {
+      cancelEdit();
+      return;
+    }
+    if (!beforeEditRef.current) {
+      beforeEditRef.current = {
+        theme: dock.theme,
+        customTheme: dock.customTheme,
+        opacity: dock.opacity,
+      };
+    }
+    const colors: DockThemeColors = {
+      bg: item.bg,
+      ink: item.ink,
+      surface: item.surface,
+      accent: item.accent,
+    };
+    setEditingId(item.id);
+    setCustomOpen(true);
+    setCustomName(item.name);
+    syncCustomInputs(colors);
+    onChange({
+      customTheme: colors,
+      ...(typeof item.opacity === "number" ? { opacity: item.opacity } : {}),
+    });
   };
 
   const activeCustom = dock.customTheme
@@ -84,6 +134,9 @@ export function DockThemeSection({
               className="flex flex-col gap-2 rounded-xl border border-line bg-surface p-2.5 text-left transition-[border-color,background-color] duration-150 hover:border-[color-mix(in_srgb,var(--color-ink)_18%,var(--color-line))] aria-pressed:border-[color-mix(in_srgb,var(--color-signal)_55%,var(--color-line))] aria-pressed:bg-[linear-gradient(180deg,var(--color-sheen),transparent_50%),var(--color-surface)] aria-pressed:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-signal)_25%,transparent)] hover:aria-pressed:border-[color-mix(in_srgb,var(--color-signal)_55%,var(--color-line))]"
               aria-pressed={pressed}
               onClick={() => {
+                beforeEditRef.current = null;
+                setEditingId(null);
+                setCustomName("");
                 syncCustomInputs(item.colors);
                 onChange({ theme: item.id, customTheme: null });
               }}
@@ -109,7 +162,12 @@ export function DockThemeSection({
           type="button"
           className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-0.5 py-1.5 text-left text-[11px] tracking-[0.01em] text-muted transition-[background-color] duration-150 enabled:hover:bg-[var(--color-hover)]"
           aria-expanded={customOpen}
-          onClick={() => setCustomOpen((open) => !open)}
+          onClick={() => {
+            if (customOpen && editingId !== null) {
+              cancelEdit();
+            }
+            setCustomOpen((open) => !open);
+          }}
         >
           <span>своя тема</span>
           <ExpandIcon open={customOpen} />
@@ -160,38 +218,51 @@ export function DockThemeSection({
                   onChange={(opacity) => onChange({ opacity })}
                 />
               </div>
-              <button
-                type="button"
-                className={`${dockPrimaryButtonClass} self-start`}
-                disabled={customName.trim().length === 0}
-                onClick={() => {
-                  const saved = upsertDockTheme(
-                    customName,
-                    {
-                      bg: customBg,
-                      ink: customInk,
-                      surface: customSurface,
-                      accent: customAccent,
-                    },
-                    undefined,
-                    dock.opacity,
-                  );
-                  if (!saved) return;
-                  setCustomThemes(readStoredDockThemes());
-                  onChange({
-                    customTheme: {
-                      bg: saved.bg,
-                      ink: saved.ink,
-                      surface: saved.surface,
-                      accent: saved.accent,
-                    },
-                    opacity: saved.opacity ?? dock.opacity,
-                  });
-                  setCustomName("");
-                }}
-              >
-                Сохранить
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className={`${dockPrimaryButtonClass} self-start`}
+                  disabled={customName.trim().length === 0}
+                  onClick={() => {
+                    const saved = upsertDockTheme(
+                      customName,
+                      {
+                        bg: customBg,
+                        ink: customInk,
+                        surface: customSurface,
+                        accent: customAccent,
+                      },
+                      editingId ?? undefined,
+                      dock.opacity,
+                    );
+                    if (!saved) return;
+                    beforeEditRef.current = null;
+                    setEditingId(null);
+                    setCustomThemes(readStoredDockThemes());
+                    onChange({
+                      customTheme: {
+                        bg: saved.bg,
+                        ink: saved.ink,
+                        surface: saved.surface,
+                        accent: saved.accent,
+                      },
+                      opacity: saved.opacity ?? dock.opacity,
+                    });
+                    setCustomName("");
+                  }}
+                >
+                  Сохранить
+                </button>
+                {editingId !== null ? (
+                  <button
+                    type="button"
+                    className={ghostButtonClass}
+                    onClick={cancelEdit}
+                  >
+                    Отмена
+                  </button>
+                ) : null}
+              </div>
             </div>
 
             {customThemes.length > 0 ? (
@@ -205,6 +276,9 @@ export function DockThemeSection({
                         className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-line bg-surface px-2.5 py-2 text-left transition-[border-color,background-color] duration-150 hover:border-[color-mix(in_srgb,var(--color-ink)_18%,var(--color-line))] aria-pressed:border-[color-mix(in_srgb,var(--color-signal)_55%,var(--color-line))] aria-pressed:bg-[linear-gradient(180deg,var(--color-sheen),transparent_50%),var(--color-surface)]"
                         aria-pressed={active}
                         onClick={() => {
+                          beforeEditRef.current = null;
+                          setEditingId(null);
+                          setCustomName("");
                           const colors = {
                             bg: item.bg,
                             ink: item.ink,
@@ -238,10 +312,25 @@ export function DockThemeSection({
                       </button>
                       <button
                         type="button"
+                        className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border-0 bg-transparent text-muted enabled:hover:bg-[var(--color-hover)] enabled:hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-signal)_16%,transparent)] aria-pressed:text-signal"
+                        aria-pressed={editingId === item.id}
+                        title={`Редактировать: ${item.name}`}
+                        aria-label={`Редактировать: ${item.name}`}
+                        onClick={() => startEdit(item)}
+                      >
+                        <EditIcon />
+                      </button>
+                      <button
+                        type="button"
                         className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border-0 bg-transparent text-[15px] text-muted enabled:hover:bg-[var(--color-hover)] enabled:hover:text-ink"
                         title={`Удалить: ${item.name}`}
                         aria-label={`Удалить: ${item.name}`}
                         onClick={() => {
+                          if (editingId === item.id) {
+                            beforeEditRef.current = null;
+                            setEditingId(null);
+                            setCustomName("");
+                          }
                           const list = deleteDockTheme(item.id);
                           setCustomThemes(list);
                           if (active) onChange({ customTheme: null });

@@ -52,7 +52,9 @@ pub fn fnv(bytes: &[u8]) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{DockPrefs, DockThemeColors, Features, WindowPrefs};
+    use super::{
+        DockPrefs, DockThemeColors, Features, NormZone, StartMenuPrefs, WindowPrefs, ZonesPrefs,
+    };
 
     #[test]
     fn old_prefs_keep_the_win_menu() {
@@ -64,8 +66,80 @@ mod tests {
         assert_eq!(prefs.dock.theme, "windows");
         assert!(prefs.dock.custom_theme.is_none());
         assert!(!prefs.ups_show_temperature);
+        assert_eq!(prefs.zones.layout, "grid-no-space");
+        assert_eq!(prefs.zones.mode, "ghost");
+        assert_eq!(prefs.zones.ghost_style, "blur");
+        assert_eq!(prefs.zones.duration_ms, 220);
+        assert_eq!(prefs.zones.fade_ms, 55);
+        assert_eq!(prefs.zones.blur_in_ms, 120);
+        assert_eq!(prefs.zones.unblur_ms, 160);
+        assert_eq!(prefs.zones.gap, 0);
+        assert_eq!(prefs.zones.outer_gap, 0);
+        assert_eq!(prefs.zones.easing, "quint");
+        assert!(prefs.zones.enabled);
+        assert!(prefs.zones.wrap);
+        assert!(prefs.zones.drag_shift);
+        assert!(prefs.zones.snap_new_windows);
+        assert!(prefs.zones.custom_zones.is_empty());
         assert!(!WindowPrefs::default().welcomed);
         assert!(!WindowPrefs::default().ups_show_temperature);
+    }
+
+    #[test]
+    fn zones_defaults_and_clamps_work() {
+        let defaults = ZonesPrefs::default();
+        assert!(defaults.enabled);
+        assert_eq!(defaults.layout, "grid-no-space");
+        assert_eq!(defaults.mode, "ghost");
+        assert_eq!(defaults.ghost_style, "blur");
+        assert_eq!(defaults.duration_ms, 220);
+        assert_eq!(defaults.fade_ms, 55);
+        assert_eq!(defaults.blur_in_ms, 120);
+        assert_eq!(defaults.unblur_ms, 160);
+        assert_eq!(defaults.gap, 0);
+        assert_eq!(defaults.outer_gap, 0);
+        assert_eq!(defaults.easing, "quint");
+        assert!(defaults.wrap);
+        assert!(defaults.drag_shift);
+        assert!(defaults.snap_new_windows);
+
+        let clamped = ZonesPrefs {
+            enabled: false,
+            layout: "custom".into(),
+            mode: "invalid".into(),
+            ghost_style: "bogus".into(),
+            duration_ms: 10,
+            fade_ms: 999,
+            blur_in_ms: 999,
+            unblur_ms: 999,
+            gap: 200,
+            outer_gap: 200,
+            easing: "weird".into(),
+            wrap: false,
+            drag_shift: true,
+            snap_new_windows: true,
+            custom_name: "  My Layout  ".into(),
+            custom_zones: vec![NormZone {
+                x: 0.0,
+                y: 0.0,
+                w: 0.0,
+                h: 1.0,
+            }],
+        }
+        .clamped();
+        assert_eq!(clamped.layout, "grid-no-space");
+        assert_eq!(clamped.mode, "ghost");
+        assert_eq!(clamped.ghost_style, "blur");
+        assert_eq!(clamped.duration_ms, 60);
+        assert_eq!(clamped.fade_ms, 200);
+        assert_eq!(clamped.blur_in_ms, 500);
+        assert_eq!(clamped.unblur_ms, 600);
+        assert_eq!(clamped.gap, 48);
+        assert_eq!(clamped.outer_gap, 48);
+        assert_eq!(clamped.easing, "quint");
+        assert!(!clamped.wrap);
+        assert_eq!(clamped.custom_name, "My Layout");
+        assert!(clamped.custom_zones.is_empty());
     }
 
     #[test]
@@ -137,5 +211,62 @@ mod tests {
         }
         assert!(defaults.clone().set_flag("nope", true).is_err());
         assert!(!defaults.on("nope"));
+    }
+
+    #[test]
+    fn start_menu_defaults_and_clamps_work() {
+        let defaults = StartMenuPrefs::default();
+        assert_eq!(defaults.width, 680);
+        assert_eq!(defaults.height, 526);
+        assert_eq!(defaults.radius, 26);
+        assert_eq!(defaults.opacity, 88);
+        assert_eq!(defaults.pinned_cols, 6);
+        assert_eq!(defaults.collapsed_rows, 3);
+        assert_eq!(defaults.icon_size, 38);
+        assert_eq!(defaults.align, "center");
+        assert_eq!(defaults.all_view, "categories");
+        assert_eq!(defaults.theme, "glass");
+        assert_eq!(defaults.avatar_color, "#D91B5C");
+        assert!(!defaults.show_search);
+        assert!(defaults.quick_downloads);
+        assert!(defaults.quick_settings);
+
+        let clamped = StartMenuPrefs {
+            width: 100,
+            height: 2000,
+            radius: 99,
+            opacity: 5,
+            margin: 120,
+            align: "bogus".into(),
+            pinned_cols: 12,
+            collapsed_rows: 0,
+            icon_size: 10,
+            all_view: "weird".into(),
+            profile_name: "  Пользователь  ".into(),
+            avatar_color: "invalid".into(),
+            theme: "unknown".into(),
+            custom_theme: Some(DockThemeColors {
+                bg: "#141716".into(),
+                ink: "#F3F4F4".into(),
+                surface: "#232827".into(),
+                accent: "#D5DDD0".into(),
+            }),
+            ..StartMenuPrefs::default()
+        }
+        .clamped();
+        assert_eq!(clamped.width, 520);
+        assert_eq!(clamped.height, 820);
+        assert_eq!(clamped.radius, 40);
+        assert_eq!(clamped.opacity, 30);
+        assert_eq!(clamped.margin, 48);
+        assert_eq!(clamped.align, "center");
+        assert_eq!(clamped.pinned_cols, 8);
+        assert_eq!(clamped.collapsed_rows, 1);
+        assert_eq!(clamped.icon_size, 26);
+        assert_eq!(clamped.all_view, "categories");
+        assert_eq!(clamped.profile_name, "Пользователь");
+        assert_eq!(clamped.avatar_color, "#D91B5C");
+        assert_eq!(clamped.theme, "glass");
+        assert!(clamped.custom_theme.is_some());
     }
 }

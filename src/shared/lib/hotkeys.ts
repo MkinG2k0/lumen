@@ -8,6 +8,8 @@ export type HotkeyActionId =
   | "load.open"
   | "devices.open"
   | "ups.open"
+  | "climate.open"
+  | "phone.open"
   | "dispatcher.open"
   | "translate.open"
   | "translate.overlay"
@@ -21,7 +23,11 @@ export type HotkeyActionId =
   | "units.open"
   | "cursor.open"
   | "chat.open"
-  | "debug.open";
+  | "debug.open"
+  | "zones.prev"
+  | "zones.next"
+  | "zones.cycle_prev"
+  | "zones.cycle_next";
 
 export type HotkeySlot = {
   id: HotkeyActionId;
@@ -37,6 +43,8 @@ export const DEFAULT_HOTKEYS: Record<HotkeyActionId, string> = {
   "load.open": "",
   "devices.open": "",
   "ups.open": "",
+  "climate.open": "",
+  "phone.open": "",
   "dispatcher.open": "",
   "translate.open": "",
   "translate.overlay": "ctrl+shift+t",
@@ -51,6 +59,10 @@ export const DEFAULT_HOTKEYS: Record<HotkeyActionId, string> = {
   "cursor.open": "",
   "chat.open": "",
   "debug.open": "",
+  "zones.prev": "super+arrowleft",
+  "zones.next": "super+arrowright",
+  "zones.cycle_prev": "super+pageup",
+  "zones.cycle_next": "super+pagedown",
 };
 
 const SLOT_LABEL: Record<string, string> = {
@@ -60,6 +72,10 @@ const SLOT_LABEL: Record<string, string> = {
   "translate.copy": "Копия OCR",
   "translate.repeat": "Повтор последней",
   "translate.watch": "Наблюдение",
+  "zones.prev": "Зона влево",
+  "zones.next": "Зона вправо",
+  "zones.cycle_prev": "Предыдущее окно (в зоне)",
+  "zones.cycle_next": "Следующее окно (в зоне)",
 };
 
 const ACTION_LABELS: Record<HotkeyActionId, string> = {
@@ -69,6 +85,8 @@ const ACTION_LABELS: Record<HotkeyActionId, string> = {
   "load.open": "Нагрузка",
   "devices.open": "Устройства",
   "ups.open": "ИБП",
+  "climate.open": "Климат",
+  "phone.open": "Телефон",
   "dispatcher.open": "Диспетчер",
   "translate.open": "Перевод",
   "translate.overlay": "Перевод · область",
@@ -83,6 +101,10 @@ const ACTION_LABELS: Record<HotkeyActionId, string> = {
   "cursor.open": "Cursor",
   "chat.open": "Чат",
   "debug.open": "Debug",
+  "zones.prev": "Зоны · влево",
+  "zones.next": "Зоны · вправо",
+  "zones.cycle_prev": "Зоны · предыдущее окно",
+  "zones.cycle_next": "Зоны · следующее окно",
 };
 
 export function featureHotkeys(id: FeatureId): HotkeySlot[] {
@@ -131,7 +153,8 @@ export function normalizeHotkey(raw: string): string {
     ) {
       mods.add("super");
     } else if (!key) {
-      key = part.replace(/^key/, "");
+      const stripped = part.replace(/^key/, "");
+      key = stripped === "pgup" ? "pageup" : stripped === "pgdn" ? "pagedown" : stripped;
     }
   }
   if (!key) return "";
@@ -155,6 +178,12 @@ export function formatHotkey(raw: string): string {
       if (part === "alt") return "Alt";
       if (part === "shift") return "Shift";
       if (part === "super") return "Win";
+      if (part === "arrowleft") return "←";
+      if (part === "arrowright") return "→";
+      if (part === "arrowup") return "↑";
+      if (part === "arrowdown") return "↓";
+      if (part === "pageup") return "PgUp";
+      if (part === "pagedown") return "PgDn";
       if (part.length === 1) return part.toUpperCase();
       return part.charAt(0).toUpperCase() + part.slice(1);
     })
@@ -204,6 +233,10 @@ export function hotkeyFromKeyboardEvent(event: KeyboardEvent): string | null {
       ArrowDown: "arrowdown",
       ArrowLeft: "arrowleft",
       ArrowRight: "arrowright",
+      PageUp: "pageup",
+      PageDown: "pagedown",
+      Home: "home",
+      End: "end",
     };
     token = map[event.code] ?? "";
   }

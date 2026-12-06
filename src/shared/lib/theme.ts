@@ -269,6 +269,12 @@ function applyCustomVariables(colors: CustomThemeColors, id: string) {
   root.dataset.theme = id;
 }
 
+export function previewCustomTheme(colors: CustomThemeColors) {
+  const clean = sanitizeColors(colors);
+  if (!clean) return;
+  applyCustomVariables(clean, "custom-preview");
+}
+
 export function applyCustomTheme(theme: CustomTheme) {
   const colors = sanitizeColors(theme);
   if (!colors) return;

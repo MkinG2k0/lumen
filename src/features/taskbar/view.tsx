@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 
+import { StartMenuCustomizeView, type StartMenuPrefs } from "@features/start-menu";
 import { api, desktop } from "@shared/api";
 import { EdgePick, Flag, Pick, PlacePick, Slider, ToggleRow, dockCardClass } from "./controls";
 import { SAMPLE_DOCK, clampDock, type DockPrefs, type DockSnapshot } from "./model";
@@ -15,6 +17,9 @@ export function TaskbarView({
   onMenu,
   dock,
   onDock,
+  startMenu,
+  onStartMenu,
+  onToggleStartMenu,
 }: {
   shown: boolean;
   busy: boolean;
@@ -24,9 +29,13 @@ export function TaskbarView({
   onMenu: (value: boolean) => void;
   dock: DockPrefs;
   onDock: (value: DockPrefs) => void;
+  startMenu: StartMenuPrefs;
+  onStartMenu: (value: StartMenuPrefs) => void;
+  onToggleStartMenu: () => void;
 }) {
   const [snap, setSnap] = useState<DockSnapshot>(SAMPLE_DOCK);
   const [hidden, setHidden] = useState(false);
+  const [subTab, setSubTab] = useState<"dock" | "start">("dock");
   const locked = shown;
 
   useEffect(() => {
@@ -48,9 +57,13 @@ export function TaskbarView({
     };
     tick();
     const id = window.setInterval(tick, 900);
+    const unlisten = listen("dock-tray-changed", () => {
+      if (!stop) tick();
+    });
     return () => {
       stop = true;
       window.clearInterval(id);
+      void unlisten.then((drop) => drop());
     };
   }, []);
 
@@ -69,11 +82,49 @@ export function TaskbarView({
         pressed={!menu}
         busy={menuBusy}
         title="Кастомное меню «Пуск»"
-        detail="Включить — клавиша Win не открывает меню Windows, даже когда Lumen только в трее. Кнопка Пуск на своём тулбаре по-прежнему открывает меню. Сочетания Win+клавиша остаются."
+        detail="Включить — клавиша Win и кнопка Пуск на тулбаре открывают кастомное меню Lumen. Сочетания Win+клавиша остаются. При выходе возвращается стандартное меню Windows."
         onToggle={() => onMenu(!menu)}
       />
 
-      <section className={dockCardClass}>
+      <div className="grid grid-cols-2 gap-1 rounded-[14px] border border-line bg-surface p-1">
+        <button
+          type="button"
+          className={`rounded-[10px] border-0 py-1.5 text-[12px] font-medium transition-[background-color,color] duration-150 ${
+            subTab === "dock"
+              ? "bg-[color-mix(in_srgb,var(--color-signal)_16%,transparent)] text-signal"
+              : "bg-transparent text-muted hover:text-ink"
+          }`}
+          aria-pressed={subTab === "dock"}
+          onClick={() => setSubTab("dock")}
+        >
+          Тулбар
+        </button>
+        <button
+          type="button"
+          className={`rounded-[10px] border-0 py-1.5 text-[12px] font-medium transition-[background-color,color] duration-150 ${
+            subTab === "start"
+              ? "bg-[color-mix(in_srgb,var(--color-signal)_16%,transparent)] text-signal"
+              : "bg-transparent text-muted hover:text-ink"
+          }`}
+          aria-pressed={subTab === "start"}
+          onClick={() => setSubTab("start")}
+        >
+          Меню «Пуск»
+        </button>
+      </div>
+
+      {subTab === "start" ? (
+        <StartMenuCustomizeView
+          prefs={startMenu}
+          dock={dock}
+          enabled={!menu}
+          onEnable={() => onMenu(false)}
+          onChange={onStartMenu}
+          onToggleOpen={onToggleStartMenu}
+        />
+      ) : (
+        <>
+          <section className={dockCardClass}>
         <EdgePreview dock={dock} snap={snap} hidden={hidden} />
         <p className="px-2.5 pt-2 pb-1 text-[12px] leading-relaxed text-faint">
           {locked
@@ -281,6 +332,8 @@ export function TaskbarView({
           </div>
         </div>
       </section>
+        </>
+      )}
     </div>
   );
 }

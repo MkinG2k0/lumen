@@ -1,4 +1,5 @@
 import { useMainState } from "@entities/app";
+import { clampStartMenu } from "@features/start-menu";
 import { clampDock, TaskbarView } from "@features/taskbar";
 import { api, desktop } from "@shared/api";
 
@@ -12,6 +13,7 @@ export function TaskbarTab() {
       menu={state.winMenu}
       menuBusy={state.winMenuBusy}
       dock={state.dock}
+      startMenu={state.startMenu}
       onShown={(value) => {
         const ensureEnabled = !value && !state.dock.enabled;
         if (!desktop()) {
@@ -57,6 +59,20 @@ export function TaskbarTab() {
         if (!desktop()) return;
         void api.setDock(next).catch((reason: unknown) => {
           state.say(reason instanceof Error ? reason.message : "Тулбар не сохранился");
+        });
+      }}
+      onStartMenu={(value) => {
+        const next = clampStartMenu(value);
+        state.setStartMenu(next);
+        if (!desktop()) return;
+        void api.setStartMenu(next).catch((reason: unknown) => {
+          state.say(reason instanceof Error ? reason.message : "Меню Пуск не сохранилось");
+        });
+      }}
+      onToggleStartMenu={() => {
+        if (!desktop()) return;
+        void api.startMenuToggle().catch((reason: unknown) => {
+          state.say(reason instanceof Error ? reason.message : "Меню Пуск не открылось");
         });
       }}
     />

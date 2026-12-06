@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -12,14 +13,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::layout::prefer_saved_height;
 use super::pins::pinned_taskbar_dir;
-use super::tray::list_tray;
+use super::tray::{compute_tray_move_order, list_tray, sync_registry_promotion};
 use super::win32::{
     claim_place_seq, com_init, current_lang, focus_window, foreground_covers, net_online,
     parse_hwnd, place_dock, remembered_logical, show_placed, slide_dock, system_accent,
     volume_state, win_key,
 };
 use super::windows::{apply_order, list_windows};
-use super::{sync, tray_slot, DockLive, DockSnapshot, ORDER, REVEALED, SHOWN};
+use super::{
+    sync, tray_slot, DockLive, DockSnapshot, FLYOUT_LABEL, ORDER, REVEALED, SHOWN, TOOLS_LABEL,
+};
 use crate::core::models::{DockPrefs, WindowPrefs};
 use crate::core::state::{guard, AppState};
 use crate::shell::window;
@@ -109,7 +112,7 @@ pub async fn set_dock(app: AppHandle, value: DockPrefs) -> Result<WindowPrefs, S
     Ok(snapshot)
 }
 
-fn dock_snapshot_sync() -> DockSnapshot {
+fn dock_snapshot_sync(visibility: HashMap<String, bool>, order: Vec<String>) -> DockSnapshot {
     com_init();
     let mut apps = list_windows();
     {
@@ -117,7 +120,7 @@ fn dock_snapshot_sync() -> DockSnapshot {
         *order = apps.iter().map(|app| app.hwnd.clone()).collect();
         apps = apply_order(&mut order, apps);
     }
-    let (tray, targets) = list_tray();
+    let (tray, targets) = list_tray(&visibility, &order);
     {
         let mut slot = tray_slot().lock().unwrap_or_else(|err| err.into_inner());
         *slot = targets;
@@ -136,8 +139,15 @@ fn dock_snapshot_sync() -> DockSnapshot {
 }
 
 #[tauri::command]
-pub async fn dock_snapshot() -> Result<DockSnapshot, String> {
-    crate::shell::off_ui(dock_snapshot_sync).await
+pub async fn dock_snapshot(state: State<'_, AppState>) -> Result<DockSnapshot, String> {
+    let (visibility, order) = {
+        let prefs = guard(&state.prefs);
+        (
+            prefs.dock_tray_visibility.clone(),
+            prefs.dock_tray_order.clone(),
+        )
+    };
+    crate::shell::off_ui(move || dock_snapshot_sync(visibility, order)).await
 }
 
 #[tauri::command]
@@ -260,7 +270,18 @@ pub async fn dock_close(hwnd: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn dock_start() -> Result<(), String> {
+pub async fn dock_start(app: AppHandle) -> Result<(), String> {
+    let custom = app
+        .try_state::<AppState>()
+        .is_some_and(|state| !guard(&state.prefs).win_menu);
+    if custom {
+        let handle = app.clone();
+        crate::shell::run_on_main(&app, move || {
+            let _ = super::start_menu::toggle(&handle);
+        })
+        .await?;
+        return Ok(());
+    }
     crate::shell::off_ui(|| {
         let down = win_key(false);
         let up = win_key(true);
@@ -313,7 +334,7 @@ pub async fn dock_tray_action(app: AppHandle, id: String, action: String) -> Res
     crate::shell::off_ui(move || {
         let target = {
             let slot = tray_slot().lock().unwrap_or_else(|err| err.into_inner());
-            slot.get(&id).copied()
+            slot.get(&id).cloned()
         };
         let Some(target) = target else {
             return Ok(());
@@ -356,6 +377,69 @@ pub async fn dock_tray_action(app: AppHandle, id: String, action: String) -> Res
                         send(0x0400);
                     }
                 }
+            }
+        }
+        Ok(())
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn dock_tray_move(
+    app: AppHandle,
+    id: String,
+    hidden: bool,
+    target_index: Option<usize>,
+) -> Result<(), String> {
+    let handle = app.clone();
+    crate::shell::off_ui(move || {
+        let target = {
+            let slot = tray_slot().lock().unwrap_or_else(|err| err.into_inner());
+            slot.get(&id).cloned()
+        };
+        let Some(target) = target else {
+            return Ok(());
+        };
+        let state = handle.state::<AppState>();
+        let (prev_vis, prev_order) = {
+            let prefs = guard(&state.prefs);
+            (
+                prefs.dock_tray_visibility.clone(),
+                prefs.dock_tray_order.clone(),
+            )
+        };
+        let (icons, targets) = list_tray(&prev_vis, &prev_order);
+        let current: Vec<(String, String, bool)> = icons
+            .into_iter()
+            .map(|icon| {
+                let key = targets
+                    .get(&icon.id)
+                    .map(|t| t.pref_key.clone())
+                    .unwrap_or_else(|| icon.id.clone());
+                (icon.id, key, icon.hidden)
+            })
+            .collect();
+        let next_order =
+            compute_tray_move_order(&current, &prev_order, &id, hidden, target_index);
+
+        let snapshot = {
+            let mut prefs = guard(&state.prefs);
+            prefs
+                .dock_tray_visibility
+                .insert(target.pref_key.clone(), !hidden);
+            prefs.dock_tray_order = next_order;
+            prefs.clone()
+        };
+        window::write_prefs(&state.root, &snapshot)?;
+        sync_registry_promotion(
+            target.guid.as_deref(),
+            target.exe_path.as_deref(),
+            target.uid,
+            !hidden,
+        );
+        for label in [TOOLS_LABEL, FLYOUT_LABEL, "main"] {
+            if let Some(win) = handle.get_webview_window(label) {
+                let _ = win.emit("dock-tray-changed", ());
             }
         }
         Ok(())

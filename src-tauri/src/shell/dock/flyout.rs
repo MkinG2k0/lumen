@@ -76,6 +76,13 @@ pub(crate) fn is_open() -> bool {
         .is_some()
 }
 
+pub(crate) fn open_kind() -> Option<String> {
+    OPEN_FLYOUT
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone()
+}
+
 pub(crate) fn prev_foreground() -> Option<HWND> {
     let raw = PREV_FOREGROUND.load(Ordering::SeqCst);
     (raw != 0).then_some(HWND(raw as *mut std::ffi::c_void))
@@ -330,6 +337,12 @@ fn watch_flyout_dismiss(app: AppHandle) {
         let mut was_esc = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } < 0;
         while FLYOUT_WATCH.load(Ordering::SeqCst) == ticket && is_open() {
             std::thread::sleep(Duration::from_millis(30));
+            if super::tray_drag::is_dragging() {
+                was_left = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
+                was_right = unsafe { GetAsyncKeyState(i32::from(VK_RBUTTON.0)) } < 0;
+                was_esc = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } < 0;
+                continue;
+            }
             if !unsafe { IsWindowVisible(flyout_hwnd).as_bool() } {
                 continue;
             }
@@ -391,6 +404,7 @@ pub async fn dock_flyout_toggle(
             return false;
         }
         capture_foreground();
+        super::start_menu::close(&handle);
         super::preview_win::hide_now();
         FLYOUT_FOCUSABLE.store(false, Ordering::SeqCst);
         let align_str = align.unwrap_or_else(|| "right".into());

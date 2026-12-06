@@ -12,6 +12,7 @@ import {
   applyUpsShowTemperature,
   useMainState,
 } from "@entities/app";
+import { ZonesSettingsFields } from "@features/zones";
 import {
   actionLabel,
   featureHotkeys,
@@ -147,10 +148,10 @@ export function FeatureSettingsHost({
 
           {featureId === "ups" ? (
             <>
-              <div className="flex flex-col gap-0.5 border-t border-line pt-3">
+              <div className="-mx-1.5 flex flex-col gap-0.5 border-t border-line pt-3">
                 <button
                   type="button"
-                  className={`${rowButtonClass} !px-0`}
+                  className={rowButtonClass}
                   aria-pressed={state.upsShowTemperature}
                   onClick={() =>
                     runAction(applyUpsShowTemperature(state, !state.upsShowTemperature))
@@ -243,10 +244,10 @@ export function FeatureSettingsHost({
           ) : null}
 
           {featureId === "load" ? (
-            <div className="flex flex-col gap-0.5 border-t border-line pt-3">
+            <div className="-mx-1.5 flex flex-col gap-0.5 border-t border-line pt-3">
               <button
                 type="button"
-                className={`${rowButtonClass} !px-0`}
+                className={rowButtonClass}
                 aria-pressed={state.loadColorApps}
                 onClick={() => runAction(applyLoadColorApps(state, !state.loadColorApps))}
               >
@@ -286,24 +287,26 @@ export function FeatureSettingsHost({
                   if (event.key === "Enter") event.currentTarget.blur();
                 }}
               />
-              <button
-                type="button"
-                className={`${rowButtonClass} mt-1 !px-0`}
-                aria-pressed={state.obsidianAppendLast}
-                onClick={() =>
-                  runAction(applyObsidianAppendLast(state, !state.obsidianAppendLast))
-                }
-              >
-                <span className="min-w-0">
-                  <span className="block text-[13px] text-ink">В последнюю заметку</span>
-                  <span className="mt-1 block text-[12px] leading-relaxed text-faint">
-                    Кнопка в карточке буфера: дописать текст или фото в самую свежую .md.
+              <div className="-mx-1.5 mt-1">
+                <button
+                  type="button"
+                  className={rowButtonClass}
+                  aria-pressed={state.obsidianAppendLast}
+                  onClick={() =>
+                    runAction(applyObsidianAppendLast(state, !state.obsidianAppendLast))
+                  }
+                >
+                  <span className="min-w-0">
+                    <span className="block text-[13px] text-ink">В последнюю заметку</span>
+                    <span className="mt-1 block text-[12px] leading-relaxed text-faint">
+                      Кнопка в карточке буфера: дописать текст или фото в самую свежую .md.
+                    </span>
                   </span>
-                </span>
-                <span className={statusBadgeClass(state.obsidianAppendLast)}>
-                  {state.obsidianAppendLast ? "вкл" : "выкл"}
-                </span>
-              </button>
+                  <span className={statusBadgeClass(state.obsidianAppendLast)}>
+                    {state.obsidianAppendLast ? "вкл" : "выкл"}
+                  </span>
+                </button>
+              </div>
             </div>
           ) : null}
 
@@ -370,6 +373,12 @@ export function FeatureSettingsHost({
                 Город, язык погоды, метод расчёта намаза и настройки принтера Bambu Lab находятся в
                 окне «Кастомизация экрана» (Studio).
               </p>
+            </div>
+          ) : null}
+
+          {featureId === "zones" ? (
+            <div className="border-t border-line pt-3">
+              <ZonesSettingsFields compact onError={setLocalError} />
             </div>
           ) : null}
         </div>

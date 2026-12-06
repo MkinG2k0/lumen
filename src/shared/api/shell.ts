@@ -12,11 +12,15 @@ import type {
   DockQuickState,
   DockSnapshot,
   DockWifiNetwork,
+  FancyZonesLayout,
   FeatureId,
   Features,
+  StartMenuBoot,
+  StartMenuPrefs,
   UiTheme,
   UpsLink,
   WindowPrefs,
+  ZonesPrefs,
 } from "@shared/model/types";
 import { call, desktop } from "./client";
 import { getSampleWindowPrefs, patchSampleWindowPrefs, sampleDockSnapshot } from "./mocks";
@@ -65,6 +69,23 @@ export const shellApi = {
   setTaskbarShown: (value: boolean) => call<WindowPrefs>("set_taskbar_shown", { value }),
   setWinMenu: (value: boolean) => call<WindowPrefs>("set_win_menu", { value }),
   setDock: (value: DockPrefs) => call<WindowPrefs>("set_dock", { value }),
+  setStartMenu: (value: StartMenuPrefs) =>
+    desktop()
+      ? call<WindowPrefs>("set_start_menu", { value })
+      : Promise.resolve(patchSampleWindowPrefs({ startMenu: value })),
+  startMenuBoot: () =>
+    desktop()
+      ? call<StartMenuBoot>("start_menu_boot")
+      : Promise.resolve({
+          startMenu: getSampleWindowPrefs().startMenu!,
+          dock: getSampleWindowPrefs().dock!,
+          userName: "Камал Муталимов",
+          open: true,
+        }),
+  startMenuToggle: () =>
+    desktop() ? call<boolean>("start_menu_toggle") : Promise.resolve(true),
+  startMenuClose: () =>
+    desktop() ? call<void>("start_menu_close") : Promise.resolve(),
   dockBoot: () => call<DockLive>("dock_boot"),
   dockSnapshot: () =>
     desktop() ? call<DockSnapshot>("dock_snapshot") : Promise.resolve(sampleDockSnapshot),
@@ -77,6 +98,14 @@ export const shellApi = {
   dockTrayClick: (id: string) => call<void>("dock_tray_click", { id }),
   dockTrayAction: (id: string, action: "left" | "double" | "right") =>
     desktop() ? call<void>("dock_tray_action", { id, action }) : Promise.resolve(),
+  dockTrayMove: (id: string, hidden: boolean, targetIndex?: number) =>
+    desktop()
+      ? call<void>("dock_tray_move", { id, hidden, targetIndex: targetIndex ?? null })
+      : Promise.resolve(),
+  dockTrayDragStart: (id: string, source: "flyout" | "bar", icon?: string) =>
+    desktop()
+      ? call<void>("dock_tray_drag_start", { id, source, icon: icon ?? null })
+      : Promise.resolve(),
   dockPlace: (width: number, height: number, seq: number) =>
     call<number>("dock_place", { width, height, seq }),
   dockReveal: (open: boolean, ms: number) => call<void>("dock_reveal", { open, ms }),
@@ -316,6 +345,14 @@ export const shellApi = {
     desktop()
       ? call<WindowPrefs>("set_panel_ignored_ports", { ports })
       : Promise.resolve(patchSampleWindowPrefs({ panelIgnoredPorts: ports })),
+  setZones: (value: ZonesPrefs) =>
+    desktop()
+      ? call<WindowPrefs>("set_zones", { value })
+      : Promise.resolve(patchSampleWindowPrefs({ zones: value })),
+  zonesMove: (dir: -1 | 1) =>
+    desktop() ? call<void>("zones_move", { dir }) : Promise.resolve(),
+  zonesFancyzonesLayouts: () =>
+    desktop() ? call<FancyZonesLayout[]>("zones_fancyzones_layouts") : Promise.resolve([]),
   status: () =>
     desktop()
       ? call<{ shortcutError: string | null }>("app_status")

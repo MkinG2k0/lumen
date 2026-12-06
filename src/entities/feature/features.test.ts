@@ -11,6 +11,8 @@ const modes: Mode[] = [
   "load",
   "devices",
   "ups",
+  "climate",
+  "phone",
   "dispatcher",
   "translate",
   "capture",
@@ -22,6 +24,7 @@ const modes: Mode[] = [
   "debug",
   "taskbar",
   "panel",
+  "zones",
   "settings",
 ];
 

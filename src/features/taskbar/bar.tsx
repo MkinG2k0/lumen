@@ -3,6 +3,13 @@ import { Fragment, useEffect, useState, type CSSProperties, type Ref } from "rea
 import type { DockApp, DockFlyoutKind, DockPrefs, DockSnapshot, UpsStatus } from "@shared/model/types";
 import { dockParts, formatDockDate, formatDockTime } from "./model";
 import { deriveDockThemeVars } from "./themes";
+import { beginTrayPointerDrag } from "./tray-dnd";
+
+export type DockTrayDragState = {
+  dragId: string;
+  insertIndex: number | null;
+  chevronDrop: boolean;
+};
 
 type Props = {
   prefs: DockPrefs;
@@ -13,6 +20,9 @@ type Props = {
   side?: boolean;
   activeFlyout?: DockFlyoutKind | null;
   barRef?: Ref<HTMLDivElement>;
+  trayRef?: Ref<HTMLDivElement>;
+  chevronRef?: Ref<HTMLButtonElement>;
+  trayDrag?: DockTrayDragState | null;
   onActivate?: (hwnd: string, active: boolean) => void;
   onLaunch?: (path: string) => void;
   onClose?: (hwnd: string) => void;
@@ -22,6 +32,8 @@ type Props = {
   onSearch?: () => void;
   onTray?: (id: string) => void;
   onTrayContext?: (id: string) => void;
+  onTrayDragStart?: (id: string, icon: string) => void;
+  onTraySuppressClick?: () => void;
   onToggleHidden?: () => void;
   onOpenTray?: () => void;
   onOpenLang?: () => void;
@@ -40,6 +52,9 @@ export function DockBar({
   side = false,
   activeFlyout = null,
   barRef,
+  trayRef,
+  chevronRef,
+  trayDrag = null,
   onActivate,
   onLaunch,
   onClose,
@@ -49,6 +64,8 @@ export function DockBar({
   onSearch,
   onTray,
   onTrayContext,
+  onTrayDragStart,
+  onTraySuppressClick,
   onToggleHidden,
   onOpenTray,
   onOpenLang,
@@ -155,11 +172,15 @@ export function DockBar({
             </div>
           ) : null}
           {part === "tray" ? (
-            <div className="dock-tray">
+            <div
+              ref={trayRef}
+              className={`dock-tray${trayDrag && trayDrag.insertIndex !== null ? " is-drop-target" : ""}`}
+            >
               {prefs.tray ? (
                 <button
+                  ref={chevronRef}
                   type="button"
-                  className={`dock-sys dock-chevron${trayExpanded ? " is-open" : ""}`}
+                  className={`dock-sys dock-chevron${trayExpanded ? " is-open" : ""}${trayDrag?.chevronDrop ? " is-drop-target" : ""}`}
                   title="Скрытые значки"
                   aria-label="Скрытые значки"
                   aria-pressed={trayExpanded}
@@ -169,28 +190,46 @@ export function DockBar({
                 </button>
               ) : null}
               {prefs.tray
-                ? tray.map((icon) => (
-                    <button
-                      key={icon.id}
-                      type="button"
-                      className="dock-tray-btn"
-                      title={icon.tip || "Значок"}
-                      aria-label={icon.tip || "Значок"}
-                      onClick={() => onTray?.(icon.id)}
-                      onContextMenu={(event) => {
-                        if (!onTrayContext) return;
-                        event.preventDefault();
-                        onTrayContext(icon.id);
-                      }}
-                    >
-                      {icon.icon ? (
-                        <img src={icon.icon} alt="" draggable={false} />
-                      ) : (
-                        <span className="dock-dot" />
-                      )}
-                    </button>
+                ? tray.map((icon, idx) => (
+                    <Fragment key={icon.id}>
+                      {trayDrag?.insertIndex === idx ? (
+                        <span className="dock-tray-drop-line" aria-hidden="true" />
+                      ) : null}
+                      <button
+                        data-tray-id={icon.id}
+                        type="button"
+                        className={`dock-tray-btn${trayDrag?.dragId === icon.id ? " is-dragging" : ""}`}
+                        title={icon.tip || "Значок"}
+                        aria-label={icon.tip || "Значок"}
+                        onPointerDown={
+                          interactive && onTrayDragStart
+                            ? (event) =>
+                                beginTrayPointerDrag(
+                                  event,
+                                  () => onTrayDragStart(icon.id, icon.icon),
+                                  () => onTraySuppressClick?.(),
+                                )
+                            : undefined
+                        }
+                        onClick={() => onTray?.(icon.id)}
+                        onContextMenu={(event) => {
+                          if (!onTrayContext) return;
+                          event.preventDefault();
+                          onTrayContext(icon.id);
+                        }}
+                      >
+                        {icon.icon ? (
+                          <img src={icon.icon} alt="" draggable={false} />
+                        ) : (
+                          <span className="dock-dot" />
+                        )}
+                      </button>
+                    </Fragment>
                   ))
                 : null}
+              {prefs.tray && trayDrag?.insertIndex === tray.length ? (
+                <span className="dock-tray-drop-line" aria-hidden="true" />
+              ) : null}
               {prefs.lang ? (
                 <button
                   type="button"

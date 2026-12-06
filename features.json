@@ -32,6 +32,22 @@
     "hotkeys": [{ "id": "ups.open", "kind": "mode" }]
   },
   {
+    "id": "climate",
+    "label": "Климат",
+    "default": true,
+    "mode": "climate",
+    "background": "none",
+    "hotkeys": [{ "id": "climate.open", "kind": "mode" }]
+  },
+  {
+    "id": "phone",
+    "label": "Телефон",
+    "default": true,
+    "mode": "phone",
+    "background": "none",
+    "hotkeys": [{ "id": "phone.open", "kind": "mode" }]
+  },
+  {
     "id": "audio",
     "label": "Аудио",
     "default": true,
@@ -140,5 +156,18 @@
     "mode": "panel",
     "background": "none",
     "hotkeys": []
+  },
+  {
+    "id": "zones",
+    "label": "Зоны",
+    "default": true,
+    "mode": "zones",
+    "background": "none",
+    "hotkeys": [
+      { "id": "zones.prev", "kind": "action" },
+      { "id": "zones.next", "kind": "action" },
+      { "id": "zones.cycle_prev", "kind": "action" },
+      { "id": "zones.cycle_next", "kind": "action" }
+    ]
   }
 ]

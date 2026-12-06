@@ -10,6 +10,8 @@ export const NAV: { id: Mode; label: string }[] = [
   { id: "load", label: "Нагрузка" },
   { id: "devices", label: "Устройства" },
   { id: "ups", label: "ИБП" },
+  { id: "climate", label: "Климат" },
+  { id: "phone", label: "Телефон" },
   { id: "audio", label: "Аудио" },
   { id: "dispatcher", label: "Диспетчер" },
   { id: "translate", label: "Перевод" },
@@ -21,6 +23,7 @@ export const NAV: { id: Mode; label: string }[] = [
   { id: "debug", label: "Debug" },
   { id: "taskbar", label: "Тулбар" },
   { id: "panel", label: "Панель" },
+  { id: "zones", label: "Зоны" },
   { id: "settings", label: "Настройки" },
 ];
 

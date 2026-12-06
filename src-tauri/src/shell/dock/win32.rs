@@ -49,7 +49,9 @@ use crate::core::models::DockPrefs;
 use crate::core::state::{guard, AppState};
 
 const DOCK_BAR_SUBCLASS: usize = 0x4C55_4D44;
+const POPUP_CHROME_SUBCLASS: usize = 0x4C55_5043;
 const WM_NCCALCSIZE: u32 = 0x0083;
+const WM_NCPAINT: u32 = 0x0085;
 const WM_MOUSEACTIVATE: u32 = 0x0021;
 const WM_NCACTIVATE: u32 = 0x0086;
 const MA_NOACTIVATE: isize = 3;
@@ -290,7 +292,11 @@ pub(crate) fn arm_hotzone(app: &AppHandle) {
                 hide_at = None;
                 continue;
             }
-            if super::flyout::is_open() || super::preview_win::is_hovered() {
+            if super::flyout::is_open()
+                || super::start_menu::is_open()
+                || super::preview_win::is_hovered()
+                || super::tray_drag::is_dragging()
+            {
                 hide_at = None;
                 if !REVEALED.load(Ordering::SeqCst) {
                     REVEALED.store(true, Ordering::SeqCst);
@@ -487,15 +493,40 @@ extern "system" {
     fn SetWindowTheme(hwnd: HWND, sub_app: *const u16, sub_id: *const u16) -> i32;
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChromeSubclass {
+    Dock,
+    Popup,
+}
+
 /// Win11 рисует свернуть / развернуть / закрыть под полупрозрачным webview.
 pub(crate) fn strip_chrome(hwnd: HWND) {
     unsafe {
         let root = GetAncestor(hwnd, GA_ROOT);
-        apply_strip(if root.0.is_null() { hwnd } else { root });
+        apply_strip_opts(
+            if root.0.is_null() { hwnd } else { root },
+            true,
+            ChromeSubclass::Dock,
+        );
     }
 }
 
-fn apply_strip(hwnd: HWND) {
+pub(crate) fn strip_popup_chrome(hwnd: HWND, no_activate: bool) {
+    unsafe {
+        let root = GetAncestor(hwnd, GA_ROOT);
+        apply_strip_opts(
+            if root.0.is_null() { hwnd } else { root },
+            no_activate,
+            ChromeSubclass::Popup,
+        );
+    }
+}
+
+fn apply_strip_opts(hwnd: HWND, no_activate: bool, subclass: ChromeSubclass) {
+    match subclass {
+        ChromeSubclass::Dock => install_dock_subclass(hwnd),
+        ChromeSubclass::Popup => install_popup_subclass(hwnd),
+    }
     unsafe {
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         let stripped = (style
@@ -508,10 +539,14 @@ fn apply_strip(hwnd: HWND) {
             | WS_POPUP.0;
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         // Панель, не приложение: Win+D перебирает окна без WS_EX_TOOLWINDOW.
-        let ex_stripped = (ex
+        let mut ex_stripped = (ex
             & !(WS_EX_WINDOWEDGE.0 | WS_EX_CLIENTEDGE.0 | WS_EX_STATICEDGE.0 | WS_EX_APPWINDOW.0))
-            | WS_EX_TOOLWINDOW.0
-            | WS_EX_NOACTIVATE.0;
+            | WS_EX_TOOLWINDOW.0;
+        if no_activate {
+            ex_stripped |= WS_EX_NOACTIVATE.0;
+        } else {
+            ex_stripped &= !WS_EX_NOACTIVATE.0;
+        }
         let blanked = blank_caption(hwnd);
         if stripped != style {
             SetWindowLongPtrW(hwnd, GWL_STYLE, stripped as isize);
@@ -546,7 +581,6 @@ fn apply_strip(hwnd: HWND) {
             );
         }
     }
-    install_dock_subclass(hwnd);
 }
 
 fn blank_caption(hwnd: HWND) -> bool {
@@ -559,6 +593,11 @@ fn blank_caption(hwnd: HWND) -> bool {
 }
 
 fn subclassed_hwnds() -> &'static Mutex<HashSet<isize>> {
+    static SET: OnceLock<Mutex<HashSet<isize>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn popup_subclassed_hwnds() -> &'static Mutex<HashSet<isize>> {
     static SET: OnceLock<Mutex<HashSet<isize>>> = OnceLock::new();
     SET.get_or_init(|| Mutex::new(HashSet::new()))
 }
@@ -583,6 +622,55 @@ fn install_dock_subclass(hwnd: HWND) {
             .unwrap_or_else(|err| err.into_inner())
             .remove(&key);
     }
+}
+
+fn install_popup_subclass(hwnd: HWND) {
+    let key = hwnd.0 as isize;
+    if key == 0 {
+        return;
+    }
+    {
+        let mut set = popup_subclassed_hwnds()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if !set.insert(key) {
+            return;
+        }
+    }
+    let ok = unsafe { SetWindowSubclass(hwnd, Some(popup_chrome_proc), POPUP_CHROME_SUBCLASS, 0) };
+    if !ok.as_bool() {
+        popup_subclassed_hwnds()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .remove(&key);
+    }
+}
+
+unsafe extern "system" fn popup_chrome_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    match msg {
+        WM_NCACTIVATE => return LRESULT(1),
+        WM_NCCALCSIZE if wparam.0 != 0 => return LRESULT(0),
+        WM_NCPAINT => return LRESULT(0),
+        WM_SYSCOMMAND if wparam.0 & 0xFFF0 == SC_MINIMIZE as usize => return LRESULT(0),
+        WM_NCDESTROY => {
+            popup_subclassed_hwnds()
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .remove(&(hwnd.0 as isize));
+            unsafe {
+                let _ = RemoveWindowSubclass(hwnd, Some(popup_chrome_proc), POPUP_CHROME_SUBCLASS);
+            }
+        }
+        _ => {}
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
 unsafe extern "system" fn dock_bar_proc(

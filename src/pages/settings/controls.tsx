@@ -15,10 +15,13 @@ export const ghostButtonClass =
   "inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-transparent bg-transparent px-3 py-[7px] text-[12px] tracking-[0.01em] text-muted shadow-none transition-[border-color,background-color,color] duration-150 enabled:hover:bg-[var(--color-hover)] enabled:hover:text-ink";
 
 export const rowButtonClass =
-  "flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-2.5 py-[9px] text-left transition-[background-color] duration-150 hover:bg-[var(--color-hover)] aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)] hover:aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)]";
+  "flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-3 py-2.5 text-left transition-[background-color] duration-150 hover:bg-[var(--color-hover)] aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)] hover:aria-selected:bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),var(--color-hover-strong)]";
+
+export const cardButtonClass =
+  "flex w-full items-center justify-between gap-3 rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] px-3.5 py-3 text-left transition-[border-color,background-color] duration-150 hover:border-[color-mix(in_srgb,var(--color-ink)_18%,var(--color-line))] hover:bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-hover)]";
 
 export function statusBadgeClass(on: boolean) {
-  return `inline-flex items-center rounded-full px-[7px] py-px text-[10px] tracking-[0.01em] shrink-0 ${
+  return `inline-flex items-center rounded-full px-2 py-0.5 text-[10px] tracking-[0.01em] shrink-0 ${
     on
       ? "bg-[color-mix(in_srgb,var(--color-signal)_14%,transparent)] text-signal"
       : "bg-[var(--color-hover)] text-muted"

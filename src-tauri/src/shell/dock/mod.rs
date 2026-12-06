@@ -13,7 +13,9 @@ pub mod pins;
 pub mod preview_win;
 pub mod profiles;
 pub mod quick;
+pub mod start_menu;
 pub mod tray;
+pub mod tray_drag;
 pub mod win32;
 pub mod windows;
 
@@ -84,6 +86,7 @@ pub(crate) static RESTORING: AtomicBool = AtomicBool::new(false);
 pub(crate) const APPS_LABEL: &str = "dock";
 pub(crate) const TOOLS_LABEL: &str = "dock-tools";
 pub(crate) const FLYOUT_LABEL: &str = "dock-flyout";
+pub(crate) const START_LABEL: &str = "start-menu";
 
 #[derive(Clone, Copy)]
 pub(crate) struct Bounds {
@@ -149,12 +152,15 @@ pub(crate) fn icon_cache() -> &'static Mutex<HashMap<String, String>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct TrayTarget {
     pub(crate) hwnd: usize,
     pub(crate) callback: u32,
     pub(crate) uid: u32,
     pub(crate) version: u32,
+    pub(crate) pref_key: String,
+    pub(crate) guid: Option<String>,
+    pub(crate) exe_path: Option<String>,
 }
 
 pub(crate) fn tray_slot() -> &'static Mutex<HashMap<String, TrayTarget>> {
@@ -178,6 +184,7 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
         }
     } else {
         preview_win::hide_now();
+        tray_drag::cancel();
         tray::stop();
         flyout::close_immediate(app);
     }
@@ -205,7 +212,7 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
         dock: prefs.dock.clone(),
     };
     let _ = app.emit("dock-prefs", &live);
-    for label in [APPS_LABEL, TOOLS_LABEL, FLYOUT_LABEL] {
+    for label in [APPS_LABEL, TOOLS_LABEL, FLYOUT_LABEL, START_LABEL] {
         if let Some(dock) = app.get_webview_window(label) {
             let _ = dock.emit("dock-prefs", &live);
         }

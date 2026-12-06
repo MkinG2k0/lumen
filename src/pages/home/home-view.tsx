@@ -12,6 +12,8 @@ const COMMANDS: Command[] = [
   { title: "Нагрузка", hint: "процессор и память", mode: "load" },
   { title: "Устройства", hint: "заряд мыши и наушников", mode: "devices" },
   { title: "ИБП", hint: "сеть, батарея, нагрузка", mode: "ups" },
+  { title: "Климат", hint: "кондиционер · в разработке", mode: "climate" },
+  { title: "Телефон", hint: "фото, видео, заряд, сеть · в разработке", mode: "phone" },
   { title: "Аудио", hint: "выход и громкость · Alt+A попап", mode: "audio" },
   { title: "Диспетчер", hint: "node и порты", mode: "dispatcher" },
   { title: "Перевести текст", hint: "язык", mode: "translate" },
@@ -23,6 +25,7 @@ const COMMANDS: Command[] = [
   { title: "Debug", hint: "память, процессы, логи", mode: "debug" },
   { title: "Тулбар", hint: "свой тулбар и меню Пуск", mode: "taskbar" },
   { title: "Панель", hint: "экран на столе", mode: "panel" },
+  { title: "Зоны", hint: "плавное перемещение окон · Win+стрелки", mode: "zones" },
 ];
 
 type Row = { key: string; title: string; hint: string; run: () => void };

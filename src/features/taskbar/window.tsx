@@ -3,14 +3,15 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { api, desktop } from "@shared/api";
-import type { DockApp, DockFlyoutEvent, DockFlyoutKind, UpsStatus } from "@shared/model/types";
-import { DockBar } from "./bar";
+import type { DockApp, DockFlyoutEvent, DockFlyoutKind, DockTrayDragEvent, UpsStatus } from "@shared/model/types";
+import { DockBar, type DockTrayDragState } from "./bar";
 import { CALENDAR_FLYOUT_DEFAULT_HEIGHT, CALENDAR_FLYOUT_WIDTH } from "./flyout/calendar-flyout";
 import { LANG_FLYOUT_WIDTH, langFlyoutHeight } from "./flyout/lang-flyout";
 import { QUICK_FLYOUT_DEFAULT_HEIGHT, QUICK_FLYOUT_WIDTH } from "./flyout/quick-flyout";
 import { trayFlyoutSize } from "./flyout/tray-flyout";
 import { UPS_FLYOUT_HEIGHT, UPS_FLYOUT_WIDTH } from "./flyout/ups-flyout";
 import { SAMPLE_DOCK, clampDock, defaultDock, dockPrefsKey, edgeIsSide, type DockLive, type DockPrefs, type DockSnapshot } from "./model";
+import { adjustMoveIndex, computeBarInsertIndex, pointInRect } from "./tray-dnd";
 
 export function DockScreen() {
   if (!desktop()) {
@@ -26,17 +27,32 @@ export function DockScreen() {
 function LiveDock() {
   const role = getCurrentWindow().label === "dock-tools" ? "tools" : "apps";
   const barRef = useRef<HTMLDivElement>(null);
+  const trayRef = useRef<HTMLDivElement>(null);
+  const chevronRef = useRef<HTMLButtonElement>(null);
   const [prefs, setPrefs] = useState<DockPrefs>(defaultDock);
   const [shown, setShown] = useState(true);
   const [snap, setSnap] = useState<DockSnapshot>(SAMPLE_DOCK);
   const [hidden, setHidden] = useState(false);
   const [activeFlyout, setActiveFlyout] = useState<DockFlyoutKind | null>(null);
   const [ups, setUps] = useState<UpsStatus | null>(null);
+  const [trayDrag, setTrayDrag] = useState<DockTrayDragState | null>(null);
 
   const prefsRef = useRef(prefs);
   const shownRef = useRef(shown);
+  const snapRef = useRef(snap);
+  const activeFlyoutRef = useRef(activeFlyout);
+  const chevronOpenTimerRef = useRef<number | null>(null);
+  const suppressTrayClickUntilRef = useRef(0);
   prefsRef.current = prefs;
   shownRef.current = shown;
+  snapRef.current = snap;
+  activeFlyoutRef.current = activeFlyout;
+
+  const openTrayFlyout = () => {
+    const hiddenCount = snapRef.current.tray.filter((icon) => icon.hidden).length;
+    const { width, height } = trayFlyoutSize(hiddenCount);
+    void api.dockFlyoutToggle("tray", width, height, "left");
+  };
 
   useEffect(() => {
     if (role !== "tools") return;
@@ -95,14 +111,101 @@ function LiveDock() {
     tick();
     const snapId = window.setInterval(tick, 700);
     const prefsId = window.setInterval(pull, 5000);
+    const unlistenTrayChanged = listen("dock-tray-changed", () => {
+      if (!stop) tick();
+    });
+
+    const clearChevronTimer = () => {
+      if (chevronOpenTimerRef.current !== null) {
+        window.clearTimeout(chevronOpenTimerRef.current);
+        chevronOpenTimerRef.current = null;
+      }
+    };
+
+    const unlistenTrayDrag =
+      role === "tools"
+        ? listen<DockTrayDragEvent>("dock-tray-drag", (event) => {
+            if (stop) return;
+            const payload = event.payload;
+            const side = edgeIsSide(prefsRef.current.appsEdge);
+            const trayEl = trayRef.current;
+            const cells = trayEl
+              ? Array.from(trayEl.querySelectorAll<HTMLElement>("[data-tray-id]"))
+              : [];
+            const rects = cells.map((el) => el.getBoundingClientRect());
+            const overChevron =
+              payload.source === "bar" &&
+              chevronRef.current !== null &&
+              pointInRect(
+                chevronRef.current.getBoundingClientRect(),
+                payload.toolsX,
+                payload.toolsY,
+              );
+
+            if (payload.phase === "move") {
+              if (payload.over === "tools" && prefsRef.current.tray) {
+                if (overChevron) {
+                  setTrayDrag({ dragId: payload.id, insertIndex: null, chevronDrop: true });
+                  if (activeFlyoutRef.current !== "tray" && chevronOpenTimerRef.current === null) {
+                    chevronOpenTimerRef.current = window.setTimeout(() => {
+                      chevronOpenTimerRef.current = null;
+                      openTrayFlyout();
+                    }, 300);
+                  }
+                } else {
+                  clearChevronTimer();
+                  const insertIndex = computeBarInsertIndex(
+                    rects,
+                    payload.toolsX,
+                    payload.toolsY,
+                    side,
+                  );
+                  setTrayDrag({ dragId: payload.id, insertIndex, chevronDrop: false });
+                }
+              } else {
+                clearChevronTimer();
+                setTrayDrag({ dragId: payload.id, insertIndex: null, chevronDrop: false });
+              }
+              return;
+            }
+
+            clearChevronTimer();
+            suppressTrayClickUntilRef.current = Date.now() + 350;
+            setTrayDrag(null);
+
+            if (payload.phase === "drop" && payload.over === "tools" && prefsRef.current.tray) {
+              if (overChevron) {
+                void api.dockTrayMove(payload.id, true);
+              } else {
+                const rawIndex = computeBarInsertIndex(
+                  rects,
+                  payload.toolsX,
+                  payload.toolsY,
+                  side,
+                );
+                const fromIndex =
+                  payload.source === "bar"
+                    ? cells.findIndex((el) => el.dataset.trayId === payload.id)
+                    : -1;
+                const targetIndex =
+                  payload.source === "bar" ? adjustMoveIndex(rawIndex, fromIndex) : rawIndex;
+                void api.dockTrayMove(payload.id, false, targetIndex);
+              }
+            }
+          })
+        : null;
+
     return () => {
       stop = true;
+      clearChevronTimer();
       window.clearInterval(snapId);
       window.clearInterval(prefsId);
       void unlisten.then((drop) => drop());
       void unlistenFlyout.then((drop) => drop());
+      void unlistenTrayChanged.then((drop) => drop());
+      if (unlistenTrayDrag) void unlistenTrayDrag.then((drop) => drop());
     };
-  }, []);
+  }, [role]);
 
   const cover = snap.fullscreen && !prefs.overFullscreen;
   const visible = !shown && prefs.enabled && !cover;
@@ -230,6 +333,9 @@ function LiveDock() {
     <div className="dock-host" style={{ opacity: visible ? 1 : 0 }}>
       <DockBar
         barRef={barRef}
+        trayRef={role === "tools" ? trayRef : undefined}
+        chevronRef={role === "tools" ? chevronRef : undefined}
+        trayDrag={role === "tools" ? trayDrag : null}
         prefs={prefs}
         snapshot={snap}
         role={role}
@@ -238,12 +344,7 @@ function LiveDock() {
         interactive
         showHidden={hidden}
         onToggleHidden={() => setHidden((open) => !open)}
-        onOpenTray={() => {
-          const hiddenCount = snap.tray.filter((icon) => icon.hidden).length;
-          const count = hiddenCount > 0 ? hiddenCount : snap.tray.length;
-          const { width, height } = trayFlyoutSize(count);
-          void api.dockFlyoutToggle("tray", width, height, "left");
-        }}
+        onOpenTray={openTrayFlyout}
         onOpenLang={() => {
           void api.dockFlyoutToggle("lang", LANG_FLYOUT_WIDTH, langFlyoutHeight(2), "center");
         }}
@@ -317,7 +418,14 @@ function LiveDock() {
           void api.dockSearch();
         }}
         onTray={(id) => {
+          if (Date.now() < suppressTrayClickUntilRef.current) return;
           void api.dockTrayClick(id);
+        }}
+        onTrayDragStart={(id, icon) => {
+          void api.dockTrayDragStart(id, "bar", icon);
+        }}
+        onTraySuppressClick={() => {
+          suppressTrayClickUntilRef.current = Date.now() + 350;
         }}
       />
     </div>

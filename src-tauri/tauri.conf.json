@@ -132,6 +132,23 @@
         "dragDropEnabled": false
       },
       {
+        "label": "start-menu",
+        "title": "",
+        "url": "index.html?start-menu=1",
+        "width": 712,
+        "height": 558,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focusable": false,
+        "visible": false,
+        "shadow": false,
+        "center": false,
+        "dragDropEnabled": false
+      },
+      {
         "label": "studio",
         "title": "Кастомизация экрана",
         "url": "index.html",

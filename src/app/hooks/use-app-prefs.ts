@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 
 import { defaultFeatures, readNavOrder } from "@entities/feature";
+import { clampStartMenu, defaultStartMenu } from "@features/start-menu";
 import { clampDock, defaultDock } from "@features/taskbar";
 import { api, desktop } from "@shared/api";
 import { devLog } from "@shared/lib/dev-log";
@@ -10,8 +11,10 @@ import type { Hotkeys } from "@shared/lib/hotkeys";
 import { applyTheme, readStoredTheme, writeStoredTheme } from "@shared/lib/theme";
 import { setUpsPollMs } from "@shared/lib/ups-history";
 import {
+  clampZonesPrefs,
   defaultClipboardLayout,
   DEFAULT_UPS_LINK,
+  DEFAULT_ZONES_PREFS,
   isClipboardLayout,
   isUiTheme,
   readUpsLink,
@@ -19,9 +22,11 @@ import {
   type DockPrefs,
   type Features,
   type Mode,
+  type StartMenuPrefs,
   type UiTheme,
   type UpsLink,
   type WindowPrefs,
+  type ZonesPrefs,
 } from "@shared/model/types";
 
 const HOTKEY_HINTS_KEY = "lumen.hotkeyHints";
@@ -88,6 +93,8 @@ export function useAppPrefs(
   const [winMenu, setWinMenu] = useState(true);
   const [winMenuBusy, setWinMenuBusy] = useState(false);
   const [dock, setDock] = useState<DockPrefs>(defaultDock);
+  const [startMenu, setStartMenu] = useState<StartMenuPrefs>(defaultStartMenu);
+  const [zones, setZones] = useState<ZonesPrefs>(() => ({ ...DEFAULT_ZONES_PREFS }));
   const [features, setFeatures] = useState<Features>(defaultFeatures);
 
   useEffect(() => {
@@ -122,6 +129,8 @@ export function useAppPrefs(
       if (typeof prefs.taskbarShown === "boolean") setTaskbarShown(prefs.taskbarShown);
       setWinMenu(prefs.winMenu !== false);
       if (prefs.dock) setDock(clampDock(prefs.dock));
+      if (prefs.startMenu) setStartMenu(clampStartMenu(prefs.startMenu));
+      if (prefs.zones) setZones(clampZonesPrefs(prefs.zones));
       setFeatures({ ...defaultFeatures(), ...prefs.features });
       resolveWelcome(prefs.welcomed);
       let hints = readHotkeyHints();
@@ -236,6 +245,10 @@ export function useAppPrefs(
     setWinMenuBusy,
     dock,
     setDock,
+    startMenu,
+    setStartMenu,
+    zones,
+    setZones,
     features,
     setFeatures,
   };

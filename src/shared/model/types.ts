@@ -15,6 +15,50 @@ export type DockThemeColors = {
   accent: string;
 };
 
+export type StartMenuAlign = "center" | "start";
+export type StartMenuAllView = "categories" | "grid" | "list";
+export type StartMenuThemeId = "glass" | "windows" | "windows-light" | "lumen" | "midnight";
+
+export type StartMenuPrefs = {
+  width: number;
+  height: number;
+  radius: number;
+  opacity: number;
+  blur: boolean;
+  margin: number;
+  align: StartMenuAlign;
+  pinnedCols: number;
+  collapsedRows: number;
+  iconSize: number;
+  allView: StartMenuAllView;
+  showRecommended: boolean;
+  showViewSwitch: boolean;
+  showAllSection: boolean;
+  showSearch: boolean;
+  profileName: string;
+  avatarColor: string;
+  quickDownloads: boolean;
+  quickSettings: boolean;
+  quickExplorer: boolean;
+  quickDocuments: boolean;
+  quickPictures: boolean;
+  syncDockTheme: boolean;
+  theme: string;
+  customTheme: DockThemeColors | null;
+};
+
+export type StartMenuBoot = {
+  startMenu: StartMenuPrefs;
+  dock: DockPrefs;
+  userName: string;
+  open: boolean;
+};
+
+export type StartMenuEvent = {
+  open: boolean;
+  seq: number;
+};
+
 export type DockPrefs = {
   enabled: boolean;
   height: number;
@@ -143,6 +187,17 @@ export type DockFlyoutEvent = {
   seq: number;
 };
 
+export type DockTrayDragEvent = {
+  phase: "move" | "drop" | "cancel";
+  id: string;
+  source: "flyout" | "bar";
+  over: "tools" | "flyout" | null;
+  toolsX: number;
+  toolsY: number;
+  flyoutX: number;
+  flyoutY: number;
+};
+
 export type DockLangItem = {
   hkl: string;
   code: string;
@@ -201,6 +256,8 @@ export const MODES = [
   "load",
   "devices",
   "ups",
+  "climate",
+  "phone",
   "dispatcher",
   "translate",
   "capture",
@@ -212,6 +269,7 @@ export const MODES = [
   "debug",
   "taskbar",
   "panel",
+  "zones",
   "settings",
 ] as const;
 
@@ -443,6 +501,172 @@ export function defaultClipboardLayout(): ClipboardLayout {
   return "grid";
 }
 
+export type NormZone = {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+};
+
+export type FancyZonesLayout = {
+  name: string;
+  zones: NormZone[];
+  gap: number;
+};
+
+export const ZONES_LAYOUTS = [
+  { id: "grid-no-space", label: "Grid dev", hint: "27 · 46 · 27% · без отступов" },
+  { id: "priority-grid", label: "Приоритет", hint: "25 · 50 · 25%" },
+  { id: "columns-2", label: "Пополам", hint: "50 · 50%" },
+  { id: "columns-3", label: "Три колонки", hint: "33 · 33 · 33%" },
+  { id: "main-side", label: "Основная", hint: "65 · 35%" },
+  { id: "main-stack", label: "Стек", hint: "60% + 2 справа" },
+  { id: "quad", label: "Сетка 2×2", hint: "4 угла" },
+  { id: "focus", label: "Фокус", hint: "центр 70% + края" },
+] as const;
+
+export type ZonesLayoutId = (typeof ZONES_LAYOUTS)[number]["id"] | "custom";
+
+export const ZONES_MODES = [
+  { id: "ghost", label: "Призрак", hint: "снимок летит и масштабируется, окно меняется 1 раз" },
+  { id: "live", label: "Живое", hint: "реальное окно плавно меняет размер каждый кадр" },
+  { id: "instant", label: "Мгновенно", hint: "без анимации, сразу в зону" },
+] as const;
+
+export type ZonesAnimMode = (typeof ZONES_MODES)[number]["id"];
+
+export const ZONES_GHOST_STYLES = [
+  { id: "blur", label: "Блюр", hint: "мягкий расфокус в полёте — растяжения не видно" },
+  { id: "glass", label: "Стекло", hint: "размытый фон в цветах окна и иконка по центру" },
+  { id: "crop", label: "Шторка 1:1", hint: "без искажения шрифтов, края заливаются фоном" },
+  { id: "stretch", label: "Снимок", hint: "масштабирование кадра окна целиком" },
+] as const;
+
+export type ZonesGhostStyle = (typeof ZONES_GHOST_STYLES)[number]["id"];
+
+export const ZONES_EASINGS = [
+  { id: "quint", label: "Плавно", hint: "мягкое торможение" },
+  { id: "cubic", label: "Мягко", hint: "классический ease-out" },
+  { id: "expo", label: "Резко", hint: "быстрый старт и плавная посадка" },
+] as const;
+
+export type ZonesEasing = (typeof ZONES_EASINGS)[number]["id"];
+
+export type ZonesPrefs = {
+  enabled: boolean;
+  layout: ZonesLayoutId;
+  mode: ZonesAnimMode;
+  ghostStyle: ZonesGhostStyle;
+  durationMs: number;
+  fadeMs: number;
+  blurInMs: number;
+  unblurMs: number;
+  gap: number;
+  outerGap: number;
+  easing: ZonesEasing;
+  wrap: boolean;
+  dragShift: boolean;
+  snapNewWindows: boolean;
+  customName: string;
+  customZones: NormZone[];
+};
+
+export const DEFAULT_ZONES_PREFS: ZonesPrefs = {
+  enabled: true,
+  layout: "grid-no-space",
+  mode: "ghost",
+  ghostStyle: "blur",
+  durationMs: 220,
+  fadeMs: 55,
+  blurInMs: 120,
+  unblurMs: 160,
+  gap: 0,
+  outerGap: 0,
+  easing: "quint",
+  wrap: true,
+  dragShift: true,
+  snapNewWindows: true,
+  customName: "",
+  customZones: [],
+};
+
+function sanitizeNormZones(raw: unknown): NormZone[] {
+  if (!Array.isArray(raw)) return [];
+  const out: NormZone[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const z = item as Partial<NormZone>;
+    if (
+      typeof z.x !== "number" ||
+      typeof z.y !== "number" ||
+      typeof z.w !== "number" ||
+      typeof z.h !== "number"
+    ) {
+      continue;
+    }
+    if (!Number.isFinite(z.x) || !Number.isFinite(z.y) || !Number.isFinite(z.w) || !Number.isFinite(z.h)) {
+      continue;
+    }
+    if (z.w <= 0.01 || z.h <= 0.01) continue;
+    const x = Math.min(0.99, Math.max(0, z.x));
+    const y = Math.min(0.99, Math.max(0, z.y));
+    const w = Math.min(1 - x, Math.max(0.01, z.w));
+    const h = Math.min(1 - y, Math.max(0.01, z.h));
+    out.push({ x, y, w, h });
+    if (out.length >= 16) break;
+  }
+  return out;
+}
+
+export function clampZonesPrefs(value?: Partial<ZonesPrefs> | null): ZonesPrefs {
+  const customZones = sanitizeNormZones(value?.customZones);
+  const customName =
+    typeof value?.customName === "string" ? value.customName.trim().slice(0, 64) : "";
+  let layout: ZonesLayoutId =
+    value?.layout === "custom"
+      ? "custom"
+      : ZONES_LAYOUTS.some((item) => item.id === value?.layout)
+        ? (value!.layout as ZonesLayoutId)
+        : DEFAULT_ZONES_PREFS.layout;
+  if (layout === "custom" && customZones.length === 0) {
+    layout = DEFAULT_ZONES_PREFS.layout;
+  }
+  const mode = ZONES_MODES.some((item) => item.id === value?.mode)
+    ? (value!.mode as ZonesAnimMode)
+    : DEFAULT_ZONES_PREFS.mode;
+  const ghostStyle = ZONES_GHOST_STYLES.some((item) => item.id === value?.ghostStyle)
+    ? (value!.ghostStyle as ZonesGhostStyle)
+    : DEFAULT_ZONES_PREFS.ghostStyle;
+  const easing = ZONES_EASINGS.some((item) => item.id === value?.easing)
+    ? (value!.easing as ZonesEasing)
+    : DEFAULT_ZONES_PREFS.easing;
+  const num = (raw: number | undefined, fallback: number, min: number, max: number) =>
+    typeof raw === "number" && Number.isFinite(raw)
+      ? Math.round(Math.min(max, Math.max(min, raw)))
+      : fallback;
+  return {
+    enabled: typeof value?.enabled === "boolean" ? value.enabled : DEFAULT_ZONES_PREFS.enabled,
+    layout,
+    mode,
+    ghostStyle,
+    durationMs: num(value?.durationMs, DEFAULT_ZONES_PREFS.durationMs, 60, 800),
+    fadeMs: num(value?.fadeMs, DEFAULT_ZONES_PREFS.fadeMs, 0, 200),
+    blurInMs: num(value?.blurInMs, DEFAULT_ZONES_PREFS.blurInMs, 0, 500),
+    unblurMs: num(value?.unblurMs, DEFAULT_ZONES_PREFS.unblurMs, 0, 600),
+    gap: num(value?.gap, DEFAULT_ZONES_PREFS.gap, 0, 48),
+    outerGap: num(value?.outerGap, DEFAULT_ZONES_PREFS.outerGap, 0, 48),
+    easing,
+    wrap: value?.wrap !== false,
+    dragShift: typeof value?.dragShift === "boolean" ? value.dragShift : DEFAULT_ZONES_PREFS.dragShift,
+    snapNewWindows:
+      typeof value?.snapNewWindows === "boolean"
+        ? value.snapNewWindows
+        : DEFAULT_ZONES_PREFS.snapNewWindows,
+    customName,
+    customZones,
+  };
+}
+
 export type WindowPrefs = {
   closeOutside: boolean;
   pinned: boolean;
@@ -464,6 +688,8 @@ export type WindowPrefs = {
   winMenu?: boolean;
   /** Свой тулбар. На экране только когда панель Windows скрыта. */
   dock?: DockPrefs;
+  /** Кастомное меню «Пуск». */
+  startMenu?: StartMenuPrefs;
   theme?: string;
   clipboardLayout?: string;
   /** Попап буфера прячется после вставки. Нет поля = вкл. */
@@ -480,6 +706,8 @@ export type WindowPrefs = {
   ups?: UpsLink;
   /** ИБП: показывать температуру. Нет поля = выкл. */
   upsShowTemperature?: boolean;
+  /** Плавное перемещение и масштабирование окон по зонам. */
+  zones?: ZonesPrefs;
 };
 
 export type UpsLink = {

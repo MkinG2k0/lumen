@@ -8,7 +8,7 @@ use crate::core::catalog;
 use crate::core::models::{Features, WindowPrefs};
 use crate::core::state::{guard, AppState};
 use crate::features::translate::screen;
-use crate::shell::window;
+use crate::shell::{window, winkey};
 
 /// Сочетание вне списка действий: перезагружает зависшее окно, даже если JS не крутится.
 pub const RELOAD_SHORTCUT: &str = "ctrl+alt+r";
@@ -20,6 +20,8 @@ const ACTIONS: &[&str] = &[
     "load.open",
     "devices.open",
     "ups.open",
+    "climate.open",
+    "phone.open",
     "dispatcher.open",
     "translate.open",
     "translate.overlay",
@@ -34,6 +36,10 @@ const ACTIONS: &[&str] = &[
     "cursor.open",
     "chat.open",
     "debug.open",
+    "zones.prev",
+    "zones.next",
+    "zones.cycle_prev",
+    "zones.cycle_next",
 ];
 
 pub fn default_hotkey(action: &str) -> &'static str {
@@ -45,6 +51,10 @@ pub fn default_hotkey(action: &str) -> &'static str {
         "translate.copy" => "ctrl+shift+e",
         "translate.repeat" => "ctrl+shift+y",
         "translate.watch" => "ctrl+shift+w",
+        "zones.prev" => "super+arrowleft",
+        "zones.next" => "super+arrowright",
+        "zones.cycle_prev" => "super+pageup",
+        "zones.cycle_next" => "super+pagedown",
         _ => "",
     }
 }
@@ -73,7 +83,12 @@ pub fn normalize(raw: &str) -> String {
             "command" | "cmd" | "super" | "meta" | "win" => super_key = true,
             other => {
                 if key.is_empty() {
-                    key = other.strip_prefix("key").unwrap_or(other).to_string();
+                    let stripped = other.strip_prefix("key").unwrap_or(other);
+                    key = match stripped {
+                        "pgup" => "pageup".to_string(),
+                        "pgdn" => "pagedown".to_string(),
+                        _ => stripped.to_string(),
+                    };
                 }
             }
         }
@@ -106,12 +121,113 @@ pub fn resolve(prefs: &WindowPrefs, action: &str) -> String {
     normalize(default_hotkey(action))
 }
 
+fn to_shortcut_str(normalized: &str) -> String {
+    let mut parts: Vec<&str> = normalized.split('+').filter(|p| !p.is_empty()).collect();
+    if let Some(last) = parts.last_mut() {
+        *last = match *last {
+            "[" => "BracketLeft",
+            "]" => "BracketRight",
+            "-" => "Minus",
+            "=" => "Equal",
+            ";" => "Semicolon",
+            "'" => "Quote",
+            "`" => "Backquote",
+            "\\" => "Backslash",
+            "," => "Comma",
+            "." => "Period",
+            "/" => "Slash",
+            "arrowleft" => "ArrowLeft",
+            "arrowright" => "ArrowRight",
+            "arrowup" => "ArrowUp",
+            "arrowdown" => "ArrowDown",
+            "pageup" => "PageUp",
+            "pagedown" => "PageDown",
+            other => other,
+        };
+    }
+    parts.join("+")
+}
+
+fn token_to_vk(token: &str) -> Option<u32> {
+    match token {
+        "arrowleft" => Some(0x25),
+        "arrowup" => Some(0x26),
+        "arrowright" => Some(0x27),
+        "arrowdown" => Some(0x28),
+        "pageup" => Some(0x21),
+        "pagedown" => Some(0x22),
+        "home" => Some(0x24),
+        "end" => Some(0x23),
+        "space" => Some(0x20),
+        "enter" => Some(0x0D),
+        "tab" => Some(0x09),
+        "[" => Some(0xDB),
+        "]" => Some(0xDD),
+        "-" => Some(0xBD),
+        "=" => Some(0xBB),
+        ";" => Some(0xBA),
+        "'" => Some(0xDE),
+        "`" => Some(0xC0),
+        "\\" => Some(0xDC),
+        "," => Some(0xBC),
+        "." => Some(0xBE),
+        "/" => Some(0xBF),
+        other if other.len() == 1 => {
+            let b = other.as_bytes()[0];
+            if b.is_ascii_alphabetic() {
+                Some(u32::from(b.to_ascii_uppercase()))
+            } else if b.is_ascii_digit() {
+                Some(u32::from(b))
+            } else {
+                None
+            }
+        }
+        other if other.starts_with('f') => {
+            let n: u32 = other[1..].parse().ok()?;
+            (1..=12).contains(&n).then_some(0x70 + (n - 1))
+        }
+        _ => None,
+    }
+}
+
+pub fn parse_win_chord(normalized: &str, action: &str) -> Option<winkey::ChordBinding> {
+    let parts: Vec<&str> = normalized.split('+').filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let mut ctrl = false;
+    let mut alt = false;
+    let mut shift = false;
+    let mut has_super = false;
+    let mut vk = None;
+    for part in parts {
+        match part {
+            "ctrl" => ctrl = true,
+            "alt" => alt = true,
+            "shift" => shift = true,
+            "super" => has_super = true,
+            other => vk = token_to_vk(other),
+        }
+    }
+    if !has_super {
+        return None;
+    }
+    Some(winkey::ChordBinding {
+        ctrl,
+        alt,
+        shift,
+        vk: vk?,
+        action: action.to_string(),
+    })
+}
+
 fn shortcut_id(value: &str) -> Option<u32> {
     let normalized = normalize(value);
     if normalized.is_empty() {
         return None;
     }
-    Shortcut::from_str(&normalized).ok().map(|item| item.id())
+    let parsed = to_shortcut_str(&normalized);
+    Shortcut::from_str(&parsed).ok().map(|item| item.id())
 }
 
 pub fn validate_unique(prefs: &WindowPrefs) -> Result<(), String> {
@@ -191,19 +307,34 @@ pub fn apply(app: &AppHandle) {
 
     if let Err(err) = validate_unique(&prefs) {
         *guard(&state.shortcut_error) = Some(err);
+        let _ = winkey::set_chords(Vec::new());
         register_reload(app);
         return;
     }
 
     let mut errors = Vec::new();
+    let mut win_chords = Vec::new();
     for action in ACTIONS {
+        if action.starts_with("zones.") && !crate::features::zones::is_active(&prefs) {
+            continue;
+        }
         let value = resolve(&prefs, action);
         if value.is_empty() {
             continue;
         }
-        if let Err(err) = app.global_shortcut().register(value.as_str()) {
+        if action.starts_with("zones.") {
+            if let Some(binding) = parse_win_chord(&value, action) {
+                win_chords.push(binding);
+                continue;
+            }
+        }
+        let parsed = to_shortcut_str(&value);
+        if let Err(err) = app.global_shortcut().register(parsed.as_str()) {
             errors.push(format!("{value} ({action}): {err}"));
         }
+    }
+    if let Err(err) = winkey::set_chords(win_chords) {
+        errors.push(err);
     }
     register_reload(app);
     if !errors.is_empty() {
@@ -241,7 +372,7 @@ fn feature_on(app: &AppHandle, id: &str) -> bool {
     on
 }
 
-fn dispatch(app: &AppHandle, action: &str) {
+pub fn dispatch(app: &AppHandle, action: &str) {
     let features = app
         .try_state::<AppState>()
         .map(|state| guard(&state.prefs).features.clone())
@@ -250,8 +381,10 @@ fn dispatch(app: &AppHandle, action: &str) {
         window::open(app, &mode);
         return;
     }
-    if translate_action(action) && !feature_on(app, "translate") {
-        return;
+    if let Some(feature) = action_feature(action) {
+        if !feature_on(app, feature) {
+            return;
+        }
     }
     match action {
         "panel.toggle" => window::toggle(app),
@@ -269,6 +402,18 @@ fn dispatch(app: &AppHandle, action: &str) {
         "translate.copy" => screen::start_from_hotkey(app, screen::CaptureIntent::Copy),
         "translate.repeat" => screen::repeat_last(app),
         "translate.watch" => screen::toggle_watch(app),
+        "zones.prev" => {
+            let _ = crate::features::zones::move_active(app, -1);
+        }
+        "zones.next" => {
+            let _ = crate::features::zones::move_active(app, 1);
+        }
+        "zones.cycle_prev" => {
+            let _ = crate::features::zones::cycle_active_zone(app, -1);
+        }
+        "zones.cycle_next" => {
+            let _ = crate::features::zones::cycle_active_zone(app, 1);
+        }
         _ => {}
     }
 }
@@ -303,6 +448,12 @@ pub fn format_hotkey(raw: &str) -> String {
             "alt" => "Alt".to_string(),
             "shift" => "Shift".to_string(),
             "super" => "Win".to_string(),
+            "arrowleft" => "←".to_string(),
+            "arrowright" => "→".to_string(),
+            "arrowup" => "↑".to_string(),
+            "arrowdown" => "↓".to_string(),
+            "pageup" => "PgUp".to_string(),
+            "pagedown" => "PgDn".to_string(),
             other if other.len() == 1 => other.to_ascii_uppercase(),
             other => {
                 let mut chars = other.chars();
@@ -334,13 +485,20 @@ pub fn gated_mode(action: &str, features: &Features) -> Option<String> {
     })
 }
 
-pub fn translate_action(action: &str) -> bool {
-    catalog::hotkey(action).is_some_and(|binding| binding.kind == "action")
+pub fn action_feature(action: &str) -> Option<&'static str> {
+    catalog::hotkey(action)
+        .filter(|binding| binding.kind == "action")
+        .map(|binding| binding.feature)
+}
+
+#[cfg(test)]
+pub fn is_action(action: &str) -> bool {
+    action_feature(action).is_some()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{gated_mode, translate_action, ACTIONS};
+    use super::{format_hotkey, gated_mode, is_action, parse_win_chord, shortcut_id, ACTIONS};
     use crate::core::models::Features;
 
     #[test]
@@ -359,8 +517,54 @@ mod tests {
         assert_eq!(gated_mode("timer.open", &features).as_deref(), Some("home"));
         assert_eq!(gated_mode("panel.toggle", &features), None);
         assert_eq!(gated_mode("clipboard.open", &features), None);
-        assert!(translate_action("translate.overlay"));
-        assert!(!translate_action("translate.open"));
+        assert!(is_action("translate.overlay"));
+        assert!(is_action("zones.prev"));
+        assert!(is_action("zones.next"));
+        assert!(is_action("zones.cycle_prev"));
+        assert!(is_action("zones.cycle_next"));
+        assert!(!is_action("translate.open"));
+    }
+
+    #[test]
+    fn bracket_and_win_arrow_hotkeys_parse_and_resolve_distinct_ids() {
+        let left = shortcut_id("alt+[");
+        let right = shortcut_id("alt+]");
+        assert!(left.is_some());
+        assert!(right.is_some());
+        assert_ne!(left, right);
+
+        let w_left = shortcut_id("super+arrowleft");
+        let w_right = shortcut_id("super+arrowright");
+        let w_up = shortcut_id("super+arrowup");
+        let w_down = shortcut_id("super+arrowdown");
+        let w_pgup = shortcut_id("super+pageup");
+        let w_pgdn = shortcut_id("super+pagedown");
+        assert!(
+            w_left.is_some()
+                && w_right.is_some()
+                && w_up.is_some()
+                && w_down.is_some()
+                && w_pgup.is_some()
+                && w_pgdn.is_some()
+        );
+        assert_ne!(w_left, w_right);
+        assert_ne!(w_up, w_down);
+        assert_ne!(w_left, w_up);
+        assert_ne!(w_pgup, w_pgdn);
+        assert_ne!(w_pgup, w_left);
+
+        let chord_left = parse_win_chord("super+arrowleft", "zones.prev").expect("left chord");
+        assert_eq!(chord_left.vk, 0x25);
+        assert!(!chord_left.ctrl && !chord_left.alt && !chord_left.shift);
+        let chord_pgup = parse_win_chord("super+pageup", "zones.cycle_prev").expect("pgup chord");
+        assert_eq!(chord_pgup.vk, 0x21);
+        let chord_pgdn =
+            parse_win_chord("super+pagedown", "zones.cycle_next").expect("pgdn chord");
+        assert_eq!(chord_pgdn.vk, 0x22);
+        assert!(parse_win_chord("alt+[", "zones.prev").is_none());
+        assert_eq!(format_hotkey("super+arrowleft"), "Win+←");
+        assert_eq!(format_hotkey("super+pageup"), "Win+PgUp");
+        assert_eq!(format_hotkey("super+pagedown"), "Win+PgDn");
     }
 
     #[test]
@@ -386,7 +590,7 @@ mod tests {
             if *action == "panel.toggle"
                 || *action == "clipboard.open"
                 || *action == "audio.open"
-                || translate_action(action)
+                || is_action(action)
             {
                 assert_eq!(gated_mode(action, &Features::default()), None, "{action}");
             } else {

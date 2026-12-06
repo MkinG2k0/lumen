@@ -7,3 +7,4 @@ pub mod panel;
 pub mod system;
 pub mod translate;
 pub mod ups;
+pub mod zones;

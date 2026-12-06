@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
+use serde::Serialize;
 use tauri::State;
 
 use crate::core::models::{new_id, now_ms, Note};
@@ -158,8 +159,27 @@ pub(crate) fn delete_note(notes: &mut Vec<Note>, root: &Path, id: &str) {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskNote<'a> {
+    id: &'a str,
+    text: &'a str,
+    created_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image_file: Option<&'a str>,
+}
+
 fn write_notes(root: &Path, notes: &[Note]) -> Result<(), String> {
-    let bytes = serde_json::to_vec_pretty(notes).map_err(|e| e.to_string())?;
+    let disk: Vec<DiskNote<'_>> = notes
+        .iter()
+        .map(|note| DiskNote {
+            id: &note.id,
+            text: &note.text,
+            created_at: note.created_at,
+            image_file: note.image_file.as_deref(),
+        })
+        .collect();
+    let bytes = serde_json::to_vec_pretty(&disk).map_err(|e| e.to_string())?;
     std::fs::write(root.join("notes.json"), bytes).map_err(|e| e.to_string())
 }
 
@@ -184,6 +204,9 @@ pub fn notes_add(
     crate::core::catalog::require(&state, "notes")?;
     let has_image = image.is_some();
     let text = note_content(&text, has_image)?;
+    if let Some(raw) = image.as_deref() {
+        normalize_note_image(raw)?;
+    }
     let mut bag = guard(&notes.notes);
     let id = insert_note(&mut bag, text);
     if let Some(raw) = image {
@@ -234,7 +257,11 @@ pub fn notes_delete(
 
 #[cfg(test)]
 mod tests {
-    use super::{delete_note, insert_note, load, note_content, update_note, write_notes};
+    use base64::Engine;
+
+    use super::{
+        delete_note, enrich_note, insert_note, load, note_content, update_note, write_notes,
+    };
 
     #[test]
     fn blank_note_is_rejected() {
@@ -272,5 +299,50 @@ mod tests {
         }
         assert_eq!(notes.len(), 200);
         assert_eq!(notes[0].text, "204");
+    }
+
+    #[test]
+    fn enriched_note_serializes_image_for_ipc_but_not_on_disk() {
+        let root = std::env::temp_dir().join(format!("lumen-notes-image-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut notes = Vec::new();
+        let plain_id = insert_note(&mut notes, "plain".into());
+        let plain_json = serde_json::to_value(&notes[0]).unwrap();
+        assert_eq!(plain_json.get("id").and_then(|v| v.as_str()), Some(plain_id.as_str()));
+        assert!(plain_json.get("image").is_none());
+        assert!(plain_json.get("imageFile").is_none());
+
+        let img_id = insert_note(&mut notes, "with photo".into());
+        let raw_b64 = base64::engine::general_purpose::STANDARD.encode([0xFF, 0xD8, 0xFF, 0xD9]);
+        update_note(&mut notes, &root, &img_id, "with photo".into(), Some(raw_b64.clone()), false)
+            .unwrap();
+
+        enrich_note(&root, &mut notes[0]);
+        let ipc_json = serde_json::to_value(&notes[0]).unwrap();
+        assert_eq!(
+            ipc_json.get("image").and_then(|v| v.as_str()),
+            Some(format!("data:image/jpeg;base64,{raw_b64}").as_str())
+        );
+
+        write_notes(&root, &notes).unwrap();
+        let disk_bytes = std::fs::read(root.join("notes.json")).unwrap();
+        let disk_json: serde_json::Value = serde_json::from_slice(&disk_bytes).unwrap();
+        let disk_entry = disk_json.as_array().unwrap().first().unwrap();
+        assert!(disk_entry.get("imageFile").is_some());
+        assert!(disk_entry.get("image").is_none());
+
+        let mut loaded = load(&root);
+        assert!(loaded[0].image.is_none());
+        assert!(loaded[0].image_file.is_some());
+        enrich_note(&root, &mut loaded[0]);
+        let reloaded_ipc = serde_json::to_value(&loaded[0]).unwrap();
+        assert_eq!(
+            reloaded_ipc.get("image").and_then(|v| v.as_str()),
+            Some(format!("data:image/jpeg;base64,{raw_b64}").as_str())
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

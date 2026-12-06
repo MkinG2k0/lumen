@@ -62,6 +62,26 @@ function featurePaths(id: FeatureId): ReactNode {
           <path d="M10 13h4" />
         </>
       );
+    case "climate":
+      return (
+        <>
+          <path d="M12 2v20" />
+          <path d="M2 12h20" />
+          <path d="m4.93 4.93 14.14 14.14" />
+          <path d="m19.07 4.93-14.14 14.14" />
+          <path d="m9 4 3 3 3-3" />
+          <path d="m9 20 3-3 3 3" />
+          <path d="m4 9 3 3-3 3" />
+          <path d="m20 9-3 3 3 3" />
+        </>
+      );
+    case "phone":
+      return (
+        <>
+          <rect x="6" y="2" width="12" height="20" rx="2.5" />
+          <path d="M10.5 18h3" />
+        </>
+      );
     case "dispatcher":
       return (
         <>
@@ -165,6 +185,14 @@ function featurePaths(id: FeatureId): ReactNode {
           <path d="M12 17v4" />
         </>
       );
+    case "zones":
+      return (
+        <>
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <path d="M8.5 4v16" />
+          <path d="M15.5 4v16" />
+        </>
+      );
   }
 }
 
@@ -175,6 +203,8 @@ function modePaths(mode: Mode): ReactNode {
     case "load":
     case "devices":
     case "ups":
+    case "climate":
+    case "phone":
     case "dispatcher":
     case "translate":
     case "capture":
@@ -185,6 +215,7 @@ function modePaths(mode: Mode): ReactNode {
     case "debug":
     case "taskbar":
     case "panel":
+    case "zones":
       return featurePaths(mode);
     case "tools":
       return (
@@ -303,6 +334,15 @@ export function CheckIcon() {
   return (
     <Glyph>
       <path d="M20 6 9 17l-5-5" />
+    </Glyph>
+  );
+}
+
+export function EditIcon() {
+  return (
+    <Glyph>
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
     </Glyph>
   );
 }

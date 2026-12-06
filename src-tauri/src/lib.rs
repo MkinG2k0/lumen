@@ -12,7 +12,7 @@ use core::state::{
     guard, AppState, CaptureState, ChatState, ClipboardState, CursorState, GrokState, NotesState,
     PanelState, StatsState,
 };
-use features::{audio, clipboard, devices, ups};
+use features::{audio, clipboard, devices, ups, zones};
 use features::ai::{chat, config as ai, cursor as cursorinfo, grok};
 use features::notes::{obsidian, vault};
 use features::panel::{bambu, layout as panel_layout, profiles as panel_profiles, serial as panel, stream as panel_stream};
@@ -148,7 +148,7 @@ pub fn run() {
                 });
             }
 
-            for label in ["dock", "dock-tools", "dock-flyout"] {
+            for label in ["dock", "dock-tools", "dock-flyout", "start-menu"] {
                 let Some(dock) = app.get_webview_window(label) else {
                     continue;
                 };
@@ -159,10 +159,26 @@ pub fn run() {
                         api.prevent_close();
                         if name == "dock-flyout" {
                             dock::flyout::close(&handle);
+                        } else if name == "start-menu" {
+                            dock::start_menu::close(&handle);
                         } else if let Some(window) = handle.get_webview_window(&name) {
                             let _ = window.hide();
                         }
                     }
+                });
+            }
+
+            {
+                let tap_handle = app.handle().clone();
+                winkey::set_on_tap(move || {
+                    let handle = tap_handle.clone();
+                    let _ = tap_handle.run_on_main_thread(move || {
+                        let _ = dock::start_menu::toggle(&handle);
+                    });
+                });
+                let chord_handle = app.handle().clone();
+                winkey::set_on_chord(move |action| {
+                    hotkeys::dispatch(&chord_handle, action);
                 });
             }
 
@@ -194,6 +210,7 @@ pub fn run() {
             debug::note("info", format!("старт Lumen {}", env!("CARGO_PKG_VERSION")));
             clipboard::spawn(app.handle().clone());
             audio::spawn(app.handle().clone());
+            zones::spawn(app.handle().clone());
             stats::spawn(app.handle().clone());
             ups::spawn(app.handle().clone());
             panel::spawn(app.handle().clone());
@@ -317,6 +334,8 @@ pub fn run() {
             shell::dock::commands::dock_search,
             shell::dock::commands::dock_tray_click,
             shell::dock::commands::dock_tray_action,
+            shell::dock::commands::dock_tray_move,
+            shell::dock::tray_drag::dock_tray_drag_start,
             shell::dock::commands::dock_place,
             shell::dock::commands::dock_reveal,
             shell::dock::commands::set_dock,
@@ -326,6 +345,10 @@ pub fn run() {
             shell::dock::flyout::dock_flyout_focusable,
             shell::dock::flyout::dock_flyout_state,
             shell::dock::flyout::dock_open_settings,
+            shell::dock::start_menu::start_menu_boot,
+            shell::dock::start_menu::set_start_menu,
+            shell::dock::start_menu::start_menu_toggle,
+            shell::dock::start_menu::start_menu_close,
             shell::dock::preview_win::dock_preview_show,
             shell::dock::preview_win::dock_preview_hide,
             shell::dock::lang::dock_lang_list,
@@ -354,6 +377,10 @@ pub fn run() {
             shell::window::commands::set_ups_show_temperature,
             shell::window::commands::set_panel_ignored_ports,
             shell::window::commands::app_status,
+            zones::set_zones,
+            zones::zones_move,
+            zones::zones_cycle,
+            zones::zones_fancyzones_layouts,
         ])
         .build(tauri::generate_context!())
         .expect("lumen")
@@ -365,6 +392,7 @@ pub fn run() {
                     let block_menu = !prefs.win_menu;
                     let root = state.root.clone();
                     taskbar::boot(&root, show);
+                    zones::boot(zones::is_active(&prefs));
                     dock::sync(app, &prefs);
                     if block_menu {
                         if let Err(err) = winkey::set_blocked(true) {
@@ -374,11 +402,17 @@ pub fn run() {
                 }
             }
             tauri::RunEvent::ExitRequested { .. } => {
+                winkey::restore_on_exit();
+                zones::shutdown();
+                dock::start_menu::hide_immediate(app);
                 taskbar::restore_on_exit();
             }
             tauri::RunEvent::Exit => {
                 winkey::shutdown();
+                zones::shutdown();
+                dock::start_menu::hide_immediate(app);
                 dock::preview_win::shutdown();
+                dock::tray_drag::cancel();
                 dock::tray::stop();
                 taskbar::restore_on_exit();
             }

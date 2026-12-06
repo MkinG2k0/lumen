@@ -17,9 +17,11 @@ import type {
   KeyStatus,
   Mode,
   OcrResult,
+  StartMenuPrefs,
   TimerState,
   UiTheme,
   UpsLink,
+  ZonesPrefs,
 } from "@shared/model/types";
 
 export type MainState = {
@@ -79,6 +81,10 @@ export type MainState = {
   setWinMenuBusy: Dispatch<SetStateAction<boolean>>;
   dock: DockPrefs;
   setDock: Dispatch<SetStateAction<DockPrefs>>;
+  startMenu: StartMenuPrefs;
+  setStartMenu: Dispatch<SetStateAction<StartMenuPrefs>>;
+  zones: ZonesPrefs;
+  setZones: Dispatch<SetStateAction<ZonesPrefs>>;
   theme: UiTheme;
   setTheme: Dispatch<SetStateAction<UiTheme>>;
   closeOutside: boolean;

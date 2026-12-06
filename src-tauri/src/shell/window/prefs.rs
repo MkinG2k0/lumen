@@ -5,6 +5,7 @@ use tauri::WebviewWindow;
 use super::geometry::prefs_size;
 use crate::core::debug;
 use crate::core::models::{normalize_clipboard_layout, normalize_theme, WindowPrefs};
+use crate::shell::hotkeys;
 
 /// Раньше `features.taskbar` прятал панель Windows. Теперь это флаг экрана,
 /// а видимость панели лежит в `taskbarShown`.
@@ -14,6 +15,29 @@ pub fn adopt_taskbar_screen(prefs: &mut WindowPrefs, legacy: bool) -> bool {
     }
     prefs.taskbar_shown = prefs.features.on("taskbar");
     prefs.features.set_flag("taskbar", true).ok();
+    true
+}
+
+pub fn adopt_zones_win_hotkeys(prefs: &mut WindowPrefs) -> bool {
+    if prefs.zones_hotkeys_v2 {
+        return false;
+    }
+    prefs.zones_hotkeys_v2 = true;
+    let legacy: &[(&str, &[&str])] = &[
+        ("zones.prev", &["alt+arrowleft", "alt+["]),
+        ("zones.next", &["alt+arrowright", "alt+]"]),
+        ("zones.cycle_prev", &["super+arrowup"]),
+        ("zones.cycle_next", &["super+arrowdown"]),
+    ];
+    for (action, old_values) in legacy {
+        let should_clear = prefs.hotkeys.get(*action).is_some_and(|raw| {
+            let norm = hotkeys::normalize(raw);
+            old_values.contains(&norm.as_str())
+        });
+        if should_clear {
+            prefs.hotkeys.remove(*action);
+        }
+    }
     true
 }
 
@@ -47,10 +71,12 @@ pub fn load_prefs(root: &Path) -> WindowPrefs {
             .as_ref()
             .is_some_and(|item| item.get("taskbarShown").is_none());
     let migrated = adopt_taskbar_screen(&mut prefs, legacy);
+    let migrated_zones = parsed.is_some() && adopt_zones_win_hotkeys(&mut prefs);
     let (width, height) = prefs_size(&prefs);
     let theme = normalize_theme(&prefs.theme);
     let clipboard_layout = normalize_clipboard_layout(&prefs.clipboard_layout);
     let mutated = migrated
+        || migrated_zones
         || prefs.w != Some(width)
         || prefs.h != Some(height)
         || prefs.theme != theme
@@ -86,7 +112,7 @@ pub(crate) fn apply_geometry(pos: Option<(f64, f64)>, prefs: &mut WindowPrefs) {
 
 #[cfg(test)]
 mod tests {
-    use super::{adopt_taskbar_screen, load_prefs, write_prefs};
+    use super::{adopt_taskbar_screen, adopt_zones_win_hotkeys, load_prefs, write_prefs};
     use crate::core::models::WindowPrefs;
     use crate::shell::window::geometry::DEFAULT_W;
 
@@ -128,6 +154,50 @@ mod tests {
         let loaded = load_prefs(&dir);
         assert_eq!(loaded.w, Some(DEFAULT_W));
         assert_eq!(std::fs::read(&path).unwrap(), raw);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_alt_zone_hotkeys_migrate_once_to_win_defaults() {
+        let dir = std::env::temp_dir().join(format!("lumen-prefs-{}-zones-v2", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy_json = serde_json::json!({
+            "hotkeys": {
+                "zones.prev": "alt+arrowleft",
+                "zones.next": "alt+arrowright",
+                "zones.cycle_prev": "super+arrowup",
+                "zones.cycle_next": "super+arrowdown",
+                "panel.toggle": "ctrl+alt+p"
+            }
+        });
+        std::fs::write(
+            dir.join("window.json"),
+            serde_json::to_vec_pretty(&legacy_json).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = load_prefs(&dir);
+        assert!(loaded.zones_hotkeys_v2);
+        assert!(!loaded.hotkeys.contains_key("zones.prev"));
+        assert!(!loaded.hotkeys.contains_key("zones.next"));
+        assert!(!loaded.hotkeys.contains_key("zones.cycle_prev"));
+        assert!(!loaded.hotkeys.contains_key("zones.cycle_next"));
+        assert_eq!(
+            loaded.hotkeys.get("panel.toggle").map(String::as_str),
+            Some("ctrl+alt+p")
+        );
+
+        let mut custom = loaded;
+        custom
+            .hotkeys
+            .insert("zones.prev".into(), "alt+arrowleft".into());
+        assert!(!adopt_zones_win_hotkeys(&mut custom));
+        assert_eq!(
+            custom.hotkeys.get("zones.prev").map(String::as_str),
+            Some("alt+arrowleft")
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

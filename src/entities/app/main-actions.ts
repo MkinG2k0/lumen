@@ -5,6 +5,7 @@ import type { HotkeyActionId } from "@shared/lib/hotkeys";
 import { applyTheme, writeStoredTheme } from "@shared/lib/theme";
 import { setUpsPollMs } from "@shared/lib/ups-history";
 import {
+  clampZonesPrefs,
   DEFAULT_AI_ENDPOINT,
   isClipboardLayout,
   isUiTheme,
@@ -13,6 +14,7 @@ import {
   type FeatureId,
   type UiTheme,
   type UpsLink,
+  type ZonesPrefs,
 } from "@shared/model/types";
 import type { MainState } from "./main-state";
 
@@ -150,6 +152,16 @@ export async function applyPanelIgnoredPorts(state: MainState, ports: string[]) 
   }
   const next = await api.setPanelIgnoredPorts(ports);
   state.setPanelIgnoredPorts(Array.isArray(next.panelIgnoredPorts) ? next.panelIgnoredPorts : ports);
+}
+
+export async function applyZones(state: MainState, value: ZonesPrefs) {
+  const clamped = clampZonesPrefs(value);
+  state.setZones(clamped);
+  if (!desktop()) return;
+  const next = await api.setZones(clamped);
+  if (next.zones) {
+    state.setZones(clampZonesPrefs(next.zones));
+  }
 }
 
 export async function applyFeature(state: MainState, id: FeatureId, value: boolean) {

@@ -1,0 +1,635 @@
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use tauri::{window::Color, AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
+    GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, GA_ROOTOWNER, GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
+};
+
+use super::layout::{dock_visible, edge_from, DockEdge};
+use super::win32::{dock_monitor, strip_popup_chrome, window_rect};
+use super::{placed_get, APPS_LABEL, START_LABEL};
+use crate::core::models::{DockPrefs, StartMenuPrefs, WindowPrefs};
+use crate::core::state::{guard, AppState};
+use crate::shell::window;
+
+pub(crate) const START_PAD: f64 = 16.0;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartMenuEvent {
+    pub open: bool,
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartMenuBoot {
+    pub start_menu: StartMenuPrefs,
+    pub dock: DockPrefs,
+    pub user_name: String,
+    pub open: bool,
+}
+
+static OPEN: AtomicBool = AtomicBool::new(false);
+static WATCH_GEN: AtomicU64 = AtomicU64::new(0);
+static EVENT_GEN: AtomicU64 = AtomicU64::new(0);
+static META: Mutex<(f64, f64, f64, String)> = Mutex::new((680.0, 526.0, 12.0, String::new()));
+
+pub(crate) fn is_open() -> bool {
+    OPEN.load(Ordering::SeqCst)
+}
+
+fn current_user_name() -> String {
+    std::env::var("USERNAME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Пользователь".into())
+}
+
+fn apply_focus_style(win: &tauri::WebviewWindow, allow: bool) {
+    let _ = win.set_background_color(Some(Color(0, 0, 0, 0)));
+    let _ = win.set_focusable(allow);
+    if let Ok(foreign) = win.hwnd() {
+        let hwnd = HWND(foreign.0);
+        strip_popup_chrome(hwnd, !allow);
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let next = if allow {
+                (ex & !WS_EX_NOACTIVATE.0) | WS_EX_TOOLWINDOW.0
+            } else {
+                ex | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0
+            };
+            if next != ex {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next as isize);
+            }
+            let flags = if allow {
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED
+            } else {
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+            };
+            let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, flags);
+            if allow {
+                let current_thread = GetCurrentThreadId();
+                let fg = GetForegroundWindow();
+                let fg_thread = if !fg.0.is_null() {
+                    GetWindowThreadProcessId(fg, None)
+                } else {
+                    0
+                };
+                let attached = fg_thread != 0 && fg_thread != current_thread
+                    && AttachThreadInput(current_thread, fg_thread, true).as_bool();
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = BringWindowToTop(hwnd);
+                let _ = SetForegroundWindow(hwnd);
+                if attached {
+                    let _ = AttachThreadInput(current_thread, fg_thread, false);
+                }
+            }
+        }
+    }
+    if allow {
+        let _ = win.set_focus();
+    }
+}
+
+fn emit_state(app: &AppHandle, open: bool) -> u64 {
+    let seq = EVENT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let payload = StartMenuEvent { open, seq };
+    if let Some(win) = app.get_webview_window(START_LABEL) {
+        let _ = win.emit("start-menu-open", &payload);
+    }
+    seq
+}
+
+fn hide_window(win: &tauri::WebviewWindow) {
+    apply_focus_style(win, false);
+    if let Ok(foreign) = win.hwnd() {
+        unsafe {
+            let _ = ShowWindow(HWND(foreign.0), SW_HIDE);
+        }
+    }
+    let _ = win.hide();
+}
+
+pub(crate) fn hide_immediate(app: &AppHandle) {
+    WATCH_GEN.fetch_add(1, Ordering::SeqCst);
+    EVENT_GEN.fetch_add(1, Ordering::SeqCst);
+    OPEN.store(false, Ordering::SeqCst);
+    if let Some(win) = app.get_webview_window(START_LABEL) {
+        let _ = win.set_ignore_cursor_events(true);
+        hide_window(&win);
+    }
+}
+
+pub(crate) fn close(app: &AppHandle) {
+    WATCH_GEN.fetch_add(1, Ordering::SeqCst);
+    if !OPEN.swap(false, Ordering::SeqCst) {
+        if let Some(win) = app.get_webview_window(START_LABEL) {
+            hide_window(&win);
+        }
+        return;
+    }
+    if let Some(win) = app.get_webview_window(START_LABEL) {
+        apply_focus_style(&win, false);
+        let _ = win.set_ignore_cursor_events(true);
+    }
+    let close_seq = emit_state(app, false);
+    let hide_app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(160));
+        if EVENT_GEN.load(Ordering::SeqCst) != close_seq {
+            return;
+        }
+        let target = hide_app.clone();
+        let _ = hide_app.run_on_main_thread(move || {
+            if EVENT_GEN.load(Ordering::SeqCst) != close_seq || is_open() {
+                return;
+            }
+            if let Some(win) = target.get_webview_window(START_LABEL) {
+                hide_window(&win);
+            }
+        });
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn start_menu_rect(
+    anchor: Option<(i32, i32, i32, i32)>,
+    mon: (i32, i32, i32, i32),
+    scale: f64,
+    edge: DockEdge,
+    card_w: f64,
+    card_h: f64,
+    margin: f64,
+    align: &str,
+) -> (i32, i32, i32, i32) {
+    let scale = if scale.is_finite() {
+        scale.max(0.5)
+    } else {
+        1.0
+    };
+    let (mx, my, mw, mh) = mon;
+    let pad = (START_PAD * scale).round() as i32;
+    let gap = (margin.clamp(0.0, 48.0) * scale).round() as i32;
+    let edge_pad = (8.0 * scale).round() as i32;
+    let cw = (card_w.clamp(480.0, 1020.0) * scale)
+        .round()
+        .min((mw - edge_pad * 2).max(240) as f64) as i32;
+    let ch = (card_h.clamp(360.0, 900.0) * scale)
+        .round()
+        .min((mh - edge_pad * 2).max(240) as f64) as i32;
+
+    let max_x = mx + mw - edge_pad - cw;
+    let min_x = mx + edge_pad;
+    let max_y = my + mh - edge_pad - ch;
+    let min_y = my + edge_pad;
+
+    let clamp_x = |x: i32| if max_x >= min_x { x.clamp(min_x, max_x) } else { min_x };
+    let clamp_y = |y: i32| if max_y >= min_y { y.clamp(min_y, max_y) } else { min_y };
+
+    let (card_x, card_y) = if let Some((ax, ay, aw, ah)) = anchor {
+        match edge {
+            DockEdge::Bottom => {
+                let x = if align == "start" {
+                    ax
+                } else {
+                    mx + (mw - cw) / 2
+                };
+                (clamp_x(x), clamp_y(ay - gap - ch))
+            }
+            DockEdge::Top => {
+                let x = if align == "start" {
+                    ax
+                } else {
+                    mx + (mw - cw) / 2
+                };
+                (clamp_x(x), clamp_y(ay + ah + gap))
+            }
+            DockEdge::Left => {
+                let y = if align == "start" {
+                    ay
+                } else {
+                    my + (mh - ch) / 2
+                };
+                (clamp_x(ax + aw + gap), clamp_y(y))
+            }
+            DockEdge::Right => {
+                let y = if align == "start" {
+                    ay
+                } else {
+                    my + (mh - ch) / 2
+                };
+                (clamp_x(ax - gap - cw), clamp_y(y))
+            }
+        }
+    } else {
+        let taskbar_offset = ((margin.clamp(0.0, 48.0) + 52.0) * scale).round() as i32;
+        (
+            clamp_x(mx + (mw - cw) / 2),
+            clamp_y(my + mh - taskbar_offset - ch),
+        )
+    };
+
+    (card_x - pad, card_y - pad, cw + pad * 2, ch + pad * 2)
+}
+
+fn position_window(app: &AppHandle, focusable: bool) -> bool {
+    let Some(win) = app.get_webview_window(START_LABEL) else {
+        return false;
+    };
+    let (sm_prefs, dock_prefs, taskbar_shown) = app
+        .try_state::<AppState>()
+        .map(|state| {
+            let prefs = guard(&state.prefs);
+            (
+                prefs.start_menu.clone(),
+                prefs.dock.clone(),
+                prefs.taskbar_shown,
+            )
+        })
+        .unwrap_or_default();
+
+    {
+        let mut meta = META.lock().unwrap_or_else(|err| err.into_inner());
+        *meta = (
+            sm_prefs.width as f64,
+            sm_prefs.height as f64,
+            sm_prefs.margin as f64,
+            sm_prefs.align.clone(),
+        );
+    }
+
+    let show_dock = dock_visible(taskbar_shown, dock_prefs.enabled);
+    let anchor_slot = if show_dock {
+        placed_get(APPS_LABEL)
+    } else {
+        None
+    };
+
+    let (anchor, mon, scale, edge) = if let Some(slot) = anchor_slot {
+        (
+            Some((slot.rest_x, slot.rest_y, slot.rest_w, slot.rest_h)),
+            (slot.mon_x, slot.mon_y, slot.mon_w, slot.mon_h),
+            if slot.scale.is_finite() {
+                slot.scale.max(0.5)
+            } else {
+                1.0
+            },
+            edge_from(slot.edge),
+        )
+    } else if let Some(m) = dock_monitor(&win, &dock_prefs.monitor) {
+        let pos = m.position();
+        let size = m.size();
+        let scale = m.scale_factor().max(0.5);
+        (
+            None,
+            (pos.x, pos.y, size.width as i32, size.height as i32),
+            scale,
+            DockEdge::Bottom,
+        )
+    } else {
+        return false;
+    };
+
+    let (x, y, w, h) = start_menu_rect(
+        anchor,
+        mon,
+        scale,
+        edge,
+        sm_prefs.width as f64,
+        sm_prefs.height as f64,
+        sm_prefs.margin as f64,
+        &sm_prefs.align,
+    );
+
+    let _ = win.set_background_color(Some(Color(0, 0, 0, 0)));
+    let _ = win.set_size(PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
+    let _ = win.set_position(PhysicalPosition::new(x, y));
+    if let Ok(foreign) = win.hwnd() {
+        let hwnd = HWND(foreign.0);
+        strip_popup_chrome(hwnd, !focusable);
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let next = if focusable {
+                (ex & !WS_EX_NOACTIVATE.0) | WS_EX_TOOLWINDOW.0
+            } else {
+                ex | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0
+            };
+            if next != ex {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next as isize);
+            }
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                x,
+                y,
+                w.max(1),
+                h.max(1),
+                SWP_NOACTIVATE,
+            );
+        }
+    }
+    true
+}
+
+fn watch_dismiss(app: AppHandle) {
+    let ticket = WATCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let opened_at = Instant::now();
+    let start_raw = app
+        .get_webview_window(START_LABEL)
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| h.0 as isize)
+        .unwrap_or(0);
+    if start_raw == 0 {
+        return;
+    }
+    let apps_raw = app
+        .get_webview_window(APPS_LABEL)
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| h.0 as isize)
+        .unwrap_or(0);
+    std::thread::spawn(move || {
+        let start_hwnd = HWND(start_raw as *mut std::ffi::c_void);
+        let apps_hwnd = (apps_raw != 0).then_some(HWND(apps_raw as *mut std::ffi::c_void));
+        let mut was_left = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
+        let mut was_right = unsafe { GetAsyncKeyState(i32::from(VK_RBUTTON.0)) } < 0;
+        let mut was_esc = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } < 0;
+        let mut saw_fg = false;
+        while WATCH_GEN.load(Ordering::SeqCst) == ticket && is_open() {
+            std::thread::sleep(Duration::from_millis(30));
+            if !unsafe { IsWindowVisible(start_hwnd).as_bool() } {
+                continue;
+            }
+            let fg = unsafe { GetForegroundWindow() };
+            if fg == start_hwnd {
+                saw_fg = true;
+            } else if saw_fg && opened_at.elapsed() >= Duration::from_millis(250) && !fg.0.is_null()
+            {
+                let owner = unsafe { GetAncestor(fg, GA_ROOTOWNER) };
+                let still_ours = owner == start_hwnd
+                    || apps_hwnd.is_some_and(|hwnd| fg == hwnd || owner == hwnd);
+                if !still_ours {
+                    let handle = app.clone();
+                    let _ = app.run_on_main_thread(move || close(&handle));
+                    return;
+                }
+            }
+            let esc = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } < 0;
+            if esc && !was_esc && fg != start_hwnd {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || close(&handle));
+                return;
+            }
+            was_esc = esc;
+
+            let left = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
+            let right = unsafe { GetAsyncKeyState(i32::from(VK_RBUTTON.0)) } < 0;
+            let pressed = (left && !was_left) || (right && !was_right);
+            was_left = left;
+            was_right = right;
+            if !pressed || opened_at.elapsed() < Duration::from_millis(120) {
+                continue;
+            }
+            let mut pt = POINT::default();
+            if unsafe { GetCursorPos(&mut pt) }.is_err() {
+                continue;
+            }
+            let in_start = point_in_hwnd(start_hwnd, pt);
+            let in_apps = apps_hwnd
+                .is_some_and(|hwnd| unsafe { IsWindowVisible(hwnd).as_bool() } && point_in_hwnd(hwnd, pt));
+            if !in_start && !in_apps {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || close(&handle));
+                return;
+            }
+        }
+    });
+}
+
+fn point_in_hwnd(hwnd: HWND, pt: POINT) -> bool {
+    let mut rect = RECT::default();
+    if window_rect(hwnd, &mut rect).is_err() {
+        return false;
+    }
+    pt.x >= rect.left && pt.x < rect.right && pt.y >= rect.top && pt.y < rect.bottom
+}
+
+pub(crate) fn toggle(app: &AppHandle) -> bool {
+    if is_open() {
+        close(app);
+        return false;
+    }
+    super::flyout::close(app);
+    super::preview_win::hide_now();
+    OPEN.store(true, Ordering::SeqCst);
+
+    if let Some(state) = app.try_state::<AppState>() {
+        let prefs = guard(&state.prefs);
+        if let Some(win) = app.get_webview_window(START_LABEL) {
+            let _ = win.emit("start-menu-prefs", &prefs.start_menu);
+            let _ = win.emit(
+                "dock-prefs",
+                &super::DockLive {
+                    taskbar_shown: prefs.taskbar_shown,
+                    dock: prefs.dock.clone(),
+                },
+            );
+        }
+    }
+
+    let open_seq = emit_state(app, true);
+    if let Some(win) = app.get_webview_window(START_LABEL) {
+        let _ = win.set_ignore_cursor_events(false);
+        let _ = win.set_always_on_top(true);
+        position_window(app, true);
+        let _ = win.show();
+        apply_focus_style(&win, true);
+        position_window(app, true);
+
+        let nudge_app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(32));
+            if EVENT_GEN.load(Ordering::SeqCst) != open_seq {
+                return;
+            }
+            let target = nudge_app.clone();
+            let _ = nudge_app.run_on_main_thread(move || {
+                if EVENT_GEN.load(Ordering::SeqCst) != open_seq || !is_open() {
+                    return;
+                }
+                position_window(&target, true);
+            });
+        });
+    }
+    watch_dismiss(app.clone());
+    true
+}
+
+pub(crate) fn sync_prefs(app: &AppHandle, prefs: &WindowPrefs) {
+    if let Some(win) = app.get_webview_window(START_LABEL) {
+        let _ = win.emit("start-menu-prefs", &prefs.start_menu);
+        let _ = win.emit(
+            "dock-prefs",
+            &super::DockLive {
+                taskbar_shown: prefs.taskbar_shown,
+                dock: prefs.dock.clone(),
+            },
+        );
+    }
+    if is_open() {
+        position_window(app, true);
+    }
+}
+
+#[tauri::command]
+pub fn start_menu_boot(state: State<'_, AppState>) -> StartMenuBoot {
+    let prefs = guard(&state.prefs);
+    StartMenuBoot {
+        start_menu: prefs.start_menu.clone(),
+        dock: prefs.dock.clone(),
+        user_name: current_user_name(),
+        open: is_open(),
+    }
+}
+
+#[tauri::command]
+pub async fn set_start_menu(
+    app: AppHandle,
+    value: StartMenuPrefs,
+) -> Result<WindowPrefs, String> {
+    let handle = app.clone();
+    let snapshot = crate::shell::off_ui(move || {
+        let state = handle.state::<AppState>();
+        let snapshot = {
+            let mut prefs = guard(&state.prefs);
+            prefs.start_menu = value.clamped();
+            prefs.clone()
+        };
+        window::write_prefs(&state.root, &snapshot)?;
+        Ok::<_, String>(snapshot)
+    })
+    .await??;
+    let handle = app.clone();
+    let snap_for_sync = snapshot.clone();
+    crate::shell::run_on_main(&app, move || sync_prefs(&handle, &snap_for_sync)).await?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn start_menu_toggle(app: AppHandle) -> Result<bool, String> {
+    let handle = app.clone();
+    crate::shell::run_on_main(&app, move || toggle(&handle)).await
+}
+
+#[tauri::command]
+pub async fn start_menu_close(app: AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    crate::shell::run_on_main(&app, move || close(&handle)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{start_menu_rect, START_PAD};
+    use crate::shell::dock::layout::DockEdge;
+
+    #[test]
+    fn start_menu_centers_above_bottom_dock() {
+        let (x, y, w, h) = start_menu_rect(
+            Some((600, 1020, 720, 52)),
+            (0, 0, 1920, 1080),
+            1.0,
+            DockEdge::Bottom,
+            680.0,
+            526.0,
+            12.0,
+            "center",
+        );
+        let pad = START_PAD as i32;
+        assert_eq!(w, 680 + pad * 2);
+        assert_eq!(h, 526 + pad * 2);
+        // card_x = (1920 - 680)/2 = 620, x = 620 - 16 = 604
+        assert_eq!(x, 620 - pad);
+        // card_y = 1020 - 12 - 526 = 482, y = 482 - 16 = 466
+        assert_eq!(y, 482 - pad);
+    }
+
+    #[test]
+    fn start_menu_aligns_with_start_of_dock_when_requested() {
+        let (x, y, _, _) = start_menu_rect(
+            Some((600, 1020, 720, 52)),
+            (0, 0, 1920, 1080),
+            1.0,
+            DockEdge::Bottom,
+            680.0,
+            526.0,
+            12.0,
+            "start",
+        );
+        let pad = START_PAD as i32;
+        assert_eq!(x, 600 - pad);
+        assert_eq!(y, 482 - pad);
+    }
+
+    #[test]
+    fn start_menu_places_beside_side_dock_and_below_top_dock() {
+        let pad = START_PAD as i32;
+        let (lx, ly, _, _) = start_menu_rect(
+            Some((8, 340, 52, 400)),
+            (0, 0, 1920, 1080),
+            1.0,
+            DockEdge::Left,
+            680.0,
+            526.0,
+            12.0,
+            "center",
+        );
+        assert_eq!(lx, 8 + 52 + 12 - pad);
+        assert_eq!(ly, (1080 - 526) / 2 - pad);
+
+        let (tx, ty, _, _) = start_menu_rect(
+            Some((600, 8, 720, 52)),
+            (0, 0, 1920, 1080),
+            1.0,
+            DockEdge::Top,
+            680.0,
+            526.0,
+            12.0,
+            "center",
+        );
+        assert_eq!(tx, (1920 - 680) / 2 - pad);
+        assert_eq!(ty, 8 + 52 + 12 - pad);
+    }
+
+    #[test]
+    fn start_menu_falls_back_above_native_taskbar_when_dock_hidden() {
+        let pad = START_PAD as i32;
+        let (x, y, w, h) = start_menu_rect(
+            None,
+            (0, 0, 1920, 1080),
+            1.0,
+            DockEdge::Bottom,
+            680.0,
+            526.0,
+            12.0,
+            "center",
+        );
+        assert_eq!(w, 680 + pad * 2);
+        assert_eq!(h, 526 + pad * 2);
+        assert_eq!(x, (1920 - 680) / 2 - pad);
+        // 1080 - (12 + 52) - 526 = 490
+        assert_eq!(y, 490 - pad);
+    }
+}

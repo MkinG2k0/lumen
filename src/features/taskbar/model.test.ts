@@ -20,7 +20,8 @@ import {
   setCachedWifi,
 } from "./flyout/cache";
 import { clampDock, defaultDock, dockFace, dockParts, dockPrefsKey, formatDockDate, formatDockTime, shortTitle, type DockPrefs } from "./model";
-import { deriveDockThemeVars } from "./themes";
+import { deriveDockThemeVars, readStoredDockThemes, upsertDockTheme } from "./themes";
+import { adjustMoveIndex, computeBarInsertIndex, computeGridInsertIndex, type RectLike } from "./tray-dnd";
 
 describe("dock title", () => {
   it("keeps the folder name from an explorer caption", () => {
@@ -263,11 +264,11 @@ describe("dock color picker math", () => {
 });
 
 describe("flyout cache", () => {
-  it("prefers hidden tray icons when present and falls back to all icons otherwise", () => {
+  it("returns only hidden tray icons", () => {
     const visible = { id: "v1", tip: "Visible", icon: "", hidden: false };
     const hidden = { id: "h1", tip: "Hidden", icon: "", hidden: true };
     expect(selectTrayIcons([visible, hidden])).toEqual([hidden]);
-    expect(selectTrayIcons([visible])).toEqual([visible]);
+    expect(selectTrayIcons([visible])).toEqual([]);
     expect(selectTrayIcons([])).toEqual([]);
   });
 
@@ -312,5 +313,112 @@ describe("flyout cache", () => {
     expect(getCachedTray()).toBeNull();
     expect(getCachedQuick()).toBeNull();
     expect(getCachedNotifs()).toBeNull();
+  });
+});
+
+describe("upsertDockTheme", () => {
+  it("updates an existing custom dock theme in place when id is passed", () => {
+    const store = new Map<string, string>();
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      localStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          store.set(key, value);
+        },
+        removeItem: (key: string) => {
+          store.delete(key);
+        },
+      },
+    };
+    try {
+      const first = upsertDockTheme(
+        "Ночь",
+        { bg: "#101012", ink: "#f4f4f5", surface: "#202024", accent: "#aabbcc" },
+        undefined,
+        90,
+      );
+      const second = upsertDockTheme(
+        "День",
+        { bg: "#f3f3f3", ink: "#1a1a1a", surface: "#e2e2e2", accent: "#0067c0" },
+        undefined,
+        100,
+      );
+      expect(first).not.toBeNull();
+      expect(second).not.toBeNull();
+
+      const updated = upsertDockTheme(
+        "Ночь v2",
+        { bg: "#0d1117", ink: "#ffffff", surface: "#161b22", accent: "#58a6ff" },
+        first!.id,
+        82,
+      );
+      expect(updated).toEqual({
+        id: first!.id,
+        name: "Ночь v2",
+        bg: "#0d1117",
+        ink: "#ffffff",
+        surface: "#161b22",
+        accent: "#58a6ff",
+        opacity: 82,
+      });
+
+      const list = readStoredDockThemes();
+      expect(list).toHaveLength(2);
+      expect(list[0]).toEqual(updated);
+      expect(list[1]?.id).toBe(second!.id);
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
+  });
+});
+
+function rect(left: number, top: number, width: number, height: number): RectLike {
+  return { left, top, right: left + width, bottom: top + height, width, height };
+}
+
+describe("tray dnd math", () => {
+  it("computes horizontal and vertical bar insertion indices", () => {
+    const horizontal = [rect(10, 0, 30, 36), rect(42, 0, 30, 36), rect(74, 0, 30, 36)];
+    expect(computeBarInsertIndex(horizontal, 12, 10, false)).toBe(0);
+    expect(computeBarInsertIndex(horizontal, 35, 10, false)).toBe(1);
+    expect(computeBarInsertIndex(horizontal, 60, 10, false)).toBe(2);
+    expect(computeBarInsertIndex(horizontal, 95, 10, false)).toBe(3);
+    expect(computeBarInsertIndex([], 10, 10, false)).toBe(0);
+
+    const vertical = [rect(0, 10, 36, 30), rect(0, 42, 36, 30)];
+    expect(computeBarInsertIndex(vertical, 10, 20, true)).toBe(0);
+    expect(computeBarInsertIndex(vertical, 10, 50, true)).toBe(1);
+    expect(computeBarInsertIndex(vertical, 10, 70, true)).toBe(2);
+  });
+
+  it("computes multi-row grid insertion indices", () => {
+    expect(computeGridInsertIndex([], 20, 20)).toBe(0);
+    const cells = [
+      rect(10, 10, 42, 42),
+      rect(56, 10, 42, 42),
+      rect(102, 10, 42, 42),
+      rect(148, 10, 42, 42),
+      rect(194, 10, 42, 42),
+      rect(10, 56, 42, 42),
+      rect(56, 56, 42, 42),
+    ];
+    expect(computeGridInsertIndex(cells, 20, 25)).toBe(0);
+    expect(computeGridInsertIndex(cells, 45, 25)).toBe(1);
+    expect(computeGridInsertIndex(cells, 230, 25)).toBe(5);
+    expect(computeGridInsertIndex(cells, 20, 70)).toBe(5);
+    expect(computeGridInsertIndex(cells, 85, 70)).toBe(7);
+    // Below bottom row still snaps to nearest bottom row cell
+    expect(computeGridInsertIndex(cells, 120, 120)).toBe(7);
+  });
+
+  it("adjusts move index when reordering within the same list", () => {
+    expect(adjustMoveIndex(3, 0)).toBe(2);
+    expect(adjustMoveIndex(1, 3)).toBe(1);
+    expect(adjustMoveIndex(2, -1)).toBe(2);
   });
 });

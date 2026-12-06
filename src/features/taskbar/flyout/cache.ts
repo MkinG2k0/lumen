@@ -30,8 +30,7 @@ const cache: FlyoutCacheState = {
 };
 
 export function selectTrayIcons(icons: DockTray[]): DockTray[] {
-  const hidden = icons.filter((icon) => icon.hidden);
-  return hidden.length > 0 ? hidden : icons;
+  return icons.filter((icon) => icon.hidden);
 }
 
 export function getCachedTray(): DockTray[] | null {
