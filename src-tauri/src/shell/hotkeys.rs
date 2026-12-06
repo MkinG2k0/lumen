@@ -19,6 +19,7 @@ const ACTIONS: &[&str] = &[
     "audio.open",
     "load.open",
     "devices.open",
+    "ups.open",
     "dispatcher.open",
     "translate.open",
     "translate.overlay",

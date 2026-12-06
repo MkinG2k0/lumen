@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState, type CSSProperties, type Ref } from "react";
 
-import type { DockApp, DockFlyoutKind, DockPrefs, DockSnapshot } from "@shared/model/types";
+import type { DockApp, DockFlyoutKind, DockPrefs, DockSnapshot, UpsStatus } from "@shared/model/types";
 import { dockParts, formatDockDate, formatDockTime } from "./model";
 import { deriveDockThemeVars } from "./themes";
 
@@ -27,6 +27,8 @@ type Props = {
   onOpenLang?: () => void;
   onOpenQuick?: () => void;
   onOpenCalendar?: () => void;
+  ups?: UpsStatus | null;
+  onOpenUps?: () => void;
 };
 
 export function DockBar({
@@ -52,6 +54,8 @@ export function DockBar({
   onOpenLang,
   onOpenQuick,
   onOpenCalendar,
+  ups = null,
+  onOpenUps,
 }: Props) {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -226,6 +230,20 @@ export function DockBar({
             </div>
           ) : null}
           {part === "clock" ? (
+            <>
+            {ups ? (
+              <button
+                type="button"
+                className={`dock-ups${ups.onBattery ? " is-battery" : ""}${ups.lowBattery ? " is-low" : ""}${activeFlyout === "ups" ? " is-open" : ""}`}
+                title={ups.onBattery ? `ИБП от батареи, ${ups.charge}%` : `ИБП от сети, ${ups.charge}%`}
+                aria-label={ups.onBattery ? `ИБП от батареи, ${ups.charge}%` : `ИБП от сети, ${ups.charge}%`}
+                aria-pressed={activeFlyout === "ups"}
+                onClick={onOpenUps}
+              >
+                <BatteryMark charge={ups.charge} onBattery={ups.onBattery} />
+                <b>{ups.charge}%</b>
+              </button>
+            ) : null}
             <button
               type="button"
               className={`dock-clock${activeFlyout === "calendar" ? " is-open" : ""}`}
@@ -237,6 +255,7 @@ export function DockBar({
               <b>{formatDockTime(now, prefs.hour24, prefs.seconds)}</b>
               {prefs.date ? <small>{formatDockDate(now)}</small> : null}
             </button>
+            </>
           ) : null}
         </Fragment>
       ))}
@@ -293,6 +312,18 @@ function Wifi({ on }: { on: boolean }) {
       <path d="M3.15 8.45a7 7 0 0 1 9.7 0" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
       <path d="M5.15 10.7a3.9 3.9 0 0 1 5.7 0" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
       <circle cx="8" cy="13.15" r="1.05" fill="currentColor" />
+    </svg>
+  );
+}
+
+function BatteryMark({ charge, onBattery }: { charge: number; onBattery: boolean }) {
+  const level = Math.max(0, Math.min(100, charge));
+  const fill = 1.6 + (12.2 * level) / 100;
+  return (
+    <svg width="18" height="14" viewBox="0 0 22 14" aria-hidden="true">
+      <rect x="0.8" y="1.2" width="17.2" height="11.6" rx="1.6" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <rect x="18.6" y="4.4" width="2.2" height="5.2" rx="0.6" fill="currentColor" />
+      <rect x="2.2" y="2.6" width={fill} height="8.8" rx="0.6" fill="currentColor" opacity={onBattery ? 1 : 0.9} />
     </svg>
   );
 }

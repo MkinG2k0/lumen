@@ -10,10 +10,11 @@ import { CalendarFlyout } from "./calendar-flyout";
 import { LangFlyout } from "./lang-flyout";
 import { QuickFlyout } from "./quick-flyout";
 import { TrayFlyout } from "./tray-flyout";
+import { UpsFlyout } from "./ups-flyout";
 
 function previewKindFromUrl(): DockFlyoutKind | null {
   const raw = new URLSearchParams(window.location.search).get("kind");
-  if (raw === "lang" || raw === "tray" || raw === "calendar" || raw === "quick") {
+  if (raw === "lang" || raw === "tray" || raw === "calendar" || raw === "quick" || raw === "ups") {
     return raw;
   }
   return "lang";
@@ -126,6 +127,7 @@ export function DockFlyoutScreen() {
         {rendered.kind === "tray" ? <TrayFlyout seq={rendered.seq} /> : null}
         {rendered.kind === "calendar" ? <CalendarFlyout seq={rendered.seq} /> : null}
         {rendered.kind === "quick" ? <QuickFlyout seq={rendered.seq} /> : null}
+        {rendered.kind === "ups" ? <UpsFlyout seq={rendered.seq} /> : null}
       </div>
     </div>
   );

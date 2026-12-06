@@ -24,6 +24,14 @@
     "hotkeys": [{ "id": "devices.open", "kind": "mode" }]
   },
   {
+    "id": "ups",
+    "label": "ИБП",
+    "default": true,
+    "mode": "ups",
+    "background": "poll",
+    "hotkeys": [{ "id": "ups.open", "kind": "mode" }]
+  },
+  {
     "id": "audio",
     "label": "Аудио",
     "default": true,

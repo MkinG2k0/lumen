@@ -1,0 +1,74 @@
+import { useEffect, useState } from "react";
+
+import { api } from "@shared/api";
+import type { UpsStatus } from "@shared/model/types";
+import { FlyoutCard } from "./shell";
+
+export const UPS_FLYOUT_WIDTH = 280;
+export const UPS_FLYOUT_HEIGHT = 292;
+
+function num(value: number | null, digits = 0) {
+  if (value == null || !Number.isFinite(value)) return "—";
+  return digits === 0 ? String(Math.round(value)) : value.toFixed(digits);
+}
+
+export function UpsFlyout({ seq }: { seq: number }) {
+  const [status, setStatus] = useState<UpsStatus | null>(null);
+
+  useEffect(() => {
+    let stop = false;
+    void api.dockFlyoutResize(UPS_FLYOUT_WIDTH, UPS_FLYOUT_HEIGHT);
+    void api
+      .upsStatus()
+      .then((next) => {
+        if (!stop) setStatus(next);
+      })
+      .catch(() => undefined);
+    return () => {
+      stop = true;
+    };
+  }, [seq]);
+
+  const mode = !status
+    ? "Нет связи с NUT"
+    : status.lowBattery
+      ? "Низкий заряд"
+      : status.onBattery
+        ? "От батареи"
+        : "От сети";
+
+  return (
+    <FlyoutCard style={{ width: UPS_FLYOUT_WIDTH }}>
+      <div className="flyout-head">
+        <span className="flyout-title">{status?.model || "ИБП"}</span>
+        <span className="flyout-ups-mode">{mode}</span>
+      </div>
+      <div className="flyout-ups-charge">
+        <b>{status ? `${status.charge}%` : "—"}</b>
+        <span>{status?.firmware ? `прошивка ${status.firmware}` : "ExeGate LLB-2000"}</span>
+      </div>
+      <dl className="flyout-ups-rows">
+        <div>
+          <dt>Батарея</dt>
+          <dd>{status?.voltage != null ? `${num(status.voltage, 1)} В` : "—"}</dd>
+        </div>
+        <div>
+          <dt>Вход</dt>
+          <dd>{status?.inputVoltage != null ? `${num(status.inputVoltage)} В` : "—"}</dd>
+        </div>
+        <div>
+          <dt>Выход</dt>
+          <dd>{status?.outputVoltage != null ? `${num(status.outputVoltage)} В` : "—"}</dd>
+        </div>
+        <div>
+          <dt>Нагрузка</dt>
+          <dd>
+            {status?.load != null
+              ? `${status.load}%${status.watts != null ? ` · ${status.watts} Вт` : ""}`
+              : "—"}
+          </dd>
+        </div>
+      </dl>
+    </FlyoutCard>
+  );
+}

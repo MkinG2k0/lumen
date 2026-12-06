@@ -74,6 +74,30 @@ fn default_hotkey_hints() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpsLink {
+    pub host: String,
+    pub port: u16,
+    pub name: String,
+    pub poll_ms: u32,
+    pub user: String,
+    pub password: String,
+}
+
+impl Default for UpsLink {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".into(),
+            port: 3493,
+            name: "exegate".into(),
+            poll_ms: 5000,
+            user: String::new(),
+            password: String::new(),
+        }
+    }
+}
+
 fn default_obsidian_path() -> String {
     String::new()
 }
@@ -366,6 +390,9 @@ pub struct WindowPrefs {
     /// COM-порты, которые панель не трогает при автопоиске и ручном выборе.
     #[serde(default)]
     pub panel_ignored_ports: Vec<String>,
+    /// Куда Lumen ходит за показаниями. Порт — TCP службы NUT, не COM.
+    #[serde(default)]
+    pub ups: UpsLink,
     /// Приветствие пройдено. В старых prefs поля нет — окно не показываем.
     /// У новой установки `Default` = false, экран один раз.
     #[serde(default = "default_true")]
@@ -398,6 +425,7 @@ impl Default for WindowPrefs {
             audio_follow_plug: true,
             hotkeys: std::collections::HashMap::new(),
             panel_ignored_ports: Vec::new(),
+            ups: UpsLink::default(),
             welcomed: false,
         }
     }

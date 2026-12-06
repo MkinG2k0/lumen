@@ -9,6 +9,7 @@ import { ClipboardScreen } from "@features/clipboard";
 import { CursorScreen } from "@features/cursor";
 import { DebugView } from "@features/debug";
 import { DevicesScreen } from "@features/devices";
+import { UpsScreen } from "@features/ups";
 import { DispatcherScreen } from "@features/dispatcher";
 import { LoadScreen } from "@features/load";
 import { NotesScreen } from "@features/notes";
@@ -32,6 +33,7 @@ const tabs: Record<Mode, ReactElement> = {
   audio: <AudioTab />,
   load: <LoadTab />,
   devices: <DevicesTab />,
+  ups: <UpsTab />,
   dispatcher: <DispatcherTab />,
   translate: <TranslateTab />,
   capture: <CaptureTab />,
@@ -141,6 +143,10 @@ function TranslateTab() {
       }}
     />
   );
+}
+
+function UpsTab() {
+  return <UpsScreen />;
 }
 
 function CaptureTab() {

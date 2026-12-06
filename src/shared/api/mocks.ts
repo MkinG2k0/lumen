@@ -11,6 +11,7 @@ import {
   type CursorStatus,
   type DebugSnapshot,
   type DeviceBattery,
+  type UpsStatus,
   type DockPrefs,
   type DockSnapshot,
   type FeatureId,
@@ -206,6 +207,24 @@ export const sampleAi: AiConfigStatus = {
   endpoint: DEFAULT_AI_ENDPOINT,
 };
 
+export const sampleUps: UpsStatus = {
+  charge: 100,
+  online: true,
+  onBattery: false,
+  lowBattery: false,
+  overload: false,
+  voltage: 27,
+  inputVoltage: 220,
+  outputVoltage: 219,
+  frequency: 50,
+  load: 22,
+  watts: 264,
+  mfr: "ExeGate",
+  model: "SpecialPro Smart LLB-2000",
+  serial: "",
+  firmware: "V3.65",
+};
+
 export const sampleDevices: DeviceBattery[] = [
   {
     id: "bt:001122334455",
@@ -380,6 +399,14 @@ let browserPrefs: WindowPrefs = {
   hotkeys: {},
   welcomed: true,
   panelIgnoredPorts: [],
+  ups: {
+    host: "127.0.0.1",
+    port: 3493,
+    name: "exegate",
+    pollMs: 5000,
+    user: "",
+    password: "",
+  },
 };
 
 export function getSampleWindowPrefs(): WindowPrefs {

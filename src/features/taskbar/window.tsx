@@ -3,12 +3,13 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { api, desktop } from "@shared/api";
-import type { DockApp, DockFlyoutEvent, DockFlyoutKind } from "@shared/model/types";
+import type { DockApp, DockFlyoutEvent, DockFlyoutKind, UpsStatus } from "@shared/model/types";
 import { DockBar } from "./bar";
 import { CALENDAR_FLYOUT_DEFAULT_HEIGHT, CALENDAR_FLYOUT_WIDTH } from "./flyout/calendar-flyout";
 import { LANG_FLYOUT_WIDTH, langFlyoutHeight } from "./flyout/lang-flyout";
 import { QUICK_FLYOUT_DEFAULT_HEIGHT, QUICK_FLYOUT_WIDTH } from "./flyout/quick-flyout";
 import { trayFlyoutSize } from "./flyout/tray-flyout";
+import { UPS_FLYOUT_HEIGHT, UPS_FLYOUT_WIDTH } from "./flyout/ups-flyout";
 import { SAMPLE_DOCK, clampDock, defaultDock, dockPrefsKey, edgeIsSide, type DockLive, type DockPrefs, type DockSnapshot } from "./model";
 
 export function DockScreen() {
@@ -30,11 +31,45 @@ function LiveDock() {
   const [snap, setSnap] = useState<DockSnapshot>(SAMPLE_DOCK);
   const [hidden, setHidden] = useState(false);
   const [activeFlyout, setActiveFlyout] = useState<DockFlyoutKind | null>(null);
+  const [ups, setUps] = useState<UpsStatus | null>(null);
 
   const prefsRef = useRef(prefs);
   const shownRef = useRef(shown);
   prefsRef.current = prefs;
   shownRef.current = shown;
+
+  useEffect(() => {
+    if (role !== "tools") return;
+    let stop = false;
+    let timer = 0;
+    const delay = { ms: 5000 };
+    const pull = () => {
+      void api
+        .upsStatus()
+        .then((next) => {
+          if (!stop) setUps(next);
+        })
+        .catch(() => {
+          if (!stop) setUps(null);
+        })
+        .finally(() => {
+          if (!stop) timer = window.setTimeout(pull, delay.ms);
+        });
+    };
+    void api.windowPrefs().then((prefs) => {
+      const ms = prefs.ups?.pollMs;
+      if (!stop && typeof ms === "number" && ms >= 1000) delay.ms = ms;
+    }).catch(() => undefined);
+    const unlisten = listen<number>("ups-link", (event) => {
+      if (typeof event.payload === "number" && event.payload >= 1000) delay.ms = event.payload;
+    });
+    pull();
+    return () => {
+      stop = true;
+      window.clearTimeout(timer);
+      void unlisten.then((stopListen) => stopListen());
+    };
+  }, [role]);
 
   useEffect(() => {
     let stop = false;
@@ -238,6 +273,10 @@ function LiveDock() {
             CALENDAR_FLYOUT_DEFAULT_HEIGHT,
             "right",
           );
+        }}
+        ups={role === "tools" ? ups : null}
+        onOpenUps={() => {
+          void api.dockFlyoutToggle("ups", UPS_FLYOUT_WIDTH, UPS_FLYOUT_HEIGHT, "right");
         }}
         onTrayContext={(id) => {
           void api.dockTrayAction(id, "right");

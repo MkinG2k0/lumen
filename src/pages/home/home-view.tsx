@@ -11,6 +11,7 @@ const COMMANDS: Command[] = [
   { title: "Буфер", hint: "история · Alt+V попап", mode: "clipboard" },
   { title: "Нагрузка", hint: "процессор и память", mode: "load" },
   { title: "Устройства", hint: "заряд мыши и наушников", mode: "devices" },
+  { title: "ИБП", hint: "сеть, батарея, нагрузка", mode: "ups" },
   { title: "Аудио", hint: "выход и громкость · Alt+A попап", mode: "audio" },
   { title: "Диспетчер", hint: "node и порты", mode: "dispatcher" },
   { title: "Перевести текст", hint: "язык", mode: "translate" },

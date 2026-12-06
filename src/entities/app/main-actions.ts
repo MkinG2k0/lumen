@@ -3,13 +3,16 @@ import { api, desktop } from "@shared/api";
 import { devLog } from "@shared/lib/dev-log";
 import type { HotkeyActionId } from "@shared/lib/hotkeys";
 import { applyTheme, writeStoredTheme } from "@shared/lib/theme";
+import { setUpsPollMs } from "@shared/lib/ups-history";
 import {
   DEFAULT_AI_ENDPOINT,
   isClipboardLayout,
   isUiTheme,
+  readUpsLink,
   type ClipboardLayout,
   type FeatureId,
   type UiTheme,
+  type UpsLink,
 } from "@shared/model/types";
 import type { MainState } from "./main-state";
 
@@ -79,6 +82,18 @@ export async function applyThemeChoice(state: MainState, value: UiTheme) {
   } catch {
     /* UI already updated */
   }
+}
+
+export async function applyUpsLink(state: MainState, link: UpsLink) {
+  if (!desktop()) {
+    state.setUps(link);
+    setUpsPollMs(link.pollMs);
+    return;
+  }
+  const next = await api.setUpsLink(link);
+  const saved = readUpsLink(next.ups);
+  setUpsPollMs(saved.pollMs);
+  state.setUps(saved);
 }
 
 export async function applyObsidianPath(state: MainState, path: string) {

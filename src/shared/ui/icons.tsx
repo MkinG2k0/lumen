@@ -53,6 +53,15 @@ function featurePaths(id: FeatureId): ReactNode {
           <path d="M6 12h8" />
         </>
       );
+    case "ups":
+      return (
+        <>
+          <rect x="7" y="7" width="10" height="14" rx="2" />
+          <path d="M10 7V4h4v3" />
+          <path d="M12 11v4" />
+          <path d="M10 13h4" />
+        </>
+      );
     case "dispatcher":
       return (
         <>
@@ -165,6 +174,7 @@ function modePaths(mode: Mode): ReactNode {
     case "audio":
     case "load":
     case "devices":
+    case "ups":
     case "dispatcher":
     case "translate":
     case "capture":

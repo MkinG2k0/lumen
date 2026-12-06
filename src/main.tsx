@@ -11,6 +11,7 @@ import "@app/styles.css";
 import { DockFlyoutScreen, DockScreen } from "@features/taskbar";
 import { desktop } from "@shared/api";
 import { startBatterySampler } from "@shared/lib/battery-forecast";
+import { startUpsSampler } from "@shared/lib/ups-history";
 import { bindCaret } from "@shared/lib/caret";
 import { restoreThemeOnStartup } from "@shared/lib/theme";
 import { CopyToast } from "@shared/ui";
@@ -51,7 +52,10 @@ const sideSurface =
   document.documentElement.classList.contains("copied-win") ||
   document.documentElement.classList.contains("dock-win") ||
   document.documentElement.classList.contains("dock-flyout-win");
-if (!sideSurface) startBatterySampler();
+if (!sideSurface) {
+  startBatterySampler();
+  startUpsSampler();
+}
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

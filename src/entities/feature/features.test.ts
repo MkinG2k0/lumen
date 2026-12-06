@@ -10,6 +10,7 @@ const modes: Mode[] = [
   "audio",
   "load",
   "devices",
+  "ups",
   "dispatcher",
   "translate",
   "capture",

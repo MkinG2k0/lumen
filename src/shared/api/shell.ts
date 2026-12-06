@@ -15,6 +15,7 @@ import type {
   FeatureId,
   Features,
   UiTheme,
+  UpsLink,
   WindowPrefs,
 } from "@shared/model/types";
 import { call, desktop } from "./client";
@@ -303,6 +304,10 @@ export const shellApi = {
     call<WindowPrefs>("set_obsidian_append_last", { value }),
   setLoadColorApps: (value: boolean) =>
     call<WindowPrefs>("set_load_color_apps", { value }),
+  setUpsLink: (link: UpsLink) =>
+    desktop()
+      ? call<WindowPrefs>("set_ups_link", { link })
+      : Promise.resolve(patchSampleWindowPrefs({ ups: link })),
   setPanelIgnoredPorts: (ports: string[]) =>
     desktop()
       ? call<WindowPrefs>("set_panel_ignored_ports", { ports })

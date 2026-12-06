@@ -12,7 +12,7 @@ use core::state::{
     guard, AppState, CaptureState, ChatState, ClipboardState, CursorState, GrokState, NotesState,
     PanelState, StatsState,
 };
-use features::{audio, clipboard, devices};
+use features::{audio, clipboard, devices, ups};
 use features::ai::{chat, config as ai, cursor as cursorinfo, grok};
 use features::notes::{obsidian, vault};
 use features::panel::{bambu, layout as panel_layout, profiles as panel_profiles, serial as panel, stream as panel_stream};
@@ -257,6 +257,7 @@ pub fn run() {
             debug::debug_clear_logs,
             debug::debug_log,
             devices::devices_battery,
+            ups::ups_status,
             devices::devices_snapshot,
             devices::devices_remove,
             panel_layout::panel_layout,
@@ -344,6 +345,7 @@ pub fn run() {
             shell::window::commands::set_obsidian_path,
             shell::window::commands::set_obsidian_append_last,
             shell::window::commands::set_load_color_apps,
+            shell::window::commands::set_ups_link,
             shell::window::commands::set_panel_ignored_ports,
             shell::window::commands::app_status,
         ])

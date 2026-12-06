@@ -598,6 +598,7 @@ html.dock-win .dock.is-blur {
 .dock-sys,
 .dock-lang,
 .dock-quick,
+.dock-ups,
 .dock-clock {
   display: inline-flex;
   flex: none;
@@ -631,6 +632,7 @@ html.dock-win .dock.is-blur {
 .dock-sys:hover,
 .dock-lang:hover,
 .dock-quick:hover,
+.dock-ups:hover,
 .dock-clock:hover {
   background: var(--dock-hover, rgba(255, 255, 255, 0.08));
 }
@@ -647,6 +649,7 @@ html.dock-win .dock.is-blur {
 .dock-sys.is-open,
 .dock-lang.is-open,
 .dock-quick.is-open,
+.dock-ups.is-open,
 .dock-clock.is-open {
   background: var(--dock-active-bg, rgba(255, 255, 255, 0.11));
   border-color: var(--dock-tile-border, rgba(255, 255, 255, 0.08));
@@ -658,6 +661,7 @@ html.dock-win .dock.is-blur {
 .dock-sys:active,
 .dock-lang:active,
 .dock-quick:active,
+.dock-ups:active,
 .dock-clock:active {
   background: var(--dock-press-bg, rgba(255, 255, 255, 0.05));
 }
@@ -738,6 +742,7 @@ html.dock-win .dock.is-blur {
 .dock-sys,
 .dock-lang,
 .dock-quick,
+.dock-ups,
 .dock-clock {
   height: calc(var(--dock-h, 52px) - 12px);
   min-height: 32px;
@@ -815,6 +820,70 @@ html.dock-win .dock.is-blur {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+.dock-ups {
+  gap: 6px;
+  padding: 0 8px;
+  color: var(--dock-ink, #f3f3f3);
+}
+
+.dock-ups b {
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.dock-ups.is-battery {
+  color: #e8b15a;
+}
+
+.dock-ups.is-low {
+  color: #e07a72;
+}
+
+.flyout-ups-mode {
+  color: var(--dock-muted, rgba(255, 255, 255, 0.72));
+  font-size: 12px;
+}
+
+.flyout-ups-charge {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 16px 12px;
+}
+
+.flyout-ups-charge b {
+  font-size: 28px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.flyout-ups-charge span,
+.flyout-ups-rows dt {
+  color: var(--dock-muted, rgba(255, 255, 255, 0.68));
+  font-size: 12px;
+}
+
+.flyout-ups-rows {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0 16px 16px;
+}
+
+.flyout-ups-rows div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.flyout-ups-rows dd {
+  margin: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 
 .dock-clock {

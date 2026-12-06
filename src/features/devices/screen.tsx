@@ -2,11 +2,13 @@ import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 
 import { api, desktop } from "@shared/api";
-import type { DeviceBattery } from "@shared/model/types";
+import { readUpsLive, subscribeUps } from "@shared/lib/ups-history";
+import type { DeviceBattery, UpsStatus } from "@shared/model/types";
 import { DevicesView } from "./view";
 
 export function DevicesScreen({ onToast }: { onToast: (text: string) => void }) {
   const [devices, setDevices] = useState<DeviceBattery[]>([]);
+  const [ups, setUps] = useState<DeviceBattery | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -44,9 +46,20 @@ export function DevicesScreen({ onToast }: { onToast: (text: string) => void }) 
     };
   }, []);
 
+  useEffect(() => {
+    const apply = () => {
+      const status = readUpsLive();
+      setUps(status ? upsCard(status) : null);
+    };
+    apply();
+    return subscribeUps(apply);
+  }, []);
+
+  const shown = ups ? [ups, ...devices.filter((device) => device.id !== ups.id)] : devices;
+
   return (
     <DevicesView
-      devices={devices}
+      devices={shown}
       busy={busy}
       onRemove={(id) => {
         void api
@@ -58,4 +71,16 @@ export function DevicesScreen({ onToast }: { onToast: (text: string) => void }) 
       }}
     />
   );
+}
+
+function upsCard(status: UpsStatus): DeviceBattery {
+  return {
+    id: "ups-exegate",
+    name: status.model.trim() || "SpecialPro Smart LLB-2000",
+    kind: "ups",
+    percent: status.charge,
+    charging: false,
+    source: status.lowBattery ? "low" : status.onBattery ? "battery" : "mains",
+    connected: true,
+  };
 }

@@ -7,6 +7,7 @@ export type HotkeyActionId =
   | "audio.open"
   | "load.open"
   | "devices.open"
+  | "ups.open"
   | "dispatcher.open"
   | "translate.open"
   | "translate.overlay"
@@ -35,6 +36,7 @@ export const DEFAULT_HOTKEYS: Record<HotkeyActionId, string> = {
   "audio.open": "alt+a",
   "load.open": "",
   "devices.open": "",
+  "ups.open": "",
   "dispatcher.open": "",
   "translate.open": "",
   "translate.overlay": "ctrl+shift+t",
@@ -66,6 +68,7 @@ const ACTION_LABELS: Record<HotkeyActionId, string> = {
   "audio.open": "Аудио",
   "load.open": "Нагрузка",
   "devices.open": "Устройства",
+  "ups.open": "ИБП",
   "dispatcher.open": "Диспетчер",
   "translate.open": "Перевод",
   "translate.overlay": "Перевод · область",

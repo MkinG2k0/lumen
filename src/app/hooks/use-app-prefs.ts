@@ -8,15 +8,19 @@ import { devLog } from "@shared/lib/dev-log";
 import { isBoolean } from "@shared/lib/guards";
 import type { Hotkeys } from "@shared/lib/hotkeys";
 import { applyTheme, readStoredTheme, writeStoredTheme } from "@shared/lib/theme";
+import { setUpsPollMs } from "@shared/lib/ups-history";
 import {
   defaultClipboardLayout,
+  DEFAULT_UPS_LINK,
   isClipboardLayout,
   isUiTheme,
+  readUpsLink,
   type ClipboardLayout,
   type DockPrefs,
   type Features,
   type Mode,
   type UiTheme,
+  type UpsLink,
   type WindowPrefs,
 } from "@shared/model/types";
 
@@ -77,6 +81,7 @@ export function useAppPrefs(
   const [obsidianAppendLast, setObsidianAppendLast] = useState(true);
   const [loadColorApps, setLoadColorApps] = useState(false);
   const [panelIgnoredPorts, setPanelIgnoredPorts] = useState<string[]>([]);
+  const [ups, setUps] = useState<UpsLink>(DEFAULT_UPS_LINK);
   const [taskbarShown, setTaskbarShown] = useState(true);
   const [taskbarBusy, setTaskbarBusy] = useState(false);
   const [winMenu, setWinMenu] = useState(true);
@@ -109,6 +114,9 @@ export function useAppPrefs(
       if (Array.isArray(prefs.panelIgnoredPorts)) {
         setPanelIgnoredPorts(prefs.panelIgnoredPorts);
       }
+      const upsLink = readUpsLink(prefs.ups);
+      setUps(upsLink);
+      setUpsPollMs(upsLink.pollMs);
       if (typeof prefs.taskbarShown === "boolean") setTaskbarShown(prefs.taskbarShown);
       setWinMenu(prefs.winMenu !== false);
       if (prefs.dock) setDock(clampDock(prefs.dock));
@@ -212,6 +220,8 @@ export function useAppPrefs(
     setLoadColorApps,
     panelIgnoredPorts,
     setPanelIgnoredPorts,
+    ups,
+    setUps,
     taskbarShown,
     setTaskbarShown,
     taskbarBusy,

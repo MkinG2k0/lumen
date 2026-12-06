@@ -7,6 +7,7 @@ import type {
   CursorStatus,
   DebugSnapshot,
   DeviceBattery,
+  UpsStatus,
   GrokUsage,
   KeyStatus,
   KillResult,
@@ -27,6 +28,7 @@ import {
   sampleCursor,
   sampleDebug,
   sampleDevices,
+  sampleUps,
   sampleKey,
   sampleNotes,
   sampleStats,
@@ -174,6 +176,8 @@ export const featuresApi = {
       : Promise.resolve({ killed: 1, message: `Закрыт ${name}` }),
   devices: () =>
     desktop() ? call<DeviceBattery[]>("devices_battery") : Promise.resolve(sampleDevices),
+  upsStatus: () =>
+    desktop() ? call<UpsStatus | null>("ups_status") : Promise.resolve(sampleUps),
   removeDevice: (id: string) =>
     desktop()
       ? call<DeviceBattery[]>("devices_remove", { id })

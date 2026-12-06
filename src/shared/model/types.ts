@@ -84,7 +84,29 @@ export type DockLive = {
   dock: DockPrefs;
 };
 
-export type DockFlyoutKind = "lang" | "tray" | "calendar" | "quick";
+export type DockFlyoutKind = "lang" | "tray" | "calendar" | "quick" | "ups";
+
+export type UpsStatus = {
+  charge: number;
+  online: boolean;
+  onBattery: boolean;
+  lowBattery: boolean;
+  overload: boolean;
+  voltage: number | null;
+  inputVoltage: number | null;
+  outputVoltage: number | null;
+  frequency: number | null;
+  load: number | null;
+  watts: number | null;
+  mfr: string;
+  model: string;
+  serial: string;
+  firmware: string;
+  /** Секунды от ИБП, если NUT прислал battery.runtime меньше 86400. */
+  runtimeSeconds?: number | null;
+  /** А·ч из battery.capacity. Нет поля — оценка WinNUT берёт 7. */
+  capacityAh?: number | null;
+};
 
 export type DockFlyoutEvent = {
   kind: DockFlyoutKind | null;
@@ -148,6 +170,7 @@ export const MODES = [
   "audio",
   "load",
   "devices",
+  "ups",
   "dispatcher",
   "translate",
   "capture",
@@ -423,7 +446,38 @@ export type WindowPrefs = {
   welcomed?: boolean;
   /** COM-порты, которые панель не опрашивает (например, ["COM13"]). */
   panelIgnoredPorts: string[];
+  /** Куда ходить за показаниями ИБП. Нет поля = локальный NUT. */
+  ups?: UpsLink;
 };
+
+export type UpsLink = {
+  host: string;
+  port: number;
+  name: string;
+  pollMs: number;
+  user: string;
+  password: string;
+};
+
+export const DEFAULT_UPS_LINK: UpsLink = {
+  host: "127.0.0.1",
+  port: 3493,
+  name: "exegate",
+  pollMs: 5000,
+  user: "",
+  password: "",
+};
+
+export function readUpsLink(value: Partial<UpsLink> | null | undefined): UpsLink {
+  return {
+    host: value?.host?.trim() || DEFAULT_UPS_LINK.host,
+    port: value?.port || DEFAULT_UPS_LINK.port,
+    name: value?.name?.trim() || DEFAULT_UPS_LINK.name,
+    pollMs: value?.pollMs || DEFAULT_UPS_LINK.pollMs,
+    user: value?.user ?? "",
+    password: value?.password ?? "",
+  };
+}
 
 export type AudioForm = "headphones" | "speakers" | "display";
 

@@ -58,10 +58,10 @@ function DeviceRow({
   style?: CSSProperties;
 }) {
   const percent = device.percent;
-  const caption = batteryCaption(device, samples);
+  const caption = device.kind === "ups" ? null : batteryCaption(device, samples);
   const offline = !device.connected;
   const parts = earParts(device);
-  const low = !offline && percent != null && percent <= 15;
+  const low = !offline && (device.source === "low" || (percent != null && percent <= 15));
   const tone = offline ? "offline" : low ? "low" : percent != null && percent <= 30 ? "mid" : "ok";
 
   return (
@@ -184,6 +184,16 @@ function useBatterySamples() {
 }
 
 function KindIcon({ kind }: { kind: string }) {
+  if (kind === "ups") {
+    return (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="7" y="7" width="10" height="14" rx="2" />
+        <path d="M10 7V4h4v3" />
+        <path d="M12 11v4" />
+        <path d="M10 13h4" />
+      </svg>
+    );
+  }
   if (kind === "mouse") {
     return (
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
@@ -251,6 +261,8 @@ function earParts(device: DeviceBattery) {
 
 function kindLabel(kind: string) {
   switch (kind) {
+    case "ups":
+      return "ИБП";
     case "mouse":
       return "мышь";
     case "headset":
@@ -267,6 +279,8 @@ function kindLabel(kind: string) {
 }
 
 function sourceLabel(source: string) {
+  if (source === "mains") return "от сети";
+  if (source === "battery" || source === "low") return "от батареи";
   if (source === "logitech") return "Logitech";
   if (source === "airpods") return "AirPods BLE";
   return "Bluetooth";

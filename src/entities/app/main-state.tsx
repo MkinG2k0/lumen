@@ -18,6 +18,7 @@ import type {
   OcrResult,
   TimerState,
   UiTheme,
+  UpsLink,
 } from "@shared/model/types";
 
 export type MainState = {
@@ -61,6 +62,8 @@ export type MainState = {
   setLoadColorApps: Dispatch<SetStateAction<boolean>>;
   panelIgnoredPorts: string[];
   setPanelIgnoredPorts: Dispatch<SetStateAction<string[]>>;
+  ups: UpsLink;
+  setUps: Dispatch<SetStateAction<UpsLink>>;
   timer: TimerState;
   setTimer: Dispatch<SetStateAction<TimerState>>;
   taskbarShown: boolean;

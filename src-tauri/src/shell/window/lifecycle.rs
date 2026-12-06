@@ -417,6 +417,7 @@ pub(crate) fn is_known_mode(mode: &str) -> bool {
             | "audio"
             | "load"
             | "devices"
+            | "ups"
             | "dispatcher"
             | "translate"
             | "capture"

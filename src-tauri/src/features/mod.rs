@@ -6,3 +6,4 @@ pub mod notes;
 pub mod panel;
 pub mod system;
 pub mod translate;
+pub mod ups;

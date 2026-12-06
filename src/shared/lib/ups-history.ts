@@ -1,0 +1,209 @@
+import { api } from "@shared/api";
+import { isArray, isFiniteNumber } from "@shared/lib/guards";
+import type { UpsStatus } from "@shared/model/types";
+
+/** Как pollinterval драйвера NUT. Протокол 3493 только отвечает на LIST VAR, подписки нет. */
+export const UPS_POLL_MS = 5_000;
+const KEEP_MS = 12 * 60 * 60 * 1000;
+const FLUSH_MS = 15_000;
+const GAP_MS = UPS_POLL_MS * 4;
+const STORE_KEY = "lumen.ups.samples";
+
+export type UpsSample = {
+  at: number;
+  charge: number;
+  input: number | null;
+  output: number | null;
+  frequency: number | null;
+  voltage: number | null;
+  load: number | null;
+  watts: number | null;
+};
+
+type Row = [
+  number,
+  number,
+  number | null,
+  number | null,
+  number | null,
+  number | null,
+  number | null,
+  number | null,
+];
+
+const listeners = new Set<() => void>();
+let samples: UpsSample[] = [];
+let live: UpsStatus | null = null;
+let loaded = false;
+let started = false;
+let polling = false;
+let lastFlush = 0;
+let pollMs = UPS_POLL_MS;
+let timer = 0;
+
+export function setUpsPollMs(ms: number) {
+  if (!Number.isFinite(ms)) return;
+  pollMs = Math.min(60_000, Math.max(1_000, Math.round(ms)));
+  if (started) arm();
+}
+
+export function readUpsSamples(): UpsSample[] {
+  ensureLoaded();
+  return samples;
+}
+
+export function readUpsLive(): UpsStatus | null {
+  return live;
+}
+
+export function subscribeUps(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function startUpsSampler() {
+  if (started || typeof window === "undefined") return;
+  started = true;
+  ensureLoaded();
+  void tick();
+  window.addEventListener("pagehide", flush);
+}
+
+export function trimUpsSamples(list: UpsSample[], now: number): UpsSample[] {
+  const cutoff = now - KEEP_MS;
+  const fresh = list.filter((sample) => sample.at >= cutoff);
+  return fresh.length === list.length ? list : fresh;
+}
+
+export { GAP_MS as UPS_GAP_MS };
+
+function tick() {
+  if (polling) return;
+  polling = true;
+  void api
+    .upsStatus()
+    .then((status) => {
+      live = status;
+      if (status) remember(status, Date.now());
+      notify();
+    })
+    .catch(() => {
+      live = null;
+      notify();
+    })
+    .finally(() => {
+      polling = false;
+      if (started) arm();
+    });
+}
+
+function arm() {
+  window.clearTimeout(timer);
+  timer = window.setTimeout(() => {
+    void tick();
+  }, pollMs);
+}
+
+function remember(status: UpsStatus, at: number) {
+  const previous = samples[samples.length - 1];
+  if (previous && at - previous.at < Math.max(250, pollMs - 500)) return;
+  const next = trimUpsSamples([...samples, toSample(status, at)], at);
+  samples = next;
+  if (at - lastFlush >= FLUSH_MS) flush();
+}
+
+function toSample(status: UpsStatus, at: number): UpsSample {
+  return {
+    at,
+    charge: status.charge,
+    input: round1(status.inputVoltage),
+    output: round1(status.outputVoltage),
+    frequency: round1(status.frequency),
+    voltage: round1(status.voltage),
+    load: status.load,
+    watts: status.watts,
+  };
+}
+
+function flush() {
+  const store = storage();
+  if (!store) return;
+  lastFlush = Date.now();
+  try {
+    store.setItem(STORE_KEY, JSON.stringify(samples.map(encode)));
+  } catch {
+    /* квота localStorage — график остаётся в памяти */
+  }
+}
+
+function ensureLoaded() {
+  if (loaded) return;
+  loaded = true;
+  const store = storage();
+  if (!store) return;
+  try {
+    const raw = store.getItem(STORE_KEY);
+    if (!raw) return;
+    const parsed: unknown = JSON.parse(raw);
+    if (!isArray(parsed)) return;
+    const restored = parsed.map(decode).filter((sample) => sample != null);
+    samples = trimUpsSamples(restored, Date.now());
+  } catch {
+    samples = [];
+  }
+}
+
+function encode(sample: UpsSample): Row {
+  return [
+    sample.at,
+    sample.charge,
+    sample.input,
+    sample.output,
+    sample.frequency,
+    sample.voltage,
+    sample.load,
+    sample.watts,
+  ];
+}
+
+function decode(value: unknown): UpsSample | null {
+  if (!isArray(value) || value.length < 8) return null;
+  const at = value[0];
+  const charge = value[1];
+  if (!isFiniteNumber(at) || !isFiniteNumber(charge)) return null;
+  return {
+    at,
+    charge,
+    input: optionalNumber(value[2]),
+    output: optionalNumber(value[3]),
+    frequency: optionalNumber(value[4]),
+    voltage: optionalNumber(value[5]),
+    load: optionalNumber(value[6]),
+    watts: optionalNumber(value[7]),
+  };
+}
+
+function optionalNumber(value: unknown): number | null {
+  if (value == null) return null;
+  return isFiniteNumber(value) ? value : null;
+}
+
+function round1(value: number | null): number | null {
+  if (value == null || !Number.isFinite(value)) return null;
+  return Math.round(value * 10) / 10;
+}
+
+function notify() {
+  for (const listener of listeners) listener();
+}
+
+function storage(): Storage | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}

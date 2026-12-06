@@ -13,7 +13,7 @@ use super::prefs::{apply_geometry, read_geometry, write_prefs};
 use super::win32::{capture_open, clamp_on_screen, fit_shape};
 use crate::core::debug;
 use crate::core::models::{
-    normalize_clipboard_layout, normalize_theme, AppStatus, Features, WindowPrefs,
+    normalize_clipboard_layout, normalize_theme, AppStatus, Features, UpsLink, WindowPrefs,
 };
 use crate::core::state::{guard, AppState, PanelState};
 use crate::shell::{autostart, dock, hotkeys, taskbar, winkey};
@@ -462,6 +462,25 @@ pub fn set_obsidian_append_last(
     prefs.obsidian_append_last = value;
     let snapshot = prefs.clone();
     write_prefs(&state.root, &snapshot)?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_ups_link(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    link: UpsLink,
+) -> Result<WindowPrefs, String> {
+    let normalized = crate::features::ups::normalize_ups_link(link)?;
+    let poll_ms = normalized.poll_ms;
+    let snapshot = {
+        let mut prefs = guard(&state.prefs);
+        prefs.ups = normalized;
+        let snapshot = prefs.clone();
+        write_prefs(&state.root, &snapshot)?;
+        snapshot
+    };
+    let _ = app.emit("ups-link", poll_ms);
     Ok(snapshot)
 }
 

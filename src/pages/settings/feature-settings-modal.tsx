@@ -28,6 +28,7 @@ import {
   settingsInputClass,
   statusBadgeClass,
 } from "./controls";
+import { UpsLinkFields } from "./ups-link-fields";
 
 export function FeatureSettingsHost({
   featureId,
@@ -142,6 +143,8 @@ export function FeatureSettingsHost({
               </div>
             </>
           ) : null}
+
+          {featureId === "ups" ? <UpsLinkFields run={runAction} /> : null}
 
           {featureId === "clipboard" ? (
             <div className="flex flex-col gap-2 border-t border-line pt-3">
