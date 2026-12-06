@@ -308,6 +308,10 @@ export const shellApi = {
     desktop()
       ? call<WindowPrefs>("set_ups_link", { link })
       : Promise.resolve(patchSampleWindowPrefs({ ups: link })),
+  setUpsShowTemperature: (value: boolean) =>
+    desktop()
+      ? call<WindowPrefs>("set_ups_show_temperature", { value })
+      : Promise.resolve(patchSampleWindowPrefs({ upsShowTemperature: value })),
   setPanelIgnoredPorts: (ports: string[]) =>
     desktop()
       ? call<WindowPrefs>("set_panel_ignored_ports", { ports })

@@ -1,4 +1,5 @@
 import type { UpsSample } from "@shared/lib/ups-history";
+import type { UpsPoint } from "@shared/lib/ups-series";
 import type { UpsStatus } from "@shared/model/types";
 
 export type UpsMetric = {
@@ -6,8 +7,10 @@ export type UpsMetric = {
   label: string;
   short: string;
   pick: (sample: UpsSample) => number | null;
+  pickAux?: (sample: UpsSample) => number | null;
   live: (status: UpsStatus) => string;
   format: (value: number) => string;
+  formatPoint?: (value: number, aux?: number) => string;
   extra?: (status: UpsStatus) => string | null;
 };
 
@@ -53,15 +56,43 @@ export const UPS_METRICS: UpsMetric[] = [
     format: (value) => `${Math.round(value)} %`,
   },
   {
+    id: "temperature",
+    label: "Температура",
+    short: "Температура",
+    pick: (sample) => sample.temperature,
+    live: (status) => degrees(status.temperature),
+    format: (value) => degrees(value),
+  },
+  {
     id: "load",
     label: "Нагрузка",
     short: "Нагрузка",
     pick: (sample) => sample.load,
+    pickAux: (sample) => sample.watts,
     live: (status) =>
       status.load == null ? "—" : `${status.load} %${status.watts == null ? "" : ` · ${status.watts} Вт`}`,
     format: (value) => `${Math.round(value)} %`,
+    formatPoint: (value, aux) =>
+      aux != null && Number.isFinite(aux)
+        ? `${Math.round(value)} % · ${Math.round(aux)} Вт`
+        : `${Math.round(value)} %`,
   },
 ];
+
+export function visibleUpsMetrics(showTemperature: boolean): UpsMetric[] {
+  return showTemperature
+    ? UPS_METRICS
+    : UPS_METRICS.filter((metric) => metric.id !== "temperature");
+}
+
+export function formatMetricPoint(metric: UpsMetric, point: UpsPoint): string {
+  return metric.formatPoint ? metric.formatPoint(point.value, point.aux) : metric.format(point.value);
+}
+
+function degrees(value: number | null | undefined) {
+  if (value == null || !Number.isFinite(value)) return "—";
+  return `${round(value)} °C`;
+}
 
 function volts(value: number | null | undefined) {
   if (value == null || !Number.isFinite(value)) return "—";

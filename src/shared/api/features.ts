@@ -178,6 +178,14 @@ export const featuresApi = {
     desktop() ? call<DeviceBattery[]>("devices_battery") : Promise.resolve(sampleDevices),
   upsStatus: () =>
     desktop() ? call<UpsStatus | null>("ups_status") : Promise.resolve(sampleUps),
+  upsCommand: (command: string, arg?: string) =>
+    desktop()
+      ? call<string>("ups_command", { command, arg: arg ?? null })
+      : Promise.resolve("Команда выполнена (превью)"),
+  upsSetVar: (name: string, value: string) =>
+    desktop()
+      ? call<string>("ups_set_var", { name, value })
+      : Promise.resolve("Значение сохранено (превью)"),
   removeDevice: (id: string) =>
     desktop()
       ? call<DeviceBattery[]>("devices_remove", { id })

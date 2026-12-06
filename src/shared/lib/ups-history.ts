@@ -1,12 +1,15 @@
-import { api } from "@shared/api";
+import { listen } from "@tauri-apps/api/event";
+
+import { api, desktop } from "@shared/api";
 import { isArray, isFiniteNumber } from "@shared/lib/guards";
 import type { UpsStatus } from "@shared/model/types";
 
 /** Как pollinterval драйвера NUT. Протокол 3493 только отвечает на LIST VAR, подписки нет. */
 export const UPS_POLL_MS = 5_000;
 const KEEP_MS = 12 * 60 * 60 * 1000;
-const FLUSH_MS = 15_000;
+const FLUSH_MS = 30_000;
 const GAP_MS = UPS_POLL_MS * 4;
+const MAX_SAMPLES = 8_640;
 const STORE_KEY = "lumen.ups.samples";
 
 export type UpsSample = {
@@ -18,11 +21,13 @@ export type UpsSample = {
   voltage: number | null;
   load: number | null;
   watts: number | null;
+  temperature: number | null;
 };
 
 type Row = [
   number,
   number,
+  number | null,
   number | null,
   number | null,
   number | null,
@@ -38,13 +43,14 @@ let loaded = false;
 let started = false;
 let polling = false;
 let lastFlush = 0;
+let flushScheduled = false;
 let pollMs = UPS_POLL_MS;
 let timer = 0;
 
 export function setUpsPollMs(ms: number) {
   if (!Number.isFinite(ms)) return;
   pollMs = Math.min(60_000, Math.max(1_000, Math.round(ms)));
-  if (started) arm();
+  if (started && !desktop()) arm();
 }
 
 export function readUpsSamples(): UpsSample[] {
@@ -67,17 +73,42 @@ export function startUpsSampler() {
   if (started || typeof window === "undefined") return;
   started = true;
   ensureLoaded();
-  void tick();
   window.addEventListener("pagehide", flush);
+  if (desktop()) {
+    void refreshUpsNow();
+    void listen<UpsStatus | null>("ups-status", (event) => {
+      applyIncoming(event.payload);
+    });
+    return;
+  }
+  void tick();
+}
+
+export async function refreshUpsNow(): Promise<void> {
+  if (typeof window === "undefined") return;
+  ensureLoaded();
+  try {
+    const status = await api.upsStatus();
+    applyIncoming(status);
+  } catch {
+    if (live == null) applyIncoming(null);
+  }
 }
 
 export function trimUpsSamples(list: UpsSample[], now: number): UpsSample[] {
   const cutoff = now - KEEP_MS;
   const fresh = list.filter((sample) => sample.at >= cutoff);
-  return fresh.length === list.length ? list : fresh;
+  const capped = fresh.length > MAX_SAMPLES ? fresh.slice(-MAX_SAMPLES) : fresh;
+  return capped.length === list.length ? list : capped;
 }
 
 export { GAP_MS as UPS_GAP_MS };
+
+function applyIncoming(status: UpsStatus | null) {
+  live = status;
+  if (status) remember(status, Date.now());
+  notify();
+}
 
 function tick() {
   if (polling) return;
@@ -85,17 +116,14 @@ function tick() {
   void api
     .upsStatus()
     .then((status) => {
-      live = status;
-      if (status) remember(status, Date.now());
-      notify();
+      applyIncoming(status);
     })
     .catch(() => {
-      live = null;
-      notify();
+      applyIncoming(null);
     })
     .finally(() => {
       polling = false;
-      if (started) arm();
+      if (started && !desktop()) arm();
     });
 }
 
@@ -107,11 +135,28 @@ function arm() {
 }
 
 function remember(status: UpsStatus, at: number) {
+  const candidate = toSample(status, at);
   const previous = samples[samples.length - 1];
-  if (previous && at - previous.at < Math.max(250, pollMs - 500)) return;
-  const next = trimUpsSamples([...samples, toSample(status, at)], at);
-  samples = next;
-  if (at - lastFlush >= FLUSH_MS) flush();
+  if (previous) {
+    const elapsed = at - previous.at;
+    if (elapsed < 1_000) return;
+    if (elapsed < UPS_POLL_MS && sameMetrics(previous, candidate)) return;
+  }
+  samples = trimUpsSamples([...samples, candidate], at);
+  if (at - lastFlush >= FLUSH_MS) scheduleFlush();
+}
+
+function sameMetrics(a: UpsSample, b: UpsSample): boolean {
+  return (
+    a.charge === b.charge &&
+    a.input === b.input &&
+    a.output === b.output &&
+    a.frequency === b.frequency &&
+    a.voltage === b.voltage &&
+    a.load === b.load &&
+    a.watts === b.watts &&
+    a.temperature === b.temperature
+  );
 }
 
 function toSample(status: UpsStatus, at: number): UpsSample {
@@ -124,10 +169,22 @@ function toSample(status: UpsStatus, at: number): UpsSample {
     voltage: round1(status.voltage),
     load: status.load,
     watts: status.watts,
+    temperature: round1(status.temperature),
   };
 }
 
+function scheduleFlush() {
+  if (flushScheduled || typeof window === "undefined") return;
+  flushScheduled = true;
+  if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(() => flush(), { timeout: 2_000 });
+  } else {
+    window.setTimeout(flush, 0);
+  }
+}
+
 function flush() {
+  flushScheduled = false;
   const store = storage();
   if (!store) return;
   lastFlush = Date.now();
@@ -165,6 +222,7 @@ function encode(sample: UpsSample): Row {
     sample.voltage,
     sample.load,
     sample.watts,
+    sample.temperature,
   ];
 }
 
@@ -182,6 +240,7 @@ function decode(value: unknown): UpsSample | null {
     voltage: optionalNumber(value[5]),
     load: optionalNumber(value[6]),
     watts: optionalNumber(value[7]),
+    temperature: optionalNumber(value[8]),
   };
 }
 

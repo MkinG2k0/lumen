@@ -63,7 +63,9 @@ mod tests {
         assert!(prefs.obsidian_path.is_empty());
         assert_eq!(prefs.dock.theme, "windows");
         assert!(prefs.dock.custom_theme.is_none());
+        assert!(!prefs.ups_show_temperature);
         assert!(!WindowPrefs::default().welcomed);
+        assert!(!WindowPrefs::default().ups_show_temperature);
     }
 
     #[test]

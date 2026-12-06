@@ -82,6 +82,7 @@ export function useAppPrefs(
   const [loadColorApps, setLoadColorApps] = useState(false);
   const [panelIgnoredPorts, setPanelIgnoredPorts] = useState<string[]>([]);
   const [ups, setUps] = useState<UpsLink>(DEFAULT_UPS_LINK);
+  const [upsShowTemperature, setUpsShowTemperature] = useState(false);
   const [taskbarShown, setTaskbarShown] = useState(true);
   const [taskbarBusy, setTaskbarBusy] = useState(false);
   const [winMenu, setWinMenu] = useState(true);
@@ -117,6 +118,7 @@ export function useAppPrefs(
       const upsLink = readUpsLink(prefs.ups);
       setUps(upsLink);
       setUpsPollMs(upsLink.pollMs);
+      setUpsShowTemperature(prefs.upsShowTemperature === true);
       if (typeof prefs.taskbarShown === "boolean") setTaskbarShown(prefs.taskbarShown);
       setWinMenu(prefs.winMenu !== false);
       if (prefs.dock) setDock(clampDock(prefs.dock));
@@ -222,6 +224,8 @@ export function useAppPrefs(
     setPanelIgnoredPorts,
     ups,
     setUps,
+    upsShowTemperature,
+    setUpsShowTemperature,
     taskbarShown,
     setTaskbarShown,
     taskbarBusy,

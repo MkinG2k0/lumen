@@ -1,10 +1,10 @@
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 
 import type { UpsSample } from "@shared/lib/ups-history";
 import { seriesStats, type UpsPoint } from "@shared/lib/ups-series";
 import type { UpsStatus } from "@shared/model/types";
 import { UpsChart } from "./chart";
-import { type UpsMetric } from "./metrics";
+import { formatMetricPoint, type UpsMetric } from "./metrics";
 
 export function UpsDetail({
   metric,
@@ -24,6 +24,11 @@ export function UpsDetail({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  const formatPoint = useCallback(
+    (point: UpsPoint) => formatMetricPoint(metric, point),
+    [metric],
+  );
 
   const points = pointsOf(samples, metric.pick);
   const stats = seriesStats(points);
@@ -62,8 +67,18 @@ export function UpsDetail({
           <p className="m-0 text-[12px] text-faint">
             {first && last ? `${clock(first.at)} — ${clock(last.at)} · ${points.length} точек` : "История только начинается"}
           </p>
-          <div className="h-[148px] rounded-[12px] border border-line bg-surface px-2 py-2">
-            <UpsChart samples={samples} pick={metric.pick} height={132} maxPoints={180} />
+          <div className="rounded-[12px] border border-line bg-surface px-2.5 pt-2.5 pb-2">
+            <UpsChart
+              samples={samples}
+              pick={metric.pick}
+              pickAux={metric.pickAux}
+              formatPoint={formatPoint}
+              height={132}
+              maxPoints={180}
+              timeline="full"
+              interactive
+              tooltip
+            />
           </div>
           <div className="grid grid-cols-3 gap-2">
             <Stat label="Мин" value={stats ? metric.format(stats.min) : "—"} />

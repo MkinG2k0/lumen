@@ -64,6 +64,8 @@ export type MainState = {
   setPanelIgnoredPorts: Dispatch<SetStateAction<string[]>>;
   ups: UpsLink;
   setUps: Dispatch<SetStateAction<UpsLink>>;
+  upsShowTemperature: boolean;
+  setUpsShowTemperature: Dispatch<SetStateAction<boolean>>;
   timer: TimerState;
   setTimer: Dispatch<SetStateAction<TimerState>>;
   taskbarShown: boolean;

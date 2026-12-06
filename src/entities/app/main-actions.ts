@@ -96,6 +96,15 @@ export async function applyUpsLink(state: MainState, link: UpsLink) {
   state.setUps(saved);
 }
 
+export async function applyUpsShowTemperature(state: MainState, value: boolean) {
+  if (!desktop()) {
+    state.setUpsShowTemperature(value);
+    return;
+  }
+  const next = await api.setUpsShowTemperature(value);
+  state.setUpsShowTemperature(next.upsShowTemperature === true);
+}
+
 export async function applyObsidianPath(state: MainState, path: string) {
   if (!desktop()) {
     state.setObsidianPath(path);

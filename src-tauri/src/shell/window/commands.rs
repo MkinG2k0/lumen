@@ -481,6 +481,19 @@ pub fn set_ups_link(
         snapshot
     };
     let _ = app.emit("ups-link", poll_ms);
+    crate::features::ups::wake(&app);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_ups_show_temperature(
+    state: State<'_, AppState>,
+    value: bool,
+) -> Result<WindowPrefs, String> {
+    let mut prefs = guard(&state.prefs);
+    prefs.ups_show_temperature = value;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
     Ok(snapshot)
 }
 

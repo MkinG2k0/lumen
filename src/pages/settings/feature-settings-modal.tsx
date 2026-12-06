@@ -9,6 +9,7 @@ import {
   applyObsidianAppendLast,
   applyObsidianPath,
   applyPanelIgnoredPorts,
+  applyUpsShowTemperature,
   useMainState,
 } from "@entities/app";
 import {
@@ -144,7 +145,32 @@ export function FeatureSettingsHost({
             </>
           ) : null}
 
-          {featureId === "ups" ? <UpsLinkFields run={runAction} /> : null}
+          {featureId === "ups" ? (
+            <>
+              <div className="flex flex-col gap-0.5 border-t border-line pt-3">
+                <button
+                  type="button"
+                  className={`${rowButtonClass} !px-0`}
+                  aria-pressed={state.upsShowTemperature}
+                  onClick={() =>
+                    runAction(applyUpsShowTemperature(state, !state.upsShowTemperature))
+                  }
+                >
+                  <span className="min-w-0">
+                    <span className="block text-[13px] text-ink">Показывать температуру</span>
+                    <span className="mt-1 block text-[12px] leading-relaxed text-faint">
+                      Карточка на экране ИБП и строка в трее. По умолчанию выключено — многие модели
+                      отдают постоянную заглушку.
+                    </span>
+                  </span>
+                  <span className={statusBadgeClass(state.upsShowTemperature)}>
+                    {state.upsShowTemperature ? "вкл" : "выкл"}
+                  </span>
+                </button>
+              </div>
+              <UpsLinkFields run={runAction} />
+            </>
+          ) : null}
 
           {featureId === "clipboard" ? (
             <div className="flex flex-col gap-2 border-t border-line pt-3">

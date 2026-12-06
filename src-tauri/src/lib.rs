@@ -88,6 +88,7 @@ pub fn run() {
             app.manage(GrokState {
                 cache: Mutex::new(None),
             });
+            app.manage(ups::UpsState::default());
             app.manage(PanelState {
                 layout: Mutex::new(panel),
                 rev: Mutex::new(1),
@@ -193,6 +194,7 @@ pub fn run() {
             clipboard::spawn(app.handle().clone());
             audio::spawn(app.handle().clone());
             stats::spawn(app.handle().clone());
+            ups::spawn(app.handle().clone());
             panel::spawn(app.handle().clone());
             bambu::spawn(app.handle().clone());
             panel_stream::start(app.handle().clone());
@@ -258,6 +260,8 @@ pub fn run() {
             debug::debug_log,
             devices::devices_battery,
             ups::ups_status,
+            ups::ups_command,
+            ups::ups_set_var,
             devices::devices_snapshot,
             devices::devices_remove,
             panel_layout::panel_layout,
@@ -346,6 +350,7 @@ pub fn run() {
             shell::window::commands::set_obsidian_append_last,
             shell::window::commands::set_load_color_apps,
             shell::window::commands::set_ups_link,
+            shell::window::commands::set_ups_show_temperature,
             shell::window::commands::set_panel_ignored_ports,
             shell::window::commands::app_status,
         ])

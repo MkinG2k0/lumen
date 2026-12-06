@@ -41,33 +41,22 @@ function LiveDock() {
   useEffect(() => {
     if (role !== "tools") return;
     let stop = false;
-    let timer = 0;
-    const delay = { ms: 5000 };
-    const pull = () => {
-      void api
-        .upsStatus()
-        .then((next) => {
-          if (!stop) setUps(next);
+    void api
+      .upsStatus()
+      .then((next) => {
+        if (!stop) setUps(next);
+      })
+      .catch(() => {
+        if (!stop) setUps(null);
+      });
+    const unlisten = desktop()
+      ? listen<UpsStatus | null>("ups-status", (event) => {
+          if (!stop) setUps(event.payload);
         })
-        .catch(() => {
-          if (!stop) setUps(null);
-        })
-        .finally(() => {
-          if (!stop) timer = window.setTimeout(pull, delay.ms);
-        });
-    };
-    void api.windowPrefs().then((prefs) => {
-      const ms = prefs.ups?.pollMs;
-      if (!stop && typeof ms === "number" && ms >= 1000) delay.ms = ms;
-    }).catch(() => undefined);
-    const unlisten = listen<number>("ups-link", (event) => {
-      if (typeof event.payload === "number" && event.payload >= 1000) delay.ms = event.payload;
-    });
-    pull();
+      : null;
     return () => {
       stop = true;
-      window.clearTimeout(timer);
-      void unlisten.then((stopListen) => stopListen());
+      if (unlisten) void unlisten.then((stopListen) => stopListen());
     };
   }, [role]);
 

@@ -5,7 +5,8 @@ import type { UpsStatus } from "@shared/model/types";
 import { FlyoutCard } from "./shell";
 
 export const UPS_FLYOUT_WIDTH = 280;
-export const UPS_FLYOUT_HEIGHT = 292;
+export const UPS_FLYOUT_HEIGHT = 296;
+const UPS_FLYOUT_HEIGHT_WITH_TEMP = 324;
 
 function num(value: number | null, digits = 0) {
   if (value == null || !Number.isFinite(value)) return "—";
@@ -14,6 +15,7 @@ function num(value: number | null, digits = 0) {
 
 export function UpsFlyout({ seq }: { seq: number }) {
   const [status, setStatus] = useState<UpsStatus | null>(null);
+  const [showTemperature, setShowTemperature] = useState(false);
 
   useEffect(() => {
     let stop = false;
@@ -22,6 +24,18 @@ export function UpsFlyout({ seq }: { seq: number }) {
       .upsStatus()
       .then((next) => {
         if (!stop) setStatus(next);
+      })
+      .catch(() => undefined);
+    void api
+      .windowPrefs()
+      .then((prefs) => {
+        if (stop) return;
+        const showTemp = prefs.upsShowTemperature === true;
+        setShowTemperature(showTemp);
+        void api.dockFlyoutResize(
+          UPS_FLYOUT_WIDTH,
+          showTemp ? UPS_FLYOUT_HEIGHT_WITH_TEMP : UPS_FLYOUT_HEIGHT,
+        );
       })
       .catch(() => undefined);
     return () => {
@@ -60,6 +74,12 @@ export function UpsFlyout({ seq }: { seq: number }) {
           <dt>Выход</dt>
           <dd>{status?.outputVoltage != null ? `${num(status.outputVoltage)} В` : "—"}</dd>
         </div>
+        {showTemperature ? (
+          <div>
+            <dt>Температура</dt>
+            <dd>{status?.temperature != null ? `${num(status.temperature, 1)} °C` : "—"}</dd>
+          </div>
+        ) : null}
         <div>
           <dt>Нагрузка</dt>
           <dd>

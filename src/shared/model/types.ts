@@ -92,10 +92,17 @@ export type UpsStatus = {
   onBattery: boolean;
   lowBattery: boolean;
   overload: boolean;
+  boost?: boolean;
+  trim?: boolean;
+  calibrating?: boolean;
+  bypass?: boolean;
+  forcedShutdown?: boolean;
+  replaceBattery?: boolean;
   voltage: number | null;
   inputVoltage: number | null;
   outputVoltage: number | null;
   frequency: number | null;
+  temperature: number | null;
   load: number | null;
   watts: number | null;
   mfr: string;
@@ -106,6 +113,29 @@ export type UpsStatus = {
   runtimeSeconds?: number | null;
   /** А·ч из battery.capacity. Нет поля — оценка WinNUT берёт 7. */
   capacityAh?: number | null;
+  beeperStatus?: string | null;
+  inputVoltageFault?: number | null;
+  upsType?: string | null;
+  realpowerNominal?: number | null;
+  inputVoltageNominal?: number | null;
+  inputFrequencyNominal?: number | null;
+  inputCurrentNominal?: number | null;
+  batteryVoltageNominal?: number | null;
+  batteryVoltageHigh?: number | null;
+  batteryVoltageLow?: number | null;
+  delayShutdown?: number | null;
+  delayStart?: number | null;
+  driverName?: string | null;
+  driverVersion?: string | null;
+  driverSubdriver?: string | null;
+  driverProtocol?: string | null;
+  driverState?: string | null;
+  driverPollInterval?: number | null;
+  driverPollFreq?: number | null;
+  vendorId?: string | null;
+  productId?: string | null;
+  commands?: string[];
+  rwVars?: string[];
 };
 
 export type DockFlyoutEvent = {
@@ -448,6 +478,8 @@ export type WindowPrefs = {
   panelIgnoredPorts: string[];
   /** Куда ходить за показаниями ИБП. Нет поля = локальный NUT. */
   ups?: UpsLink;
+  /** ИБП: показывать температуру. Нет поля = выкл. */
+  upsShowTemperature?: boolean;
 };
 
 export type UpsLink = {

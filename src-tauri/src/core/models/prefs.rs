@@ -393,6 +393,9 @@ pub struct WindowPrefs {
     /// Куда Lumen ходит за показаниями. Порт — TCP службы NUT, не COM.
     #[serde(default)]
     pub ups: UpsLink,
+    /// ИБП: показывать температуру. По умолчанию выкл — многие модели отдают постоянную заглушку.
+    #[serde(default)]
+    pub ups_show_temperature: bool,
     /// Приветствие пройдено. В старых prefs поля нет — окно не показываем.
     /// У новой установки `Default` = false, экран один раз.
     #[serde(default = "default_true")]
@@ -426,6 +429,7 @@ impl Default for WindowPrefs {
             hotkeys: std::collections::HashMap::new(),
             panel_ignored_ports: Vec::new(),
             ups: UpsLink::default(),
+            ups_show_temperature: false,
             welcomed: false,
         }
     }
