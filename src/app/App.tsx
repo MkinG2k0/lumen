@@ -21,6 +21,7 @@ import type {
 import { RegionSelect } from "@shared/ui";
 import { useAppPrefs } from "./hooks/use-app-prefs";
 import { useTimer } from "./hooks/use-timer";
+import { useUpdater } from "./hooks/use-updater";
 import { MainRoutes } from "./main-routes";
 
 export default function App() {
@@ -69,6 +70,7 @@ export default function App() {
   );
 
   const { timer, setTimer } = useTimer(prefs.features.timer, say);
+  const updater = useUpdater(desktop() && !studio && !clipboardWin && !audioWin, say);
 
   useEffect(() => {
     if (!desktop() || studio || clipboardWin || audioWin) return;
@@ -166,6 +168,7 @@ export default function App() {
     setAiStatus,
     aiBusy,
     setAiBusy,
+    updater,
     onHide: () => {
       void api.hide();
     },

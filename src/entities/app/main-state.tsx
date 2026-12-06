@@ -6,6 +6,7 @@ import {
   type SetStateAction,
 } from "react";
 
+import type { UpdaterState } from "@app/hooks/use-updater";
 import type { Hotkeys } from "@shared/lib/hotkeys";
 import type {
   AiConfigStatus,
@@ -98,6 +99,7 @@ export type MainState = {
   setAiStatus: Dispatch<SetStateAction<AiConfigStatus | null>>;
   aiBusy: boolean;
   setAiBusy: Dispatch<SetStateAction<boolean>>;
+  updater: UpdaterState;
   onHide: () => void;
   onPin: () => void;
   onDrag: () => void;

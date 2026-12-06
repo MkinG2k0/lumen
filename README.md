@@ -126,6 +126,31 @@ npm run tauri dev
 npm run tauri build
 ```
 
+### Обновления и сборка релиза
+
+Встроенные обновления работают через `tauri-plugin-updater` и проверяют `latest.json` из последнего GitHub Release. Публичный ключ уже записан в `src-tauri/tauri.conf.json`, а приватный хранится локально вне репозитория (`$env:USERPROFILE\.tauri\lumen.key` — не коммитить!).
+
+Для подписанной сборки релиза задай переменные окружения в PowerShell перед `npm run tauri:build` (файл `.env` для этого не работает):
+
+```powershell
+$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content -Raw "$env:USERPROFILE\.tauri\lumen.key"
+# если ключ с паролем:
+# $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = "..."
+npm run tauri:build
+```
+
+Чеклист публикации релиза на GitHub (кроме установщика обязательно загрузить `.sig` и `latest.json` из `src-tauri\target\release\bundle\nsis\`):
+
+- `Lumen_<ver>_x64-setup.exe`
+- `Lumen_<ver>_x64-setup.exe.sig`
+- `latest.json`
+
+Одна команда в PowerShell для сборки `latest.json` и загрузки всех трёх файлов в релиз `v<ver>`:
+
+```powershell
+$v = (Get-Content package.json | ConvertFrom-Json).version; $dir = "src-tauri\target\release\bundle\nsis"; $exe = "$dir\Lumen_${v}_x64-setup.exe"; $sig = Get-Content -Raw "$exe.sig"; @{ version = $v; pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ"); platforms = @{ "windows-x86_64" = @{ signature = $sig.Trim(); url = "https://github.com/MkinG2k0/lumen/releases/download/v$v/Lumen_${v}_x64-setup.exe" } } } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 "$dir\latest.json"; gh release create "v$v" $exe "$exe.sig" "$dir\latest.json" --title "Lumen $v"
+```
+
 Температура и ватты процессора берутся из счётчиков Windows. Видеокарта читается через драйвер NVIDIA. Без него блок карты остаётся пустым.
 
 ## Тесты

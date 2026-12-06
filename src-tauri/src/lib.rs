@@ -32,6 +32,7 @@ pub fn run() {
                 window::open_menu(app);
             }
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let root = app
                 .path()

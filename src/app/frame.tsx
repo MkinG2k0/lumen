@@ -20,6 +20,7 @@ type Props = {
   onDrag: () => void;
   onFeatureSettings: (id: FeatureId) => void;
   navOrder: Mode[];
+  updateAvailable?: boolean;
   children: ReactNode;
 };
 
@@ -36,6 +37,7 @@ export function Shell({
   onDrag,
   onFeatureSettings,
   navOrder,
+  updateAvailable = false,
   children,
 }: Props) {
   const [time, setTime] = useState(() => formatTime(new Date()));
@@ -144,7 +146,12 @@ export function Shell({
         </div>
         <nav className={`flex w-full items-stretch px-1.5${hotkeyHints ? " pb-1" : " pb-2.5"}`}>
           {visibleNav(features, navOrder).map((item) => (
-            <NavButton key={item.id} id={item.id} label={item.label} />
+            <NavButton
+              key={item.id}
+              id={item.id}
+              label={item.label}
+              dot={item.id === "settings" && updateAvailable}
+            />
           ))}
         </nav>
         {hotkeyHints && (
@@ -175,16 +182,22 @@ export function Shell({
   );
 }
 
-function NavButton({ id, label }: { id: Mode; label: string }) {
+function NavButton({ id, label, dot = false }: { id: Mode; label: string; dot?: boolean }) {
   return (
     <NavLink
       to={tabPath(id)}
       end
-      className="inline-flex h-9 min-w-10 flex-1 cursor-pointer items-center justify-center rounded-[10px] border-0 bg-transparent p-0 text-muted no-underline [&_svg]:size-5 aria-[current=page]:bg-[color-mix(in_srgb,var(--color-signal)_34%,transparent)] aria-[current=page]:text-signal"
+      className="relative inline-flex h-9 min-w-10 flex-1 cursor-pointer items-center justify-center rounded-[10px] border-0 bg-transparent p-0 text-muted no-underline [&_svg]:size-5 aria-[current=page]:bg-[color-mix(in_srgb,var(--color-signal)_34%,transparent)] aria-[current=page]:text-signal"
       title={label}
       aria-label={label}
     >
       <ModeIcon mode={id} />
+      {dot ? (
+        <span
+          aria-hidden="true"
+          className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-signal"
+        />
+      ) : null}
     </NavLink>
   );
 }

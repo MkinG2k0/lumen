@@ -83,6 +83,7 @@ export function MainLayout() {
       onDrag={state.onDrag}
       onFeatureSettings={state.setFeatureSettings}
       navOrder={state.navOrder}
+      updateAvailable={state.updater.phase === "available"}
     >
       <Outlet />
       {desktop() && state.features.panel ? <BoardStream /> : null}
