@@ -4,17 +4,22 @@ use std::sync::{Mutex, OnceLock};
 use base64::Engine;
 use image::ImageEncoder;
 use windows::core::BOOL;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{FreeLibrary, HMODULE, HRSRC, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetObjectW, ReleaseDC,
+    SelectObject, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
+};
+use windows::Win32::System::LibraryLoader::{
+    FindResourceW, LoadLibraryExW, LoadResource, LockResource, SizeofResource,
+    LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_AS_IMAGE_RESOURCE,
 };
 use windows::Win32::UI::Shell::{
     SHDefExtractIconW, SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, DrawIconEx, EnumChildWindows, GetClassLongPtrW, GetWindowThreadProcessId,
-    SendMessageTimeoutW, DI_MASK, DI_NORMAL, GCLP_HICON, GCLP_HICONSM, HICON, SMTO_ABORTIFHUNG,
+    CreateIconFromResourceEx, DestroyIcon, DrawIconEx, EnumChildWindows, GetClassLongPtrW,
+    GetIconInfo, GetIconInfoExW, GetWindowThreadProcessId, SendMessageTimeoutW, DI_MASK, DI_NORMAL,
+    GCLP_HICON, GCLP_HICONSM, HICON, ICONINFO, ICONINFOEXW, LR_DEFAULTCOLOR, SMTO_ABORTIFHUNG,
     SMTO_BLOCK, WM_GETICON,
 };
 
@@ -22,6 +27,10 @@ use super::icon_cache;
 use super::win32::{hwnd_key, process_path};
 
 const ICON_PX: i32 = 128;
+const TRAY_MAX: i32 = 128;
+const RT_ICON: u16 = 3;
+const RT_GROUP_ICON: u16 = 14;
+const ICON_VER: u32 = 0x0003_0000;
 
 pub(crate) fn cached_icon(key: &str, build: impl FnOnce() -> String) -> String {
     {
@@ -360,12 +369,198 @@ pub(crate) fn tray_hicon_png(icon: HICON) -> Option<String> {
 }
 
 unsafe fn draw_tray_icon(icon: HICON) -> Option<String> {
-    const TRAY_PX: i32 = 48;
-    let byte_len = (TRAY_PX * TRAY_PX * 4) as usize;
-    let mut color = draw_icon_layer(icon, TRAY_PX, 0x00, DI_NORMAL)?;
+    // Значок трея часто 16px. Растягивать его до 48 и потом уменьшать в вёрстке даёт мыло.
+    // Берём самый крупный кадр того же ресурса и рисуем его один к одному.
+    let sharp = load_tray_resource(icon);
+    let paint = sharp.unwrap_or(icon);
+    let size = icon_edge(paint).unwrap_or(32).clamp(16, TRAY_MAX);
+    let png = raster_tray(paint, size);
+    if sharp.is_some() {
+        let _ = DestroyIcon(paint);
+    }
+    png
+}
+
+fn load_tray_resource(icon: HICON) -> Option<HICON> {
+    let current = icon_edge(icon).unwrap_or(16);
+    if current >= TRAY_MAX {
+        return None;
+    }
+    unsafe { resource_icon(icon, current) }
+}
+
+unsafe fn resource_icon(icon: HICON, current: i32) -> Option<HICON> {
+    let mut info = ICONINFOEXW {
+        cbSize: std::mem::size_of::<ICONINFOEXW>() as u32,
+        ..ICONINFOEXW::default()
+    };
+    if !unsafe { GetIconInfoExW(icon, &mut info).as_bool() } {
+        return None;
+    }
+    let mask = info.hbmMask;
+    let color = info.hbmColor;
+    let result = unsafe { resource_icon_from(&info, current) };
+    drop_bitmap(mask);
+    drop_bitmap(color);
+    result
+}
+
+unsafe fn resource_icon_from(info: &ICONINFOEXW, current: i32) -> Option<HICON> {
+    if info.szModName[0] == 0 {
+        return None;
+    }
+    let name = if info.wResID != 0 {
+        int_resource(info.wResID)
+    } else if info.szResName[0] != 0 {
+        windows::core::PCWSTR(info.szResName.as_ptr())
+    } else {
+        return None;
+    };
+    let module = unsafe {
+        LoadLibraryExW(
+            windows::core::PCWSTR(info.szModName.as_ptr()),
+            None,
+            LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+        )
+        .ok()?
+    };
+    let icon = unsafe { read_best_icon(module, name, current) };
+    let _ = unsafe { FreeLibrary(module) };
+    icon
+}
+
+unsafe fn read_best_icon(module: HMODULE, name: windows::core::PCWSTR, current: i32) -> Option<HICON> {
+    unsafe {
+        let group = FindResourceW(Some(module), name, int_resource(RT_GROUP_ICON));
+        if !group.is_invalid() {
+            let bytes = resource_bytes(module, group)?;
+            let (id, edge) = largest_icon(&bytes)?;
+            if edge <= current {
+                return None;
+            }
+            return icon_from_image(module, int_resource(id), edge);
+        }
+        let found = FindResourceW(Some(module), name, int_resource(RT_ICON));
+        let bits = resource_bytes(module, found)?;
+        let edge = icon_image_edge(&bits);
+        if edge <= current {
+            return None;
+        }
+        icon_from_image(module, name, edge)
+    }
+}
+
+unsafe fn icon_from_image(module: HMODULE, name: windows::core::PCWSTR, edge: i32) -> Option<HICON> {
+    let found = unsafe { FindResourceW(Some(module), name, int_resource(RT_ICON)) };
+    if found.is_invalid() {
+        return None;
+    }
+    let bits = unsafe { resource_bytes(module, found)? };
+    let draw = edge.min(TRAY_MAX).max(16);
+    unsafe { CreateIconFromResourceEx(&bits, true, ICON_VER, draw, draw, LR_DEFAULTCOLOR).ok() }
+}
+
+unsafe fn resource_bytes(module: HMODULE, found: HRSRC) -> Option<Vec<u8>> {
+    if found.is_invalid() {
+        return None;
+    }
+    unsafe {
+        let data = LoadResource(Some(module), found).ok()?;
+        let ptr = LockResource(data);
+        if ptr.is_null() {
+            return None;
+        }
+        let len = SizeofResource(Some(module), found) as usize;
+        if len == 0 {
+            return None;
+        }
+        Some(std::slice::from_raw_parts(ptr as *const u8, len).to_vec())
+    }
+}
+
+fn largest_icon(bytes: &[u8]) -> Option<(u16, i32)> {
+    if bytes.len() < 6 {
+        return None;
+    }
+    let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+    if count == 0 || bytes.len() < 6 + count * 14 {
+        return None;
+    }
+    let mut best_id = 0u16;
+    let mut best = 0i32;
+    for index in 0..count {
+        let at = 6 + index * 14;
+        let width = bytes[at];
+        let id = u16::from_le_bytes([bytes[at + 12], bytes[at + 13]]);
+        let edge = if width == 0 { 256 } else { i32::from(width) };
+        if edge > best {
+            best = edge;
+            best_id = id;
+        }
+    }
+    (best > 0).then_some((best_id, best))
+}
+
+fn icon_image_edge(bytes: &[u8]) -> i32 {
+    if bytes.len() >= 24 && bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        return i32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]).max(1);
+    }
+    if bytes.len() >= 8 {
+        return i32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]])
+            .abs()
+            .max(1);
+    }
+    0
+}
+
+fn icon_edge(icon: HICON) -> Option<i32> {
+    unsafe {
+        let mut info = ICONINFO::default();
+        GetIconInfo(icon, &mut info).ok()?;
+        let edge = bitmap_edge(info.hbmColor).or_else(|| bitmap_edge(info.hbmMask));
+        drop_bitmap(info.hbmColor);
+        drop_bitmap(info.hbmMask);
+        edge.filter(|px| *px > 0)
+    }
+}
+
+fn bitmap_edge(bitmap: HBITMAP) -> Option<i32> {
+    if bitmap.is_invalid() {
+        return None;
+    }
+    unsafe {
+        let mut bm = BITMAP::default();
+        let wrote = GetObjectW(
+            bitmap.into(),
+            std::mem::size_of::<BITMAP>() as i32,
+            Some(&mut bm as *mut BITMAP as *mut _),
+        );
+        if wrote == 0 {
+            return None;
+        }
+        Some(bm.bmWidth.abs())
+    }
+}
+
+fn drop_bitmap(bitmap: HBITMAP) {
+    if bitmap.is_invalid() {
+        return;
+    }
+    unsafe {
+        let _ = DeleteObject(bitmap.into());
+    }
+}
+
+fn int_resource(id: u16) -> windows::core::PCWSTR {
+    windows::core::PCWSTR(id as usize as *const u16)
+}
+
+unsafe fn raster_tray(icon: HICON, size: i32) -> Option<String> {
+    let byte_len = (size * size * 4) as usize;
+    let mut color = unsafe { draw_icon_layer(icon, size, 0x00, DI_NORMAL)? };
     let has_alpha = color.chunks_exact(4).any(|px| px[3] != 0);
     if !has_alpha {
-        let Some(mask) = draw_icon_layer(icon, TRAY_PX, 0xFF, DI_MASK) else {
+        let Some(mask) = (unsafe { draw_icon_layer(icon, size, 0xFF, DI_MASK) }) else {
             return None;
         };
         if color.len() == byte_len && mask.len() == byte_len {
@@ -379,7 +574,7 @@ unsafe fn draw_tray_icon(icon: HICON) -> Option<String> {
     if !color.chunks_exact(4).any(|px| px[3] != 0) {
         return None;
     }
-    bgra_png(&color, TRAY_PX as u32, TRAY_PX as u32).filter(|image| !image.is_empty())
+    bgra_png(&color, size as u32, size as u32).filter(|image| !image.is_empty())
 }
 
 unsafe fn draw_icon_layer(
@@ -435,7 +630,17 @@ unsafe fn draw_icon_layer(
 }
 
 unsafe fn draw_icon(icon: HICON) -> Option<String> {
-    let size = ICON_PX;
+    let sharp = load_tray_resource(icon);
+    let paint = sharp.unwrap_or(icon);
+    let size = icon_edge(paint).unwrap_or(ICON_PX).clamp(16, ICON_PX);
+    let png = unsafe { paint_icon(paint, size) };
+    if let Some(extra) = sharp {
+        let _ = DestroyIcon(extra);
+    }
+    png
+}
+
+unsafe fn paint_icon(icon: HICON, size: i32) -> Option<String> {
     unsafe {
         let screen = GetDC(None);
         if screen.0.is_null() {
