@@ -36,14 +36,13 @@ export function defaultStartMenu(): StartMenuPrefs {
     showViewSwitch: true,
     showAllSection: true,
     showSearch: false,
-    profileName: "",
-    avatarColor: "#D91B5C",
     quickDownloads: true,
     quickSettings: true,
     quickExplorer: false,
     quickDocuments: false,
     quickPictures: false,
     syncDockTheme: false,
+    showPhone: false,
     theme: "glass",
     customTheme: null,
   };
@@ -77,22 +76,19 @@ export function clampStartMenu(value: Partial<StartMenuPrefs> | null | undefined
     1,
     5,
   );
-  next.iconSize = clamp(Math.round(Number.isFinite(next.iconSize) ? next.iconSize : 38), 26, 52);
+  next.iconSize = clamp(Math.round(Number.isFinite(next.iconSize) ? next.iconSize : 38), 20, 52);
   next.allView = clampAllView(next.allView);
   next.showRecommended = Boolean(next.showRecommended);
   next.showViewSwitch = Boolean(next.showViewSwitch);
   next.showAllSection = Boolean(next.showAllSection);
   next.showSearch = Boolean(next.showSearch);
-  next.profileName = String(next.profileName ?? "").trim().slice(0, 64);
-  next.avatarColor = /^#[0-9a-fA-F]{6}$/.test(String(next.avatarColor ?? "").trim())
-    ? String(next.avatarColor).trim().toUpperCase()
-    : "#D91B5C";
   next.quickDownloads = Boolean(next.quickDownloads);
   next.quickSettings = Boolean(next.quickSettings);
   next.quickExplorer = Boolean(next.quickExplorer);
   next.quickDocuments = Boolean(next.quickDocuments);
   next.quickPictures = Boolean(next.quickPictures);
   next.syncDockTheme = Boolean(next.syncDockTheme);
+  next.showPhone = Boolean(next.showPhone);
   next.theme = isStartMenuThemeId(next.theme) ? next.theme : "glass";
   next.customTheme = sanitizeStartMenuThemeColors(next.customTheme);
   return next;

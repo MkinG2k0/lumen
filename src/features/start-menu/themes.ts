@@ -203,9 +203,10 @@ function relativeLuminance(hex: string): number {
 export function deriveStartMenuThemeVars(
   prefs: Pick<
     StartMenuPrefs,
-    "theme" | "customTheme" | "syncDockTheme" | "opacity" | "radius" | "iconSize" | "pinnedCols" | "avatarColor"
+    "theme" | "customTheme" | "syncDockTheme" | "opacity" | "radius" | "iconSize" | "pinnedCols"
   >,
   dock?: Pick<DockPrefs, "theme" | "customTheme" | "opacity"> | null,
+  avatarColor?: string | null,
 ): Record<string, string> {
   const { bg, ink, surface, accent } = resolveStartMenuThemeColors(prefs, dock);
   const light = relativeLuminance(bg) > 0.42;
@@ -220,6 +221,9 @@ export function deriveStartMenuThemeVars(
   const catBg = light ? rgba("#ffffff", 0.65) : rgba(surface, 0.52);
   const popoverBase = light ? mixHex(bg, "#ffffff", 0.4) : mixHex(bg, surface, 0.36);
   const accentInk = relativeLuminance(accent) > 0.42 ? "#161616" : "#ffffff";
+  const rawAvatar = String(avatarColor ?? "").trim();
+  const avatarBg = /^#[0-9a-fA-F]{6}$/.test(rawAvatar) ? rawAvatar.toUpperCase() : "#0078D4";
+  const avatarInk = relativeLuminance(avatarBg) > 0.42 ? "#161616" : "#ffffff";
 
   return {
     "--sm-bg-rgb": `${bgRgb.r}, ${bgRgb.g}, ${bgRgb.b}`,
@@ -242,8 +246,11 @@ export function deriveStartMenuThemeVars(
     "--sm-radius": `${prefs.radius}px`,
     "--sm-inner-radius": `${Math.max(8, prefs.radius - 4)}px`,
     "--sm-icon": `${prefs.iconSize}px`,
+    "--sm-icon-sm": `${Math.max(16, Math.min(36, Math.round(prefs.iconSize * 0.72)))}px`,
+    "--sm-cat-card": `${prefs.iconSize * 2 + 52}px`,
     "--sm-cols": String(prefs.pinnedCols),
-    "--sm-avatar-bg": prefs.avatarColor || "#D91B5C",
+    "--sm-avatar-bg": avatarBg,
+    "--sm-avatar-ink": avatarInk,
     "--sm-shadow": light
       ? "0 18px 48px rgba(0, 0, 0, 0.22), 0 2px 8px rgba(0, 0, 0, 0.08)"
       : "0 20px 56px rgba(0, 0, 0, 0.62), 0 2px 10px rgba(0, 0, 0, 0.34)",

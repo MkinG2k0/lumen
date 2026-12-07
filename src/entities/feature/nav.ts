@@ -75,6 +75,45 @@ export function moveNav(order: Mode[], id: Mode, dir: -1 | 1, features: Features
   });
 }
 
+export function reorderNav(
+  order: Mode[],
+  nextVisible: readonly Mode[],
+  features: Features,
+): Mode[] {
+  const visible = order.filter((item) => modeAllowed(item, features) && !PINNED_END.includes(item));
+  const visibleSet = new Set(visible);
+  const ordered: Mode[] = [];
+  const used = new Set<Mode>();
+
+  for (const id of nextVisible) {
+    if (visibleSet.has(id) && !used.has(id)) {
+      used.add(id);
+      ordered.push(id);
+    }
+  }
+  for (const id of visible) {
+    if (!used.has(id)) {
+      used.add(id);
+      ordered.push(id);
+    }
+  }
+
+  if (
+    ordered.length === visible.length &&
+    ordered.every((id, index) => id === visible[index])
+  ) {
+    return order;
+  }
+
+  let cursor = 0;
+  return order.map((item) => {
+    if (!visibleSet.has(item)) return item;
+    const next = ordered[cursor];
+    cursor += 1;
+    return next ?? item;
+  });
+}
+
 export function visibleNav(
   features: Features,
   order: Mode[] = defaultNavOrder(),

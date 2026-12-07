@@ -53,7 +53,8 @@ pub fn fnv(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        DockPrefs, DockThemeColors, Features, NormZone, StartMenuPrefs, WindowPrefs, ZonesPrefs,
+        clamp_window_margin, normalize_window_monitor, normalize_window_position, DockPrefs,
+        DockThemeColors, Features, NormZone, StartMenuPrefs, WindowPrefs, ZonesPrefs,
     };
 
     #[test]
@@ -63,6 +64,9 @@ mod tests {
         assert!(prefs.welcomed);
         assert!(prefs.panel_ignored_ports.is_empty());
         assert!(prefs.obsidian_path.is_empty());
+        assert_eq!(prefs.window_position, "top-center");
+        assert_eq!(prefs.window_monitor, "cursor");
+        assert_eq!(prefs.window_margin, 16);
         assert_eq!(prefs.dock.theme, "windows");
         assert!(prefs.dock.custom_theme.is_none());
         assert!(!prefs.ups_show_temperature);
@@ -226,7 +230,6 @@ mod tests {
         assert_eq!(defaults.align, "center");
         assert_eq!(defaults.all_view, "categories");
         assert_eq!(defaults.theme, "glass");
-        assert_eq!(defaults.avatar_color, "#D91B5C");
         assert!(!defaults.show_search);
         assert!(defaults.quick_downloads);
         assert!(defaults.quick_settings);
@@ -242,8 +245,6 @@ mod tests {
             collapsed_rows: 0,
             icon_size: 10,
             all_view: "weird".into(),
-            profile_name: "  Пользователь  ".into(),
-            avatar_color: "invalid".into(),
             theme: "unknown".into(),
             custom_theme: Some(DockThemeColors {
                 bg: "#141716".into(),
@@ -262,11 +263,27 @@ mod tests {
         assert_eq!(clamped.align, "center");
         assert_eq!(clamped.pinned_cols, 8);
         assert_eq!(clamped.collapsed_rows, 1);
-        assert_eq!(clamped.icon_size, 26);
+        assert_eq!(clamped.icon_size, 20);
         assert_eq!(clamped.all_view, "categories");
-        assert_eq!(clamped.profile_name, "Пользователь");
-        assert_eq!(clamped.avatar_color, "#D91B5C");
         assert_eq!(clamped.theme, "glass");
         assert!(clamped.custom_theme.is_some());
+
+        let legacy: StartMenuPrefs = serde_json::from_str(
+            r##"{"profileName":"Legacy","avatarColor":"#D91B5C","width":700}"##,
+        )
+        .expect("legacy StartMenuPrefs fields should be ignored");
+        assert_eq!(legacy.width, 700);
+    }
+
+    #[test]
+    fn window_placement_normalizes_and_clamps() {
+        assert_eq!(normalize_window_position("bottom-right"), "bottom-right");
+        assert_eq!(normalize_window_position("cursor"), "cursor");
+        assert_eq!(normalize_window_position("unknown"), "top-center");
+        assert_eq!(normalize_window_monitor("primary"), "primary");
+        assert_eq!(normalize_window_monitor("other"), "cursor");
+        assert_eq!(clamp_window_margin(0), 0);
+        assert_eq!(clamp_window_margin(24), 24);
+        assert_eq!(clamp_window_margin(500), 200);
     }
 }

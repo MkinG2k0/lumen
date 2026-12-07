@@ -12,7 +12,7 @@ use core::state::{
     guard, AppState, CaptureState, ChatState, ClipboardState, CursorState, GrokState, NotesState,
     PanelState, StatsState,
 };
-use features::{audio, clipboard, devices, ups, zones};
+use features::{audio, clipboard, devices, phone, phone_companion, phone_stream, ups, zones};
 use features::ai::{chat, config as ai, cursor as cursorinfo, grok};
 use features::notes::{obsidian, vault};
 use features::panel::{bambu, layout as panel_layout, profiles as panel_profiles, serial as panel, stream as panel_stream};
@@ -90,6 +90,9 @@ pub fn run() {
                 cache: Mutex::new(None),
             });
             app.manage(ups::UpsState::default());
+            app.manage(phone::PhoneState::default());
+            app.manage(phone_stream::PhoneStreamState::default());
+            app.manage(phone_companion::new_state(&root));
             app.manage(PanelState {
                 layout: Mutex::new(panel),
                 rev: Mutex::new(1),
@@ -216,6 +219,7 @@ pub fn run() {
             panel::spawn(app.handle().clone());
             bambu::spawn(app.handle().clone());
             panel_stream::start(app.handle().clone());
+            phone_companion::spawn(app.handle().clone());
             if let Some(state) = app.try_state::<AppState>() {
                 devices::spawn(app.handle().clone(), state.root.clone());
             }
@@ -280,6 +284,41 @@ pub fn run() {
             ups::ups_status,
             ups::ups_command,
             ups::ups_set_var,
+            phone::phone_status,
+            phone::phone_install_scrcpy,
+            phone::phone_mirror_start,
+            phone::phone_mirror_stop,
+            phone::phone_wifi_connect,
+            phone::phone_wifi_pair,
+            phone::phone_switch_tcpip,
+            phone::phone_qr_start,
+            phone::phone_qr_cancel,
+            phone_stream::phone_stream_start,
+            phone_stream::phone_stream_stop,
+            phone_stream::phone_input_touch,
+            phone_stream::phone_input_scroll,
+            phone_stream::phone_input_key,
+            phone_stream::phone_input_text,
+            phone_stream::phone_input_action,
+            phone_companion::phone_companion_info,
+            phone_companion::phone_companion_pair,
+            phone_companion::phone_companion_unpair,
+            phone_companion::phone_companion_status,
+            phone_companion::phone_companion_media,
+            phone_companion::phone_companion_thumb,
+            phone_companion::phone_companion_download,
+            phone_companion::phone_companion_copy_photo,
+            phone_companion::phone_companion_media_url,
+            phone_companion::phone_companion_set_download_dir,
+            phone_companion::phone_companion_pick_download_dir,
+            phone_companion::phone_companion_open_download_dir,
+            phone_companion::phone_companion_pc_files,
+            phone_companion::phone_companion_open_pc_file,
+            phone_companion::phone_companion_delete_pc_file,
+            phone_companion::phone_companion_action,
+            phone_companion::phone_companion_upload,
+            phone_companion::phone_companion_usb_tunnel,
+            phone_companion::phone_companion_install_apk,
             devices::devices_snapshot,
             devices::devices_remove,
             panel_layout::panel_layout,
@@ -319,6 +358,7 @@ pub fn run() {
             shell::window::commands::set_clipboard_layout,
             shell::window::commands::set_clipboard_close_on_paste,
             shell::window::commands::set_window_size,
+            shell::window::commands::set_window_placement,
             shell::window::commands::set_autostart,
             shell::window::commands::set_pinned,
             shell::window::commands::set_feature,

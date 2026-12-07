@@ -311,6 +311,8 @@ export function mockCatalogSnapshot(): StartMenuCatalogSnapshot {
     pins,
     recent,
     userName: "Камал Муталимов",
+    userAvatar: "",
+    userAvatarColor: "#0078D4",
     loaded: true,
   };
 }

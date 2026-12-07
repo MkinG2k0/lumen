@@ -4,9 +4,10 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "@shared/api";
 import { isString } from "@shared/lib/guards";
 
-type Payload = { text?: string; ok?: boolean };
+type Payload = { title?: string; text?: string; ok?: boolean };
 
 export function CopyToast() {
+  const [title, setTitle] = useState("");
   const [text, setText] = useState("");
   const [ok, setOk] = useState(true);
 
@@ -14,12 +15,15 @@ export function CopyToast() {
     const sub = listen<Payload>("copied-show", (event) => {
       const payload = event.payload;
       setOk(payload?.ok !== false);
+      setTitle(isString(payload?.title) ? payload.title.trim() : "");
       setText(isString(payload?.text) ? payload.text : "");
     });
     return () => {
       void sub.then((stop) => stop());
     };
   }, []);
+
+  const heading = title || (ok ? "Скопировано" : "Не скопировалось");
 
   return (
     <button
@@ -31,9 +35,7 @@ export function CopyToast() {
       }
       onClick={() => void api.hide()}
     >
-      <span className="text-[11px] tracking-[0.04em] text-faint uppercase">
-        {ok ? "Скопировано" : "Не скопировалось"}
-      </span>
+      <span className="text-[11px] tracking-[0.04em] text-faint uppercase">{heading}</span>
       <span className="line-clamp-4 text-[13px] leading-[1.35] whitespace-pre-wrap">{text}</span>
     </button>
   );

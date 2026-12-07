@@ -33,6 +33,9 @@ pub fn shutdown_all(app: &tauri::AppHandle) {
     start_guard::shutdown();
     winkey::shutdown();
     crate::features::zones::shutdown();
+    crate::features::phone::shutdown(app);
+    crate::features::phone_companion::shutdown(app);
+    crate::features::phone_stream::shutdown(app);
     crate::features::translate::overlay_win::hide();
     dock::start_menu::hide_immediate(app);
     dock::flyout::close_immediate(app);

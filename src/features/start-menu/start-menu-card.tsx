@@ -43,6 +43,8 @@ type Props = {
   dockPrefs?: DockPrefs | null;
   catalog?: StartMenuCatalogSnapshot | null;
   userName?: string;
+  userAvatar?: string;
+  userAvatarColor?: string;
   interactive?: boolean;
   previewSection?: "pinned" | "all";
   focusSearchNonce?: number;
@@ -52,6 +54,7 @@ type Props = {
   onQuickAction?: (action: StartMenuQuickAction) => Promise<void> | void;
   onChangePins?: (pins: StartMenuPin[]) => Promise<StartMenuPin[] | void> | void;
   onChangeAllView?: (view: StartMenuAllView) => void;
+  onChangeIconSize?: (size: number) => void;
 };
 
 type ContextTarget =
@@ -90,6 +93,8 @@ export function StartMenuCard({
   dockPrefs = null,
   catalog = null,
   userName = "Камал Муталимов",
+  userAvatar = "",
+  userAvatarColor = "#0078D4",
   interactive = true,
   previewSection,
   focusSearchNonce = 0,
@@ -99,6 +104,7 @@ export function StartMenuCard({
   onQuickAction,
   onChangePins,
   onChangeAllView,
+  onChangeIconSize,
 }: Props) {
   const upperRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -213,7 +219,11 @@ export function StartMenuCard({
   }, [openFolderId, openFolder]);
 
   const displayName =
-    prefs.profileName.trim() || effectiveCatalog.userName || userName || "Пользователь";
+    (catalog?.userName || userName || effectiveCatalog.userName || "Пользователь").trim() ||
+    "Пользователь";
+  const avatarSrc = catalog?.userAvatar || userAvatar || effectiveCatalog.userAvatar || "";
+  const avatarColor =
+    catalog?.userAvatarColor || userAvatarColor || effectiveCatalog.userAvatarColor || "#0078D4";
   const initial = displayName.slice(0, 1).toUpperCase();
 
   const resolvedPins = useMemo(() => {
@@ -668,7 +678,7 @@ export function StartMenuCard({
     });
   };
 
-  const themeVars = deriveStartMenuThemeVars(prefs, dockPrefs);
+  const themeVars = deriveStartMenuThemeVars(prefs, dockPrefs, avatarColor);
   const style = {
     ...themeVars,
     "--sm-w": `${prefs.width}px`,
@@ -909,7 +919,13 @@ export function StartMenuCard({
                       className="sm-rec-row"
                       onClick={() => runLaunch(item.id, false)}
                     >
-                      <span className="flex size-7 shrink-0 items-center justify-center">
+                      <span
+                        className="flex shrink-0 items-center justify-center"
+                        style={{
+                          width: "var(--sm-icon-sm, 27px)",
+                          height: "var(--sm-icon-sm, 27px)",
+                        }}
+                      >
                         <AppIcon icon={item.icon} name={item.name} small />
                       </span>
                       <span className="sm-rec-meta">
@@ -1007,6 +1023,46 @@ export function StartMenuCard({
                               <span>{opt.label}</span>
                             </button>
                           ))}
+                          {onChangeIconSize ? (
+                            <>
+                              <div className="my-1 h-px bg-[var(--sm-border-soft)]" />
+                              <div
+                                className="flex items-center justify-between gap-2 px-2 py-1"
+                                onClick={(event) => event.stopPropagation()}
+                              >
+                                <span className="whitespace-nowrap text-[11.5px] text-[var(--sm-muted)]">
+                                  Иконки
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    aria-label="Уменьшить иконки"
+                                    disabled={prefs.iconSize <= 20}
+                                    onClick={() =>
+                                      onChangeIconSize(Math.max(20, prefs.iconSize - 2))
+                                    }
+                                    className="inline-flex size-6 items-center justify-center rounded-md border border-[var(--sm-border-soft)] bg-transparent text-[13px] text-[var(--sm-ink)] transition-colors enabled:hover:bg-[var(--sm-hover)]"
+                                  >
+                                    −
+                                  </button>
+                                  <span className="min-w-[34px] whitespace-nowrap text-center font-mono text-[11px] text-[var(--sm-ink)]">
+                                    {prefs.iconSize}px
+                                  </span>
+                                  <button
+                                    type="button"
+                                    aria-label="Увеличить иконки"
+                                    disabled={prefs.iconSize >= 52}
+                                    onClick={() =>
+                                      onChangeIconSize(Math.min(52, prefs.iconSize + 2))
+                                    }
+                                    className="inline-flex size-6 items-center justify-center rounded-md border border-[var(--sm-border-soft)] bg-transparent text-[13px] text-[var(--sm-ink)] transition-colors enabled:hover:bg-[var(--sm-hover)]"
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                              </div>
+                            </>
+                          ) : null}
                         </div>
                       ) : null}
                     </div>
@@ -1246,7 +1302,13 @@ export function StartMenuCard({
                             openContextMenu(e, { kind: "app", app: item })
                           }
                         >
-                          <span className="flex size-7 shrink-0 items-center justify-center">
+                          <span
+                            className="flex shrink-0 items-center justify-center"
+                            style={{
+                              width: "var(--sm-icon-sm, 27px)",
+                              height: "var(--sm-icon-sm, 27px)",
+                            }}
+                          >
                             <AppIcon icon={item.icon} name={item.name} small />
                           </span>
                           <span className="sm-list-name">{item.name}</span>
@@ -1518,18 +1580,14 @@ export function StartMenuCard({
               setFooterMenu((cur) => (cur === "account" ? null : "account"))
             }
           >
-            <span className="sm-avatar" aria-hidden="true">
-              {initial}
-            </span>
+            <ProfileAvatar src={avatarSrc} initial={initial} />
             <span className="sm-profile-name">{displayName}</span>
           </button>
 
           {footerMenu === "account" ? (
             <div className="sm-popover is-left" role="menu">
               <div className="sm-popover-head">
-                <span className="sm-avatar sm-avatar-sm" aria-hidden="true">
-                  {initial}
-                </span>
+                <ProfileAvatar src={avatarSrc} initial={initial} small />
                 <div>
                   <b>{displayName}</b>
                   <small>Учётная запись Windows</small>
@@ -1697,6 +1755,26 @@ function CtxButton({
     >
       <span className="truncate">{label}</span>
     </button>
+  );
+}
+
+function ProfileAvatar({
+  src,
+  initial,
+  small = false,
+}: {
+  src: string;
+  initial: string;
+  small?: boolean;
+}) {
+  return (
+    <span className={`sm-avatar${small ? " sm-avatar-sm" : ""}`} aria-hidden="true">
+      {src ? (
+        <img src={src} alt="" draggable={false} className="h-full w-full object-cover" />
+      ) : (
+        initial
+      )}
+    </span>
   );
 }
 

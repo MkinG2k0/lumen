@@ -90,14 +90,13 @@ function mockDefaultStartMenu(): StartMenuPrefs {
     showViewSwitch: true,
     showAllSection: true,
     showSearch: false,
-    profileName: "",
-    avatarColor: "#D91B5C",
     quickDownloads: true,
     quickSettings: true,
     quickExplorer: false,
     quickDocuments: false,
     quickPictures: false,
     syncDockTheme: false,
+    showPhone: false,
     theme: "glass",
     customTheme: null,
   };
@@ -157,12 +156,16 @@ export const sampleStats: MachineStats = {
     { name: "Chrome", cpu: 6, memory: 0, gpu: 0, gpuMem: 0 },
     { name: "Signalrgb", cpu: 3, memory: 0, gpu: 0, gpuMem: 0 },
     { name: "Discord", cpu: 2, memory: 0, gpu: 0, gpuMem: 0 },
+    { name: "Telegram", cpu: 2, memory: 0, gpu: 0, gpuMem: 0 },
+    { name: "Steam", cpu: 1, memory: 0, gpu: 0, gpuMem: 0 },
   ],
   ramTop: [
     { name: "Chrome", cpu: 0, memory: 4_200_000_000, gpu: 0, gpuMem: 0 },
     { name: "Cursor", cpu: 0, memory: 2_100_000_000, gpu: 0, gpuMem: 0 },
     { name: "Browser", cpu: 0, memory: 1_400_000_000, gpu: 0, gpuMem: 0 },
     { name: "Telegram", cpu: 0, memory: 680_000_000, gpu: 0, gpuMem: 0 },
+    { name: "Discord", cpu: 0, memory: 520_000_000, gpu: 0, gpuMem: 0 },
+    { name: "Steam", cpu: 0, memory: 410_000_000, gpu: 0, gpuMem: 0 },
   ],
   gpuTop: [
     { name: "Chrome", cpu: 0, memory: 0, gpu: 14, gpuMem: 980_000_000 },
@@ -185,7 +188,7 @@ export const sampleUsage: GrokUsage = {
 };
 
 export const sampleDebug: DebugSnapshot = {
-  version: "0.8.0",
+  version: "0.9.0",
   os: "windows",
   arch: "x86_64",
   pid: 4242,
@@ -226,7 +229,7 @@ export const sampleDebug: DebugSnapshot = {
   ],
   system: sampleStats,
   logs: [
-    { at: Date.now() - 12_000, level: "info", message: "старт Lumen 0.8.0" },
+    { at: Date.now() - 12_000, level: "info", message: "старт Lumen 0.9.0" },
     { at: Date.now() - 2_000, level: "info", message: "snapshot: lumen=1 mem=180000000 cpu=2.4%" },
   ],
   collectedAt: Date.now(),
@@ -460,6 +463,9 @@ let browserPrefs: WindowPrefs = {
   lastMode: "home",
   w: 460,
   h: 640,
+  windowPosition: "top-center",
+  windowMonitor: "cursor",
+  windowMargin: 16,
   features: mockDefaultFeatures(),
   obsidianPath: "",
   obsidianAppendLast: true,

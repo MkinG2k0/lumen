@@ -60,14 +60,19 @@ export function ColorField({
   onChange: (value: string) => void;
 }) {
   return (
-    <label className="flex items-center gap-2 rounded-xl border border-line bg-surface px-2 py-1.5">
-      <input
-        className="size-8 shrink-0 cursor-pointer rounded-md border border-line bg-transparent p-0"
-        type="color"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        aria-label={label}
-      />
+    <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-line bg-surface px-2 py-1.5 transition-[border-color,background-color] duration-150 hover:border-[color-mix(in_srgb,var(--color-ink)_18%,var(--color-line))] hover:bg-[var(--color-hover)] focus-within:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]">
+      <span
+        className="relative size-8 shrink-0 overflow-hidden rounded-md border border-line"
+        style={{ backgroundColor: value }}
+      >
+        <input
+          className="absolute inset-0 size-full cursor-pointer opacity-0"
+          type="color"
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          aria-label={label}
+        />
+      </span>
       <span className="min-w-0 flex-1 text-[11px] text-muted">{label}</span>
     </label>
   );

@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::geometry::{
-    center_on_cursor, center_top, decide_clipboard_place, near_cursor, near_field, prefs_size,
+    center_on_cursor, decide_clipboard_place, near_cursor, near_field, place_in_bounds, prefs_size,
     window_fixed_size, ClipPlace, COPIED_H, COPIED_W,
 };
 use crate::core::models::WindowPrefs;
@@ -238,27 +238,100 @@ pub fn monitor_under_cursor(window: &WebviewWindow) -> Option<tauri::Monitor> {
         .or_else(|| monitors.into_iter().next())
 }
 
-pub fn place(window: &WebviewWindow) {
-    let Some(monitor) = monitor_under_cursor(window) else {
+fn window_placement_prefs(window: &WebviewWindow) -> (String, String, u32) {
+    window
+        .app_handle()
+        .try_state::<AppState>()
+        .map(|state| {
+            let prefs = guard(&state.prefs);
+            (
+                prefs.window_position.clone(),
+                prefs.window_monitor.clone(),
+                prefs.window_margin,
+            )
+        })
+        .unwrap_or_else(|| ("top-center".into(), "cursor".into(), 16))
+}
+
+fn target_monitor(window: &WebviewWindow, monitor_pref: &str) -> Option<tauri::Monitor> {
+    if monitor_pref == "primary" {
+        return window
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| monitor_under_cursor(window));
+    }
+    monitor_under_cursor(window)
+}
+
+fn monitor_work_area(monitor: &tauri::Monitor) -> (f64, f64, f64, f64) {
+    let pos = monitor.position();
+    let size = monitor.size();
+    let center = POINT {
+        x: pos.x + (size.width as i32) / 2,
+        y: pos.y + (size.height as i32) / 2,
+    };
+    work_bounds(center).unwrap_or((
+        pos.x as f64,
+        pos.y as f64,
+        pos.x as f64 + size.width as f64,
+        pos.y as f64 + size.height as f64,
+    ))
+}
+
+fn place_on_monitor(
+    window: &WebviewWindow,
+    monitor: &tauri::Monitor,
+    position: &str,
+    margin: u32,
+) {
+    let scale = monitor.scale_factor().max(0.5);
+    let (area_left, area_top, area_right, area_bottom) = monitor_work_area(monitor);
+    let (width, height) = window_fixed_size(window);
+    let width_px = width * scale;
+    let height_px = height * scale;
+    let margin_px = f64::from(margin) * scale;
+    let (x, y) = place_in_bounds(
+        area_left,
+        area_top,
+        area_right - area_left,
+        area_bottom - area_top,
+        width_px,
+        height_px,
+        position,
+        margin_px,
+    );
+    let _ = window.set_size(LogicalSize::new(width, height));
+    set_outer_pos(window, x.round() as i32, y.round() as i32);
+}
+
+pub(crate) fn place_on_current_monitor(
+    window: &WebviewWindow,
+    position: &str,
+    monitor_pref: &str,
+    margin: u32,
+) {
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| target_monitor(window, monitor_pref));
+    let Some(monitor) = monitor else {
         return;
     };
-    // Физические координаты монитора + scale монитора — не window.scale_factor():
-    // до первого show на Windows scale окна часто ещё 1.0 → LogicalPosition уезжает влево.
-    let scale = monitor.scale_factor().max(0.5);
-    let mon_pos = monitor.position();
-    let mon_size = monitor.size();
-    let mon_left = mon_pos.x as f64 / scale;
-    let mon_top = mon_pos.y as f64 / scale;
-    let mon_width = mon_size.width as f64 / scale;
-    let mon_height = mon_size.height as f64 / scale;
-    let (width, height) = window_fixed_size(window);
-    let (x, y) = center_top(mon_left, mon_top, mon_width, mon_height, width, height);
-    let _ = window.set_size(LogicalSize::new(width, height));
-    set_outer_pos(
-        window,
-        (x * scale).round() as i32,
-        (y * scale).round() as i32,
-    );
+    place_on_monitor(window, &monitor, position, margin);
+}
+
+pub fn place(window: &WebviewWindow) {
+    let (position, monitor_pref, margin) = window_placement_prefs(window);
+    if position == "cursor" {
+        place_centered_on_cursor(window);
+        return;
+    }
+    let Some(monitor) = target_monitor(window, &monitor_pref) else {
+        return;
+    };
+    place_on_monitor(window, &monitor, &position, margin);
 }
 
 /// Ставит окно над полем ввода (физический RECT с экрана). Не влезло сверху — снизу.
@@ -320,8 +393,8 @@ pub fn defer_boot_place(window: WebviewWindow, boot: &AtomicBool, anchor: Option
             std::thread::sleep(Duration::from_millis(delay_ms));
             let win = window.clone();
             let _ = app.run_on_main_thread(move || {
-                if let Some(rect) = anchor.as_ref() {
-                    place_clipboard(&win, Some(rect));
+                if win.label() == "clipboard" {
+                    place_clipboard(&win, anchor.as_ref());
                 } else {
                     place(&win);
                 }
@@ -538,6 +611,10 @@ fn place_near_cursor(window: &WebviewWindow) {
 }
 
 pub(crate) fn place_audio_at_cursor(window: &WebviewWindow) {
+    place_centered_on_cursor(window);
+}
+
+fn place_centered_on_cursor(window: &WebviewWindow) {
     let Some(monitor) = monitor_under_cursor(window) else {
         return;
     };

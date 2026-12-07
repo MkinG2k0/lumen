@@ -124,6 +124,38 @@ pub fn normalize_clipboard_layout(value: &str) -> String {
     }
 }
 
+fn default_window_position() -> String {
+    "top-center".into()
+}
+
+fn default_window_monitor() -> String {
+    "cursor".into()
+}
+
+fn default_window_margin() -> u32 {
+    16
+}
+
+pub fn normalize_window_position(value: &str) -> String {
+    match value {
+        "top-left" | "top-center" | "top-right" | "center-left" | "center" | "center-right"
+        | "bottom-left" | "bottom-center" | "bottom-right" | "cursor" => value.to_string(),
+        _ => default_window_position(),
+    }
+}
+
+pub fn normalize_window_monitor(value: &str) -> String {
+    if value == "primary" {
+        "primary".into()
+    } else {
+        default_window_monitor()
+    }
+}
+
+pub fn clamp_window_margin(value: u32) -> u32 {
+    value.clamp(0, 200)
+}
+
 fn default_last_mode() -> String {
     "home".into()
 }
@@ -393,10 +425,6 @@ fn normalize_start_all_view(value: &str) -> String {
     }
 }
 
-fn default_start_avatar_color() -> String {
-    "#D91B5C".into()
-}
-
 fn default_start_theme() -> String {
     "glass".into()
 }
@@ -442,10 +470,6 @@ pub struct StartMenuPrefs {
     pub show_all_section: bool,
     #[serde(default)]
     pub show_search: bool,
-    #[serde(default)]
-    pub profile_name: String,
-    #[serde(default = "default_start_avatar_color")]
-    pub avatar_color: String,
     #[serde(default = "default_true")]
     pub quick_downloads: bool,
     #[serde(default = "default_true")]
@@ -458,6 +482,8 @@ pub struct StartMenuPrefs {
     pub quick_pictures: bool,
     #[serde(default)]
     pub sync_dock_theme: bool,
+    #[serde(default)]
+    pub show_phone: bool,
     #[serde(default = "default_start_theme")]
     pub theme: String,
     #[serde(default)]
@@ -482,14 +508,13 @@ impl Default for StartMenuPrefs {
             show_view_switch: true,
             show_all_section: true,
             show_search: false,
-            profile_name: String::new(),
-            avatar_color: default_start_avatar_color(),
             quick_downloads: true,
             quick_settings: true,
             quick_explorer: false,
             quick_documents: false,
             quick_pictures: false,
             sync_dock_theme: false,
+            show_phone: false,
             theme: default_start_theme(),
             custom_theme: None,
         }
@@ -506,15 +531,8 @@ impl StartMenuPrefs {
         self.align = normalize_start_align(&self.align);
         self.pinned_cols = self.pinned_cols.clamp(4, 8);
         self.collapsed_rows = self.collapsed_rows.clamp(1, 5);
-        self.icon_size = self.icon_size.clamp(26, 52);
+        self.icon_size = self.icon_size.clamp(20, 52);
         self.all_view = normalize_start_all_view(&self.all_view);
-        self.profile_name = self.profile_name.trim().chars().take(64).collect();
-        let avatar = self.avatar_color.trim();
-        self.avatar_color = if is_hex_color(avatar) {
-            avatar.to_ascii_uppercase()
-        } else {
-            default_start_avatar_color()
-        };
         self.theme = normalize_start_theme(&self.theme);
         self.custom_theme = self.custom_theme.and_then(|c| c.sanitized());
         self
@@ -723,6 +741,12 @@ pub struct WindowPrefs {
     pub y: Option<f64>,
     pub w: Option<f64>,
     pub h: Option<f64>,
+    #[serde(default = "default_window_position")]
+    pub window_position: String,
+    #[serde(default = "default_window_monitor")]
+    pub window_monitor: String,
+    #[serde(default = "default_window_margin")]
+    pub window_margin: u32,
     pub features: Features,
     #[serde(default = "default_obsidian_path")]
     pub obsidian_path: String,
@@ -807,6 +831,9 @@ impl Default for WindowPrefs {
             y: None,
             w: None,
             h: None,
+            window_position: default_window_position(),
+            window_monitor: default_window_monitor(),
+            window_margin: default_window_margin(),
             features: Features::default(),
             obsidian_path: default_obsidian_path(),
             obsidian_append_last: true,

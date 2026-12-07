@@ -35,12 +35,11 @@ export function LoadView({
   const cpu = Math.round(stats.cpu);
   const memPct = percent(stats.memUsed, stats.memTotal);
   const gpu = stats.gpuLoad == null ? null : Math.round(stats.gpuLoad);
-  const ramShown = (stats.ramTop ?? []).slice(0, 4);
-  const gpuShown = (stats.gpuTop ?? []).slice(0, 4).filter((row) => row.gpu >= 1 || row.gpuMem > 0);
+  const ramShown = stats.ramTop ?? [];
+  const gpuShown = (stats.gpuTop ?? []).filter((row) => row.gpu >= 1 || row.gpuMem > 0);
   const cpuSlices = colorApps
     ? shareSlices(
         (stats.cpuTop ?? [])
-          .slice(0, 4)
           .filter((row) => row.cpu >= 1)
           .map((row) => ({ name: row.name, amount: row.cpu })),
         stats.cpu,
@@ -78,24 +77,24 @@ export function LoadView({
       </div>
 
       <section className={`rounded-[14px] border bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3 ${cpu >= 90 ? "border-[color-mix(in_srgb,var(--color-warn)_28%,transparent)]" : "border-line"}`}>
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <p className="text-[12px] text-faint">Процессор</p>
-            {stats.cpuName ? (
-              <p className="mt-1 truncate text-[13.5px] tracking-tight text-ink" title={stats.cpuName}>
-                {stats.cpuName}
-              </p>
-            ) : null}
-            <p className={`m-0 font-mono text-[48px] font-[420] leading-[0.92] tracking-[-0.05em] text-ink tabular-nums ${stats.cpuName ? "mt-2" : "mt-1"}${cpuTone(cpu)}`}>
-              {cpu}
-              <span className="ml-[0.5em] text-[16px] font-[450] tracking-normal text-faint">%</span>
-            </p>
+        <p className="text-[12px] text-faint">Процессор</p>
+        {stats.cpuName ? (
+          <p className="mt-1 truncate text-[13.5px] tracking-tight text-ink" title={stats.cpuName}>
+            {stats.cpuName}
+          </p>
+        ) : null}
+        <div className={`flex items-center gap-3 ${stats.cpuName ? "mt-2.5" : "mt-1.5"}`}>
+          <p
+            className={`m-0 min-w-[104px] shrink-0 whitespace-nowrap font-mono text-[48px] font-[420] leading-[0.92] tracking-[-0.05em] tabular-nums ${cpuTone(cpu)}`}
+          >
+            {cpu}
+            <span className="ml-[0.5em] text-[16px] font-[450] tracking-normal text-faint">%</span>
+          </p>
+          <div className="grid min-w-0 flex-1 grid-cols-3 gap-2">
+            <Cell label="температура" value={degrees(stats.cpuTemp)} />
+            <Cell label="мощность" value={watts(stats.cpuWatts)} />
+            <Cell label="частота" value={gigahertz(stats.cpuMhz)} />
           </div>
-        </div>
-        <div className="mt-3 grid grid-cols-3 gap-2">
-          <Cell label="температура" value={degrees(stats.cpuTemp)} />
-          <Cell label="мощность" value={watts(stats.cpuWatts)} />
-          <Cell label="частота" value={gigahertz(stats.cpuMhz)} />
         </div>
         {stats.cores.length > 0 && (
           <div className="mt-3">
@@ -123,6 +122,7 @@ export function LoadView({
           busy={busy}
           onClose={closeProgram}
           colors={colorApps}
+          reserveRow
         />
       </section>
 
@@ -138,6 +138,7 @@ export function LoadView({
           busy={busy}
           onClose={closeProgram}
           colors={colorApps}
+          reserveRow
         />
       </section>
 
@@ -148,14 +149,18 @@ export function LoadView({
         </p>
         {gpu != null && (
           <>
-            <p className={`m-0 font-mono text-[48px] font-[420] leading-[0.92] tracking-[-0.05em] text-ink tabular-nums mt-2${cpuTone(gpu)}`}>
-              {gpu}
-              <span className="ml-[0.5em] text-[16px] font-[450] tracking-normal text-faint">%</span>
-            </p>
-            <div className="mt-3 grid grid-cols-3 gap-2">
-              <Cell label="температура" value={degrees(stats.gpuTemp)} />
-              <Cell label="мощность" value={watts(stats.gpuWatts)} />
-              <Cell label="частота" value={megahertz(stats.gpuMhz)} />
+            <div className="mt-2.5 flex items-center gap-3">
+              <p
+                className={`m-0 min-w-[104px] shrink-0 whitespace-nowrap font-mono text-[48px] font-[420] leading-[0.92] tracking-[-0.05em] tabular-nums ${cpuTone(gpu)}`}
+              >
+                {gpu}
+                <span className="ml-[0.5em] text-[16px] font-[450] tracking-normal text-faint">%</span>
+              </p>
+              <div className="grid min-w-0 flex-1 grid-cols-3 gap-2">
+                <Cell label="температура" value={degrees(stats.gpuTemp)} />
+                <Cell label="мощность" value={watts(stats.gpuWatts)} />
+                <Cell label="частота" value={megahertz(stats.gpuMhz)} />
+              </div>
             </div>
             {colorApps ? (
               <div className="mt-3">
@@ -177,6 +182,7 @@ export function LoadView({
           busy={busy}
           onClose={closeProgram}
           colors={colorApps}
+          reserveRow={gpu != null}
         />
       </section>
     </div>
@@ -229,17 +235,17 @@ function Meter({
 
 function Cell({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-xl border border-line bg-raised px-2.5 py-2">
-      <div className="text-[11px] text-faint">{label}</div>
-      <div className="mt-1 font-mono text-[12px] text-ink tabular-nums">{value}</div>
+    <div className="min-w-0 rounded-xl border border-line bg-raised px-2.5 py-2">
+      <div className="truncate text-[11px] text-faint">{label}</div>
+      <div className="mt-1 whitespace-nowrap font-mono text-[12px] text-ink tabular-nums">{value}</div>
     </div>
   );
 }
 
 function cpuTone(value: number) {
-  if (value >= 90) return " !text-warn";
-  if (value >= 75) return " !text-mid";
-  return "";
+  if (value >= 90) return "text-warn";
+  if (value >= 75) return "text-mid";
+  return "text-ink";
 }
 
 function degrees(value: number | null) {

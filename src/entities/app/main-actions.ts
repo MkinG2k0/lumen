@@ -5,15 +5,20 @@ import type { HotkeyActionId } from "@shared/lib/hotkeys";
 import { applyTheme, writeStoredTheme } from "@shared/lib/theme";
 import { setUpsPollMs } from "@shared/lib/ups-history";
 import {
+  clampWindowMargin,
   clampZonesPrefs,
   DEFAULT_AI_ENDPOINT,
   isClipboardLayout,
   isUiTheme,
+  isWindowMonitor,
+  isWindowPosition,
   readUpsLink,
   type ClipboardLayout,
   type FeatureId,
   type UiTheme,
   type UpsLink,
+  type WindowMonitor,
+  type WindowPosition,
   type ZonesPrefs,
 } from "@shared/model/types";
 import type { MainState } from "./main-state";
@@ -222,6 +227,33 @@ export async function applyWindowSize(state: MainState, width: number, height: n
   state.setWindowWidth(typeof next.w === "number" ? next.w : width);
   state.setWindowHeight(typeof next.h === "number" ? next.h : height);
   devLog(`размер ${next.w}×${next.h} ←`);
+}
+
+let windowPlacementEpoch = 0;
+
+export async function applyWindowPlacement(
+  state: MainState,
+  patch: { position?: WindowPosition; monitor?: WindowMonitor; margin?: number },
+) {
+  const epoch = ++windowPlacementEpoch;
+  const position = patch.position ?? state.windowPosition;
+  const monitor = patch.monitor ?? state.windowMonitor;
+  const margin = clampWindowMargin(patch.margin ?? state.windowMargin);
+  state.setWindowPosition(position);
+  state.setWindowMonitor(monitor);
+  state.setWindowMargin(margin);
+  if (!desktop()) return;
+  const next = await api.setWindowPlacement(position, monitor, margin);
+  if (epoch !== windowPlacementEpoch) return;
+  if (typeof next.windowPosition === "string" && isWindowPosition(next.windowPosition)) {
+    state.setWindowPosition(next.windowPosition);
+  }
+  if (typeof next.windowMonitor === "string" && isWindowMonitor(next.windowMonitor)) {
+    state.setWindowMonitor(next.windowMonitor);
+  }
+  if (typeof next.windowMargin === "number") {
+    state.setWindowMargin(clampWindowMargin(next.windowMargin));
+  }
 }
 
 export async function applyAutostart(state: MainState, value: boolean) {

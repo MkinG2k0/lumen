@@ -24,6 +24,8 @@ import type {
   StartMenuQuickAction,
   UiTheme,
   UpsLink,
+  WindowMonitor,
+  WindowPosition,
   WindowPrefs,
   ZonesPrefs,
 } from "@shared/model/types";
@@ -62,6 +64,16 @@ export const shellApi = {
     call<WindowPrefs>("set_clipboard_close_on_paste", { value }),
   setWindowSize: (width: number, height: number) =>
     call<WindowPrefs>("set_window_size", { width, height }),
+  setWindowPlacement: (position: WindowPosition, monitor: WindowMonitor, margin: number) =>
+    desktop()
+      ? call<WindowPrefs>("set_window_placement", { position, monitor, margin })
+      : Promise.resolve(
+          patchSampleWindowPrefs({
+            windowPosition: position,
+            windowMonitor: monitor,
+            windowMargin: margin,
+          }),
+        ),
   setAutostart: (value: boolean) => call<WindowPrefs>("set_autostart", { value }),
   setPinned: (value: boolean) => call<WindowPrefs>("set_pinned", { value }),
   setFeature: (id: FeatureId, value: boolean) => call<WindowPrefs>("set_feature", { id, value }),
@@ -85,8 +97,11 @@ export const shellApi = {
           startMenu: getSampleWindowPrefs().startMenu!,
           dock: getSampleWindowPrefs().dock!,
           userName: "Камал Муталимов",
+          userAvatar: "",
+          userAvatarColor: "#0078D4",
           open: true,
-        }),
+          phoneEnabled: true,
+        } satisfies StartMenuBoot),
   startMenuToggle: () =>
     desktop() ? call<boolean>("start_menu_toggle") : Promise.resolve(true),
   startMenuClose: () =>
@@ -99,6 +114,8 @@ export const shellApi = {
           pins: [],
           recent: [],
           userName: "Камал Муталимов",
+          userAvatar: "",
+          userAvatarColor: "#0078D4",
           loaded: true,
         }),
   startMenuSetPins: (pins: StartMenuPin[]) =>

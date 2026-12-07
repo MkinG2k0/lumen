@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Мягкое свечение вокруг полосы Lumen -->
+    <path
+        android:fillColor="#28DCE3D8"
+        android:pathData="M31.5,48.5h45a3.5,3.5 0 0,1 3.5,3.5v4a3.5,3.5 0 0,1 -3.5,3.5h-45a3.5,3.5 0 0,1 -3.5,-3.5v-4a3.5,3.5 0 0,1 3.5,-3.5z" />
+    <!-- Светлая полоса Lumen по центру -->
+    <path
+        android:fillColor="#DCE3D8"
+        android:pathData="M33.2,51.5h41.6a1.2,1.2 0 0,1 1.2,1.2v2.6a1.2,1.2 0 0,1 -1.2,1.2h-41.6a1.2,1.2 0 0,1 -1.2,-1.2v-2.6a1.2,1.2 0 0,1 1.2,-1.2z" />
+</vector>

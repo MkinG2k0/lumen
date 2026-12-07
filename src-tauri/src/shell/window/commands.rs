@@ -10,10 +10,11 @@ use super::lifecycle::{
     open, open_audio, open_clipboard, reload_labeled,
 };
 use super::prefs::{apply_geometry, read_geometry, write_prefs};
-use super::win32::{capture_open, clamp_on_screen, fit_shape};
+use super::win32::{capture_open, clamp_on_screen, fit_shape, place, place_on_current_monitor};
 use crate::core::debug;
 use crate::core::models::{
-    normalize_clipboard_layout, normalize_theme, AppStatus, Features, UpsLink, WindowPrefs,
+    clamp_window_margin, normalize_clipboard_layout, normalize_theme, normalize_window_monitor,
+    normalize_window_position, AppStatus, Features, UpsLink, WindowPrefs,
 };
 use crate::core::state::{guard, AppState, PanelState};
 use crate::shell::{autostart, dock, hotkeys, taskbar, winkey};
@@ -307,6 +308,18 @@ pub async fn set_window_size(
                     let (x, y) = clamp_on_screen(&window, x, y, width, height);
                     let _ = window.set_position(LogicalPosition::new(x, y));
                 }
+            } else if snap_for_ui.window_position == "cursor" {
+                if let Some((x, y)) = read_geometry(&window) {
+                    let (cx, cy) = clamp_on_screen(&window, x, y, width, height);
+                    let _ = window.set_position(LogicalPosition::new(cx, cy));
+                }
+            } else {
+                place_on_current_monitor(
+                    &window,
+                    &snap_for_ui.window_position,
+                    &snap_for_ui.window_monitor,
+                    snap_for_ui.window_margin,
+                );
             }
             debug::note("info", format!("size {width:.0}×{height:.0} → fit"));
             fit_shape(&window, true);
@@ -317,6 +330,42 @@ pub async fn set_window_size(
     let snap_for_disk = snapshot.clone();
     crate::shell::off_ui(move || write_prefs(&root, &snap_for_disk)).await??;
     debug::note("info", format!("size {width:.0}×{height:.0} saved"));
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn set_window_placement(
+    app: AppHandle,
+    position: String,
+    monitor: String,
+    margin: u32,
+) -> Result<WindowPrefs, String> {
+    let position = normalize_window_position(&position);
+    let monitor = normalize_window_monitor(&monitor);
+    let margin = clamp_window_margin(margin);
+    let (root, snapshot) = {
+        let state = app.state::<AppState>();
+        let mut prefs = guard(&state.prefs);
+        prefs.window_position = position;
+        prefs.window_monitor = monitor;
+        prefs.window_margin = margin;
+        (state.root.clone(), prefs.clone())
+    };
+    let handle = app.clone();
+    let snap_for_ui = snapshot.clone();
+    crate::shell::run_on_main(&app, move || {
+        if !snap_for_ui.pinned {
+            if let Some(window) = handle.get_webview_window("main") {
+                if window.is_visible().unwrap_or(false) {
+                    place(&window);
+                    fit_shape(&window, true);
+                }
+            }
+        }
+    })
+    .await?;
+    let snap_for_disk = snapshot.clone();
+    crate::shell::off_ui(move || write_prefs(&root, &snap_for_disk)).await??;
     Ok(snapshot)
 }
 

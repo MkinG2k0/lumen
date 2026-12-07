@@ -1,3 +1,5 @@
+import { Channel } from "@tauri-apps/api/core";
+
 import type {
   AiConfigStatus,
   AudioSnapshot,
@@ -12,9 +14,17 @@ import type {
   KeyStatus,
   KillResult,
   MachineStats,
+  CompanionInfo,
+  CompanionLiveStatus,
+  CompanionMediaItem,
+  PcReceivedFile,
   Note,
   ObsidianNote,
   OcrResult,
+  PhoneMirrorOptions,
+  PhoneStatus,
+  PhoneStreamMeta,
+  PhoneStreamOptions,
 } from "@shared/model/types";
 import { call, desktop } from "./client";
 import {
@@ -200,4 +210,169 @@ export const featuresApi = {
     desktop() ? call<void>("audio_set_level", { id, level }) : Promise.resolve(),
   audioSetMuted: (id: string, muted: boolean) =>
     desktop() ? call<void>("audio_set_muted", { id, muted }) : Promise.resolve(),
+  phoneStatus: () =>
+    desktop()
+      ? call<PhoneStatus>("phone_status")
+      : Promise.resolve({
+          scrcpyFound: true,
+          scrcpyPath: "C:\\tools\\scrcpy\\scrcpy.exe",
+          adbFound: true,
+          adbPath: "C:\\tools\\scrcpy\\adb.exe",
+          installing: false,
+          running: false,
+          runningSerial: null,
+          lastError: null,
+          devices: [
+            {
+              serial: "3A121FDH3001XY",
+              state: "device",
+              model: "Pixel 9 Pro",
+              transport: "usb",
+            },
+          ],
+          qr: null,
+        }),
+  phoneInstallScrcpy: () => call<PhoneStatus>("phone_install_scrcpy"),
+  phoneMirrorStart: (options: PhoneMirrorOptions) =>
+    call<PhoneStatus>("phone_mirror_start", { options }),
+  phoneMirrorStop: () => call<PhoneStatus>("phone_mirror_stop"),
+  phoneWifiConnect: (address: string) =>
+    call<PhoneStatus>("phone_wifi_connect", { address }),
+  phoneWifiPair: (address: string, code: string) =>
+    call<string>("phone_wifi_pair", { address, code }),
+  phoneSwitchTcpip: (serial: string) =>
+    call<PhoneStatus>("phone_switch_tcpip", { serial }),
+  phoneQrStart: () =>
+    desktop()
+      ? call<PhoneStatus>("phone_qr_start")
+      : Promise.resolve({
+          scrcpyFound: true,
+          scrcpyPath: "C:\\tools\\scrcpy\\scrcpy.exe",
+          adbFound: true,
+          adbPath: "C:\\tools\\scrcpy\\adb.exe",
+          installing: false,
+          running: false,
+          runningSerial: null,
+          lastError: null,
+          devices: [],
+          qr: {
+            payload: "WIFI:T:ADB;S:lumen-demo123456;P:AbCdEf123456;;",
+            serviceName: "lumen-demo123456",
+            state: "waiting",
+            message: "Жду сканирования QR-кода на телефоне…",
+          },
+        }),
+  phoneQrCancel: () =>
+    desktop()
+      ? call<PhoneStatus>("phone_qr_cancel")
+      : Promise.resolve({
+          scrcpyFound: true,
+          scrcpyPath: "C:\\tools\\scrcpy\\scrcpy.exe",
+          adbFound: true,
+          adbPath: "C:\\tools\\scrcpy\\adb.exe",
+          installing: false,
+          running: false,
+          runningSerial: null,
+          lastError: null,
+          devices: [],
+          qr: null,
+        }),
+  phoneStreamStart: (options: PhoneStreamOptions, onPacket: (raw: ArrayBuffer) => void) => {
+    if (!desktop()) {
+      return Promise.resolve({
+        serial: options.serial ?? "demo",
+        deviceName: "Pixel 9 Pro",
+        width: 1080,
+        height: 2400,
+        scrcpyVersion: "3.1",
+      } satisfies PhoneStreamMeta);
+    }
+    const channel = new Channel<ArrayBuffer>(onPacket);
+    return call<PhoneStreamMeta>("phone_stream_start", { options, onPacket: channel });
+  },
+  phoneStreamStop: () =>
+    desktop() ? call<void>("phone_stream_stop") : Promise.resolve(),
+  phoneInputTouch: (params: {
+    action: number;
+    pointerId: number;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    buttons: number;
+  }) => (desktop() ? call<void>("phone_input_touch", params) : Promise.resolve()),
+  phoneInputScroll: (params: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    hscroll: number;
+    vscroll: number;
+    buttons: number;
+  }) => (desktop() ? call<void>("phone_input_scroll", params) : Promise.resolve()),
+  phoneInputKey: (params: {
+    action: number;
+    keycode: number;
+    repeat: number;
+    metastate: number;
+  }) => (desktop() ? call<void>("phone_input_key", params) : Promise.resolve()),
+  phoneInputText: (text: string) =>
+    desktop() ? call<void>("phone_input_text", { text }) : Promise.resolve(),
+  phoneInputAction: (action: string) =>
+    desktop() ? call<void>("phone_input_action", { action }) : Promise.resolve(),
+  phoneCompanionInfo: () =>
+    desktop()
+      ? call<CompanionInfo>("phone_companion_info")
+      : Promise.resolve({
+          paired: false,
+          host: null,
+          port: null,
+          deviceName: null,
+          discovered: [
+            {
+              host: "192.168.1.50",
+              port: 18765,
+              deviceName: "Pixel 9 Pro",
+              androidVersion: "15",
+              paired: false,
+            },
+          ],
+          apkPath: null,
+          downloadDir: "C:\\Users\\User\\Downloads\\Lumen",
+          customDownloadDir: false,
+        } satisfies CompanionInfo),
+  phoneCompanionPair: (host: string, code: string, port?: number) =>
+    call<CompanionInfo>("phone_companion_pair", { host, port: port ?? null, code }),
+  phoneCompanionUnpair: () => call<CompanionInfo>("phone_companion_unpair"),
+  phoneCompanionStatus: () => call<CompanionLiveStatus>("phone_companion_status"),
+  phoneCompanionMedia: (limit?: number) =>
+    call<CompanionMediaItem[]>("phone_companion_media", { limit: limit ?? null }),
+  phoneCompanionThumb: (id: string, size?: number) =>
+    call<string>("phone_companion_thumb", { id, size: size ?? null }),
+  phoneCompanionMediaUrl: (id: string) =>
+    call<string>("phone_companion_media_url", { id }),
+  phoneCompanionDownload: (id: string, filename: string, openAfter = false) =>
+    call<string>("phone_companion_download", { id, filename, openAfter }),
+  phoneCompanionCopyPhoto: (id: string) =>
+    call<void>("phone_companion_copy_photo", { id }),
+  phoneCompanionSetDownloadDir: (path: string | null) =>
+    call<CompanionInfo>("phone_companion_set_download_dir", { path }),
+  phoneCompanionPickDownloadDir: () =>
+    desktop() ? call<string | null>("phone_companion_pick_download_dir") : Promise.resolve(null),
+  phoneCompanionOpenDownloadDir: () =>
+    desktop() ? call<void>("phone_companion_open_download_dir") : Promise.resolve(),
+  phoneCompanionPcFiles: () =>
+    desktop() ? call<PcReceivedFile[]>("phone_companion_pc_files") : Promise.resolve([]),
+  phoneCompanionOpenPcFile: (path: string, reveal = false) =>
+    call<void>("phone_companion_open_pc_file", { path, reveal }),
+  phoneCompanionDeletePcFile: (path: string) =>
+    call<PcReceivedFile[]>("phone_companion_delete_pc_file", { path }),
+  phoneCompanionAction: (action: string, value?: string) =>
+    call<CompanionLiveStatus>("phone_companion_action", { action, value: value ?? null }),
+  phoneCompanionUpload: (filename: string, mimeType: string, dataBase64: string) =>
+    call<string>("phone_companion_upload", { filename, mimeType, dataBase64 }),
+  phoneCompanionUsbTunnel: (serial?: string) =>
+    call<CompanionInfo>("phone_companion_usb_tunnel", { serial: serial ?? null }),
+  phoneCompanionInstallApk: (serial?: string) =>
+    call<string>("phone_companion_install_apk", { serial: serial ?? null }),
 };

@@ -4,7 +4,10 @@ use tauri::WebviewWindow;
 
 use super::geometry::prefs_size;
 use crate::core::debug;
-use crate::core::models::{normalize_clipboard_layout, normalize_theme, WindowPrefs};
+use crate::core::models::{
+    clamp_window_margin, normalize_clipboard_layout, normalize_theme, normalize_window_monitor,
+    normalize_window_position, WindowPrefs,
+};
 use crate::shell::hotkeys;
 
 /// Раньше `features.taskbar` прятал панель Windows. Теперь это флаг экрана,
@@ -75,16 +78,25 @@ pub fn load_prefs(root: &Path) -> WindowPrefs {
     let (width, height) = prefs_size(&prefs);
     let theme = normalize_theme(&prefs.theme);
     let clipboard_layout = normalize_clipboard_layout(&prefs.clipboard_layout);
+    let window_position = normalize_window_position(&prefs.window_position);
+    let window_monitor = normalize_window_monitor(&prefs.window_monitor);
+    let window_margin = clamp_window_margin(prefs.window_margin);
     let mutated = migrated
         || migrated_zones
         || prefs.w != Some(width)
         || prefs.h != Some(height)
         || prefs.theme != theme
-        || prefs.clipboard_layout != clipboard_layout;
+        || prefs.clipboard_layout != clipboard_layout
+        || prefs.window_position != window_position
+        || prefs.window_monitor != window_monitor
+        || prefs.window_margin != window_margin;
     prefs.w = Some(width);
     prefs.h = Some(height);
     prefs.theme = theme;
     prefs.clipboard_layout = clipboard_layout;
+    prefs.window_position = window_position;
+    prefs.window_monitor = window_monitor;
+    prefs.window_margin = window_margin;
     if mutated && !broken {
         let _ = write_prefs(root, &prefs);
     }
@@ -197,6 +209,39 @@ mod tests {
             custom.hotkeys.get("zones.prev").map(String::as_str),
             Some("alt+arrowleft")
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_prefs_keeps_valid_placement_and_clamps_invalid() {
+        let dir = std::env::temp_dir().join(format!("lumen-prefs-{}-place", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let valid = WindowPrefs {
+            window_position: "bottom-right".into(),
+            window_monitor: "primary".into(),
+            window_margin: 32,
+            ..WindowPrefs::default()
+        };
+        write_prefs(&dir, &valid).unwrap();
+        let loaded = load_prefs(&dir);
+        assert_eq!(loaded.window_position, "bottom-right");
+        assert_eq!(loaded.window_monitor, "primary");
+        assert_eq!(loaded.window_margin, 32);
+
+        let invalid = WindowPrefs {
+            window_position: "diagonal".into(),
+            window_monitor: "secondary".into(),
+            window_margin: 999,
+            ..WindowPrefs::default()
+        };
+        write_prefs(&dir, &invalid).unwrap();
+        let loaded = load_prefs(&dir);
+        assert_eq!(loaded.window_position, "top-center");
+        assert_eq!(loaded.window_monitor, "cursor");
+        assert_eq!(loaded.window_margin, 200);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

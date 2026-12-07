@@ -21,6 +21,8 @@ import type {
   TimerState,
   UiTheme,
   UpsLink,
+  WindowMonitor,
+  WindowPosition,
   ZonesPrefs,
 } from "@shared/model/types";
 
@@ -97,6 +99,12 @@ export type MainState = {
   setWindowWidth: Dispatch<SetStateAction<number>>;
   windowHeight: number;
   setWindowHeight: Dispatch<SetStateAction<number>>;
+  windowPosition: WindowPosition;
+  setWindowPosition: Dispatch<SetStateAction<WindowPosition>>;
+  windowMonitor: WindowMonitor;
+  setWindowMonitor: Dispatch<SetStateAction<WindowMonitor>>;
+  windowMargin: number;
+  setWindowMargin: Dispatch<SetStateAction<number>>;
   keyStatus: KeyStatus | null;
   setKeyStatus: Dispatch<SetStateAction<KeyStatus | null>>;
   keyBusy: boolean;

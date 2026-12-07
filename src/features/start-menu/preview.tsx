@@ -9,12 +9,16 @@ export function StartMenuPreview({
   section,
   catalog = null,
   userName,
+  userAvatar,
+  userAvatarColor,
 }: {
   prefs: StartMenuPrefs;
   dockPrefs: DockPrefs;
   section: "pinned" | "all";
   catalog?: StartMenuCatalogSnapshot | null;
   userName?: string;
+  userAvatar?: string;
+  userAvatarColor?: string;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const cardWrapRef = useRef<HTMLDivElement>(null);
@@ -68,6 +72,8 @@ export function StartMenuPreview({
             dockPrefs={dockPrefs}
             catalog={catalog}
             userName={userName}
+            userAvatar={userAvatar}
+            userAvatarColor={userAvatarColor}
             interactive={false}
             previewSection={section}
           />

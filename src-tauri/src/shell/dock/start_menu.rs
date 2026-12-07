@@ -28,6 +28,8 @@ use crate::core::state::{guard, AppState};
 use crate::shell::window;
 
 pub(crate) const START_PAD: f64 = 16.0;
+pub(crate) const PHONE_SIDEBAR_W: f64 = 310.0;
+pub(crate) const PHONE_SIDEBAR_GAP: f64 = 12.0;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,7 +46,10 @@ pub struct StartMenuBoot {
     pub start_menu: StartMenuPrefs,
     pub dock: DockPrefs,
     pub user_name: String,
+    pub user_avatar: String,
+    pub user_avatar_color: String,
     pub open: bool,
+    pub phone_enabled: bool,
 }
 
 static OPEN: AtomicBool = AtomicBool::new(false);
@@ -247,6 +252,7 @@ pub(crate) fn start_menu_rect(
     scale: f64,
     edge: DockEdge,
     card_w: f64,
+    extra_right: f64,
     card_h: f64,
     margin: f64,
     align: &str,
@@ -260,9 +266,12 @@ pub(crate) fn start_menu_rect(
     let pad = (START_PAD * scale).round() as i32;
     let gap = (margin.clamp(0.0, 48.0) * scale).round() as i32;
     let edge_pad = (8.0 * scale).round() as i32;
-    let cw = (card_w.clamp(480.0, 1020.0) * scale)
+    let max_content_w = (mw - edge_pad * 2).max(240);
+    let cw_menu = (card_w.clamp(480.0, 1100.0) * scale)
         .round()
-        .min((mw - edge_pad * 2).max(240) as f64) as i32;
+        .min(max_content_w as f64) as i32;
+    let cw_extra = (extra_right.max(0.0) * scale).round() as i32;
+    let cw = (cw_menu + cw_extra).min(max_content_w);
     let ch = (card_h.clamp(360.0, 900.0) * scale)
         .round()
         .min((mh - edge_pad * 2).max(240) as f64) as i32;
@@ -281,7 +290,7 @@ pub(crate) fn start_menu_rect(
                 let x = if align == "start" {
                     ax
                 } else {
-                    mx + (mw - cw) / 2
+                    mx + (mw - cw_menu) / 2
                 };
                 (clamp_x(x), clamp_y(ay - gap - ch))
             }
@@ -289,7 +298,7 @@ pub(crate) fn start_menu_rect(
                 let x = if align == "start" {
                     ax
                 } else {
-                    mx + (mw - cw) / 2
+                    mx + (mw - cw_menu) / 2
                 };
                 (clamp_x(x), clamp_y(ay + ah + gap))
             }
@@ -313,7 +322,7 @@ pub(crate) fn start_menu_rect(
     } else {
         let taskbar_offset = ((margin.clamp(0.0, 48.0) + 52.0) * scale).round() as i32;
         (
-            clamp_x(mx + (mw - cw) / 2),
+            clamp_x(mx + (mw - cw_menu) / 2),
             clamp_y(my + mh - taskbar_offset - ch),
         )
     };
@@ -325,7 +334,7 @@ fn position_window(app: &AppHandle, focusable: bool) -> bool {
     let Some(win) = app.get_webview_window(START_LABEL) else {
         return false;
     };
-    let (sm_prefs, dock_prefs, taskbar_shown) = app
+    let (sm_prefs, dock_prefs, taskbar_shown, phone_enabled) = app
         .try_state::<AppState>()
         .map(|state| {
             let prefs = guard(&state.prefs);
@@ -333,14 +342,27 @@ fn position_window(app: &AppHandle, focusable: bool) -> bool {
                 prefs.start_menu.clone(),
                 prefs.dock.clone(),
                 crate::shell::effective_taskbar_shown(&prefs),
+                prefs.features.on("phone"),
             )
         })
-        .unwrap_or_default();
+        .unwrap_or((
+            StartMenuPrefs::default(),
+            DockPrefs::default(),
+            false,
+            false,
+        ));
+
+    let extra_right = if sm_prefs.show_phone && phone_enabled {
+        PHONE_SIDEBAR_GAP + PHONE_SIDEBAR_W
+    } else {
+        0.0
+    };
+    let total_w = sm_prefs.width as f64 + extra_right;
 
     {
         let mut meta = META.lock().unwrap_or_else(|err| err.into_inner());
         *meta = (
-            sm_prefs.width as f64,
+            total_w,
             sm_prefs.height as f64,
             sm_prefs.margin as f64,
             sm_prefs.align.clone(),
@@ -385,6 +407,7 @@ fn position_window(app: &AppHandle, focusable: bool) -> bool {
         scale,
         edge,
         sm_prefs.width as f64,
+        extra_right,
         sm_prefs.height as f64,
         sm_prefs.margin as f64,
         &sm_prefs.align,
@@ -667,8 +690,8 @@ pub(crate) fn open_search(app: &AppHandle) -> bool {
 }
 
 pub(crate) fn sync_prefs(app: &AppHandle, prefs: &WindowPrefs) {
+    let _ = app.emit("start-menu-prefs", &prefs.start_menu);
     if let Some(win) = app.get_webview_window(START_LABEL) {
-        let _ = win.emit("start-menu-prefs", &prefs.start_menu);
         let _ = win.emit(
             "dock-prefs",
             &super::DockLive {
@@ -689,7 +712,10 @@ pub fn start_menu_boot(state: State<'_, AppState>) -> StartMenuBoot {
         start_menu: prefs.start_menu.clone(),
         dock: prefs.dock.clone(),
         user_name: start_menu_catalog::current_user_name(),
+        user_avatar: start_menu_catalog::current_user_avatar(),
+        user_avatar_color: start_menu_catalog::current_user_avatar_color(),
         open: is_open(),
+        phone_enabled: prefs.features.on("phone"),
     }
 }
 
@@ -836,6 +862,7 @@ mod tests {
             1.0,
             DockEdge::Bottom,
             680.0,
+            0.0,
             526.0,
             12.0,
             "center",
@@ -857,6 +884,7 @@ mod tests {
             1.0,
             DockEdge::Bottom,
             680.0,
+            0.0,
             526.0,
             12.0,
             "start",
@@ -875,6 +903,7 @@ mod tests {
             1.0,
             DockEdge::Left,
             680.0,
+            0.0,
             526.0,
             12.0,
             "center",
@@ -888,6 +917,7 @@ mod tests {
             1.0,
             DockEdge::Top,
             680.0,
+            0.0,
             526.0,
             12.0,
             "center",
@@ -905,6 +935,7 @@ mod tests {
             1.0,
             DockEdge::Bottom,
             680.0,
+            0.0,
             526.0,
             12.0,
             "center",
@@ -914,5 +945,49 @@ mod tests {
         assert_eq!(x, (1920 - 680) / 2 - pad);
         // 1080 - (12 + 52) - 526 = 490
         assert_eq!(y, 490 - pad);
+    }
+
+    #[test]
+    fn start_menu_rect_keeps_menu_centered_and_expands_right_for_phone_sidebar() {
+        let extra = super::PHONE_SIDEBAR_GAP + super::PHONE_SIDEBAR_W;
+        let (x, y, w, h) = start_menu_rect(
+            Some((600, 1020, 720, 52)),
+            (0, 0, 1920, 1080),
+            1.0,
+            DockEdge::Bottom,
+            680.0,
+            extra,
+            526.0,
+            12.0,
+            "center",
+        );
+        let pad = START_PAD as i32;
+        assert_eq!(w, 1002 + pad * 2);
+        assert_eq!(h, 526 + pad * 2);
+        // Меню Пуск остаётся строго по центру экрана: card_x = (1920 - 680)/2 = 620
+        assert_eq!(x, (1920 - 680) / 2 - pad);
+        assert_eq!(y, 482 - pad);
+    }
+
+    #[test]
+    fn start_menu_rect_clamps_right_edge_on_narrow_monitor() {
+        let extra = super::PHONE_SIDEBAR_GAP + super::PHONE_SIDEBAR_W;
+        let (x, _, w, _) = start_menu_rect(
+            Some((200, 1020, 700, 52)),
+            (0, 0, 1100, 1080),
+            1.0,
+            DockEdge::Bottom,
+            680.0,
+            extra,
+            526.0,
+            12.0,
+            "center",
+        );
+        let pad = START_PAD as i32;
+        let card_x = x + pad;
+        let content_w = w - pad * 2;
+        assert_eq!(content_w, 1002);
+        assert!(card_x + content_w <= 1100 - 8);
+        assert_eq!(card_x, 1100 - 8 - 1002);
     }
 }

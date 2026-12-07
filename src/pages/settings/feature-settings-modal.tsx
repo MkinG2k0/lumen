@@ -12,6 +12,7 @@ import {
   applyUpsShowTemperature,
   useMainState,
 } from "@entities/app";
+import { PhoneSettingsFields } from "@features/phone";
 import { ZonesSettingsFields } from "@features/zones";
 import {
   actionLabel,
@@ -379,6 +380,12 @@ export function FeatureSettingsHost({
           {featureId === "zones" ? (
             <div className="border-t border-line pt-3">
               <ZonesSettingsFields compact onError={setLocalError} />
+            </div>
+          ) : null}
+
+          {featureId === "phone" ? (
+            <div className="border-t border-line pt-3">
+              <PhoneSettingsFields />
             </div>
           ) : null}
         </div>

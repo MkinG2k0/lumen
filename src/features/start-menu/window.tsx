@@ -13,6 +13,7 @@ import type {
   StartMenuRecent,
 } from "@shared/model/types";
 import { clampStartMenu, defaultStartMenu, startMenuPrefsKey } from "./model";
+import { StartMenuPhoneSidebar } from "./phone-sidebar";
 import { mockCatalogSnapshot } from "./pins";
 import { StartMenuCard } from "./start-menu-card";
 import "./start-menu.css";
@@ -21,11 +22,14 @@ export function StartMenuScreen() {
   const live = desktop();
   const [prefs, setPrefs] = useState<StartMenuPrefs>(defaultStartMenu);
   const [dockPrefs, setDockPrefs] = useState<DockPrefs>(defaultDock);
-  const [userName, setUserName] = useState("Камал Муталимов");
+  const [userName, setUserName] = useState(() => (live ? "" : "Камал Муталимов"));
+  const [userAvatar, setUserAvatar] = useState("");
+  const [userAvatarColor, setUserAvatarColor] = useState("#0078D4");
   const [catalog, setCatalog] = useState<StartMenuCatalogSnapshot | null>(() =>
     live ? null : mockCatalogSnapshot(),
   );
   const [open, setOpen] = useState(!live);
+  const [phoneEnabled, setPhoneEnabled] = useState(() => !live);
   const [closing, setClosing] = useState(false);
   const [closeMs, setCloseMs] = useState(140);
   const [animSeq, setAnimSeq] = useState(0);
@@ -60,6 +64,8 @@ export function StartMenuScreen() {
           if (stop) return;
           setCatalog(snap);
           if (snap.userName) setUserName(snap.userName);
+          setUserAvatar(snap.userAvatar ?? "");
+          if (snap.userAvatarColor) setUserAvatarColor(snap.userAvatarColor);
         })
         .catch(() => undefined);
     };
@@ -78,6 +84,11 @@ export function StartMenuScreen() {
             setDockPrefs(nextDock);
           }
           if (boot.userName) setUserName(boot.userName);
+          setUserAvatar(boot.userAvatar ?? "");
+          if (boot.userAvatarColor) setUserAvatarColor(boot.userAvatarColor);
+          if (typeof boot.phoneEnabled === "boolean") {
+            setPhoneEnabled(boot.phoneEnabled);
+          }
           if (applyOpen && latestSeqRef.current === 0 && boot.open) {
             clearCloseTimer();
             setClosing(false);
@@ -101,6 +112,8 @@ export function StartMenuScreen() {
       if (stop || !event.payload) return;
       setCatalog(event.payload);
       if (event.payload.userName) setUserName(event.payload.userName);
+      setUserAvatar(event.payload.userAvatar ?? "");
+      if (event.payload.userAvatarColor) setUserAvatarColor(event.payload.userAvatarColor);
     });
     const subPins = listen<StartMenuPin[]>("start-menu-pins", (event) => {
       if (stop || !Array.isArray(event.payload)) return;
@@ -159,6 +172,11 @@ export function StartMenuScreen() {
 
   if (!open) return null;
 
+  const showPhone = Boolean(prefs.showPhone && phoneEnabled);
+  const closeMenu = () => {
+    if (live) void api.startMenuClose();
+  };
+
   return (
     <div className="sm-stage" data-edge={dockPrefs.appsEdge}>
       <div
@@ -166,32 +184,47 @@ export function StartMenuScreen() {
         className={`sm-anim${closing ? " is-closing" : ""}`}
         style={{ "--sm-close-ms": `${closeMs}ms` } as CSSProperties}
       >
-        <StartMenuCard
-          prefs={prefs}
-          dockPrefs={dockPrefs}
-          catalog={catalog}
-          userName={userName}
-          interactive
-          focusSearchNonce={focusSearchNonce}
-          onClose={() => {
-            if (live) void api.startMenuClose();
-          }}
-          onLaunch={(id, asAdmin) => api.startMenuLaunch(id, asAdmin)}
-          onOpenLocation={(id) => api.startMenuOpenLocation(id)}
-          onQuickAction={(action) => api.startMenuQuickAction(action)}
-          onChangePins={async (nextPins) => {
-            setCatalog((cur) => (cur ? { ...cur, pins: nextPins } : cur));
-            if (!live) return nextPins;
-            const saved = await api.startMenuSetPins(nextPins);
-            setCatalog((cur) => (cur ? { ...cur, pins: saved } : cur));
-            return saved;
-          }}
-          onChangeAllView={(allView) => {
-            const next = clampStartMenu({ ...prefsRef.current, allView });
-            setPrefs(next);
-            if (live) void api.setStartMenu(next);
-          }}
-        />
+        <div className="sm-pair">
+          <StartMenuCard
+            prefs={prefs}
+            dockPrefs={dockPrefs}
+            catalog={catalog}
+            userName={userName}
+            userAvatar={userAvatar}
+            userAvatarColor={userAvatarColor}
+            interactive
+            focusSearchNonce={focusSearchNonce}
+            onClose={closeMenu}
+            onLaunch={(id, asAdmin) => api.startMenuLaunch(id, asAdmin)}
+            onOpenLocation={(id) => api.startMenuOpenLocation(id)}
+            onQuickAction={(action) => api.startMenuQuickAction(action)}
+            onChangePins={async (nextPins) => {
+              setCatalog((cur) => (cur ? { ...cur, pins: nextPins } : cur));
+              if (!live) return nextPins;
+              const saved = await api.startMenuSetPins(nextPins);
+              setCatalog((cur) => (cur ? { ...cur, pins: saved } : cur));
+              return saved;
+            }}
+            onChangeAllView={(allView) => {
+              const next = clampStartMenu({ ...prefsRef.current, allView });
+              setPrefs(next);
+              if (live) void api.setStartMenu(next);
+            }}
+            onChangeIconSize={(iconSize) => {
+              const next = clampStartMenu({ ...prefsRef.current, iconSize });
+              setPrefs(next);
+              if (live) void api.setStartMenu(next);
+            }}
+          />
+          {showPhone ? (
+            <StartMenuPhoneSidebar
+              prefs={prefs}
+              dockPrefs={dockPrefs}
+              open={open && !closing}
+              onCloseMenu={closeMenu}
+            />
+          ) : null}
+        </div>
       </div>
     </div>
   );

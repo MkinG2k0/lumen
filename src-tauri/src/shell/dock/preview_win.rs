@@ -24,12 +24,13 @@ use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_S
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, DrawIconEx,
     GetClassLongPtrW, GetClientRect, GetCursorPos, GetMessageW, GetWindowThreadProcessId,
-    IsIconic, IsWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SendMessageTimeoutW, SetTimer, SetWindowPos, ShowWindow, ShowWindowAsync, TranslateMessage,
-    CS_HREDRAW, CS_VREDRAW, DI_NORMAL, GCLP_HICON, GCLP_HICONSM, HICON, HWND_TOPMOST, MSG,
-    SMTO_ABORTIFHUNG, SMTO_BLOCK, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, WM_CLOSE,
-    WM_DESTROY, WM_GETICON, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_TIMER,
-    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    IsIconic, IsWindow, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SendMessageTimeoutW, SetCursor, SetTimer, SetWindowPos, ShowWindow, ShowWindowAsync,
+    TranslateMessage, CS_HREDRAW, CS_VREDRAW, DI_NORMAL, GCLP_HICON, GCLP_HICONSM, HCURSOR,
+    HICON, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MSG, SMTO_ABORTIFHUNG, SMTO_BLOCK,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, WM_CLOSE, WM_DESTROY, WM_GETICON,
+    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::layout::{edge_from, DockEdge};
@@ -112,6 +113,12 @@ fn as_hwnd(raw: isize) -> HWND {
 
 fn as_hicon(raw: isize) -> HICON {
     HICON(raw as *mut std::ffi::c_void)
+}
+
+unsafe fn load_preview_cursor() -> Option<HCURSOR> {
+    LoadCursorW(None, IDC_HAND)
+        .or_else(|_| LoadCursorW(None, IDC_ARROW))
+        .ok()
 }
 
 static PREVIEW_HOVERED: AtomicBool = AtomicBool::new(false);
@@ -371,6 +378,7 @@ fn run_preview_loop(rx: mpsc::Receiver<PreviewCmd>, ready_tx: mpsc::SyncSender<i
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(preview_wnd_proc),
             hInstance: instance.into(),
+            hCursor: load_preview_cursor().unwrap_or_default(),
             lpszClassName: w!("LumenDockPreview"),
             ..Default::default()
         };
@@ -710,6 +718,15 @@ unsafe extern "system" fn preview_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_SETCURSOR => {
+            if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
+                if let Some(cursor) = load_preview_cursor() {
+                    let _ = SetCursor(Some(cursor));
+                }
+                return LRESULT(1);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_MOUSEMOVE => {
             PREVIEW_HOVERED.store(true, Ordering::SeqCst);
             let _ = KillTimer(Some(hwnd), HIDE_TIMER_ID);

@@ -76,6 +76,11 @@ export function StartMenuCustomizeView({
   } | null>(null);
 
   const [catalog, setCatalog] = useState<StartMenuCatalogSnapshot | null>(null);
+  const [userProfile, setUserProfile] = useState<{
+    userName: string;
+    userAvatar: string;
+    userAvatarColor: string;
+  } | null>(null);
   const [catalogBusy, setCatalogBusy] = useState(false);
   const [confirmResetPins, setConfirmResetPins] = useState(false);
   const [catalogNote, setCatalogNote] = useState("");
@@ -84,6 +89,18 @@ export function StartMenuCustomizeView({
   useEffect(() => {
     if (!live) return;
     let stop = false;
+    void api
+      .startMenuBoot()
+      .then((boot) => {
+        if (!stop) {
+          setUserProfile({
+            userName: boot.userName,
+            userAvatar: boot.userAvatar,
+            userAvatarColor: boot.userAvatarColor,
+          });
+        }
+      })
+      .catch(() => undefined);
     void api
       .startMenuCatalog(false)
       .then((snap) => {
@@ -211,7 +228,9 @@ export function StartMenuCustomizeView({
           dockPrefs={dock}
           section={previewSection}
           catalog={catalog}
-          userName={catalog?.userName}
+          userName={catalog?.userName || userProfile?.userName}
+          userAvatar={catalog?.userAvatar ?? userProfile?.userAvatar}
+          userAvatarColor={catalog?.userAvatarColor || userProfile?.userAvatarColor}
         />
         <div className="flex flex-wrap items-center justify-between gap-2 px-2 pt-2 pb-1">
           <div className="flex items-center gap-1">
@@ -516,8 +535,8 @@ export function StartMenuCustomizeView({
         <Slider
           label="Размер иконок"
           value={prefs.iconSize}
-          min={28}
-          max={48}
+          min={20}
+          max={52}
           suffix="px"
           onChange={(iconSize) => set({ iconSize })}
         />
@@ -687,26 +706,8 @@ export function StartMenuCustomizeView({
 
       <section className={dockCardClass}>
         <p className="px-2.5 pt-1.5 pb-0.5 text-[11px] tracking-[0.01em] text-muted">
-          нижняя панель и профиль
+          нижняя панель
         </p>
-        <label className="flex items-center gap-2 px-2.5 py-1.5">
-          <span className="w-[148px] shrink-0 text-[12px] text-ink">Имя профиля</span>
-          <input
-            type="text"
-            spellCheck={false}
-            placeholder="Из учётной записи"
-            value={prefs.profileName}
-            onChange={(event) => set({ profileName: event.target.value })}
-            className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-[12px] text-ink outline-none placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
-          />
-        </label>
-        <div className="px-2.5 py-1">
-          <ColorField
-            label="Цвет аватара"
-            value={prefs.avatarColor}
-            onChange={(avatarColor) => set({ avatarColor })}
-          />
-        </div>
         <Flag
           label="Загрузки"
           on={prefs.quickDownloads}

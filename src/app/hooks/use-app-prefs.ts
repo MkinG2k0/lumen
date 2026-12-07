@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 
 import { defaultFeatures, readNavOrder } from "@entities/feature";
-import { clampStartMenu, defaultStartMenu } from "@features/start-menu";
+import { clampStartMenu, defaultStartMenu, startMenuPrefsKey } from "@features/start-menu";
 import { clampDock, defaultDock } from "@features/taskbar";
 import { api, desktop } from "@shared/api";
 import { devLog } from "@shared/lib/dev-log";
@@ -11,12 +11,18 @@ import type { Hotkeys } from "@shared/lib/hotkeys";
 import { applyTheme, readStoredTheme, writeStoredTheme } from "@shared/lib/theme";
 import { setUpsPollMs } from "@shared/lib/ups-history";
 import {
+  clampWindowMargin,
   clampZonesPrefs,
   defaultClipboardLayout,
+  defaultWindowMonitor,
+  defaultWindowPosition,
   DEFAULT_UPS_LINK,
+  DEFAULT_WINDOW_MARGIN,
   DEFAULT_ZONES_PREFS,
   isClipboardLayout,
   isUiTheme,
+  isWindowMonitor,
+  isWindowPosition,
   readUpsLink,
   type ClipboardLayout,
   type DockPrefs,
@@ -25,6 +31,8 @@ import {
   type StartMenuPrefs,
   type UiTheme,
   type UpsLink,
+  type WindowMonitor,
+  type WindowPosition,
   type WindowPrefs,
   type ZonesPrefs,
 } from "@shared/model/types";
@@ -82,6 +90,9 @@ export function useAppPrefs(
   const [autostart, setAutostart] = useState(false);
   const [windowWidth, setWindowWidth] = useState(460);
   const [windowHeight, setWindowHeight] = useState(640);
+  const [windowPosition, setWindowPosition] = useState<WindowPosition>(defaultWindowPosition);
+  const [windowMonitor, setWindowMonitor] = useState<WindowMonitor>(defaultWindowMonitor);
+  const [windowMargin, setWindowMargin] = useState(DEFAULT_WINDOW_MARGIN);
   const [obsidianPath, setObsidianPath] = useState("");
   const [obsidianAppendLast, setObsidianAppendLast] = useState(true);
   const [loadColorApps, setLoadColorApps] = useState(false);
@@ -114,6 +125,15 @@ export function useAppPrefs(
       setAutostart(prefs.autostart);
       setWindowWidth(prefs.w ?? 460);
       setWindowHeight(prefs.h ?? 640);
+      if (typeof prefs.windowPosition === "string" && isWindowPosition(prefs.windowPosition)) {
+        setWindowPosition(prefs.windowPosition);
+      }
+      if (typeof prefs.windowMonitor === "string" && isWindowMonitor(prefs.windowMonitor)) {
+        setWindowMonitor(prefs.windowMonitor);
+      }
+      if (typeof prefs.windowMargin === "number") {
+        setWindowMargin(clampWindowMargin(prefs.windowMargin));
+      }
       if (typeof prefs.obsidianPath === "string") setObsidianPath(prefs.obsidianPath);
       if (typeof prefs.obsidianAppendLast === "boolean") {
         setObsidianAppendLast(prefs.obsidianAppendLast);
@@ -194,6 +214,20 @@ export function useAppPrefs(
     };
   }, []);
 
+  useEffect(() => {
+    if (!desktop()) return;
+    const sub = listen<StartMenuPrefs>("start-menu-prefs", (event) => {
+      if (!event.payload) return;
+      const next = clampStartMenu(event.payload);
+      setStartMenu((cur) =>
+        startMenuPrefsKey(cur) === startMenuPrefsKey(next) ? cur : next,
+      );
+    });
+    return () => {
+      void sub.then((stop) => stop());
+    };
+  }, []);
+
   return {
     shortcutError,
     setShortcutError,
@@ -223,6 +257,12 @@ export function useAppPrefs(
     setWindowWidth,
     windowHeight,
     setWindowHeight,
+    windowPosition,
+    setWindowPosition,
+    windowMonitor,
+    setWindowMonitor,
+    windowMargin,
+    setWindowMargin,
     obsidianPath,
     setObsidianPath,
     obsidianAppendLast,

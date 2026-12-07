@@ -94,6 +94,42 @@ pub fn clamp_in_monitor(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn place_in_bounds(
+    area_left: f64,
+    area_top: f64,
+    area_width: f64,
+    area_height: f64,
+    width: f64,
+    height: f64,
+    position: &str,
+    margin: f64,
+) -> (f64, f64) {
+    let m = margin.max(0.0);
+    let area_right = area_left + area_width;
+    let area_bottom = area_top + area_height;
+    let x = match position {
+        "top-left" | "center-left" | "bottom-left" => area_left + m,
+        "top-right" | "center-right" | "bottom-right" => area_right - width - m,
+        _ => area_left + (area_width - width) / 2.0,
+    };
+    let y = match position {
+        "center-left" | "center" | "center-right" => area_top + (area_height - height) / 2.0,
+        "bottom-left" | "bottom-center" | "bottom-right" => area_bottom - height - m,
+        _ => area_top + m,
+    };
+    clamp_in_monitor(
+        area_left,
+        area_top,
+        area_width,
+        area_height,
+        x,
+        y,
+        width,
+        height,
+    )
+}
+
 pub fn center_top(
     mon_left: f64,
     mon_top: f64,
@@ -102,10 +138,15 @@ pub fn center_top(
     width: f64,
     height: f64,
 ) -> (f64, f64) {
-    let x = mon_left + (mon_width - width) / 2.0;
-    let y = mon_top + 16.0;
-    clamp_in_monitor(
-        mon_left, mon_top, mon_width, mon_height, x, y, width, height,
+    place_in_bounds(
+        mon_left,
+        mon_top,
+        mon_width,
+        mon_height,
+        width,
+        height,
+        "top-center",
+        16.0,
     )
 }
 
@@ -211,8 +252,9 @@ pub fn window_fixed_size(window: &WebviewWindow) -> (f64, f64) {
 mod tests {
     use super::{
         center_on_cursor, center_top, clamp_in_monitor, clamp_size, decide_clipboard_place,
-        decide_open_place, dismiss_armed, near_cursor, near_field, prefs_size, ClipPlace,
-        OpenPlace, CLIP_H, CLIP_W, DEFAULT_H, DEFAULT_W, INPUT_GAP, MAX_H, MAX_W, MIN_H, MIN_W,
+        decide_open_place, dismiss_armed, near_cursor, near_field, place_in_bounds, prefs_size,
+        ClipPlace, OpenPlace, CLIP_H, CLIP_W, DEFAULT_H, DEFAULT_W, INPUT_GAP, MAX_H, MAX_W,
+        MIN_H, MIN_W,
     };
     use crate::core::models::WindowPrefs;
 
@@ -378,5 +420,53 @@ mod tests {
         );
         assert!((x - 800.0).abs() < 0.01);
         assert!((y - (700.0 - 640.0 - INPUT_GAP)).abs() < 0.01);
+    }
+
+    #[test]
+    fn place_in_bounds_handles_all_anchors_and_margin() {
+        let cases = [
+            ("top-left", 24.0, 24.0),
+            ("top-center", (1920.0 - 460.0) / 2.0, 24.0),
+            ("top-right", 1920.0 - 460.0 - 24.0, 24.0),
+            ("center-left", 24.0, (1040.0 - 640.0) / 2.0),
+            ("center", (1920.0 - 460.0) / 2.0, (1040.0 - 640.0) / 2.0),
+            (
+                "center-right",
+                1920.0 - 460.0 - 24.0,
+                (1040.0 - 640.0) / 2.0,
+            ),
+            ("bottom-left", 24.0, 1040.0 - 640.0 - 24.0),
+            (
+                "bottom-center",
+                (1920.0 - 460.0) / 2.0,
+                1040.0 - 640.0 - 24.0,
+            ),
+            ("bottom-right", 1920.0 - 460.0 - 24.0, 1040.0 - 640.0 - 24.0),
+        ];
+        for (position, expected_x, expected_y) in cases {
+            let (x, y) = place_in_bounds(0.0, 0.0, 1920.0, 1040.0, 460.0, 640.0, position, 24.0);
+            assert!((x - expected_x).abs() < 0.01, "{position} x: {x}");
+            assert!((y - expected_y).abs() < 0.01, "{position} y: {y}");
+        }
+    }
+
+    #[test]
+    fn place_in_bounds_respects_origin_and_clamps_small_monitor() {
+        let (x, y) = place_in_bounds(
+            1920.0,
+            100.0,
+            1280.0,
+            720.0,
+            460.0,
+            640.0,
+            "bottom-right",
+            16.0,
+        );
+        assert!((x - (1920.0 + 1280.0 - 460.0 - 16.0)).abs() < 0.01);
+        assert!((y - (100.0 + 720.0 - 640.0 - 16.0)).abs() < 0.01);
+
+        let (x, y) = place_in_bounds(50.0, 40.0, 300.0, 400.0, 460.0, 640.0, "bottom-right", 24.0);
+        assert!((x - 50.0).abs() < 0.01);
+        assert!((y - 40.0).abs() < 0.01);
     }
 }

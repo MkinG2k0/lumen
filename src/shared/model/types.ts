@@ -35,14 +35,13 @@ export type StartMenuPrefs = {
   showViewSwitch: boolean;
   showAllSection: boolean;
   showSearch: boolean;
-  profileName: string;
-  avatarColor: string;
   quickDownloads: boolean;
   quickSettings: boolean;
   quickExplorer: boolean;
   quickDocuments: boolean;
   quickPictures: boolean;
   syncDockTheme: boolean;
+  showPhone: boolean;
   theme: string;
   customTheme: DockThemeColors | null;
 };
@@ -51,7 +50,10 @@ export type StartMenuBoot = {
   startMenu: StartMenuPrefs;
   dock: DockPrefs;
   userName: string;
+  userAvatar: string;
+  userAvatarColor: string;
   open: boolean;
+  phoneEnabled?: boolean;
 };
 
 export type StartMenuEvent = {
@@ -97,6 +99,8 @@ export type StartMenuCatalogSnapshot = {
   pins: StartMenuPin[];
   recent: StartMenuRecent[];
   userName: string;
+  userAvatar: string;
+  userAvatarColor: string;
   loaded: boolean;
 };
 
@@ -581,6 +585,53 @@ export function defaultClipboardLayout(): ClipboardLayout {
   return "grid";
 }
 
+export const WINDOW_POSITIONS = [
+  { id: "top-left", label: "Сверху слева" },
+  { id: "top-center", label: "Сверху по центру" },
+  { id: "top-right", label: "Сверху справа" },
+  { id: "center-left", label: "Слева по центру" },
+  { id: "center", label: "По центру" },
+  { id: "center-right", label: "Справа по центру" },
+  { id: "bottom-left", label: "Снизу слева" },
+  { id: "bottom-center", label: "Снизу по центру" },
+  { id: "bottom-right", label: "Снизу справа" },
+  { id: "cursor", label: "У курсора" },
+] as const;
+
+export type WindowPosition = (typeof WINDOW_POSITIONS)[number]["id"];
+
+export function isWindowPosition(value: string): value is WindowPosition {
+  return WINDOW_POSITIONS.some((item) => item.id === value);
+}
+
+export function defaultWindowPosition(): WindowPosition {
+  return "top-center";
+}
+
+export const WINDOW_MONITORS = [
+  { id: "cursor", label: "Под курсором" },
+  { id: "primary", label: "Основной" },
+] as const;
+
+export type WindowMonitor = (typeof WINDOW_MONITORS)[number]["id"];
+
+export function isWindowMonitor(value: string): value is WindowMonitor {
+  return WINDOW_MONITORS.some((item) => item.id === value);
+}
+
+export function defaultWindowMonitor(): WindowMonitor {
+  return "cursor";
+}
+
+export const DEFAULT_WINDOW_MARGIN = 16;
+export const MIN_WINDOW_MARGIN = 0;
+export const MAX_WINDOW_MARGIN = 200;
+
+export function clampWindowMargin(value: number | null | undefined): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULT_WINDOW_MARGIN;
+  return Math.round(Math.min(MAX_WINDOW_MARGIN, Math.max(MIN_WINDOW_MARGIN, value)));
+}
+
 export type NormZone = {
   x: number;
   y: number;
@@ -757,6 +808,9 @@ export type WindowPrefs = {
   lastMode?: string;
   w?: number | null;
   h?: number | null;
+  windowPosition?: WindowPosition;
+  windowMonitor?: WindowMonitor;
+  windowMargin?: number;
   features: Features;
   obsidianPath?: string;
   obsidianAppendLast?: boolean;
@@ -856,6 +910,122 @@ export type TimerState = {
   remaining: number;
   total: number;
   label: string;
+};
+
+export type PhoneDevice = {
+  serial: string;
+  state: string;
+  model: string;
+  transport: "usb" | "wifi" | string;
+};
+
+export type PhoneQrSession = {
+  payload: string;
+  serviceName: string;
+  state: "waiting" | "pairing" | "connecting" | "paired" | "error" | string;
+  message: string;
+};
+
+export type PhoneStatus = {
+  scrcpyFound: boolean;
+  scrcpyPath: string | null;
+  adbFound: boolean;
+  adbPath: string | null;
+  installing: boolean;
+  running: boolean;
+  runningSerial: string | null;
+  lastError: string | null;
+  devices: PhoneDevice[];
+  qr: PhoneQrSession | null;
+};
+
+export type PhoneMirrorOptions = {
+  serial: string | null;
+  alwaysOnTop: boolean;
+  turnScreenOff: boolean;
+  audio: boolean;
+  borderless: boolean;
+  maxSize: number | null;
+};
+
+export type PhoneStreamOptions = {
+  serial: string | null;
+  turnScreenOff: boolean;
+  maxSize: number | null;
+};
+
+export type PhoneStreamMeta = {
+  serial: string;
+  deviceName: string;
+  width: number;
+  height: number;
+  scrcpyVersion: string;
+};
+
+export type DiscoveredCompanion = {
+  host: string;
+  port: number;
+  deviceName: string;
+  androidVersion: string;
+  paired: boolean;
+};
+
+export type CompanionInfo = {
+  paired: boolean;
+  host: string | null;
+  port: number | null;
+  deviceName: string | null;
+  discovered: DiscoveredCompanion[];
+  apkPath: string | null;
+  downloadDir: string;
+  customDownloadDir: boolean;
+};
+
+export type PcReceivedFile = {
+  name: string;
+  path: string;
+  sizeBytes: number;
+  modifiedMs: number;
+  kind: "image" | "video" | "audio" | "doc" | "archive" | "file" | string;
+};
+
+export type CompanionLiveStatus = {
+  deviceName: string;
+  androidVersion: string;
+  connected: boolean;
+  latencyMs: number;
+  batteryPercent: number;
+  charging: boolean;
+  fastCharging: boolean;
+  powerSave: boolean;
+  batteryEstimate: string;
+  batteryTempC: number | null;
+  wifiEnabled: boolean;
+  wifiSsid: string;
+  wifiBand: string;
+  wifiSpeedMbps: number | null;
+  wifiBars: number;
+  cellularCarrier: string;
+  cellularType: string;
+  cellularBars: number;
+  bluetoothEnabled: boolean;
+  bluetoothDevice: string | null;
+  bluetoothBattery: number | null;
+  ringer: "sound" | "vibrate" | "silent" | string;
+  dnd: boolean;
+  screenOn: boolean;
+  finding: boolean;
+};
+
+export type CompanionMediaItem = {
+  id: string;
+  kind: "photo" | "video" | "screenshot" | string;
+  filename: string;
+  takenAtMs: number;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  durationSec: number | null;
 };
 
 export function isMode(value: string): value is Mode {

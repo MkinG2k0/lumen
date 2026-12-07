@@ -5,10 +5,10 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
-use image::ImageEncoder;
+use image::{GenericImageView, ImageEncoder};
 use serde::{Deserialize, Serialize};
 use windows::core::{Interface, GUID, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{PROPERTYKEY, SIZE};
+use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL, PROPERTYKEY, SIZE};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
@@ -19,7 +19,12 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile, CLSCTX_ALL,
     CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, STGM_READ,
 };
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+    KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+};
 use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{
     ApplicationActivationManager, BHID_EnumItems, FOLDERID_AppsFolder, FOLDERID_Documents,
@@ -60,6 +65,34 @@ extern "system" {
 #[link(name = "powrprof")]
 extern "system" {
     fn SetSuspendState(hibernate: u8, force: u8, wakeup: u8) -> u8;
+}
+
+#[link(name = "netapi32")]
+extern "system" {
+    fn NetUserGetInfo(
+        servername: *const u16,
+        username: *const u16,
+        level: u32,
+        bufptr: *mut *mut u8,
+    ) -> u32;
+    fn NetApiBufferFree(buffer: *mut std::ffi::c_void) -> u32;
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn OpenProcessToken(
+        process_handle: HANDLE,
+        desired_access: u32,
+        token_handle: *mut HANDLE,
+    ) -> i32;
+    fn GetTokenInformation(
+        token_handle: HANDLE,
+        token_information_class: u32,
+        token_information: *mut u8,
+        token_information_length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+    fn ConvertSidToStringSidW(sid: *const std::ffi::c_void, string_sid: *mut *mut u16) -> i32;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -107,6 +140,8 @@ pub struct StartMenuCatalogSnapshot {
     pub pins: Vec<StartMenuPin>,
     pub recent: Vec<StartMenuRecent>,
     pub user_name: String,
+    pub user_avatar: String,
+    pub user_avatar_color: String,
     pub loaded: bool,
 }
 
@@ -168,10 +203,171 @@ pub(crate) struct AppSeedKey {
     pub(crate) lnk_filename: Option<String>,
 }
 
+#[repr(C)]
+struct UserInfo10 {
+    usri10_name: *mut u16,
+    usri10_comment: *mut u16,
+    usri10_usr_comment: *mut u16,
+    usri10_full_name: *mut u16,
+}
+
+#[derive(Debug, Clone)]
+struct CachedAvatar {
+    path: PathBuf,
+    mtime_secs: u64,
+    len: u64,
+    data_url: String,
+}
+
+static AVATAR_CACHE: OnceLock<Mutex<Option<CachedAvatar>>> = OnceLock::new();
+
+fn to_wide_z(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn wide_ptr_to_string(ptr: *const u16, max_units: usize) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    unsafe {
+        let mut len = 0usize;
+        while len < max_units && *ptr.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+            .trim()
+            .to_string()
+    }
+}
+
+fn read_reg_string(root: HKEY, subkey: &str, value_name: &str) -> Option<String> {
+    let subkey_w = to_wide_z(subkey);
+    let value_w = to_wide_z(value_name);
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            root,
+            PCWSTR(subkey_w.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return None;
+        }
+        let mut kind = REG_VALUE_TYPE(0);
+        let mut size = 0u32;
+        let ok_len = RegQueryValueExW(
+            hkey,
+            PCWSTR(value_w.as_ptr()),
+            None,
+            Some(&mut kind),
+            None,
+            Some(&mut size),
+        )
+        .is_ok();
+        if !ok_len || (kind != REG_SZ && kind != REG_EXPAND_SZ) || size < 2 || size > 32_768 {
+            let _ = RegCloseKey(hkey);
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        let ok = RegQueryValueExW(
+            hkey,
+            PCWSTR(value_w.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(buf.as_mut_ptr()),
+            Some(&mut size),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+        if !ok || size < 2 {
+            return None;
+        }
+        let units: Vec<u16> = buf[..(size as usize).min(buf.len())]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|&u| u != 0)
+            .collect();
+        let text = String::from_utf16_lossy(&units).trim().to_string();
+        (!text.is_empty()).then_some(text)
+    }
+}
+
+fn read_reg_dword(root: HKEY, subkey: &str, value_name: &str) -> Option<u32> {
+    let subkey_w = to_wide_z(subkey);
+    let value_w = to_wide_z(value_name);
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            root,
+            PCWSTR(subkey_w.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return None;
+        }
+        let mut kind = REG_VALUE_TYPE(0);
+        let mut raw = 0u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let ok = RegQueryValueExW(
+            hkey,
+            PCWSTR(value_w.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some((&mut raw as *mut u32).cast()),
+            Some(&mut size),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+        (ok && kind == REG_DWORD && size == 4).then_some(raw)
+    }
+}
+
+pub(crate) fn abgr_to_hex(val: u32) -> Option<String> {
+    if val & 0x00FF_FFFF == 0 {
+        return None;
+    }
+    let r = val & 0xFF;
+    let g = (val >> 8) & 0xFF;
+    let b = (val >> 16) & 0xFF;
+    Some(format!("#{r:02X}{g:02X}{b:02X}"))
+}
+
+pub(crate) fn current_user_avatar_color() -> String {
+    if let Some(val) = read_reg_dword(
+        HKEY_CURRENT_USER,
+        "Software\\Microsoft\\Windows\\DWM",
+        "AccentColor",
+    ) {
+        if let Some(hex) = abgr_to_hex(val) {
+            return hex;
+        }
+    }
+    if let Some(val) = read_reg_dword(
+        HKEY_CURRENT_USER,
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent",
+        "AccentColorMenu",
+    ) {
+        if let Some(hex) = abgr_to_hex(val) {
+            return hex;
+        }
+    }
+    super::win32::system_accent()
+}
+
 pub(crate) fn current_user_name() -> String {
     let mut len = 256u32;
     let mut buf = vec![0u16; len as usize];
-    let ok = unsafe { GetUserNameExW(3, buf.as_mut_ptr(), &mut len) };
+    let mut ok = unsafe { GetUserNameExW(3, buf.as_mut_ptr(), &mut len) };
+    if ok == 0 && len > buf.len() as u32 && len <= 4096 {
+        buf.resize(len as usize, 0);
+        ok = unsafe { GetUserNameExW(3, buf.as_mut_ptr(), &mut len) };
+    }
     if ok != 0 && len > 0 {
         let actual = (len as usize).min(buf.len());
         let end = buf[..actual].iter().position(|&c| c == 0).unwrap_or(actual);
@@ -180,11 +376,313 @@ pub(crate) fn current_user_name() -> String {
             return text;
         }
     }
-    std::env::var("USERNAME")
+
+    let env_username = std::env::var("USERNAME")
         .ok()
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Пользователь".into())
+        .filter(|s| !s.is_empty());
+
+    if let Some(ref uname) = env_username {
+        let uname_w = to_wide_z(uname);
+        let mut raw_ptr: *mut u8 = std::ptr::null_mut();
+        let status = unsafe { NetUserGetInfo(std::ptr::null(), uname_w.as_ptr(), 10, &mut raw_ptr) };
+        if status == 0 && !raw_ptr.is_null() {
+            let full = unsafe {
+                let info = &*(raw_ptr as *const UserInfo10);
+                let text = wide_ptr_to_string(info.usri10_full_name, 512);
+                NetApiBufferFree(raw_ptr as *mut _);
+                text
+            };
+            if !full.is_empty() {
+                return full;
+            }
+        }
+
+        const LOGON_UI_KEY: &str =
+            "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Authentication\\LogonUI";
+        if let Some(last_user) = read_reg_string(HKEY_LOCAL_MACHINE, LOGON_UI_KEY, "LastLoggedOnUser")
+        {
+            let matched = last_user.eq_ignore_ascii_case(uname)
+                || last_user
+                    .rsplit('\\')
+                    .next()
+                    .is_some_and(|leaf| leaf.eq_ignore_ascii_case(uname));
+            if matched {
+                if let Some(display) =
+                    read_reg_string(HKEY_LOCAL_MACHINE, LOGON_UI_KEY, "LastLoggedOnDisplayName")
+                {
+                    if !display.is_empty() {
+                        return display;
+                    }
+                }
+            }
+        }
+
+        return uname.clone();
+    }
+
+    "Пользователь".into()
+}
+
+fn current_user_sid() -> Option<String> {
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_USER: u32 = 1;
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 || token.is_invalid() {
+            return None;
+        }
+        let mut needed = 0u32;
+        let _ = GetTokenInformation(token, TOKEN_USER, std::ptr::null_mut(), 0, &mut needed);
+        if needed == 0 || needed > 4096 {
+            let _ = CloseHandle(token);
+            return None;
+        }
+        let words = (needed as usize).div_ceil(8).max(16);
+        let mut buf = vec![0u64; words];
+        let ok = GetTokenInformation(
+            token,
+            TOKEN_USER,
+            buf.as_mut_ptr() as *mut u8,
+            (words * 8) as u32,
+            &mut needed,
+        );
+        if ok == 0 {
+            let _ = CloseHandle(token);
+            return None;
+        }
+        let sid = *(buf.as_ptr() as *const *const std::ffi::c_void);
+        if sid.is_null() {
+            let _ = CloseHandle(token);
+            return None;
+        }
+        let mut sid_ptr: *mut u16 = std::ptr::null_mut();
+        let conv_ok = ConvertSidToStringSidW(sid, &mut sid_ptr);
+        let sid_str = if conv_ok != 0 && !sid_ptr.is_null() {
+            let text = wide_ptr_to_string(sid_ptr, 256);
+            let _ = LocalFree(Some(HLOCAL(sid_ptr as *mut _)));
+            (!text.is_empty()).then_some(text)
+        } else {
+            None
+        };
+        let _ = CloseHandle(token);
+        sid_str
+    }
+}
+
+pub(crate) fn is_default_windows_avatar_path(path: &Path) -> bool {
+    let lower_full = path.to_string_lossy().to_ascii_lowercase();
+    let in_default_dir = lower_full.contains("user account pictures");
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    in_default_dir && (fname.starts_with("user") || fname.starts_with("guest"))
+}
+
+pub(crate) fn encode_avatar_image(img: image::DynamicImage) -> Option<String> {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let side = w.min(h);
+    let x = (w - side) / 2;
+    let y = (h - side) / 2;
+    let cropped = img.crop_imm(x, y, side, side);
+    let resized = cropped.resize_exact(96, 96, image::imageops::FilterType::Lanczos3);
+    let rgba = resized.to_rgba8();
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(rgba.as_raw(), 96, 96, image::ExtendedColorType::Rgba8)
+        .ok()?;
+    if png.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png)
+    ))
+}
+
+pub(crate) fn extract_jpeg_from_accountpicture_ms(bytes: &[u8]) -> Option<String> {
+    let mut best: Option<(u64, image::DynamicImage)> = None;
+    let mut i = 0usize;
+    let mut attempts = 0usize;
+    while i + 3 <= bytes.len() {
+        if bytes[i] == 0xFF && bytes[i + 1] == 0xD8 && bytes[i + 2] == 0xFF {
+            attempts += 1;
+            if let Ok(img) =
+                image::load_from_memory_with_format(&bytes[i..], image::ImageFormat::Jpeg)
+            {
+                let (w, h) = img.dimensions();
+                if w >= 32 && h >= 32 {
+                    let area = u64::from(w) * u64::from(h);
+                    if best.as_ref().is_none_or(|(best_area, _)| area > *best_area) {
+                        best = Some((area, img));
+                    }
+                }
+            }
+            if attempts >= 24 {
+                break;
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    best.and_then(|(_, img)| encode_avatar_image(img))
+}
+
+fn file_stamp(path: &Path) -> Option<(u64, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > 16 * 1024 * 1024 {
+        return None;
+    }
+    let mtime_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Some((mtime_secs, meta.len()))
+}
+
+fn cached_avatar_or_load(
+    path: &Path,
+    loader: impl FnOnce(&[u8]) -> Option<String>,
+) -> Option<String> {
+    let (mtime_secs, len) = file_stamp(path)?;
+    let cache = AVATAR_CACHE.get_or_init(|| Mutex::new(None));
+    {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = guard.as_ref() {
+            if entry.path == path && entry.mtime_secs == mtime_secs && entry.len == len {
+                return Some(entry.data_url.clone());
+            }
+        }
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let data_url = loader(&bytes)?;
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(CachedAvatar {
+        path: path.to_path_buf(),
+        mtime_secs,
+        len,
+        data_url: data_url.clone(),
+    });
+    Some(data_url)
+}
+
+fn load_avatar_image_file(path: &Path) -> Option<String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let format = match ext.as_str() {
+        "jpg" | "jpeg" => image::ImageFormat::Jpeg,
+        "png" => image::ImageFormat::Png,
+        _ => return None,
+    };
+    cached_avatar_or_load(path, |bytes| {
+        let img = image::load_from_memory_with_format(bytes, format).ok()?;
+        encode_avatar_image(img)
+    })
+}
+
+pub(crate) fn current_user_avatar() -> String {
+    if let Some(sid) = current_user_sid() {
+        let reg_subkey = format!(
+            "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AccountPicture\\Users\\{sid}"
+        );
+        for value_name in [
+            "Image192", "Image96", "Image240", "Image64", "Image448", "Image48", "Image40",
+            "Image32",
+        ] {
+            if let Some(raw_path) = read_reg_string(HKEY_LOCAL_MACHINE, &reg_subkey, value_name) {
+                let path = PathBuf::from(expand_env_vars(&raw_path));
+                if !is_default_windows_avatar_path(&path) {
+                    if let Some(url) = load_avatar_image_file(&path) {
+                        return url;
+                    }
+                }
+            }
+        }
+
+        let public_dir = PathBuf::from(format!("C:\\Users\\Public\\AccountPictures\\{sid}"));
+        if let Ok(entries) = std::fs::read_dir(&public_dir) {
+            let mut candidates: Vec<(usize, PathBuf)> = Vec::new();
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if is_default_windows_avatar_path(&path) {
+                    continue;
+                }
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if !matches!(ext.as_str(), "jpg" | "jpeg" | "png") {
+                    continue;
+                }
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
+                let rank = if name.contains("192") {
+                    0
+                } else if name.contains("96") {
+                    1
+                } else if name.contains("240") {
+                    2
+                } else if name.contains("64") {
+                    3
+                } else if name.contains("448") {
+                    4
+                } else {
+                    5
+                };
+                candidates.push((rank, path));
+            }
+            candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            for (_, path) in candidates {
+                if let Some(url) = load_avatar_image_file(&path) {
+                    return url;
+                }
+            }
+        }
+    }
+
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let roaming_dir = PathBuf::from(appdata).join("Microsoft\\Windows\\AccountPictures");
+        if let Ok(entries) = std::fs::read_dir(&roaming_dir) {
+            let mut files: Vec<(u64, PathBuf)> = Vec::new();
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let is_ms = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("accountpicture-ms"));
+                if !is_ms {
+                    continue;
+                }
+                if let Some((mtime, _)) = file_stamp(&path) {
+                    files.push((mtime, path));
+                }
+            }
+            files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            for (_, path) in files {
+                if let Some(url) = cached_avatar_or_load(&path, extract_jpeg_from_accountpicture_ms)
+                {
+                    return url;
+                }
+            }
+        }
+    }
+
+    String::new()
 }
 
 fn take_pwstr(ptr: PWSTR) -> String {
@@ -1584,6 +2082,8 @@ pub(crate) fn get_snapshot(root: &Path, refresh: bool) -> StartMenuCatalogSnapsh
         pins: guard.pins.clone(),
         recent: guard.recent.iter().map(|r| r.public.clone()).collect(),
         user_name: current_user_name(),
+        user_avatar: current_user_avatar(),
+        user_avatar_color: current_user_avatar_color(),
         loaded: guard.loaded,
     }
 }
@@ -2057,5 +2557,48 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn abgr_to_hex_converts_windows_accent_dword() {
+        assert_eq!(super::abgr_to_hex(0xFF5C_1BD9).as_deref(), Some("#D91B5C"));
+        assert_eq!(super::abgr_to_hex(0xFF76_7676).as_deref(), Some("#767676"));
+        assert_eq!(super::abgr_to_hex(0x0000_0000), None);
+        assert_eq!(super::abgr_to_hex(0xFF00_0000), None);
+    }
+
+    #[test]
+    fn default_windows_avatar_paths_are_filtered_out() {
+        assert!(super::is_default_windows_avatar_path(std::path::Path::new(
+            r"C:\ProgramData\Microsoft\User Account Pictures\user-192.png"
+        )));
+        assert!(super::is_default_windows_avatar_path(std::path::Path::new(
+            r"C:\ProgramData\Microsoft\User Account Pictures\guest.bmp"
+        )));
+        assert!(!super::is_default_windows_avatar_path(std::path::Path::new(
+            r"C:\Users\Public\AccountPictures\S-1-5-21-1000\Image192.jpg"
+        )));
+    }
+
+    #[test]
+    fn accountpicture_ms_extracts_embedded_jpeg_as_png_data_url() {
+        let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            64,
+            48,
+            image::Rgb([217, 27, 92]),
+        ));
+        let mut jpeg_bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg_bytes)
+            .encode_image(&img)
+            .expect("jpeg encode");
+
+        let mut blob = Vec::new();
+        blob.extend_from_slice(b"MSACCOUNTPICTURE_HEADER\x00\x01\x02");
+        blob.extend_from_slice(&jpeg_bytes);
+        blob.extend_from_slice(b"TRAILING_JUNK_0000");
+
+        let data_url =
+            super::extract_jpeg_from_accountpicture_ms(&blob).expect("extracted avatar");
+        assert!(data_url.starts_with("data:image/png;base64,"));
     }
 }

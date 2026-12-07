@@ -8,7 +8,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use crate::core::models::LoadHit;
 use crate::features::system::sensors::GpuProc;
 
-const TOP: usize = 4;
+const TOP: usize = 20;
 const CPU_MIN: f32 = 1.0;
 const RAM_MIN: u64 = 64 * 1024 * 1024;
 const NODE_MIN: u64 = 8 * 1024 * 1024;
@@ -302,7 +302,7 @@ fn capitalize(value: &str) -> String {
 mod tests {
     use std::ffi::OsString;
 
-    use super::{process_label, protected_label};
+    use super::{hit, process_label, protected_label, ranked, TOP};
 
     #[test]
     fn labels_skip_system_and_name_programs() {
@@ -325,5 +325,22 @@ mod tests {
         assert!(protected_label("Lumen"));
         assert!(protected_label("Рабочий стол"));
         assert!(!protected_label("Chrome"));
+    }
+
+    #[test]
+    fn ranked_keeps_more_than_four_up_to_top_sorted() {
+        let rows = (0..25).map(|index| {
+            let name = format!("App{:02}", 24 - index);
+            let cpu = if index < 2 { 50.0 } else { (index as f32) + 1.0 };
+            hit(&name, cpu, 0, 0.0, 0)
+        });
+        let result = ranked(rows, |row| row.cpu as u64);
+        assert_eq!(result.len(), TOP);
+        assert_eq!(result[0].name, "App23");
+        assert_eq!(result[1].name, "App24");
+        assert_eq!(result[2].name, "App00");
+        assert_eq!(result[3].name, "App01");
+        assert_eq!(result[4].name, "App02");
+        assert_eq!(result[19].name, "App17");
     }
 }

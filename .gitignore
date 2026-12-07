@@ -10,3 +10,7 @@ src-tauri/gen/
 .env.*
 *.key
 firmware/src/wifi_config.h
+companion/.gradle/
+companion/build/
+companion/app/build/
+companion/local.properties

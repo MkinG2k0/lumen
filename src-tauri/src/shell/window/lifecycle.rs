@@ -159,14 +159,23 @@ pub fn hide_clipboard(app: &AppHandle) {
 }
 
 pub fn show_copied(app: &AppHandle, text: &str) {
-    present_copied(app, text, true);
+    present_notice(app, "Скопировано", text, true);
 }
 
 pub fn show_copied_error(app: &AppHandle, text: &str) {
-    present_copied(app, text, false);
+    present_notice(app, "Не скопировалось", text, false);
 }
 
-fn present_copied(app: &AppHandle, text: &str, ok: bool) {
+pub fn show_notice(app: &AppHandle, title: &str, text: &str, ok: bool) {
+    let handle = app.clone();
+    let title = title.to_string();
+    let text = text.to_string();
+    let _ = app.run_on_main_thread(move || {
+        present_notice(&handle, &title, &text, ok);
+    });
+}
+
+fn present_notice(app: &AppHandle, title: &str, text: &str, ok: bool) {
     let Some(window) = app.get_webview_window("copied") else {
         return;
     };
@@ -177,13 +186,12 @@ fn present_copied(app: &AppHandle, text: &str, ok: bool) {
     let _ = app.emit(
         "copied-show",
         serde_json::json!({
+            "title": title,
             "text": preview_copied(text),
             "ok": ok,
         }),
     );
-    let _ = window.unminimize();
-    let _ = window.set_always_on_top(true);
-    let _ = window.show();
+    show_clip_window(&window);
     place_copied(&window);
     let handle = app.clone();
     std::thread::spawn(move || {
@@ -206,9 +214,7 @@ fn preview_copied(text: &str) -> String {
 }
 
 pub fn hide_copied(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("copied") {
-        let _ = window.hide();
-    }
+    hide_popup_window(app, "copied");
 }
 
 fn watch_popup_dismiss(
