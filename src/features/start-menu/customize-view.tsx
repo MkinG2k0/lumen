@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 
 import {
   ColorField,
@@ -8,8 +9,16 @@ import {
   dockCardClass,
   dockPrimaryButtonClass,
 } from "@features/taskbar/controls";
-import type { DockPrefs, DockThemeColors, StartMenuPrefs } from "@shared/model/types";
-import { ExpandIcon } from "@shared/ui";
+import { ghostButtonClass } from "@pages/settings/controls";
+import { api, desktop } from "@shared/api";
+import type {
+  DockPrefs,
+  DockThemeColors,
+  StartMenuCatalogSnapshot,
+  StartMenuPin,
+  StartMenuPrefs,
+} from "@shared/model/types";
+import { EditIcon, ExpandIcon } from "@shared/ui";
 import { clampStartMenu } from "./model";
 import { StartMenuPreview } from "./preview";
 import {
@@ -46,17 +55,58 @@ export function StartMenuCustomizeView({
   onChange: (next: StartMenuPrefs) => void;
   onToggleOpen: () => void;
 }) {
+  const live = desktop();
   const [previewSection, setPreviewSection] = useState<"pinned" | "all">("pinned");
   const initialColors = resolveStartMenuThemeColors(prefs, dock);
   const [customOpen, setCustomOpen] = useState(false);
   const [customThemes, setCustomThemes] = useState<CustomStartMenuTheme[]>(() =>
     readStoredStartMenuThemes(),
   );
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [customName, setCustomName] = useState("");
   const [customBg, setCustomBg] = useState(initialColors.bg);
   const [customInk, setCustomInk] = useState(initialColors.ink);
   const [customSurface, setCustomSurface] = useState(initialColors.surface);
   const [customAccent, setCustomAccent] = useState(initialColors.accent);
+  const beforeEditRef = useRef<{
+    theme: string;
+    customTheme: DockThemeColors | null;
+    opacity: number;
+    syncDockTheme: boolean;
+  } | null>(null);
+
+  const [catalog, setCatalog] = useState<StartMenuCatalogSnapshot | null>(null);
+  const [catalogBusy, setCatalogBusy] = useState(false);
+  const [confirmResetPins, setConfirmResetPins] = useState(false);
+  const [catalogNote, setCatalogNote] = useState("");
+  const resetTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!live) return;
+    let stop = false;
+    void api
+      .startMenuCatalog(false)
+      .then((snap) => {
+        if (!stop) setCatalog(snap);
+      })
+      .catch(() => undefined);
+
+    const subCat = listen<StartMenuCatalogSnapshot>("start-menu-catalog", (event) => {
+      if (!stop && event.payload) setCatalog(event.payload);
+    });
+    const subPins = listen<StartMenuPin[]>("start-menu-pins", (event) => {
+      if (!stop && Array.isArray(event.payload)) {
+        setCatalog((cur) => (cur ? { ...cur, pins: event.payload } : cur));
+      }
+    });
+
+    return () => {
+      stop = true;
+      if (resetTimerRef.current !== null) window.clearTimeout(resetTimerRef.current);
+      void subCat.then((drop) => drop());
+      void subPins.then((drop) => drop());
+    };
+  }, [live]);
 
   const set = (patch: Partial<StartMenuPrefs>) =>
     onChange(clampStartMenu({ ...prefs, ...patch }));
@@ -80,6 +130,52 @@ export function StartMenuCustomizeView({
     if (patch.surface !== undefined) setCustomSurface(patch.surface);
     if (patch.accent !== undefined) setCustomAccent(patch.accent);
     set({ syncDockTheme: false, customTheme: next });
+  };
+
+  const cancelEdit = () => {
+    if (beforeEditRef.current) {
+      const prev = beforeEditRef.current;
+      beforeEditRef.current = null;
+      syncCustomInputs(resolveStartMenuThemeColors({ ...prev }, dock));
+      set({
+        theme: prev.theme,
+        customTheme: prev.customTheme,
+        opacity: prev.opacity,
+        syncDockTheme: prev.syncDockTheme,
+      });
+    }
+    setEditingId(null);
+    setCustomName("");
+  };
+
+  const startEdit = (item: CustomStartMenuTheme) => {
+    if (editingId === item.id) {
+      cancelEdit();
+      return;
+    }
+    if (!beforeEditRef.current) {
+      beforeEditRef.current = {
+        theme: prefs.theme,
+        customTheme: prefs.customTheme,
+        opacity: prefs.opacity,
+        syncDockTheme: prefs.syncDockTheme,
+      };
+    }
+    const colors: DockThemeColors = {
+      bg: item.bg,
+      ink: item.ink,
+      surface: item.surface,
+      accent: item.accent,
+    };
+    setEditingId(item.id);
+    setCustomOpen(true);
+    setCustomName(item.name);
+    syncCustomInputs(colors);
+    set({
+      syncDockTheme: false,
+      customTheme: colors,
+      ...(typeof item.opacity === "number" ? { opacity: item.opacity } : {}),
+    });
   };
 
   const activeCustom = prefs.customTheme
@@ -110,7 +206,13 @@ export function StartMenuCustomizeView({
         </section>
       ) : null}
       <section className={dockCardClass}>
-        <StartMenuPreview prefs={prefs} dockPrefs={dock} section={previewSection} />
+        <StartMenuPreview
+          prefs={prefs}
+          dockPrefs={dock}
+          section={previewSection}
+          catalog={catalog}
+          userName={catalog?.userName}
+        />
         <div className="flex flex-wrap items-center justify-between gap-2 px-2 pt-2 pb-1">
           <div className="flex items-center gap-1">
             <Pick
@@ -159,6 +261,9 @@ export function StartMenuCustomizeView({
                 className="flex flex-col gap-2 rounded-xl border border-line bg-surface p-2.5 text-left transition-[border-color,background-color] duration-150 hover:border-[color-mix(in_srgb,var(--color-ink)_18%,var(--color-line))] aria-pressed:border-[color-mix(in_srgb,var(--color-signal)_55%,var(--color-line))] aria-pressed:bg-[linear-gradient(180deg,var(--color-sheen),transparent_50%),var(--color-surface)] aria-pressed:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-signal)_25%,transparent)]"
                 aria-pressed={pressed}
                 onClick={() => {
+                  beforeEditRef.current = null;
+                  setEditingId(null);
+                  setCustomName("");
                   syncCustomInputs(item.colors);
                   set({ syncDockTheme: false, theme: item.id, customTheme: null });
                 }}
@@ -184,7 +289,12 @@ export function StartMenuCustomizeView({
             type="button"
             className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-0.5 py-1.5 text-left text-[11px] tracking-[0.01em] text-muted transition-[background-color] duration-150 enabled:hover:bg-[var(--color-hover)]"
             aria-expanded={customOpen}
-            onClick={() => setCustomOpen((open) => !open)}
+            onClick={() => {
+              if (customOpen && editingId !== null) {
+                cancelEdit();
+              }
+              setCustomOpen((open) => !open);
+            }}
           >
             <span>своя тема</span>
             <ExpandIcon open={customOpen} />
@@ -225,39 +335,62 @@ export function StartMenuCustomizeView({
                     onChange={(accent) => applyCustomColors({ accent })}
                   />
                 </div>
-                <button
-                  type="button"
-                  className={`${dockPrimaryButtonClass} self-start`}
-                  disabled={customName.trim().length === 0}
-                  onClick={() => {
-                    const saved = upsertStartMenuTheme(
-                      customName,
-                      {
-                        bg: customBg,
-                        ink: customInk,
-                        surface: customSurface,
-                        accent: customAccent,
-                      },
-                      undefined,
-                      prefs.opacity,
-                    );
-                    if (!saved) return;
-                    setCustomThemes(readStoredStartMenuThemes());
-                    set({
-                      syncDockTheme: false,
-                      customTheme: {
-                        bg: saved.bg,
-                        ink: saved.ink,
-                        surface: saved.surface,
-                        accent: saved.accent,
-                      },
-                      opacity: saved.opacity ?? prefs.opacity,
-                    });
-                    setCustomName("");
-                  }}
-                >
-                  Сохранить
-                </button>
+                <div className="-mx-2.5">
+                  <Slider
+                    label="Непрозрачность"
+                    value={prefs.opacity}
+                    min={35}
+                    max={100}
+                    suffix="%"
+                    onChange={(opacity) => set({ opacity })}
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    className={`${dockPrimaryButtonClass} self-start`}
+                    disabled={customName.trim().length === 0}
+                    onClick={() => {
+                      const saved = upsertStartMenuTheme(
+                        customName,
+                        {
+                          bg: customBg,
+                          ink: customInk,
+                          surface: customSurface,
+                          accent: customAccent,
+                        },
+                        editingId ?? undefined,
+                        prefs.opacity,
+                      );
+                      if (!saved) return;
+                      beforeEditRef.current = null;
+                      setEditingId(null);
+                      setCustomThemes(readStoredStartMenuThemes());
+                      set({
+                        syncDockTheme: false,
+                        customTheme: {
+                          bg: saved.bg,
+                          ink: saved.ink,
+                          surface: saved.surface,
+                          accent: saved.accent,
+                        },
+                        opacity: saved.opacity ?? prefs.opacity,
+                      });
+                      setCustomName("");
+                    }}
+                  >
+                    Сохранить
+                  </button>
+                  {editingId !== null ? (
+                    <button
+                      type="button"
+                      className={ghostButtonClass}
+                      onClick={cancelEdit}
+                    >
+                      Отмена
+                    </button>
+                  ) : null}
+                </div>
               </div>
 
               {customThemes.length > 0 ? (
@@ -268,9 +401,12 @@ export function StartMenuCustomizeView({
                       <li key={item.id} className="flex items-center gap-2">
                         <button
                           type="button"
-                          className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-line bg-surface px-2.5 py-2 text-left transition-[border-color,background-color] duration-150 hover:border-[color-mix(in_srgb,var(--color-ink)_18%,var(--color-line))] aria-pressed:border-[color-mix(in_srgb,var(--color-signal)_55%,var(--color-line))]"
+                          className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-line bg-surface px-2.5 py-2 text-left transition-[border-color,background-color] duration-150 hover:border-[color-mix(in_srgb,var(--color-ink)_18%,var(--color-line))] aria-pressed:border-[color-mix(in_srgb,var(--color-signal)_55%,var(--color-line))] aria-pressed:bg-[linear-gradient(180deg,var(--color-sheen),transparent_50%),var(--color-surface)]"
                           aria-pressed={active}
                           onClick={() => {
+                            beforeEditRef.current = null;
+                            setEditingId(null);
+                            setCustomName("");
                             const colors = {
                               bg: item.bg,
                               ink: item.ink,
@@ -297,6 +433,21 @@ export function StartMenuCustomizeView({
                           <span className="min-w-0 flex-1 truncate text-[12px] text-ink">
                             {item.name}
                           </span>
+                          {typeof item.opacity === "number" ? (
+                            <span className="shrink-0 font-mono text-[10px] text-faint">
+                              {item.opacity}%
+                            </span>
+                          ) : null}
+                        </button>
+                        <button
+                          type="button"
+                          className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border-0 bg-transparent text-muted enabled:hover:bg-[var(--color-hover)] enabled:hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-signal)_16%,transparent)] aria-pressed:text-signal"
+                          aria-pressed={editingId === item.id}
+                          title={`Редактировать: ${item.name}`}
+                          aria-label={`Редактировать: ${item.name}`}
+                          onClick={() => startEdit(item)}
+                        >
+                          <EditIcon />
                         </button>
                         <button
                           type="button"
@@ -304,6 +455,11 @@ export function StartMenuCustomizeView({
                           title={`Удалить: ${item.name}`}
                           aria-label={`Удалить: ${item.name}`}
                           onClick={() => {
+                            if (editingId === item.id) {
+                              beforeEditRef.current = null;
+                              setEditingId(null);
+                              setCustomName("");
+                            }
                             const list = deleteStartMenuTheme(item.id);
                             setCustomThemes(list);
                             if (active) set({ customTheme: null });
@@ -465,6 +621,68 @@ export function StartMenuCustomizeView({
           on={prefs.showSearch}
           onToggle={() => set({ showSearch: !prefs.showSearch })}
         />
+        {live ? (
+          <div className="mt-1.5 flex flex-wrap items-center gap-2 border-t border-line px-2.5 pt-2.5 pb-1">
+            <button
+              type="button"
+              className={ghostButtonClass}
+              disabled={catalogBusy}
+              onClick={() => {
+                setCatalogBusy(true);
+                setCatalogNote("");
+                void api
+                  .startMenuCatalog(true)
+                  .then((snap) => {
+                    setCatalog(snap);
+                    setCatalogNote(`Найдено приложений: ${snap.apps.length}`);
+                  })
+                  .catch(() => {
+                    setCatalogNote("Не удалось обновить каталог");
+                  })
+                  .finally(() => setCatalogBusy(false));
+              }}
+            >
+              {catalogBusy ? "Обновляем…" : "Обновить приложения"}
+            </button>
+            <button
+              type="button"
+              className={ghostButtonClass}
+              disabled={catalogBusy}
+              onClick={() => {
+                if (!confirmResetPins) {
+                  setConfirmResetPins(true);
+                  if (resetTimerRef.current !== null) window.clearTimeout(resetTimerRef.current);
+                  resetTimerRef.current = window.setTimeout(() => {
+                    resetTimerRef.current = null;
+                    setConfirmResetPins(false);
+                  }, 4000);
+                  return;
+                }
+                setConfirmResetPins(false);
+                if (resetTimerRef.current !== null) {
+                  window.clearTimeout(resetTimerRef.current);
+                  resetTimerRef.current = null;
+                }
+                setCatalogBusy(true);
+                void api
+                  .startMenuResetPins()
+                  .then((pins) => {
+                    setCatalog((cur) => (cur ? { ...cur, pins } : cur));
+                    setCatalogNote("Закрепления сброшены");
+                  })
+                  .catch(() => {
+                    setCatalogNote("Не удалось сбросить закрепления");
+                  })
+                  .finally(() => setCatalogBusy(false));
+              }}
+            >
+              {confirmResetPins ? "Подтвердить сброс" : "Сбросить закреплённые"}
+            </button>
+            {catalogNote ? (
+              <span className="text-[11px] text-faint">{catalogNote}</span>
+            ) : null}
+          </div>
+        ) : null}
       </section>
 
       <section className={dockCardClass}>

@@ -185,7 +185,7 @@ export const sampleUsage: GrokUsage = {
 };
 
 export const sampleDebug: DebugSnapshot = {
-  version: "0.7.0",
+  version: "0.8.0",
   os: "windows",
   arch: "x86_64",
   pid: 4242,
@@ -226,7 +226,7 @@ export const sampleDebug: DebugSnapshot = {
   ],
   system: sampleStats,
   logs: [
-    { at: Date.now() - 12_000, level: "info", message: "старт Lumen 0.7.0" },
+    { at: Date.now() - 12_000, level: "info", message: "старт Lumen 0.8.0" },
     { at: Date.now() - 2_000, level: "info", message: "snapshot: lumen=1 mem=180000000 cpu=2.4%" },
   ],
   collectedAt: Date.now(),

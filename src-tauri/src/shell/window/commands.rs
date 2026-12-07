@@ -361,8 +361,55 @@ pub async fn set_pinned(app: AppHandle, value: bool) -> Result<WindowPrefs, Stri
     Ok(snapshot)
 }
 
+fn sync_feature_side_effects(
+    app: &AppHandle,
+    root: &std::path::Path,
+    snapshot: &WindowPrefs,
+    id: Option<&str>,
+) {
+    if id.is_none() || id == Some("zones") {
+        crate::features::zones::sync(app, root, crate::features::zones::is_active(snapshot));
+    }
+    if id.is_none() || id == Some("taskbar") {
+        if let Err(err) =
+            taskbar::set_visible(root, crate::shell::effective_taskbar_shown(snapshot))
+        {
+            debug::note("error", format!("панель задач: {err}"));
+        }
+        let block_menu = crate::shell::effective_block_win_menu(snapshot);
+        if let Err(err) = winkey::set_blocked(block_menu) {
+            debug::note("error", format!("меню Win: {err}"));
+        }
+        if block_menu {
+            dock::start_menu::warmup(app.clone());
+        }
+        let handle = app.clone();
+        let snap = snapshot.clone();
+        let _ = app.run_on_main_thread(move || {
+            dock::sync(&handle, &snap);
+            if !block_menu {
+                dock::start_menu::hide_immediate(&handle);
+            }
+        });
+    }
+    if (id.is_none() || id == Some("translate")) && !snapshot.features.on("translate") {
+        crate::features::translate::overlay_win::hide();
+    }
+    if (id.is_none() || id == Some("clipboard")) && !snapshot.features.on("clipboard") {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || hide_clipboard(&handle));
+    }
+    if (id.is_none() || id == Some("audio")) && !snapshot.features.on("audio") {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || hide_audio(&handle));
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || hotkeys::apply(&handle));
+}
+
 #[tauri::command]
 pub fn finish_welcome(
+    app: AppHandle,
     state: State<'_, AppState>,
     features: Vec<WelcomeFlag>,
 ) -> Result<WindowPrefs, String> {
@@ -376,6 +423,7 @@ pub fn finish_welcome(
     };
     write_prefs(&state.root, &snapshot)?;
     arm_dismiss(&state);
+    sync_feature_side_effects(&app, &state.root, &snapshot, None);
     Ok(snapshot)
 }
 
@@ -393,11 +441,7 @@ pub fn set_feature(
     };
     write_prefs(&state.root, &snapshot)?;
     arm_dismiss(&state);
-    if id == "zones" {
-        crate::features::zones::win_snap::sync(crate::features::zones::is_active(&snapshot));
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || hotkeys::apply(&handle));
-    }
+    sync_feature_side_effects(&app, &state.root, &snapshot, Some(&id));
     Ok(snapshot)
 }
 
@@ -406,15 +450,22 @@ pub async fn set_taskbar_shown(app: AppHandle, value: bool) -> Result<WindowPref
     let handle = app.clone();
     let snapshot = crate::shell::off_ui(move || {
         let state = handle.state::<AppState>();
-        let before = guard(&state.prefs).taskbar_shown;
-        taskbar::set_visible(&state.root, value)?;
+        let (before, eff_before, eff_next) = {
+            let prefs = guard(&state.prefs);
+            (
+                prefs.taskbar_shown,
+                crate::shell::effective_taskbar_shown(&prefs),
+                !prefs.features.on("taskbar") || value,
+            )
+        };
+        taskbar::set_visible(&state.root, eff_next)?;
         let snapshot = {
             let mut prefs = guard(&state.prefs);
             prefs.taskbar_shown = value;
             prefs.clone()
         };
         if let Err(err) = write_prefs(&state.root, &snapshot) {
-            let _ = taskbar::set_visible(&state.root, before);
+            let _ = taskbar::set_visible(&state.root, eff_before);
             guard(&state.prefs).taskbar_shown = before;
             return Err(err);
         }
@@ -433,9 +484,16 @@ pub fn set_win_menu(
     state: State<'_, AppState>,
     value: bool,
 ) -> Result<WindowPrefs, String> {
-    let before = guard(&state.prefs).win_menu;
-    if before != value {
-        winkey::set_blocked(!value)?;
+    let (before, eff_before, eff_next) = {
+        let prefs = guard(&state.prefs);
+        (
+            prefs.win_menu,
+            crate::shell::effective_block_win_menu(&prefs),
+            prefs.features.on("taskbar") && !value,
+        )
+    };
+    if eff_before != eff_next {
+        winkey::set_blocked(eff_next)?;
     }
     let snapshot = {
         let mut prefs = guard(&state.prefs);
@@ -443,15 +501,17 @@ pub fn set_win_menu(
         prefs.clone()
     };
     if let Err(err) = write_prefs(&state.root, &snapshot) {
-        if before != value {
-            let _ = winkey::set_blocked(!before);
+        if eff_before != eff_next {
+            let _ = winkey::set_blocked(eff_before);
         }
         guard(&state.prefs).win_menu = before;
         return Err(err);
     }
-    if value {
+    if !eff_next {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || dock::start_menu::close(&handle));
+    } else {
+        dock::start_menu::warmup(app.clone());
     }
     Ok(snapshot)
 }

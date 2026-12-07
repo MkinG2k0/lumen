@@ -6,6 +6,7 @@ import type { DockFlyoutEvent, DockFlyoutKind, DockPrefs } from "@shared/model/t
 import { clampDock, defaultDock } from "../model";
 import { deriveDockThemeVars } from "../themes";
 import { prewarmFlyoutCache, selectTrayIcons, setCachedTray } from "./cache";
+import { AppMenuFlyout } from "./app-menu-flyout";
 import { CalendarFlyout } from "./calendar-flyout";
 import { LangFlyout } from "./lang-flyout";
 import { QuickFlyout } from "./quick-flyout";
@@ -14,7 +15,14 @@ import { UpsFlyout } from "./ups-flyout";
 
 function previewKindFromUrl(): DockFlyoutKind | null {
   const raw = new URLSearchParams(window.location.search).get("kind");
-  if (raw === "lang" || raw === "tray" || raw === "calendar" || raw === "quick" || raw === "ups") {
+  if (
+    raw === "lang" ||
+    raw === "tray" ||
+    raw === "calendar" ||
+    raw === "quick" ||
+    raw === "ups" ||
+    raw === "app-menu"
+  ) {
     return raw;
   }
   return "lang";
@@ -118,7 +126,12 @@ export function DockFlyoutScreen() {
   const style = deriveDockThemeVars(prefs) as CSSProperties;
 
   return (
-    <div className="flyout-stage" data-edge={prefs.appsEdge} style={style}>
+    <div
+      className="flyout-stage"
+      data-edge={prefs.appsEdge}
+      style={style}
+      onContextMenu={(event) => event.preventDefault()}
+    >
       <div
         key={`${rendered.kind}-${rendered.seq}`}
         className={`flyout-anim${closing ? " is-closing" : ""}`}
@@ -128,6 +141,7 @@ export function DockFlyoutScreen() {
         {rendered.kind === "calendar" ? <CalendarFlyout seq={rendered.seq} /> : null}
         {rendered.kind === "quick" ? <QuickFlyout seq={rendered.seq} /> : null}
         {rendered.kind === "ups" ? <UpsFlyout seq={rendered.seq} /> : null}
+        {rendered.kind === "app-menu" ? <AppMenuFlyout seq={rendered.seq} /> : null}
       </div>
     </div>
   );

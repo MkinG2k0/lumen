@@ -1,9 +1,46 @@
 pub mod autostart;
 pub mod dock;
+pub mod guardian;
 pub mod hotkeys;
+pub mod start_guard;
 pub mod taskbar;
 pub mod window;
 pub mod winkey;
+
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
+
+use crate::core::models::WindowPrefs;
+
+pub fn effective_taskbar_shown(prefs: &WindowPrefs) -> bool {
+    !prefs.features.on("taskbar") || prefs.taskbar_shown
+}
+
+pub fn effective_block_win_menu(prefs: &WindowPrefs) -> bool {
+    prefs.features.on("taskbar") && !prefs.win_menu
+}
+
+/// Восстанавливает системные настройки Windows без AppHandle (безопасно для Ctrl+C и panic).
+pub fn restore_os_on_exit() {
+    start_guard::shutdown();
+    winkey::restore_on_exit();
+    crate::features::zones::win_snap::restore_on_exit();
+    taskbar::restore_on_exit();
+}
+
+/// Полное отключение всех перехватов и возврат Windows в штатное состояние при выходе.
+pub fn shutdown_all(app: &tauri::AppHandle) {
+    let _ = app.global_shortcut().unregister_all();
+    start_guard::shutdown();
+    winkey::shutdown();
+    crate::features::zones::shutdown();
+    crate::features::translate::overlay_win::hide();
+    dock::start_menu::hide_immediate(app);
+    dock::flyout::close_immediate(app);
+    dock::preview_win::shutdown();
+    dock::tray_drag::cancel();
+    dock::tray::stop();
+    taskbar::restore_on_exit();
+}
 
 pub(crate) async fn off_ui<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,

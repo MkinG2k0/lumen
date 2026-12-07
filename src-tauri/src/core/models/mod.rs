@@ -76,7 +76,7 @@ mod tests {
         assert_eq!(prefs.zones.gap, 0);
         assert_eq!(prefs.zones.outer_gap, 0);
         assert_eq!(prefs.zones.easing, "quint");
-        assert!(prefs.zones.enabled);
+        assert!(!prefs.zones.enabled);
         assert!(prefs.zones.wrap);
         assert!(prefs.zones.drag_shift);
         assert!(prefs.zones.snap_new_windows);
@@ -88,7 +88,7 @@ mod tests {
     #[test]
     fn zones_defaults_and_clamps_work() {
         let defaults = ZonesPrefs::default();
-        assert!(defaults.enabled);
+        assert!(!defaults.enabled);
         assert_eq!(defaults.layout, "grid-no-space");
         assert_eq!(defaults.mode, "ghost");
         assert_eq!(defaults.ghost_style, "blur");

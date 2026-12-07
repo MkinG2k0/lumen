@@ -1,5 +1,11 @@
 import { ALL_APPS_FLAT, type StartAppItem } from "./mock-data";
 
+export type SearchableStartApp = {
+  id: string;
+  name: string;
+  category?: string;
+};
+
 const EN_CHARS = "qwertyuiop[]asdfghjkl;'zxcvbnm,.`";
 const RU_CHARS = "йцукенгшщзхъфывапролджэячсмитьбюё";
 
@@ -22,7 +28,7 @@ export function flipKeyboardLayout(text: string): string {
   return out;
 }
 
-function scoreMatch(item: StartAppItem, query: string): number {
+function scoreMatch(item: SearchableStartApp, query: string): number {
   if (!query) return 0;
   const name = item.name.toLowerCase();
   if (name.startsWith(query)) return 3;
@@ -33,14 +39,19 @@ function scoreMatch(item: StartAppItem, query: string): number {
   return 0;
 }
 
-export function searchStartApps(
+export function searchStartApps(rawQuery: string): StartAppItem[];
+export function searchStartApps<T extends SearchableStartApp>(
   rawQuery: string,
-  apps: readonly StartAppItem[] = ALL_APPS_FLAT,
-): StartAppItem[] {
+  apps: readonly T[],
+): T[];
+export function searchStartApps<T extends SearchableStartApp>(
+  rawQuery: string,
+  apps: readonly T[] = ALL_APPS_FLAT as unknown as readonly T[],
+): T[] {
   const query = rawQuery.trim().toLowerCase();
   if (!query) return [];
   const flipped = flipKeyboardLayout(query);
-  const scored: { item: StartAppItem; score: number; direct: boolean }[] = [];
+  const scored: { item: T; score: number; direct: boolean }[] = [];
 
   for (const item of apps) {
     const directScore = scoreMatch(item, query);

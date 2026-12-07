@@ -32,8 +32,23 @@ pub struct DockFlyoutEvent {
     pub seq: u64,
 }
 
+#[derive(Clone)]
+struct FlyoutMeta {
+    width: f64,
+    height: f64,
+    align: String,
+    anchor_label: &'static str,
+    anchor_point: Option<(f64, f64)>,
+}
+
 static OPEN_FLYOUT: Mutex<Option<String>> = Mutex::new(None);
-static FLYOUT_META: Mutex<(f64, f64, String)> = Mutex::new((336.0, 360.0, String::new()));
+static FLYOUT_META: Mutex<FlyoutMeta> = Mutex::new(FlyoutMeta {
+    width: 336.0,
+    height: 360.0,
+    align: String::new(),
+    anchor_label: TOOLS_LABEL,
+    anchor_point: None,
+});
 static PREV_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
 static FLYOUT_WATCH: AtomicU64 = AtomicU64::new(0);
 static FLYOUT_GEN: AtomicU64 = AtomicU64::new(0);
@@ -242,11 +257,58 @@ pub(crate) fn flyout_rect(
     (card_x - pad, card_y - pad, cw + pad * 2, ch + pad * 2)
 }
 
-fn position_flyout(app: &AppHandle, width: f64, height: f64, align: &str) -> bool {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn flyout_rect_anchored(
+    slot_rect: (i32, i32, i32, i32),
+    mon: (i32, i32, i32, i32),
+    scale: f64,
+    edge: DockEdge,
+    card_w: f64,
+    card_h: f64,
+    anchor_x: f64,
+    anchor_y: f64,
+) -> (i32, i32, i32, i32) {
+    let scale = if scale.is_finite() {
+        scale.max(0.5)
+    } else {
+        1.0
+    };
+    let (ax, ay, aw, ah) = slot_rect;
+    let (mx, my, mw, mh) = mon;
+    let pad = (FLYOUT_PAD * scale).round() as i32;
+    let gap = (FLYOUT_GAP * scale).round() as i32;
+    let margin = (8.0 * scale).round() as i32;
+    let cw = (card_w.clamp(120.0, 520.0) * scale).round() as i32;
+    let ch = (card_h.clamp(80.0, 760.0) * scale).round() as i32;
+
+    let max_x = mx + mw - margin - cw;
+    let min_x = mx + margin;
+    let max_y = my + mh - margin - ch;
+    let min_y = my + margin;
+
+    let clamp_x = |x: i32| if max_x >= min_x { x.clamp(min_x, max_x) } else { min_x };
+    let clamp_y = |y: i32| if max_y >= min_y { y.clamp(min_y, max_y) } else { min_y };
+
+    let cx = ax + (anchor_x * scale).round() as i32;
+    let cy = ay + (anchor_y * scale).round() as i32;
+
+    let (card_x, card_y) = match edge {
+        DockEdge::Bottom => (clamp_x(cx - cw / 2), clamp_y(ay - gap - ch)),
+        DockEdge::Top => (clamp_x(cx - cw / 2), clamp_y(ay + ah + gap)),
+        DockEdge::Left => (clamp_x(ax + aw + gap), clamp_y(cy - ch / 2)),
+        DockEdge::Right => (clamp_x(ax - gap - cw), clamp_y(cy - ch / 2)),
+    };
+
+    (card_x - pad, card_y - pad, cw + pad * 2, ch + pad * 2)
+}
+
+fn position_flyout(app: &AppHandle, meta: &FlyoutMeta) -> bool {
     let Some(win) = app.get_webview_window(FLYOUT_LABEL) else {
         return false;
     };
-    let anchor_slot = placed_get(TOOLS_LABEL).or_else(|| placed_get(APPS_LABEL));
+    let anchor_slot = placed_get(meta.anchor_label)
+        .or_else(|| placed_get(TOOLS_LABEL))
+        .or_else(|| placed_get(APPS_LABEL));
     let (anchor, mon, scale, edge) = if let Some(slot) = anchor_slot {
         (
             (slot.rest_x, slot.rest_y, slot.rest_w, slot.rest_h),
@@ -277,7 +339,10 @@ fn position_flyout(app: &AppHandle, width: f64, height: f64, align: &str) -> boo
         return false;
     };
 
-    let (x, y, w, h) = flyout_rect(anchor, mon, scale, edge, width, height, align);
+    let (x, y, w, h) = match meta.anchor_point {
+        Some((ax, ay)) => flyout_rect_anchored(anchor, mon, scale, edge, meta.width, meta.height, ax, ay),
+        None => flyout_rect(anchor, mon, scale, edge, meta.width, meta.height, &meta.align),
+    };
     let _ = win.set_size(PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
     let _ = win.set_position(PhysicalPosition::new(x, y));
     if let Ok(foreign) = win.hwnd() {
@@ -329,9 +394,15 @@ fn watch_flyout_dismiss(app: AppHandle) {
         .and_then(|w| w.hwnd().ok())
         .map(|h| h.0 as isize)
         .unwrap_or(0);
+    let apps_raw = app
+        .get_webview_window(APPS_LABEL)
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| h.0 as isize)
+        .unwrap_or(0);
     std::thread::spawn(move || {
         let flyout_hwnd = HWND(flyout_raw as *mut std::ffi::c_void);
         let tools_hwnd = (tools_raw != 0).then_some(HWND(tools_raw as *mut std::ffi::c_void));
+        let apps_hwnd = (apps_raw != 0).then_some(HWND(apps_raw as *mut std::ffi::c_void));
         let mut was_left = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
         let mut was_right = unsafe { GetAsyncKeyState(i32::from(VK_RBUTTON.0)) } < 0;
         let mut was_esc = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } < 0;
@@ -356,10 +427,12 @@ fn watch_flyout_dismiss(app: AppHandle) {
 
             let left = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
             let right = unsafe { GetAsyncKeyState(i32::from(VK_RBUTTON.0)) } < 0;
-            let pressed = (left && !was_left) || (right && !was_right);
+            let left_pressed = left && !was_left;
+            let right_pressed = right && !was_right;
             was_left = left;
             was_right = right;
-            if !pressed || opened_at.elapsed() < Duration::from_millis(100) {
+            if (!left_pressed && !right_pressed) || opened_at.elapsed() < Duration::from_millis(100)
+            {
                 continue;
             }
             let mut pt = POINT::default();
@@ -367,12 +440,22 @@ fn watch_flyout_dismiss(app: AppHandle) {
                 continue;
             }
             let in_flyout = point_in_hwnd(flyout_hwnd, pt);
-            let in_tools = tools_hwnd.is_some_and(|hwnd| point_in_hwnd(hwnd, pt));
-            if !in_flyout && !in_tools {
-                let handle = app.clone();
-                let _ = app.run_on_main_thread(move || close(&handle));
-                return;
+            if in_flyout {
+                continue;
             }
+            let in_tools = tools_hwnd.is_some_and(|hwnd| point_in_hwnd(hwnd, pt));
+            let in_apps = apps_hwnd.is_some_and(|hwnd| point_in_hwnd(hwnd, pt));
+            let current_kind = open_kind();
+            if current_kind.as_deref() == Some("app-menu") {
+                if right_pressed && in_apps {
+                    continue;
+                }
+            } else if in_tools {
+                continue;
+            }
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || close(&handle));
+            return;
         }
     });
 }
@@ -383,6 +466,96 @@ fn point_in_hwnd(hwnd: HWND, pt: POINT) -> bool {
         return false;
     }
     pt.x >= rect.left && pt.x < rect.right && pt.y >= rect.top && pt.y < rect.bottom
+}
+
+fn show_flyout_with_meta(handle: &AppHandle, kind: String, meta: FlyoutMeta) {
+    capture_foreground();
+    super::start_menu::close(handle);
+    super::preview_win::hide_now();
+    FLYOUT_FOCUSABLE.store(false, Ordering::SeqCst);
+    {
+        let mut slot = OPEN_FLYOUT.lock().unwrap_or_else(|err| err.into_inner());
+        *slot = Some(kind.clone());
+    }
+    {
+        let mut guard_meta = FLYOUT_META.lock().unwrap_or_else(|err| err.into_inner());
+        *guard_meta = meta.clone();
+    }
+    let live = handle.try_state::<AppState>().map(|state| {
+        let prefs = guard(&state.prefs);
+        DockLive {
+            taskbar_shown: crate::shell::effective_taskbar_shown(&prefs),
+            dock: prefs.dock.clone(),
+        }
+    });
+    if let Some(live) = live {
+        if let Some(win) = handle.get_webview_window(FLYOUT_LABEL) {
+            let _ = win.emit("dock-prefs", &live);
+        }
+    }
+    let open_seq = emit_flyout_state(handle, Some(kind));
+    if let Some(win) = handle.get_webview_window(FLYOUT_LABEL) {
+        let _ = win.set_focusable(false);
+        let _ = win.set_ignore_cursor_events(false);
+        let _ = win.set_always_on_top(true);
+        if let Ok(foreign) = win.hwnd() {
+            let hwnd = HWND(foreign.0);
+            unsafe {
+                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                let next = ex | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0;
+                if next != ex {
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next as isize);
+                }
+            }
+            strip_chrome(hwnd);
+        }
+        position_flyout(handle, &meta);
+        let _ = win.show();
+        present_without_focus(&win);
+        position_flyout(handle, &meta);
+
+        let nudge_app = handle.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(32));
+            if FLYOUT_GEN.load(Ordering::SeqCst) != open_seq {
+                return;
+            }
+            let target = nudge_app.clone();
+            let _ = nudge_app.run_on_main_thread(move || {
+                if FLYOUT_GEN.load(Ordering::SeqCst) != open_seq || !is_open() {
+                    return;
+                }
+                let meta = FLYOUT_META
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .clone();
+                position_flyout(&target, &meta);
+            });
+        });
+    }
+    watch_flyout_dismiss(handle.clone());
+}
+
+pub(crate) fn open_anchored(
+    app: &AppHandle,
+    kind: &str,
+    width: f64,
+    height: f64,
+    anchor_label: &'static str,
+    anchor_x: f64,
+    anchor_y: f64,
+) {
+    show_flyout_with_meta(
+        app,
+        kind.to_string(),
+        FlyoutMeta {
+            width,
+            height,
+            align: "center".into(),
+            anchor_label,
+            anchor_point: Some((anchor_x, anchor_y)),
+        },
+    );
 }
 
 #[tauri::command]
@@ -403,72 +576,17 @@ pub async fn dock_flyout_toggle(
             close(&handle);
             return false;
         }
-        capture_foreground();
-        super::start_menu::close(&handle);
-        super::preview_win::hide_now();
-        FLYOUT_FOCUSABLE.store(false, Ordering::SeqCst);
-        let align_str = align.unwrap_or_else(|| "right".into());
-        {
-            let mut slot = OPEN_FLYOUT.lock().unwrap_or_else(|err| err.into_inner());
-            *slot = Some(kind.clone());
-        }
-        {
-            let mut meta = FLYOUT_META.lock().unwrap_or_else(|err| err.into_inner());
-            *meta = (width, height, align_str.clone());
-        }
-        let live = handle.try_state::<AppState>().map(|state| {
-            let prefs = guard(&state.prefs);
-            DockLive {
-                taskbar_shown: prefs.taskbar_shown,
-                dock: prefs.dock.clone(),
-            }
-        });
-        if let Some(live) = live {
-            if let Some(win) = handle.get_webview_window(FLYOUT_LABEL) {
-                let _ = win.emit("dock-prefs", &live);
-            }
-        }
-        let open_seq = emit_flyout_state(&handle, Some(kind));
-        if let Some(win) = handle.get_webview_window(FLYOUT_LABEL) {
-            let _ = win.set_focusable(false);
-            let _ = win.set_ignore_cursor_events(false);
-            let _ = win.set_always_on_top(true);
-            if let Ok(foreign) = win.hwnd() {
-                let hwnd = HWND(foreign.0);
-                unsafe {
-                    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-                    let next = ex | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0;
-                    if next != ex {
-                        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next as isize);
-                    }
-                }
-                strip_chrome(hwnd);
-            }
-            position_flyout(&handle, width, height, &align_str);
-            let _ = win.show();
-            present_without_focus(&win);
-            position_flyout(&handle, width, height, &align_str);
-
-            let nudge_app = handle.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(32));
-                if FLYOUT_GEN.load(Ordering::SeqCst) != open_seq {
-                    return;
-                }
-                let target = nudge_app.clone();
-                let _ = nudge_app.run_on_main_thread(move || {
-                    if FLYOUT_GEN.load(Ordering::SeqCst) != open_seq || !is_open() {
-                        return;
-                    }
-                    let (w, h, align) = FLYOUT_META
-                        .lock()
-                        .unwrap_or_else(|err| err.into_inner())
-                        .clone();
-                    position_flyout(&target, w, h, &align);
-                });
-            });
-        }
-        watch_flyout_dismiss(handle);
+        show_flyout_with_meta(
+            &handle,
+            kind,
+            FlyoutMeta {
+                width,
+                height,
+                align: align.unwrap_or_else(|| "right".into()),
+                anchor_label: TOOLS_LABEL,
+                anchor_point: None,
+            },
+        );
         true
     })
     .await
@@ -481,16 +599,16 @@ pub async fn dock_flyout_resize(app: AppHandle, width: f64, height: f64) -> Resu
         if !is_open() {
             return;
         }
-        let align = {
+        let meta_snapshot = {
             let mut meta = FLYOUT_META.lock().unwrap_or_else(|err| err.into_inner());
-            if (meta.0 - width).abs() < 0.5 && (meta.1 - height).abs() < 0.5 {
+            if (meta.width - width).abs() < 0.5 && (meta.height - height).abs() < 0.5 {
                 return;
             }
-            meta.0 = width;
-            meta.1 = height;
-            meta.2.clone()
+            meta.width = width;
+            meta.height = height;
+            meta.clone()
         };
-        position_flyout(&handle, width, height, &align);
+        position_flyout(&handle, &meta_snapshot);
     })
     .await
 }
@@ -566,7 +684,7 @@ pub async fn dock_open_settings(app: AppHandle, uri: String) -> Result<(), Strin
 
 #[cfg(test)]
 mod tests {
-    use super::{flyout_rect, is_allowed_settings_uri};
+    use super::{flyout_rect, flyout_rect_anchored, is_allowed_settings_uri};
     use crate::shell::dock::layout::DockEdge;
 
     #[test]
@@ -598,5 +716,70 @@ mod tests {
         assert_eq!(y, 600);
         assert_eq!(w, 336 + 24);
         assert_eq!(h, 400 + 24);
+    }
+
+    #[test]
+    fn flyout_rect_anchored_centers_on_icon_and_clamps_to_monitor() {
+        // Bottom dock: icon at anchor_x=100 inside slot x=600..1100, y=1020..1072
+        let (x, y, w, h) = flyout_rect_anchored(
+            (600, 1020, 500, 52),
+            (0, 0, 1920, 1080),
+            1.0,
+            DockEdge::Bottom,
+            232.0,
+            200.0,
+            100.0,
+            26.0,
+        );
+        // cx = 700, card_x = 700 - 116 = 584, win_x = 584 - 12 = 572
+        assert_eq!(x, 572);
+        // card_y = 1020 - 8 - 200 = 812, win_y = 812 - 12 = 800
+        assert_eq!(y, 800);
+        assert_eq!(w, 232 + 24);
+        assert_eq!(h, 200 + 24);
+
+        // Top dock: clamped to left monitor margin (8) when icon near left edge
+        let (tx, ty, _, _) = flyout_rect_anchored(
+            (10, 8, 500, 52),
+            (0, 0, 1920, 1080),
+            1.0,
+            DockEdge::Top,
+            232.0,
+            180.0,
+            20.0,
+            26.0,
+        );
+        // card_x clamped to 8 => win_x = 8 - 12 = -4; card_y = 8 + 52 + 8 = 68 => win_y = 56
+        assert_eq!(tx, -4);
+        assert_eq!(ty, 56);
+
+        // Left dock: sits to the right of slot (x=8+52+8=68 => win_x=56), vertically centered
+        let (lx, ly, _, _) = flyout_rect_anchored(
+            (8, 200, 52, 400),
+            (0, 0, 1920, 1080),
+            1.0,
+            DockEdge::Left,
+            232.0,
+            180.0,
+            26.0,
+            120.0,
+        );
+        assert_eq!(lx, 56);
+        // cy = 320, card_y = 320 - 90 = 230, win_y = 218
+        assert_eq!(ly, 218);
+
+        // Right dock: sits to the left of slot (x=1860-8-232=1620 => win_x=1608)
+        let (rx, ry, _, _) = flyout_rect_anchored(
+            (1860, 200, 52, 400),
+            (0, 0, 1920, 1080),
+            1.0,
+            DockEdge::Right,
+            232.0,
+            180.0,
+            26.0,
+            120.0,
+        );
+        assert_eq!(rx, 1608);
+        assert_eq!(ry, 218);
     }
 }

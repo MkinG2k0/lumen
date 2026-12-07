@@ -1,45 +1,131 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-
-import type { DockPrefs, StartMenuAllView, StartMenuPrefs } from "@shared/model/types";
 import {
-  APP_CATEGORIES,
-  PINNED_ITEMS,
-  RECOMMENDED_ITEMS,
-  ALL_APPS_FLAT,
-  type StartAppItem,
-  type StartCategory,
-} from "./mock-data";
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+
+import type {
+  DockPrefs,
+  StartMenuAllView,
+  StartMenuApp,
+  StartMenuCatalogSnapshot,
+  StartMenuPin,
+  StartMenuPrefs,
+  StartMenuQuickAction,
+} from "@shared/model/types";
+import {
+  combineIntoFolder,
+  createFolderWithApp,
+  deleteFolder,
+  groupAppsByCategory,
+  isAppPinned,
+  mockCatalogSnapshot,
+  moveAppToFolder,
+  movePin,
+  pinApp,
+  removeAppFromFolder,
+  renameFolder,
+  ungroupFolder,
+  unpinApp,
+  type StartMenuCategoryGroup,
+} from "./pins";
 import { searchStartApps } from "./search";
 import { deriveStartMenuThemeVars } from "./themes";
 
 type Props = {
   prefs: StartMenuPrefs;
   dockPrefs?: DockPrefs | null;
+  catalog?: StartMenuCatalogSnapshot | null;
   userName?: string;
   interactive?: boolean;
   previewSection?: "pinned" | "all";
+  focusSearchNonce?: number;
   onClose?: () => void;
+  onLaunch?: (id: string, asAdmin: boolean) => Promise<void> | void;
+  onOpenLocation?: (id: string) => Promise<void> | void;
+  onQuickAction?: (action: StartMenuQuickAction) => Promise<void> | void;
+  onChangePins?: (pins: StartMenuPin[]) => Promise<StartMenuPin[] | void> | void;
+  onChangeAllView?: (view: StartMenuAllView) => void;
 };
+
+type ContextTarget =
+  | { kind: "pinned-app"; app: StartMenuApp; pinIndex: number }
+  | { kind: "folder-app"; app: StartMenuApp; folderId: string }
+  | { kind: "app"; app: StartMenuApp }
+  | { kind: "folder"; folderId: string; folderName: string; pinIndex: number };
+
+type ContextMenuState = {
+  x: number;
+  y: number;
+  target: ContextTarget;
+};
+
+type DragState = {
+  fromIndex: number;
+  startX: number;
+  startY: number;
+  x: number;
+  y: number;
+  active: boolean;
+  label: string;
+  icon: string;
+  targetIndex: number | null;
+  mode: "move" | "combine" | null;
+};
+
+function errorText(reason: unknown, fallback: string): string {
+  if (reason instanceof Error && reason.message.trim()) return reason.message;
+  if (typeof reason === "string" && reason.trim()) return reason;
+  return fallback;
+}
 
 export function StartMenuCard({
   prefs,
   dockPrefs = null,
+  catalog = null,
   userName = "Камал Муталимов",
   interactive = true,
   previewSection,
+  focusSearchNonce = 0,
   onClose,
+  onLaunch,
+  onOpenLocation,
+  onQuickAction,
+  onChangePins,
+  onChangeAllView,
 }: Props) {
+  const upperRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const confirmTimerRef = useRef<number | null>(null);
+  const searchRowRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const pinTileRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const suppressClickRef = useRef(false);
 
+  const [localMockCatalog, setLocalMockCatalog] = useState<StartMenuCatalogSnapshot | null>(() =>
+    catalog ? null : mockCatalogSnapshot(),
+  );
   const [expanded, setExpanded] = useState(true);
   const [viewMode, setViewMode] = useState<StartMenuAllView>(prefs.allView);
   const [subView, setSubView] = useState<"main" | "recommended">("main");
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
-  const [openFolder, setOpenFolder] = useState<StartAppItem | null>(null);
-  const [openCategory, setOpenCategory] = useState<StartCategory | null>(null);
+  const [openFolderId, setOpenFolderId] = useState<string | null>(null);
+  const [openCategoryId, setOpenCategoryId] = useState<string | null>(null);
+  const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
+  const [folderNameDraft, setFolderNameDraft] = useState("");
   const [footerMenu, setFooterMenu] = useState<"account" | "power" | null>(null);
+  const [confirmAction, setConfirmAction] = useState<
+    "signout" | "shutdown" | "restart" | null
+  >(null);
+  const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+  const [dragState, setDragState] = useState<DragState | null>(null);
   const [search, setSearch] = useState("");
   const [searchMode, setSearchMode] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -51,42 +137,109 @@ export function StartMenuCard({
 
   useEffect(() => {
     if (!previewSection || !scrollRef.current) return;
-    if (previewSection === "all") {
-      scrollRef.current.scrollTop = 360;
-    } else {
-      scrollRef.current.scrollTop = 0;
-    }
+    scrollRef.current.scrollTop = previewSection === "all" ? 360 : 0;
   }, [previewSection]);
 
   useEffect(() => {
     return () => {
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      if (confirmTimerRef.current !== null) window.clearTimeout(confirmTimerRef.current);
     };
   }, []);
 
-  const showToast = (message: string) => {
-    if (!interactive) return;
-    setToast(message);
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      toastTimerRef.current = null;
-      setToast("");
-    }, 1800);
-  };
+  useEffect(() => {
+    if (footerMenu === null) setConfirmAction(null);
+  }, [footerMenu]);
 
-  const displayName = prefs.profileName.trim() || userName || "Пользователь";
+  const showToast = useCallback(
+    (message: string) => {
+      if (!interactive) return;
+      setToast(message);
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = window.setTimeout(() => {
+        toastTimerRef.current = null;
+        setToast("");
+      }, 2000);
+    },
+    [interactive],
+  );
+
+  const effectiveCatalog = catalog ?? localMockCatalog ?? mockCatalogSnapshot();
+  const apps = effectiveCatalog.apps;
+  const pins = effectiveCatalog.pins;
+  const recent = effectiveCatalog.recent;
+
+  const appsById = useMemo(() => {
+    const map = new Map<string, StartMenuApp>();
+    for (const app of apps) map.set(app.id, app);
+    return map;
+  }, [apps]);
+
+  const categories = useMemo<StartMenuCategoryGroup[]>(
+    () => groupAppsByCategory(apps),
+    [apps],
+  );
+
+  const folders = useMemo(
+    () =>
+      pins.filter(
+        (pin): pin is Extract<StartMenuPin, { kind: "folder" }> => pin.kind === "folder",
+      ),
+    [pins],
+  );
+
+  const openFolder = useMemo(
+    () =>
+      openFolderId
+        ? folders.find((folder) => folder.id === openFolderId) ?? null
+        : null,
+    [folders, openFolderId],
+  );
+
+  const openCategory = useMemo(
+    () =>
+      openCategoryId
+        ? categories.find((cat) => cat.id === openCategoryId) ?? null
+        : null,
+    [categories, openCategoryId],
+  );
+
+  useEffect(() => {
+    if (openFolderId && !openFolder) {
+      setOpenFolderId(null);
+      setEditingFolderId(null);
+    }
+  }, [openFolderId, openFolder]);
+
+  const displayName =
+    prefs.profileName.trim() || effectiveCatalog.userName || userName || "Пользователь";
   const initial = displayName.slice(0, 1).toUpperCase();
 
-  const visiblePinned = useMemo(() => {
-    if (expanded) return PINNED_ITEMS;
-    return PINNED_ITEMS.slice(0, prefs.pinnedCols * prefs.collapsedRows);
-  }, [expanded, prefs.pinnedCols, prefs.collapsedRows]);
+  const resolvedPins = useMemo(() => {
+    const list: { pin: StartMenuPin; pinIndex: number; app?: StartMenuApp; children?: StartMenuApp[] }[] = [];
+    for (let i = 0; i < pins.length; i += 1) {
+      const pin = pins[i];
+      if (pin.kind === "app") {
+        const app = appsById.get(pin.appId);
+        if (app) list.push({ pin, pinIndex: i, app });
+      } else {
+        const children = pin.appIds
+          .map((id) => appsById.get(id))
+          .filter((item): item is StartMenuApp => Boolean(item));
+        if (children.length > 0) {
+          list.push({ pin, pinIndex: i, children });
+        }
+      }
+    }
+    return list;
+  }, [pins, appsById]);
 
-  const filteredApps = useMemo(() => searchStartApps(search), [search]);
+  const visiblePinned = useMemo(() => {
+    if (expanded) return resolvedPins;
+    return resolvedPins.slice(0, prefs.pinnedCols * prefs.collapsedRows);
+  }, [resolvedPins, expanded, prefs.pinnedCols, prefs.collapsedRows]);
+
+  const filteredApps = useMemo(() => searchStartApps(search, apps), [search, apps]);
   const searchOpen = prefs.showSearch || searchMode || search.length > 0;
   const searchActive = search.trim().length > 0;
   const clampedIdx =
@@ -98,31 +251,187 @@ export function StartMenuCard({
   }, [search]);
 
   useEffect(() => {
-    if (!interactive) return;
-    const focusInput = () => {
-      window.requestAnimationFrame(() => {
-        const el = inputRef.current;
-        if (!el) return;
-        el.focus();
-        const len = el.value.length;
-        el.setSelectionRange(len, len);
+    if (!searchActive) return;
+    searchRowRefs.current[clampedIdx]?.scrollIntoView({ block: "nearest" });
+  }, [clampedIdx, searchActive]);
+
+  const focusSearchInput = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!interactive || focusSearchNonce <= 0) return;
+    setOpenFolderId(null);
+    setOpenCategoryId(null);
+    setEditingFolderId(null);
+    setFooterMenu(null);
+    setViewMenuOpen(false);
+    setCtxMenu(null);
+    setSubView("main");
+    setSearchMode(true);
+    focusSearchInput();
+  }, [interactive, focusSearchNonce, focusSearchInput]);
+
+  const commitPins = useCallback(
+    (nextPins: StartMenuPin[], toastMsg?: string) => {
+      if (!interactive) return;
+      if (!catalog && !onChangePins) {
+        setLocalMockCatalog((cur) => (cur ? { ...cur, pins: nextPins } : cur));
+        if (toastMsg) showToast(toastMsg);
+        return;
+      }
+      if (!onChangePins) return;
+      Promise.resolve(onChangePins(nextPins))
+        .then(() => {
+          if (toastMsg) showToast(toastMsg);
+        })
+        .catch((reason: unknown) => {
+          showToast(errorText(reason, "Не удалось сохранить закрепления"));
+        });
+    },
+    [interactive, catalog, onChangePins, showToast],
+  );
+
+  const runLaunch = useCallback(
+    (id: string, asAdmin = false) => {
+      if (!interactive) return;
+      setViewMenuOpen(false);
+      setFooterMenu(null);
+      setCtxMenu(null);
+      if (!onLaunch) {
+        const app = appsById.get(id);
+        showToast(app ? `Запуск: ${app.name}` : "Элемент открыт");
+        return;
+      }
+      Promise.resolve(onLaunch(id, asAdmin)).catch((reason: unknown) => {
+        showToast(errorText(reason, "Не удалось запустить приложение"));
       });
-    };
+    },
+    [interactive, onLaunch, appsById, showToast],
+  );
+
+  const runOpenLocation = useCallback(
+    (id: string) => {
+      if (!interactive) return;
+      setViewMenuOpen(false);
+      setFooterMenu(null);
+      setCtxMenu(null);
+      if (!onOpenLocation) {
+        showToast("Открыто расположение файла");
+        return;
+      }
+      Promise.resolve(onOpenLocation(id)).catch((reason: unknown) => {
+        showToast(errorText(reason, "Не удалось открыть расположение"));
+      });
+    },
+    [interactive, onOpenLocation, showToast],
+  );
+
+  const runQuickAction = useCallback(
+    (action: StartMenuQuickAction) => {
+      if (!interactive) return;
+      setViewMenuOpen(false);
+      setFooterMenu(null);
+      setCtxMenu(null);
+      if (!onQuickAction) {
+        showToast(`Действие: ${action}`);
+        return;
+      }
+      Promise.resolve(onQuickAction(action)).catch((reason: unknown) => {
+        showToast(errorText(reason, "Не удалось выполнить действие"));
+      });
+    },
+    [interactive, onQuickAction, showToast],
+  );
+
+  const armConfirm = (kind: "signout" | "shutdown" | "restart") => {
+    if (confirmAction === kind) {
+      setConfirmAction(null);
+      if (confirmTimerRef.current !== null) {
+        window.clearTimeout(confirmTimerRef.current);
+        confirmTimerRef.current = null;
+      }
+      runQuickAction(kind);
+      return;
+    }
+    setConfirmAction(kind);
+    if (confirmTimerRef.current !== null) window.clearTimeout(confirmTimerRef.current);
+    confirmTimerRef.current = window.setTimeout(() => {
+      confirmTimerRef.current = null;
+      setConfirmAction(null);
+    }, 4000);
+  };
+
+  const startFolderRename = useCallback((folderId: string, currentName: string) => {
+    setOpenFolderId(folderId);
+    setOpenCategoryId(null);
+    setEditingFolderId(folderId);
+    setFolderNameDraft(currentName);
+    setCtxMenu(null);
+    window.requestAnimationFrame(() => {
+      folderInputRef.current?.focus();
+      folderInputRef.current?.select();
+    });
+  }, []);
+
+  const commitFolderRename = useCallback(() => {
+    if (!editingFolderId) return;
+    const trimmed = folderNameDraft.trim();
+    const targetId = editingFolderId;
+    setEditingFolderId(null);
+    if (!trimmed) return;
+    const cur = folders.find((f) => f.id === targetId);
+    if (cur && cur.name === trimmed) return;
+    commitPins(renameFolder(pins, targetId, trimmed));
+  }, [editingFolderId, folderNameDraft, folders, pins, commitPins]);
+
+  useEffect(() => {
+    if (!interactive) return;
 
     const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && (event.key === "f" || event.key === "F" || event.key === "k" || event.key === "K" || event.key.toLowerCase() === "а" || event.key.toLowerCase() === "л")) {
+      if (editingFolderId) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          setEditingFolderId(null);
+        }
+        return;
+      }
+
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        (event.key === "f" ||
+          event.key === "F" ||
+          event.key === "k" ||
+          event.key === "K" ||
+          event.key.toLowerCase() === "а" ||
+          event.key.toLowerCase() === "л")
+      ) {
         event.preventDefault();
-        setOpenFolder(null);
-        setOpenCategory(null);
+        setCtxMenu(null);
+        setOpenFolderId(null);
+        setOpenCategoryId(null);
         setFooterMenu(null);
         setViewMenuOpen(false);
         setSubView("main");
         setSearchMode(true);
-        focusInput();
+        focusSearchInput();
         return;
       }
 
       if (event.key === "Escape") {
+        if (ctxMenu) {
+          event.preventDefault();
+          event.stopPropagation();
+          setCtxMenu(null);
+          return;
+        }
         if (viewMenuOpen) {
           event.preventDefault();
           event.stopPropagation();
@@ -138,13 +447,13 @@ export function StartMenuCard({
         if (openFolder) {
           event.preventDefault();
           event.stopPropagation();
-          setOpenFolder(null);
+          setOpenFolderId(null);
           return;
         }
         if (openCategory) {
           event.preventDefault();
           event.stopPropagation();
-          setOpenCategory(null);
+          setOpenCategoryId(null);
           return;
         }
         if (searchMode || search.length > 0) {
@@ -182,7 +491,8 @@ export function StartMenuCard({
         }
         if (event.key === "Enter" && selectedApp) {
           event.preventDefault();
-          showToast(`Запуск «${selectedApp.name}» — функционал подключим позже`);
+          const asAdmin = event.ctrlKey && event.shiftKey && selectedApp.canRunAsAdmin;
+          runLaunch(selectedApp.id, asAdmin);
           return;
         }
       }
@@ -198,20 +508,23 @@ export function StartMenuCard({
       if (document.activeElement === inputRef.current) return;
       if (event.key.length === 1 && event.key !== " ") {
         event.preventDefault();
-        setOpenFolder(null);
-        setOpenCategory(null);
+        setCtxMenu(null);
+        setOpenFolderId(null);
+        setOpenCategoryId(null);
         setFooterMenu(null);
         setViewMenuOpen(false);
         setSubView("main");
         setSearchMode(true);
         setSearch((prev) => prev + event.key);
-        focusInput();
+        focusSearchInput();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [
     interactive,
+    editingFolderId,
+    ctxMenu,
     viewMenuOpen,
     footerMenu,
     openFolder,
@@ -222,8 +535,137 @@ export function StartMenuCard({
     searchActive,
     filteredApps.length,
     selectedApp,
+    focusSearchInput,
+    runLaunch,
     onClose,
   ]);
+
+  // Pointer drag-and-drop for pinned grid
+  useEffect(() => {
+    if (!dragState) return;
+
+    const findHit = (
+      clientX: number,
+      clientY: number,
+      fromIndex: number,
+    ): { targetIndex: number | null; mode: "move" | "combine" | null } => {
+      const draggedPin = pins[fromIndex];
+      for (let i = 0; i < visiblePinned.length; i += 1) {
+        const el = pinTileRefs.current[i];
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (
+          clientX >= rect.left &&
+          clientX <= rect.right &&
+          clientY >= rect.top &&
+          clientY <= rect.bottom
+        ) {
+          const pinIdx = visiblePinned[i].pinIndex;
+          if (pinIdx === fromIndex) return { targetIndex: null, mode: null };
+          const targetPin = pins[pinIdx];
+          const relX = rect.width > 0 ? (clientX - rect.left) / rect.width : 0.5;
+          const canCombine =
+            draggedPin?.kind === "app" &&
+            (targetPin?.kind === "folder" || (relX >= 0.28 && relX <= 0.72));
+          return {
+            targetIndex: pinIdx,
+            mode: canCombine ? "combine" : "move",
+          };
+        }
+      }
+      return { targetIndex: null, mode: null };
+    };
+
+    const onMove = (event: PointerEvent) => {
+      setDragState((cur) => {
+        if (!cur) return null;
+        const dist = Math.hypot(event.clientX - cur.startX, event.clientY - cur.startY);
+        const active = cur.active || dist >= 6;
+        if (!active) {
+          return { ...cur, x: event.clientX, y: event.clientY };
+        }
+        const hit = findHit(event.clientX, event.clientY, cur.fromIndex);
+        return {
+          ...cur,
+          active: true,
+          x: event.clientX,
+          y: event.clientY,
+          targetIndex: hit.targetIndex,
+          mode: hit.mode,
+        };
+      });
+    };
+
+    const onUp = () => {
+      setDragState((cur) => {
+        if (cur?.active) {
+          suppressClickRef.current = true;
+          window.setTimeout(() => {
+            suppressClickRef.current = false;
+          }, 80);
+          if (cur.targetIndex !== null) {
+            if (cur.mode === "combine") {
+              commitPins(combineIntoFolder(pins, cur.fromIndex, cur.targetIndex));
+            } else if (cur.mode === "move") {
+              commitPins(movePin(pins, cur.fromIndex, cur.targetIndex));
+            }
+          }
+        }
+        return null;
+      });
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp, { once: true });
+    window.addEventListener("pointercancel", onUp, { once: true });
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+  }, [dragState !== null, pins, visiblePinned, commitPins]);
+
+  const openContextMenu = (
+    event: ReactMouseEvent<HTMLElement>,
+    target: ContextTarget,
+  ) => {
+    if (!interactive) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setViewMenuOpen(false);
+    setFooterMenu(null);
+    const box = upperRef.current?.getBoundingClientRect();
+    const menuW = 228;
+    const menuH = 260;
+    let x = 16;
+    let y = 16;
+    if (box) {
+      x = Math.max(8, Math.min(event.clientX - box.left, box.width - menuW - 8));
+      y = Math.max(8, Math.min(event.clientY - box.top, box.height - menuH - 8));
+    }
+    setCtxMenu({ x, y, target });
+  };
+
+  const beginPinPointerDown = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    pinIndex: number,
+    label: string,
+    icon: string,
+  ) => {
+    if (!interactive || event.button !== 0) return;
+    setDragState({
+      fromIndex: pinIndex,
+      startX: event.clientX,
+      startY: event.clientY,
+      x: event.clientX,
+      y: event.clientY,
+      active: false,
+      label,
+      icon,
+      targetIndex: null,
+      mode: null,
+    });
+  };
 
   const themeVars = deriveStartMenuThemeVars(prefs, dockPrefs);
   const style = {
@@ -232,24 +674,16 @@ export function StartMenuCard({
     "--sm-h": `${prefs.height}px`,
   } as CSSProperties;
 
-  const handlePinnedClick = (item: StartAppItem) => {
-    if (!interactive) return;
-    setViewMenuOpen(false);
-    setFooterMenu(null);
-    if (item.folderChildren && item.folderChildren.length > 0) {
-      setOpenCategory(null);
-      setOpenFolder(item);
-      return;
-    }
-    showToast(`Запуск «${item.name}» — функционал подключим позже`);
-  };
+  const dragGhostPos = (() => {
+    if (!dragState?.active || !upperRef.current) return null;
+    const rect = upperRef.current.getBoundingClientRect();
+    return {
+      left: dragState.x - rect.left + 10,
+      top: dragState.y - rect.top + 10,
+    };
+  })();
 
-  const handleLaunchMock = (label: string) => {
-    if (!interactive) return;
-    setViewMenuOpen(false);
-    setFooterMenu(null);
-    showToast(`Запуск «${label}» — функционал подключим позже`);
-  };
+  const loadingCatalog = interactive && catalog !== null && !catalog.loaded && apps.length === 0;
 
   return (
     <div
@@ -258,9 +692,10 @@ export function StartMenuCard({
       onClick={() => {
         if (viewMenuOpen) setViewMenuOpen(false);
         if (footerMenu) setFooterMenu(null);
+        if (ctxMenu) setCtxMenu(null);
       }}
     >
-      <div className="sm-upper-clip">
+      <div ref={upperRef} className="sm-upper-clip">
         <div ref={scrollRef} className="sm-scroll">
           {searchOpen ? (
             <div className="sm-search-wrap" onClick={(event) => event.stopPropagation()}>
@@ -326,16 +761,24 @@ export function StartMenuCard({
                   <div className="sm-search-list">
                     <div className="sm-search-col-title">Лучшее совпадение</div>
                     <button
+                      ref={(el) => {
+                        searchRowRefs.current[0] = el;
+                      }}
                       type="button"
                       className={`sm-search-row is-best${clampedIdx === 0 ? " is-selected" : ""}`}
                       onMouseEnter={() => setSelectedIdx(0)}
-                      onClick={() => handleLaunchMock(filteredApps[0].name)}
+                      onClick={() => runLaunch(filteredApps[0].id, false)}
+                      onContextMenu={(e) =>
+                        openContextMenu(e, { kind: "app", app: filteredApps[0] })
+                      }
                     >
                       <span className="sm-search-indicator" aria-hidden="true" />
-                      <img src={filteredApps[0].icon} alt="" draggable={false} />
+                      <span className="flex size-8 shrink-0 items-center justify-center">
+                        <AppIcon icon={filteredApps[0].icon} name={filteredApps[0].name} />
+                      </span>
                       <span className="sm-search-row-text">
                         <b>{filteredApps[0].name}</b>
-                        <small>{filteredApps[0].category ?? "Приложение"}</small>
+                        <small>{filteredApps[0].category || "Приложение"}</small>
                       </span>
                     </button>
 
@@ -348,13 +791,21 @@ export function StartMenuCard({
                             return (
                               <button
                                 key={item.id}
+                                ref={(el) => {
+                                  searchRowRefs.current[idx] = el;
+                                }}
                                 type="button"
                                 className={`sm-search-row${clampedIdx === idx ? " is-selected" : ""}`}
                                 onMouseEnter={() => setSelectedIdx(idx)}
-                                onClick={() => handleLaunchMock(item.name)}
+                                onClick={() => runLaunch(item.id, false)}
+                                onContextMenu={(e) =>
+                                  openContextMenu(e, { kind: "app", app: item })
+                                }
                               >
                                 <span className="sm-search-indicator" aria-hidden="true" />
-                                <img src={item.icon} alt="" draggable={false} />
+                                <span className="flex size-6 shrink-0 items-center justify-center">
+                                  <AppIcon icon={item.icon} name={item.name} small />
+                                </span>
                                 <span className="sm-search-row-text">
                                   <b>{item.name}</b>
                                 </span>
@@ -369,48 +820,62 @@ export function StartMenuCard({
                   {selectedApp ? (
                     <aside className="sm-search-detail">
                       <div className="sm-search-detail-hero">
-                        <img src={selectedApp.icon} alt="" draggable={false} />
+                        <div className="mb-1 flex size-[52px] items-center justify-center">
+                          <AppIcon icon={selectedApp.icon} name={selectedApp.name} />
+                        </div>
                         <div className="sm-search-detail-title">{selectedApp.name}</div>
                         <div className="sm-search-detail-sub">
-                          {selectedApp.category ?? "Приложение"}
+                          {selectedApp.category || "Приложение"}
                         </div>
                         <button
                           type="button"
                           className="sm-search-open-btn"
-                          onClick={() => handleLaunchMock(selectedApp.name)}
+                          onClick={() => runLaunch(selectedApp.id, false)}
                         >
                           <span>Открыть</span>
                           <kbd>Enter</kbd>
                         </button>
                       </div>
                       <div className="sm-search-detail-actions">
-                        <button
-                          type="button"
-                          className="sm-search-action-row"
-                          onClick={() =>
-                            handleLaunchMock(`${selectedApp.name} (от администратора)`)
-                          }
-                        >
-                          Запуск от имени администратора
-                        </button>
-                        <button
-                          type="button"
-                          className="sm-search-action-row"
-                          onClick={() =>
-                            handleLaunchMock(`Расположение «${selectedApp.name}»`)
-                          }
-                        >
-                          Открыть расположение файла
-                        </button>
-                        <button
-                          type="button"
-                          className="sm-search-action-row"
-                          onClick={() =>
-                            handleLaunchMock(`Закрепить «${selectedApp.name}»`)
-                          }
-                        >
-                          Закрепить на начальном экране
-                        </button>
+                        {selectedApp.canRunAsAdmin ? (
+                          <button
+                            type="button"
+                            className="sm-search-action-row"
+                            onClick={() => runLaunch(selectedApp.id, true)}
+                          >
+                            Запуск от имени администратора
+                          </button>
+                        ) : null}
+                        {selectedApp.canOpenLocation ? (
+                          <button
+                            type="button"
+                            className="sm-search-action-row"
+                            onClick={() => runOpenLocation(selectedApp.id)}
+                          >
+                            Открыть расположение файла
+                          </button>
+                        ) : null}
+                        {(() => {
+                          const pinned = isAppPinned(pins, selectedApp.id);
+                          return (
+                            <button
+                              type="button"
+                              className="sm-search-action-row"
+                              onClick={() =>
+                                commitPins(
+                                  pinned
+                                    ? unpinApp(pins, selectedApp.id)
+                                    : pinApp(pins, selectedApp.id),
+                                  pinned ? "Откреплено" : "Закреплено в Пуск",
+                                )
+                              }
+                            >
+                              {pinned
+                                ? "Открепить от начального экрана"
+                                : "Закрепить на начальном экране"}
+                            </button>
+                          );
+                        })()}
                       </div>
                     </aside>
                   ) : null}
@@ -432,21 +897,33 @@ export function StartMenuCard({
                   <h2 className="sm-title">Рекомендуемые</h2>
                 </div>
               </div>
-              <div className="sm-rec-list">
-                {RECOMMENDED_ITEMS.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className="sm-rec-row"
-                    onClick={() => handleLaunchMock(item.name)}
-                  >
-                    <img src={item.icon} alt="" draggable={false} />
-                    <span className="sm-rec-meta">
-                      <b>{item.name}</b>
-                      <small>{item.detail}</small>
-                    </span>
-                  </button>
-                ))}
+              {recent.length === 0 ? (
+                <p className="sm-empty">Пока нет недавних файлов и приложений</p>
+              ) : (
+                <div className="sm-rec-list">
+                  {recent.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="sm-rec-row"
+                      onClick={() => runLaunch(item.id, false)}
+                    >
+                      <span className="flex size-7 shrink-0 items-center justify-center">
+                        <AppIcon icon={item.icon} name={item.name} small />
+                      </span>
+                      <span className="sm-rec-meta">
+                        <b>{item.name}</b>
+                        <small>{item.detail}</small>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          ) : loadingCatalog ? (
+            <section className="sm-section">
+              <div className="flex h-[280px] items-center justify-center text-[13px] text-[var(--sm-muted)]">
+                Загрузка приложений…
               </div>
             </section>
           ) : (
@@ -455,17 +932,19 @@ export function StartMenuCard({
                 <div className="sm-section-head">
                   <div className="sm-head-left">
                     <h2 className="sm-title">Закреплено</h2>
-                    <button
-                      type="button"
-                      className="sm-pill"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setExpanded((prev) => !prev);
-                      }}
-                    >
-                      <span>{expanded ? "Меньше" : "Ещё"}</span>
-                      <ChevronUpDownGlyph down={!expanded} />
-                    </button>
+                    {resolvedPins.length > prefs.pinnedCols * prefs.collapsedRows ? (
+                      <button
+                        type="button"
+                        className="sm-pill"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setExpanded((prev) => !prev);
+                        }}
+                      >
+                        <span>{expanded ? "Меньше" : "Ещё"}</span>
+                        <ChevronUpDownGlyph down={!expanded} />
+                      </button>
+                    ) : null}
                   </div>
 
                   {prefs.showRecommended || prefs.showViewSwitch ? (
@@ -520,6 +999,7 @@ export function StartMenuCard({
                               onClick={() => {
                                 setViewMode(opt.id);
                                 setViewMenuOpen(false);
+                                onChangeAllView?.(opt.id);
                               }}
                             >
                               <span className="sm-dropdown-dot" aria-hidden="true" />
@@ -532,29 +1012,117 @@ export function StartMenuCard({
                   ) : null}
                 </div>
 
-                <div className="sm-pinned-grid">
-                  {visiblePinned.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className="sm-app-tile"
-                      onClick={() => handlePinnedClick(item)}
-                    >
-                      {item.folderChildren ? (
-                        <span className="sm-folder-icon">
-                          {item.folderChildren.slice(0, 4).map((child) => (
-                            <img key={child.id} src={child.icon} alt="" draggable={false} />
-                          ))}
-                        </span>
-                      ) : (
-                        <span className="sm-app-icon-wrap">
-                          <img src={item.icon} alt="" draggable={false} />
-                        </span>
-                      )}
-                      <span className="sm-app-label">{item.name}</span>
-                    </button>
-                  ))}
-                </div>
+                {visiblePinned.length === 0 ? (
+                  <p className="sm-empty">
+                    Закреплённых приложений пока нет — нажмите ПКМ на любом приложении ниже, чтобы закрепить
+                  </p>
+                ) : (
+                  <div className="sm-pinned-grid">
+                    {visiblePinned.map((entry, tileIdx) => {
+                      const isDragging =
+                        dragState?.active && dragState.fromIndex === entry.pinIndex;
+                      const isDropMove =
+                        dragState?.active &&
+                        dragState.targetIndex === entry.pinIndex &&
+                        dragState.mode === "move";
+                      const isDropCombine =
+                        dragState?.active &&
+                        dragState.targetIndex === entry.pinIndex &&
+                        dragState.mode === "combine";
+                      const dragHighlightClass = isDragging
+                        ? " opacity-40 scale-95"
+                        : isDropCombine
+                          ? " ring-2 ring-[var(--sm-accent)] bg-[var(--sm-active)] scale-[1.03]"
+                          : isDropMove
+                            ? " ring-1 ring-[var(--sm-accent)] bg-[var(--sm-hover)]"
+                            : "";
+
+                      if (entry.pin.kind === "folder") {
+                        const folderPin = entry.pin;
+                        const children = entry.children ?? [];
+                        const firstIcon = children[0]?.icon ?? "";
+                        return (
+                          <button
+                            key={folderPin.id}
+                            ref={(el) => {
+                              pinTileRefs.current[tileIdx] = el;
+                            }}
+                            type="button"
+                            className={`sm-app-tile${dragHighlightClass}`}
+                            onPointerDown={(e) =>
+                              beginPinPointerDown(
+                                e,
+                                entry.pinIndex,
+                                folderPin.name,
+                                firstIcon,
+                              )
+                            }
+                            onClick={() => {
+                              if (suppressClickRef.current || !interactive) return;
+                              setCtxMenu(null);
+                              setViewMenuOpen(false);
+                              setFooterMenu(null);
+                              setOpenCategoryId(null);
+                              setEditingFolderId(null);
+                              setOpenFolderId(folderPin.id);
+                            }}
+                            onContextMenu={(e) =>
+                              openContextMenu(e, {
+                                kind: "folder",
+                                folderId: folderPin.id,
+                                folderName: folderPin.name,
+                                pinIndex: entry.pinIndex,
+                              })
+                            }
+                          >
+                            <span className="sm-folder-icon">
+                              {children.slice(0, 4).map((child) => (
+                                <span
+                                  key={child.id}
+                                  className="flex h-full w-full items-center justify-center overflow-hidden"
+                                >
+                                  <AppIcon icon={child.icon} name={child.name} tiny />
+                                </span>
+                              ))}
+                            </span>
+                            <span className="sm-app-label">{folderPin.name}</span>
+                          </button>
+                        );
+                      }
+
+                      const app = entry.app!;
+                      return (
+                        <button
+                          key={app.id}
+                          ref={(el) => {
+                            pinTileRefs.current[tileIdx] = el;
+                          }}
+                          type="button"
+                          className={`sm-app-tile${dragHighlightClass}`}
+                          onPointerDown={(e) =>
+                            beginPinPointerDown(e, entry.pinIndex, app.name, app.icon)
+                          }
+                          onClick={() => {
+                            if (suppressClickRef.current) return;
+                            runLaunch(app.id, false);
+                          }}
+                          onContextMenu={(e) =>
+                            openContextMenu(e, {
+                              kind: "pinned-app",
+                              app,
+                              pinIndex: entry.pinIndex,
+                            })
+                          }
+                        >
+                          <span className="sm-app-icon-wrap">
+                            <AppIcon icon={app.icon} name={app.name} />
+                          </span>
+                          <span className="sm-app-label">{app.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </section>
 
               {prefs.showAllSection ? (
@@ -565,9 +1133,9 @@ export function StartMenuCard({
 
                   {viewMode === "categories" ? (
                     <div className="sm-cat-grid">
-                      {APP_CATEGORIES.map((category) => {
+                      {categories.map((category) => {
                         const primary = category.items.slice(0, 3);
-                        const fourth = category.items.length <= 4 ? category.items[3] : null;
+                        const fourth = category.items.length === 4 ? category.items[3] : null;
                         const cluster =
                           category.items.length > 4 ? category.items.slice(3, 7) : [];
                         return (
@@ -576,8 +1144,9 @@ export function StartMenuCard({
                               className="sm-cat-card"
                               onClick={() => {
                                 if (interactive) {
-                                  setOpenFolder(null);
-                                  setOpenCategory(category);
+                                  setCtxMenu(null);
+                                  setOpenFolderId(null);
+                                  setOpenCategoryId(category.id);
                                 }
                               }}
                             >
@@ -589,10 +1158,13 @@ export function StartMenuCard({
                                   title={app.name}
                                   onClick={(event) => {
                                     event.stopPropagation();
-                                    handleLaunchMock(app.name);
+                                    runLaunch(app.id, false);
                                   }}
+                                  onContextMenu={(e) =>
+                                    openContextMenu(e, { kind: "app", app })
+                                  }
                                 >
-                                  <img src={app.icon} alt="" draggable={false} />
+                                  <AppIcon icon={app.icon} name={app.name} />
                                 </button>
                               ))}
                               {fourth ? (
@@ -602,10 +1174,13 @@ export function StartMenuCard({
                                   title={fourth.name}
                                   onClick={(event) => {
                                     event.stopPropagation();
-                                    handleLaunchMock(fourth.name);
+                                    runLaunch(fourth.id, false);
                                   }}
+                                  onContextMenu={(e) =>
+                                    openContextMenu(e, { kind: "app", app: fourth })
+                                  }
                                 >
-                                  <img src={fourth.icon} alt="" draggable={false} />
+                                  <AppIcon icon={fourth.icon} name={fourth.name} />
                                 </button>
                               ) : cluster.length > 0 ? (
                                 <button
@@ -615,13 +1190,19 @@ export function StartMenuCard({
                                   onClick={(event) => {
                                     event.stopPropagation();
                                     if (interactive) {
-                                      setOpenFolder(null);
-                                      setOpenCategory(category);
+                                      setCtxMenu(null);
+                                      setOpenFolderId(null);
+                                      setOpenCategoryId(category.id);
                                     }
                                   }}
                                 >
                                   {cluster.map((mini) => (
-                                    <img key={mini.id} src={mini.icon} alt="" draggable={false} />
+                                    <span
+                                      key={mini.id}
+                                      className="flex h-full w-full items-center justify-center overflow-hidden"
+                                    >
+                                      <AppIcon icon={mini.icon} name={mini.name} tiny />
+                                    </span>
                                   ))}
                                 </button>
                               ) : (
@@ -635,15 +1216,18 @@ export function StartMenuCard({
                     </div>
                   ) : viewMode === "grid" ? (
                     <div className="sm-pinned-grid">
-                      {ALL_APPS_FLAT.map((item) => (
+                      {apps.map((item) => (
                         <button
                           key={item.id}
                           type="button"
                           className="sm-app-tile"
-                          onClick={() => handleLaunchMock(item.name)}
+                          onClick={() => runLaunch(item.id, false)}
+                          onContextMenu={(e) =>
+                            openContextMenu(e, { kind: "app", app: item })
+                          }
                         >
                           <span className="sm-app-icon-wrap">
-                            <img src={item.icon} alt="" draggable={false} />
+                            <AppIcon icon={item.icon} name={item.name} />
                           </span>
                           <span className="sm-app-label">{item.name}</span>
                         </button>
@@ -651,14 +1235,19 @@ export function StartMenuCard({
                     </div>
                   ) : (
                     <div className="sm-list-grid">
-                      {ALL_APPS_FLAT.map((item) => (
+                      {apps.map((item) => (
                         <button
                           key={item.id}
                           type="button"
                           className="sm-list-row"
-                          onClick={() => handleLaunchMock(item.name)}
+                          onClick={() => runLaunch(item.id, false)}
+                          onContextMenu={(e) =>
+                            openContextMenu(e, { kind: "app", app: item })
+                          }
                         >
-                          <img src={item.icon} alt="" draggable={false} />
+                          <span className="flex size-7 shrink-0 items-center justify-center">
+                            <AppIcon icon={item.icon} name={item.name} small />
+                          </span>
                           <span className="sm-list-name">{item.name}</span>
                           {item.category ? (
                             <span className="sm-list-cat">{item.category}</span>
@@ -677,45 +1266,242 @@ export function StartMenuCard({
           <div
             className="sm-overlay-backdrop"
             onClick={() => {
-              setOpenFolder(null);
-              setOpenCategory(null);
+              if (editingFolderId) commitFolderRename();
+              setOpenFolderId(null);
+              setOpenCategoryId(null);
             }}
           >
             <div className="sm-overlay-card" onClick={(event) => event.stopPropagation()}>
               <div className="sm-overlay-head">
-                <h3>{openFolder?.name ?? openCategory?.name}</h3>
+                {openFolder && editingFolderId === openFolder.id ? (
+                  <input
+                    ref={folderInputRef}
+                    type="text"
+                    value={folderNameDraft}
+                    maxLength={40}
+                    spellCheck={false}
+                    onChange={(event) => setFolderNameDraft(event.target.value)}
+                    onBlur={commitFolderRename}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        commitFolderRename();
+                      } else if (event.key === "Escape") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setEditingFolderId(null);
+                      }
+                    }}
+                    className="mr-2 min-w-0 flex-1 rounded-lg border border-[var(--sm-border)] bg-[var(--sm-pill-bg)] px-2.5 py-1 text-[13.5px] font-semibold text-[var(--sm-ink)] outline-none focus:border-[var(--sm-accent)]"
+                  />
+                ) : openFolder ? (
+                  <button
+                    type="button"
+                    title="Переименовать папку"
+                    onClick={() => startFolderRename(openFolder.id, openFolder.name)}
+                    className="group flex min-w-0 items-center gap-1.5 rounded-lg border-0 bg-transparent px-1 py-0.5 text-left text-[14px] font-semibold text-[var(--sm-ink)] transition-colors hover:bg-[var(--sm-hover)]"
+                  >
+                    <span className="truncate">{openFolder.name}</span>
+                    <span className="text-[11px] font-normal text-[var(--sm-faint)] opacity-0 transition-opacity group-hover:opacity-100">
+                      ✎
+                    </span>
+                  </button>
+                ) : (
+                  <h3>{openCategory?.name}</h3>
+                )}
                 <button
                   type="button"
                   className="sm-overlay-close"
                   aria-label="Закрыть"
                   onClick={() => {
-                    setOpenFolder(null);
-                    setOpenCategory(null);
+                    if (editingFolderId) commitFolderRename();
+                    setOpenFolderId(null);
+                    setOpenCategoryId(null);
                   }}
                 >
                   ×
                 </button>
               </div>
               <div className="sm-overlay-grid">
-                {(openFolder?.folderChildren ?? openCategory?.items ?? []).map((item) => (
+                {(openFolder
+                  ? openFolder.appIds
+                      .map((id) => appsById.get(id))
+                      .filter((item): item is StartMenuApp => Boolean(item))
+                  : openCategory?.items ?? []
+                ).map((item) => (
                   <button
                     key={item.id}
                     type="button"
                     className="sm-app-tile"
                     onClick={() => {
-                      setOpenFolder(null);
-                      setOpenCategory(null);
-                      handleLaunchMock(item.name);
+                      setOpenFolderId(null);
+                      setOpenCategoryId(null);
+                      runLaunch(item.id, false);
                     }}
+                    onContextMenu={(e) =>
+                      openContextMenu(
+                        e,
+                        openFolder
+                          ? { kind: "folder-app", app: item, folderId: openFolder.id }
+                          : { kind: "app", app: item },
+                      )
+                    }
                   >
                     <span className="sm-app-icon-wrap">
-                      <img src={item.icon} alt="" draggable={false} />
+                      <AppIcon icon={item.icon} name={item.name} />
                     </span>
                     <span className="sm-app-label">{item.name}</span>
                   </button>
                 ))}
               </div>
             </div>
+          </div>
+        ) : null}
+
+        {ctxMenu ? (
+          <div
+            role="menu"
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            style={{ left: ctxMenu.x, top: ctxMenu.y }}
+            className="absolute z-40 flex w-[228px] flex-col gap-0.5 rounded-[14px] border border-[var(--sm-border)] bg-[var(--sm-popover-bg)] p-1.5 shadow-[0_14px_36px_rgba(0,0,0,0.48)] backdrop-blur-[22px]"
+          >
+            {ctxMenu.target.kind === "folder" ? (
+              <>
+                <CtxButton
+                  label="Открыть"
+                  onClick={() => {
+                    const id = (ctxMenu.target as { folderId: string }).folderId;
+                    setCtxMenu(null);
+                    setOpenFolderId(id);
+                  }}
+                />
+                <CtxButton
+                  label="Переименовать"
+                  onClick={() => {
+                    const t = ctxMenu.target as { folderId: string; folderName: string };
+                    startFolderRename(t.folderId, t.folderName);
+                  }}
+                />
+                <CtxButton
+                  label="Расформировать папку"
+                  onClick={() => {
+                    const id = (ctxMenu.target as { folderId: string }).folderId;
+                    setCtxMenu(null);
+                    commitPins(ungroupFolder(pins, id), "Папка расформирована");
+                  }}
+                />
+                <CtxButton
+                  label="Удалить папку"
+                  danger
+                  onClick={() => {
+                    const id = (ctxMenu.target as { folderId: string }).folderId;
+                    setCtxMenu(null);
+                    commitPins(deleteFolder(pins, id), "Папка удалена");
+                  }}
+                />
+              </>
+            ) : (
+              (() => {
+                const t = ctxMenu.target;
+                const app = t.app;
+                const pinned = isAppPinned(pins, app.id);
+                return (
+                  <>
+                    <CtxButton
+                      label="Открыть"
+                      onClick={() => runLaunch(app.id, false)}
+                    />
+                    {app.canRunAsAdmin ? (
+                      <CtxButton
+                        label="Запуск от имени администратора"
+                        onClick={() => runLaunch(app.id, true)}
+                      />
+                    ) : null}
+                    {app.canOpenLocation ? (
+                      <CtxButton
+                        label="Открыть расположение файла"
+                        onClick={() => runOpenLocation(app.id)}
+                      />
+                    ) : null}
+                    <div className="my-0.5 h-px bg-[var(--sm-border-soft)]" />
+                    <CtxButton
+                      label={pinned ? "Открепить" : "Закрепить в Пуск"}
+                      onClick={() => {
+                        setCtxMenu(null);
+                        commitPins(
+                          pinned ? unpinApp(pins, app.id) : pinApp(pins, app.id),
+                          pinned ? "Откреплено" : "Закреплено в Пуск",
+                        );
+                      }}
+                    />
+                    {t.kind === "pinned-app" ? (
+                      <>
+                        {t.pinIndex > 0 ? (
+                          <CtxButton
+                            label="Переместить влево"
+                            onClick={() => {
+                              setCtxMenu(null);
+                              commitPins(movePin(pins, t.pinIndex, t.pinIndex - 1));
+                            }}
+                          />
+                        ) : null}
+                        {t.pinIndex < pins.length - 1 ? (
+                          <CtxButton
+                            label="Переместить вправо"
+                            onClick={() => {
+                              setCtxMenu(null);
+                              commitPins(movePin(pins, t.pinIndex, t.pinIndex + 1));
+                            }}
+                          />
+                        ) : null}
+                        <CtxButton
+                          label="Создать папку"
+                          onClick={() => {
+                            setCtxMenu(null);
+                            commitPins(createFolderWithApp(pins, app.id), "Папка создана");
+                          }}
+                        />
+                        {folders.map((folder) => (
+                          <CtxButton
+                            key={folder.id}
+                            label={`В папку «${folder.name}»`}
+                            onClick={() => {
+                              setCtxMenu(null);
+                              commitPins(moveAppToFolder(pins, app.id, folder.id));
+                            }}
+                          />
+                        ))}
+                      </>
+                    ) : null}
+                    {t.kind === "folder-app" ? (
+                      <CtxButton
+                        label="Вынести из папки"
+                        onClick={() => {
+                          setCtxMenu(null);
+                          commitPins(removeAppFromFolder(pins, t.folderId, app.id));
+                        }}
+                      />
+                    ) : null}
+                  </>
+                );
+              })()
+            )}
+          </div>
+        ) : null}
+
+        {dragGhostPos && dragState?.active ? (
+          <div
+            style={{ left: dragGhostPos.left, top: dragGhostPos.top }}
+            className="pointer-events-none absolute z-50 flex max-w-[180px] items-center gap-2 rounded-full border border-[var(--sm-border)] bg-[var(--sm-popover-bg)] px-2.5 py-1 text-[11.5px] text-[var(--sm-ink)] shadow-[0_8px_24px_rgba(0,0,0,0.45)] backdrop-blur-md"
+          >
+            <span className="flex size-4 shrink-0 items-center justify-center">
+              <AppIcon icon={dragState.icon} name={dragState.label} tiny />
+            </span>
+            <span className="truncate">{dragState.label}</span>
           </div>
         ) : null}
 
@@ -745,27 +1531,29 @@ export function StartMenuCard({
                 </span>
                 <div>
                   <b>{displayName}</b>
-                  <small>Локальная учётная запись</small>
+                  <small>Учётная запись Windows</small>
                 </div>
               </div>
               <button
                 type="button"
                 className="sm-popover-item"
-                onClick={() => handleLaunchMock("Блокировать")}
+                onClick={() => runQuickAction("lock")}
               >
                 Блокировать
               </button>
               <button
                 type="button"
-                className="sm-popover-item"
-                onClick={() => handleLaunchMock("Выйти")}
+                className={`sm-popover-item${confirmAction === "signout" ? " font-medium text-[var(--sm-accent)]" : ""}`}
+                onClick={() => armConfirm("signout")}
               >
-                Выйти
+                {confirmAction === "signout"
+                  ? "Нажмите ещё раз для выхода"
+                  : "Выйти"}
               </button>
               <button
                 type="button"
                 className="sm-popover-item"
-                onClick={() => handleLaunchMock("Параметры аккаунта")}
+                onClick={() => runQuickAction("account-settings")}
               >
                 Параметры аккаунта
               </button>
@@ -786,7 +1574,7 @@ export function StartMenuCard({
                   className="sm-action-btn"
                   title="Проводник"
                   aria-label="Проводник"
-                  onClick={() => handleLaunchMock("Проводник")}
+                  onClick={() => runQuickAction("explorer")}
                 >
                   <FolderQuickGlyph />
                 </button>
@@ -797,7 +1585,7 @@ export function StartMenuCard({
                   className="sm-action-btn"
                   title="Документы"
                   aria-label="Документы"
-                  onClick={() => handleLaunchMock("Документы")}
+                  onClick={() => runQuickAction("documents")}
                 >
                   <DocQuickGlyph />
                 </button>
@@ -808,7 +1596,7 @@ export function StartMenuCard({
                   className="sm-action-btn"
                   title="Изображения"
                   aria-label="Изображения"
-                  onClick={() => handleLaunchMock("Изображения")}
+                  onClick={() => runQuickAction("pictures")}
                 >
                   <PicturesQuickGlyph />
                 </button>
@@ -819,7 +1607,7 @@ export function StartMenuCard({
                   className="sm-action-btn"
                   title="Загрузки"
                   aria-label="Загрузки"
-                  onClick={() => handleLaunchMock("Загрузки")}
+                  onClick={() => runQuickAction("downloads")}
                 >
                   <DownloadQuickGlyph />
                 </button>
@@ -830,7 +1618,7 @@ export function StartMenuCard({
                   className="sm-action-btn"
                   title="Параметры"
                   aria-label="Параметры"
-                  onClick={() => handleLaunchMock("Параметры")}
+                  onClick={() => runQuickAction("settings")}
                 >
                   <GearQuickGlyph />
                 </button>
@@ -858,23 +1646,27 @@ export function StartMenuCard({
                 <button
                   type="button"
                   className="sm-popover-item"
-                  onClick={() => handleLaunchMock("Спящий режим")}
+                  onClick={() => runQuickAction("sleep")}
                 >
                   Спящий режим
                 </button>
                 <button
                   type="button"
-                  className="sm-popover-item"
-                  onClick={() => handleLaunchMock("Завершение работы")}
+                  className={`sm-popover-item${confirmAction === "shutdown" ? " font-medium text-[var(--sm-accent)]" : ""}`}
+                  onClick={() => armConfirm("shutdown")}
                 >
-                  Завершение работы
+                  {confirmAction === "shutdown"
+                    ? "Нажмите ещё раз для выключения"
+                    : "Завершение работы"}
                 </button>
                 <button
                   type="button"
-                  className="sm-popover-item"
-                  onClick={() => handleLaunchMock("Перезагрузка")}
+                  className={`sm-popover-item${confirmAction === "restart" ? " font-medium text-[var(--sm-accent)]" : ""}`}
+                  onClick={() => armConfirm("restart")}
                 >
-                  Перезагрузка
+                  {confirmAction === "restart"
+                    ? "Нажмите ещё раз для перезагрузки"
+                    : "Перезагрузка"}
                 </button>
               </div>
             ) : null}
@@ -882,6 +1674,62 @@ export function StartMenuCard({
         </div>
       </footer>
     </div>
+  );
+}
+
+function CtxButton({
+  label,
+  danger = false,
+  onClick,
+}: {
+  label: string;
+  danger?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex w-full items-center truncate rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left text-[12px] transition-colors hover:bg-[var(--sm-hover)] ${
+        danger ? "text-red-400" : "text-[var(--sm-ink)]"
+      }`}
+    >
+      <span className="truncate">{label}</span>
+    </button>
+  );
+}
+
+function AppIcon({
+  icon,
+  name,
+  small = false,
+  tiny = false,
+}: {
+  icon: string;
+  name: string;
+  small?: boolean;
+  tiny?: boolean;
+}) {
+  if (icon) {
+    return (
+      <img
+        src={icon}
+        alt=""
+        draggable={false}
+        className="h-full w-full object-contain"
+      />
+    );
+  }
+  const letter = name.trim().slice(0, 1).toUpperCase() || "?";
+  const textSize = tiny ? "text-[9px]" : small ? "text-[11px]" : "text-[14px]";
+  const radius = tiny ? "rounded-[4px]" : small ? "rounded-[7px]" : "rounded-[10px]";
+  return (
+    <span
+      aria-hidden="true"
+      className={`flex h-full w-full items-center justify-center border border-[var(--sm-border)] bg-[var(--sm-pill-bg)] font-semibold text-[var(--sm-ink)] ${radius} ${textSize}`}
+    >
+      {letter}
+    </span>
   );
 }
 

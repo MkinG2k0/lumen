@@ -1,138 +1,180 @@
+//! Системный Snap Windows: `SPI_SETWINARRANGING` через `SystemParametersInfoW`.
+//! Ключи `Explorer\Advanced` (`EnableSnapBar` и т.д.) не трогаем — `explorer.exe` их не
+//! перечитывает без перезапуска. Несмотря на опечатку в документации MSDN (где указан `pvParam`),
+//! реальный `win32k` в Windows читает флаг из `uiParam`, а `pvParam` игнорирует; поэтому ставим
+//! через `uiParam`, сверяем через `SPI_GETWINARRANGING` и при расхождении делаем fallback на `pvParam`.
+
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{LPARAM, WPARAM};
-use windows::Win32::System::Registry::{
-    RegCloseKey, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_DWORD,
-    REG_SZ,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
-    SendMessageTimeoutW, SystemParametersInfoW, HWND_BROADCAST, SMTO_ABORTIFHUNG,
-    SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETWINARRANGING, WM_SETTINGCHANGE,
+    SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_GETWINARRANGING,
+    SPI_SETWINARRANGING, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
-static OVERRIDDEN: AtomicBool = AtomicBool::new(false);
+use crate::shell::guardian::{self, BootPlan};
 
-const ADVANCED_FLAGS: &[PCWSTR] = &[
-    w!("EnableSnapBar"),
-    w!("EnableSnapAssistFlyout"),
-    w!("SnapAssist"),
-    w!("JointResize"),
-    w!("SnapFill"),
-];
+static ROOT: OnceLock<PathBuf> = OnceLock::new();
+static OWNED_BY_ME: AtomicBool = AtomicBool::new(false);
 
-fn wide_bytes(text: &str) -> Vec<u8> {
-    text.encode_utf16()
-        .chain(std::iter::once(0))
-        .flat_map(u16::to_le_bytes)
-        .collect()
+fn marker_path(root: &Path) -> PathBuf {
+    root.join("win-snap-disabled")
 }
 
-fn snap_flag_value(enabled: bool) -> u32 {
+fn spi_ui_param(enabled: bool) -> u32 {
     u32::from(enabled)
 }
 
-fn spi_param(enabled: bool) -> u32 {
-    u32::from(enabled)
+fn spi_pv_param(enabled: bool) -> Option<*mut c_void> {
+    enabled.then_some(1usize as *mut c_void)
 }
 
-fn write_sz(subkey: PCWSTR, name: PCWSTR, value: &str) -> Result<(), String> {
-    let bytes = wide_bytes(value);
+pub fn is_windows_snap_enabled() -> Option<bool> {
+    let mut val: i32 = 0;
     unsafe {
-        let mut key = HKEY::default();
-        let open = RegOpenKeyExW(HKEY_CURRENT_USER, subkey, Some(0), KEY_SET_VALUE, &mut key);
-        if !open.is_ok() {
-            return Err(format!("Реестр не открылся ({})", open.0));
-        }
-        let status = RegSetValueExW(key, name, Some(0), REG_SZ, Some(&bytes));
-        let _ = RegCloseKey(key);
-        if status.is_ok() {
-            Ok(())
-        } else {
-            Err(format!("Параметр реестра не записался ({})", status.0))
-        }
+        SystemParametersInfoW(
+            SPI_GETWINARRANGING,
+            0,
+            Some((&mut val as *mut i32).cast::<c_void>()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .ok()?;
     }
-}
-
-fn write_dword(subkey: PCWSTR, name: PCWSTR, value: u32) -> Result<(), String> {
-    let bytes = value.to_le_bytes();
-    unsafe {
-        let mut key = HKEY::default();
-        let open = RegOpenKeyExW(HKEY_CURRENT_USER, subkey, Some(0), KEY_SET_VALUE, &mut key);
-        if !open.is_ok() {
-            return Err(format!("Реестр не открылся ({})", open.0));
-        }
-        let status = RegSetValueExW(key, name, Some(0), REG_DWORD, Some(&bytes));
-        let _ = RegCloseKey(key);
-        if status.is_ok() {
-            Ok(())
-        } else {
-            Err(format!("Параметр реестра не записался ({})", status.0))
-        }
-    }
+    Some(val != 0)
 }
 
 pub fn set_windows_snap_enabled(enabled: bool) -> Result<(), String> {
-    write_sz(
-        w!("Control Panel\\Desktop"),
-        w!("WindowArrangementActive"),
-        if enabled { "1" } else { "0" },
-    )?;
-
-    let flag = snap_flag_value(enabled);
-    let adv_key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced");
-    for &name in ADVANCED_FLAGS {
-        write_dword(adv_key, name, flag)?;
-    }
-
-    let param = spi_param(enabled);
-    let area: Vec<u16> = "Control Panel\\Desktop"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let flags = SPIF_UPDATEINIFILE | SPIF_SENDCHANGE;
     unsafe {
-        let _ = SystemParametersInfoW(
-            SPI_SETWINARRANGING,
-            param,
-            None,
-            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
-        );
-        let _ = SendMessageTimeoutW(
-            HWND_BROADCAST,
-            WM_SETTINGCHANGE,
-            WPARAM(0),
-            LPARAM(area.as_ptr() as isize),
-            SMTO_ABORTIFHUNG,
-            500,
-            None,
-        );
+        SystemParametersInfoW(SPI_SETWINARRANGING, spi_ui_param(enabled), None, flags).map_err(
+            |err| format!("SystemParametersInfoW(SPI_SETWINARRANGING) не сработал: {err}"),
+        )?;
     }
-
-    OVERRIDDEN.store(!enabled, Ordering::SeqCst);
+    if is_windows_snap_enabled().is_some_and(|actual| actual != enabled) {
+        unsafe {
+            SystemParametersInfoW(SPI_SETWINARRANGING, 0, spi_pv_param(enabled), flags).map_err(
+                |err| {
+                    format!(
+                        "SystemParametersInfoW(SPI_SETWINARRANGING fallback) не сработал: {err}"
+                    )
+                },
+            )?;
+        }
+    }
+    if is_windows_snap_enabled().is_some_and(|actual| actual != enabled) {
+        return Err(format!(
+            "SPI_SETWINARRANGING({enabled}) не изменил состояние системы"
+        ));
+    }
     Ok(())
 }
 
-pub fn sync(zones_active: bool) {
-    let _ = set_windows_snap_enabled(!zones_active);
+fn set_disabled_inner(root: &Path, disabled: bool, force_own: bool) -> Result<(), String> {
+    let _ = ROOT.set(root.to_path_buf());
+    let path = marker_path(root);
+    if !disabled {
+        let owned = OWNED_BY_ME.load(Ordering::SeqCst);
+        let marker_mine = guardian::read_owner(&path) == Some(std::process::id());
+        if !owned && !marker_mine {
+            return Ok(());
+        }
+        set_windows_snap_enabled(true)?;
+        OWNED_BY_ME.store(false, Ordering::SeqCst);
+        let _ = std::fs::remove_file(&path);
+        crate::core::debug::note("info", "windows snap: возвращён");
+        return Ok(());
+    }
+
+    if !force_own && OWNED_BY_ME.load(Ordering::SeqCst) {
+        return set_windows_snap_enabled(false);
+    }
+    if !force_own && is_windows_snap_enabled() == Some(false) {
+        crate::core::debug::note("info", "windows snap: уже выключен системой, не трогаем");
+        return Ok(());
+    }
+    if let Err(err) = std::fs::write(&path, std::process::id().to_string()) {
+        return Err(format!("Не удалось запомнить состояние Snap Windows: {err}"));
+    }
+    OWNED_BY_ME.store(true, Ordering::SeqCst);
+    if let Err(err) = set_windows_snap_enabled(false) {
+        OWNED_BY_ME.store(false, Ordering::SeqCst);
+        let _ = std::fs::remove_file(&path);
+        return Err(err);
+    }
+    crate::core::debug::note("info", "windows snap: выключен");
+    guardian::ensure_guardian(root);
+    Ok(())
+}
+
+pub fn set_disabled(root: &Path, disabled: bool) -> Result<(), String> {
+    set_disabled_inner(root, disabled, false)
+}
+
+pub fn sync(root: &Path, zones_active: bool) {
+    if let Err(err) = set_disabled(root, zones_active) {
+        crate::core::debug::note("error", format!("windows snap: {err}"));
+    }
+}
+
+pub fn boot(root: &Path, zones_active: bool) {
+    let _ = ROOT.set(root.to_path_buf());
+    let path = marker_path(root);
+    let owner = guardian::read_owner(&path);
+    let other_owns =
+        owner.is_some_and(|pid| pid != std::process::id() && guardian::process_alive(pid));
+    match guardian::boot_plan(other_owns, owner.is_some(), zones_active) {
+        BootPlan::Leave => {}
+        BootPlan::Restore => match set_windows_snap_enabled(true) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&path);
+                crate::core::debug::note("info", "windows snap: возвращён на старте");
+            }
+            Err(err) => crate::core::debug::note("error", format!("windows snap: {err}")),
+        },
+        BootPlan::Apply => sync(root, true),
+        BootPlan::RestoreThenApply => {
+            let _ = std::fs::remove_file(&path);
+            if let Err(err) = set_disabled_inner(root, true, true) {
+                crate::core::debug::note("error", format!("windows snap: {err}"));
+            }
+        }
+    }
 }
 
 pub fn restore_on_exit() {
-    if OVERRIDDEN.swap(false, Ordering::SeqCst) {
-        let _ = set_windows_snap_enabled(true);
+    let owned = OWNED_BY_ME.load(Ordering::SeqCst);
+    let marker_mine = ROOT
+        .get()
+        .is_some_and(|root| guardian::read_owner(&marker_path(root)) == Some(std::process::id()));
+    if !owned && !marker_mine {
+        return;
+    }
+    if set_windows_snap_enabled(true).is_ok() {
+        OWNED_BY_ME.store(false, Ordering::SeqCst);
+        if let Some(root) = ROOT.get() {
+            let _ = std::fs::remove_file(marker_path(root));
+        }
+    }
+}
+
+pub fn restore_for_dead_owner(root: &Path, pid: u32) {
+    let path = marker_path(root);
+    if guardian::read_owner(&path) == Some(pid) && set_windows_snap_enabled(true).is_ok() {
+        let _ = std::fs::remove_file(&path);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{snap_flag_value, spi_param, wide_bytes};
+    use super::{spi_pv_param, spi_ui_param};
 
     #[test]
-    fn helpers_encode_win_snap_flags_and_utf16_strings() {
-        assert_eq!(wide_bytes("0"), vec![b'0', 0, 0, 0]);
-        assert_eq!(wide_bytes("1"), vec![b'1', 0, 0, 0]);
-        assert_eq!(snap_flag_value(false), 0);
-        assert_eq!(snap_flag_value(true), 1);
-        assert_eq!(spi_param(false), 0);
-        assert_eq!(spi_param(true), 1);
+    fn spi_params_encode_boolean_for_ui_and_pv_fallback() {
+        assert_eq!(spi_ui_param(false), 0);
+        assert_eq!(spi_ui_param(true), 1);
+        assert_eq!(spi_pv_param(false), None);
+        assert_eq!(spi_pv_param(true), Some(1usize as *mut std::ffi::c_void));
     }
 }

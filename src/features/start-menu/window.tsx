@@ -3,8 +3,17 @@ import { listen } from "@tauri-apps/api/event";
 
 import { clampDock, defaultDock, dockPrefsKey } from "@features/taskbar";
 import { api, desktop } from "@shared/api";
-import type { DockLive, DockPrefs, StartMenuEvent, StartMenuPrefs } from "@shared/model/types";
+import type {
+  DockLive,
+  DockPrefs,
+  StartMenuCatalogSnapshot,
+  StartMenuEvent,
+  StartMenuPin,
+  StartMenuPrefs,
+  StartMenuRecent,
+} from "@shared/model/types";
 import { clampStartMenu, defaultStartMenu, startMenuPrefsKey } from "./model";
+import { mockCatalogSnapshot } from "./pins";
 import { StartMenuCard } from "./start-menu-card";
 
 export function StartMenuScreen() {
@@ -12,9 +21,13 @@ export function StartMenuScreen() {
   const [prefs, setPrefs] = useState<StartMenuPrefs>(defaultStartMenu);
   const [dockPrefs, setDockPrefs] = useState<DockPrefs>(defaultDock);
   const [userName, setUserName] = useState("Камал Муталимов");
+  const [catalog, setCatalog] = useState<StartMenuCatalogSnapshot | null>(() =>
+    live ? null : mockCatalogSnapshot(),
+  );
   const [open, setOpen] = useState(!live);
   const [closing, setClosing] = useState(false);
-  const [seq, setSeq] = useState(0);
+  const [animSeq, setAnimSeq] = useState(0);
+  const [focusSearchNonce, setFocusSearchNonce] = useState(0);
 
   const openRef = useRef(open);
   openRef.current = open;
@@ -22,6 +35,8 @@ export function StartMenuScreen() {
   prefsRef.current = prefs;
   const dockRef = useRef(dockPrefs);
   dockRef.current = dockPrefs;
+  const catalogRef = useRef(catalog);
+  catalogRef.current = catalog;
   const latestSeqRef = useRef(0);
   const closeTimerRef = useRef<number | null>(null);
 
@@ -34,6 +49,17 @@ export function StartMenuScreen() {
         window.clearTimeout(closeTimerRef.current);
         closeTimerRef.current = null;
       }
+    };
+
+    const pullCatalog = (refresh = false) => {
+      void api
+        .startMenuCatalog(refresh)
+        .then((snap) => {
+          if (stop) return;
+          setCatalog(snap);
+          if (snap.userName) setUserName(snap.userName);
+        })
+        .catch(() => undefined);
     };
 
     const pullBoot = (applyOpen: boolean) => {
@@ -61,6 +87,7 @@ export function StartMenuScreen() {
     };
 
     pullBoot(true);
+    pullCatalog(false);
 
     const subPrefs = listen<StartMenuPrefs>("start-menu-prefs", (event) => {
       if (!stop) setPrefs(clampStartMenu(event.payload));
@@ -68,16 +95,38 @@ export function StartMenuScreen() {
     const subDock = listen<DockLive>("dock-prefs", (event) => {
       if (!stop && event.payload?.dock) setDockPrefs(clampDock(event.payload.dock));
     });
+    const subCatalog = listen<StartMenuCatalogSnapshot>("start-menu-catalog", (event) => {
+      if (stop || !event.payload) return;
+      setCatalog(event.payload);
+      if (event.payload.userName) setUserName(event.payload.userName);
+    });
+    const subPins = listen<StartMenuPin[]>("start-menu-pins", (event) => {
+      if (stop || !Array.isArray(event.payload)) return;
+      setCatalog((cur) => (cur ? { ...cur, pins: event.payload } : cur));
+    });
+    const subRecent = listen<StartMenuRecent[]>("start-menu-recent", (event) => {
+      if (stop || !Array.isArray(event.payload)) return;
+      setCatalog((cur) => (cur ? { ...cur, recent: event.payload } : cur));
+    });
     const subOpen = listen<StartMenuEvent>("start-menu-open", (event) => {
       if (stop) return;
       latestSeqRef.current = Math.max(latestSeqRef.current, event.payload.seq);
       if (event.payload.open) {
+        const wasOpen = openRef.current && !closing;
         clearCloseTimer();
         setClosing(false);
-        setSeq(event.payload.seq);
+        if (!wasOpen) {
+          setAnimSeq(event.payload.seq);
+        }
+        if (event.payload.focusSearch) {
+          setFocusSearchNonce((n) => n + 1);
+        }
         openRef.current = true;
         setOpen(true);
         pullBoot(false);
+        if (!catalogRef.current?.loaded) {
+          pullCatalog(false);
+        }
       } else if (openRef.current) {
         clearCloseTimer();
         setClosing(true);
@@ -97,6 +146,9 @@ export function StartMenuScreen() {
       clearCloseTimer();
       void subPrefs.then((drop) => drop());
       void subDock.then((drop) => drop());
+      void subCatalog.then((drop) => drop());
+      void subPins.then((drop) => drop());
+      void subRecent.then((drop) => drop());
       void subOpen.then((drop) => drop());
     };
   }, [live]);
@@ -105,14 +157,31 @@ export function StartMenuScreen() {
 
   return (
     <div className="sm-stage" data-edge={dockPrefs.appsEdge}>
-      <div key={seq} className={`sm-anim${closing ? " is-closing" : ""}`}>
+      <div key={animSeq} className={`sm-anim${closing ? " is-closing" : ""}`}>
         <StartMenuCard
           prefs={prefs}
           dockPrefs={dockPrefs}
+          catalog={catalog}
           userName={userName}
           interactive
+          focusSearchNonce={focusSearchNonce}
           onClose={() => {
             if (live) void api.startMenuClose();
+          }}
+          onLaunch={(id, asAdmin) => api.startMenuLaunch(id, asAdmin)}
+          onOpenLocation={(id) => api.startMenuOpenLocation(id)}
+          onQuickAction={(action) => api.startMenuQuickAction(action)}
+          onChangePins={async (nextPins) => {
+            setCatalog((cur) => (cur ? { ...cur, pins: nextPins } : cur));
+            if (!live) return nextPins;
+            const saved = await api.startMenuSetPins(nextPins);
+            setCatalog((cur) => (cur ? { ...cur, pins: saved } : cur));
+            return saved;
+          }}
+          onChangeAllView={(allView) => {
+            const next = clampStartMenu({ ...prefsRef.current, allView });
+            setPrefs(next);
+            if (live) void api.setStartMenu(next);
           }}
         />
       </div>

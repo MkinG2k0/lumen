@@ -3,6 +3,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AudioDevice,
   ClipboardLayout,
+  DockAppMenuAction,
+  DockAppMenuInfo,
   DockBtDevice,
   DockFlyoutKind,
   DockLangItem,
@@ -16,7 +18,10 @@ import type {
   FeatureId,
   Features,
   StartMenuBoot,
+  StartMenuCatalogSnapshot,
+  StartMenuPin,
   StartMenuPrefs,
+  StartMenuQuickAction,
   UiTheme,
   UpsLink,
   WindowPrefs,
@@ -86,6 +91,26 @@ export const shellApi = {
     desktop() ? call<boolean>("start_menu_toggle") : Promise.resolve(true),
   startMenuClose: () =>
     desktop() ? call<void>("start_menu_close") : Promise.resolve(),
+  startMenuCatalog: (refresh = false) =>
+    desktop()
+      ? call<StartMenuCatalogSnapshot>("start_menu_catalog", { refresh })
+      : Promise.resolve({
+          apps: [],
+          pins: [],
+          recent: [],
+          userName: "Камал Муталимов",
+          loaded: true,
+        }),
+  startMenuSetPins: (pins: StartMenuPin[]) =>
+    desktop() ? call<StartMenuPin[]>("start_menu_set_pins", { pins }) : Promise.resolve(pins),
+  startMenuResetPins: () =>
+    desktop() ? call<StartMenuPin[]>("start_menu_reset_pins") : Promise.resolve([]),
+  startMenuLaunch: (id: string, asAdmin = false) =>
+    desktop() ? call<void>("start_menu_launch", { id, asAdmin }) : Promise.resolve(),
+  startMenuOpenLocation: (id: string) =>
+    desktop() ? call<void>("start_menu_open_location", { id }) : Promise.resolve(),
+  startMenuQuickAction: (action: StartMenuQuickAction) =>
+    desktop() ? call<void>("start_menu_quick_action", { action }) : Promise.resolve(),
   dockBoot: () => call<DockLive>("dock_boot"),
   dockSnapshot: () =>
     desktop() ? call<DockSnapshot>("dock_snapshot") : Promise.resolve(sampleDockSnapshot),
@@ -106,6 +131,32 @@ export const shellApi = {
     desktop()
       ? call<void>("dock_tray_drag_start", { id, source, icon: icon ?? null })
       : Promise.resolve(),
+  dockAppsReorder: (key: string, targetIndex: number) =>
+    desktop() ? call<void>("dock_apps_reorder", { key, targetIndex }) : Promise.resolve(),
+  dockAppsDragging: (active: boolean) =>
+    desktop() ? call<void>("dock_apps_dragging", { active }) : Promise.resolve(),
+  dockAppMenuOpen: (key: string, anchorX: number, anchorY: number) =>
+    desktop()
+      ? call<boolean>("dock_app_menu_open", { key, anchorX, anchorY })
+      : Promise.resolve(true),
+  dockAppMenuInfo: () =>
+    desktop()
+      ? call<DockAppMenuInfo | null>("dock_app_menu_info")
+      : Promise.resolve<DockAppMenuInfo>({
+          orderKey: "pin:explorer",
+          title: "Проводник",
+          icon: "",
+          running: true,
+          pinned: true,
+          minimized: false,
+          maximized: false,
+          canLaunch: true,
+          canRunAsAdmin: true,
+          canOpenLocation: true,
+          canPin: false,
+        }),
+  dockAppMenuAction: (key: string, action: DockAppMenuAction) =>
+    desktop() ? call<void>("dock_app_menu_action", { key, action }) : Promise.resolve(),
   dockPlace: (width: number, height: number, seq: number) =>
     call<number>("dock_place", { width, height, seq }),
   dockReveal: (open: boolean, ms: number) => call<void>("dock_reveal", { open, ms }),

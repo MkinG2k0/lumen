@@ -1,8 +1,8 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{mpsc, OnceLock};
-use std::thread;
+use std::sync::{mpsc, Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use fontdue::{Font, FontSettings};
@@ -40,6 +40,7 @@ const LBUTTON_TIMEOUT: Duration = Duration::from_millis(250);
 
 static STARTED: AtomicBool = AtomicBool::new(false);
 static DRAG_TID: AtomicU32 = AtomicU32::new(0);
+static LIFECYCLE: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RenderKey {
@@ -123,30 +124,50 @@ thread_local! {
 }
 
 pub fn spawn(app: AppHandle) {
-    if STARTED.swap(true, Ordering::SeqCst) {
+    let mut slot = LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_some_and(|handle| !handle.is_finished()) && STARTED.load(Ordering::SeqCst)
+    {
         return;
     }
+    if let Some(old) = slot.take() {
+        let _ = old.join();
+    }
+    STARTED.store(true, Ordering::SeqCst);
     let (ready_tx, ready_rx) = mpsc::channel();
-    let res = thread::Builder::new()
+    let Ok(handle) = thread::Builder::new()
         .name("lumen-zones-drag".into())
-        .spawn(move || pump(app, ready_tx));
-    if res.is_err() {
+        .spawn(move || pump(app, ready_tx))
+    else {
         STARTED.store(false, Ordering::SeqCst);
         return;
-    }
-    if let Ok(tid) = ready_rx.recv_timeout(Duration::from_secs(2)) {
-        DRAG_TID.store(tid, Ordering::Release);
+    };
+    *slot = Some(handle);
+    match ready_rx.recv_timeout(Duration::from_secs(2)) {
+        Ok(tid) if tid != 0 => DRAG_TID.store(tid, Ordering::Release),
+        _ => STARTED.store(false, Ordering::SeqCst),
     }
 }
 
 pub fn shutdown() {
+    let mut slot = LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
     let tid = DRAG_TID.swap(0, Ordering::SeqCst);
     if tid != 0 {
         unsafe {
             let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
         }
     }
+    if let Some(handle) = slot.take() {
+        let _ = handle.join();
+    }
     STARTED.store(false, Ordering::SeqCst);
+}
+
+pub fn sync(app: AppHandle, active: bool) {
+    if active {
+        spawn(app);
+    } else {
+        shutdown();
+    }
 }
 
 unsafe extern "system" fn overlay_wndproc(
@@ -284,7 +305,7 @@ fn pump(app: AppHandle, ready_tx: mpsc::Sender<u32>) {
     ENGINE.with(|cell| {
         *cell.borrow_mut() = None;
     });
-    DRAG_TID.store(0, Ordering::Release);
+    let _ = DRAG_TID.compare_exchange(tid, 0, Ordering::Release, Ordering::Relaxed);
     STARTED.store(false, Ordering::SeqCst);
 }
 

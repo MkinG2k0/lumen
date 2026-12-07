@@ -20,8 +20,8 @@ use features::system::{dispatcher, stats};
 use features::translate::{capture, screen as screen_translate, text as translate};
 use shell::{autostart, dock, hotkeys, taskbar, window, winkey};
 
-pub fn maybe_run_taskbar_guardian() -> bool {
-    shell::taskbar::maybe_run_guardian()
+pub fn maybe_run_guardian() -> bool {
+    shell::guardian::maybe_run_guardian()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -169,6 +169,7 @@ pub fn run() {
             }
 
             {
+                shell::start_guard::init(app.handle().clone());
                 let tap_handle = app.handle().clone();
                 winkey::set_on_tap(move || {
                     let handle = tap_handle.clone();
@@ -210,7 +211,6 @@ pub fn run() {
             debug::note("info", format!("старт Lumen {}", env!("CARGO_PKG_VERSION")));
             clipboard::spawn(app.handle().clone());
             audio::spawn(app.handle().clone());
-            zones::spawn(app.handle().clone());
             stats::spawn(app.handle().clone());
             ups::spawn(app.handle().clone());
             panel::spawn(app.handle().clone());
@@ -335,6 +335,11 @@ pub fn run() {
             shell::dock::commands::dock_tray_click,
             shell::dock::commands::dock_tray_action,
             shell::dock::commands::dock_tray_move,
+            shell::dock::commands::dock_apps_reorder,
+            shell::dock::commands::dock_apps_dragging,
+            shell::dock::commands::dock_app_menu_open,
+            shell::dock::commands::dock_app_menu_info,
+            shell::dock::commands::dock_app_menu_action,
             shell::dock::tray_drag::dock_tray_drag_start,
             shell::dock::commands::dock_place,
             shell::dock::commands::dock_reveal,
@@ -349,6 +354,12 @@ pub fn run() {
             shell::dock::start_menu::set_start_menu,
             shell::dock::start_menu::start_menu_toggle,
             shell::dock::start_menu::start_menu_close,
+            shell::dock::start_menu::start_menu_catalog,
+            shell::dock::start_menu::start_menu_set_pins,
+            shell::dock::start_menu::start_menu_reset_pins,
+            shell::dock::start_menu::start_menu_launch,
+            shell::dock::start_menu::start_menu_open_location,
+            shell::dock::start_menu::start_menu_quick_action,
             shell::dock::preview_win::dock_preview_show,
             shell::dock::preview_win::dock_preview_hide,
             shell::dock::lang::dock_lang_list,
@@ -388,33 +399,25 @@ pub fn run() {
             tauri::RunEvent::Ready => {
                 if let Some(state) = app.try_state::<AppState>() {
                     let prefs = guard(&state.prefs).clone();
-                    let show = prefs.taskbar_shown;
-                    let block_menu = !prefs.win_menu;
+                    let show = shell::effective_taskbar_shown(&prefs);
+                    let block_menu = shell::effective_block_win_menu(&prefs);
                     let root = state.root.clone();
                     taskbar::boot(&root, show);
-                    zones::boot(zones::is_active(&prefs));
+                    zones::boot(app, &root, zones::is_active(&prefs));
                     dock::sync(app, &prefs);
                     if block_menu {
                         if let Err(err) = winkey::set_blocked(true) {
                             debug::note("error", format!("меню Win: {err}"));
                         }
+                        dock::start_menu::warmup(app.clone());
                     }
                 }
             }
             tauri::RunEvent::ExitRequested { .. } => {
-                winkey::restore_on_exit();
-                zones::shutdown();
-                dock::start_menu::hide_immediate(app);
-                taskbar::restore_on_exit();
+                shell::shutdown_all(app);
             }
             tauri::RunEvent::Exit => {
-                winkey::shutdown();
-                zones::shutdown();
-                dock::start_menu::hide_immediate(app);
-                dock::preview_win::shutdown();
-                dock::tray_drag::cancel();
-                dock::tray::stop();
-                taskbar::restore_on_exit();
+                shell::shutdown_all(app);
             }
             _ => {}
         });

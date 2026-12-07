@@ -57,7 +57,60 @@ export type StartMenuBoot = {
 export type StartMenuEvent = {
   open: boolean;
   seq: number;
+  focusSearch?: boolean;
 };
+
+export type StartMenuApp = {
+  id: string;
+  name: string;
+  icon: string;
+  categoryId: string;
+  category: string;
+  canRunAsAdmin: boolean;
+  canOpenLocation: boolean;
+};
+
+export type StartMenuPin =
+  | {
+      kind: "app";
+      appId: string;
+    }
+  | {
+      kind: "folder";
+      id: string;
+      name: string;
+      appIds: string[];
+    };
+
+export type StartMenuRecent = {
+  id: string;
+  name: string;
+  detail: string;
+  icon: string;
+  kind: "app" | "file" | "folder";
+  timestamp: number;
+};
+
+export type StartMenuCatalogSnapshot = {
+  apps: StartMenuApp[];
+  pins: StartMenuPin[];
+  recent: StartMenuRecent[];
+  userName: string;
+  loaded: boolean;
+};
+
+export type StartMenuQuickAction =
+  | "explorer"
+  | "downloads"
+  | "documents"
+  | "pictures"
+  | "settings"
+  | "account-settings"
+  | "lock"
+  | "signout"
+  | "sleep"
+  | "shutdown"
+  | "restart";
 
 export type DockPrefs = {
   enabled: boolean;
@@ -103,6 +156,7 @@ export type DockApp = {
   icon: string;
   active: boolean;
   launch?: string;
+  orderKey?: string;
 };
 
 export type DockTray = {
@@ -128,7 +182,32 @@ export type DockLive = {
   dock: DockPrefs;
 };
 
-export type DockFlyoutKind = "lang" | "tray" | "calendar" | "quick" | "ups";
+export type DockFlyoutKind = "lang" | "tray" | "calendar" | "quick" | "ups" | "app-menu";
+
+export type DockAppMenuAction =
+  | "open"
+  | "run_admin"
+  | "open_location"
+  | "pin"
+  | "unpin"
+  | "minimize"
+  | "restore"
+  | "maximize"
+  | "close";
+
+export type DockAppMenuInfo = {
+  orderKey: string;
+  title: string;
+  icon: string;
+  running: boolean;
+  pinned: boolean;
+  minimized: boolean;
+  maximized: boolean;
+  canLaunch: boolean;
+  canRunAsAdmin: boolean;
+  canOpenLocation: boolean;
+  canPin: boolean;
+};
 
 export type UpsStatus = {
   charge: number;
@@ -572,7 +651,7 @@ export type ZonesPrefs = {
 };
 
 export const DEFAULT_ZONES_PREFS: ZonesPrefs = {
-  enabled: true,
+  enabled: false,
   layout: "grid-no-space",
   mode: "ghost",
   ghostStyle: "blur",

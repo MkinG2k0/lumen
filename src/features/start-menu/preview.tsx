@@ -1,16 +1,20 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
-import type { DockPrefs, StartMenuPrefs } from "@shared/model/types";
+import type { DockPrefs, StartMenuCatalogSnapshot, StartMenuPrefs } from "@shared/model/types";
 import { StartMenuCard } from "./start-menu-card";
 
 export function StartMenuPreview({
   prefs,
   dockPrefs,
   section,
+  catalog = null,
+  userName,
 }: {
   prefs: StartMenuPrefs;
   dockPrefs: DockPrefs;
   section: "pinned" | "all";
+  catalog?: StartMenuCatalogSnapshot | null;
+  userName?: string;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const cardWrapRef = useRef<HTMLDivElement>(null);
@@ -62,6 +66,8 @@ export function StartMenuPreview({
           <StartMenuCard
             prefs={prefs}
             dockPrefs={dockPrefs}
+            catalog={catalog}
+            userName={userName}
             interactive={false}
             previewSection={section}
           />

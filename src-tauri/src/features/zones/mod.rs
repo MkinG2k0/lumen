@@ -532,7 +532,7 @@ pub fn set_zones(
         (was, now, snapshot)
     };
     if was_active != now_active {
-        win_snap::sync(now_active);
+        sync(&app, &state.root, now_active);
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || crate::shell::hotkeys::apply(&handle));
     }
@@ -554,12 +554,17 @@ pub fn zones_fancyzones_layouts() -> Result<Vec<layout::FancyZonesLayout>, Strin
     layout::load_fancyzones_layouts()
 }
 
-pub fn boot(active: bool) {
-    win_snap::sync(active);
+pub fn boot(app: &AppHandle, root: &Path, active: bool) {
+    win_snap::boot(root, active);
+    drag::sync(app.clone(), active);
 }
 
-pub fn spawn(app: AppHandle) {
-    drag::spawn(app);
+pub fn sync(app: &AppHandle, root: &Path, active: bool) {
+    win_snap::sync(root, active);
+    drag::sync(app.clone(), active);
+    if !active {
+        ghost::shutdown();
+    }
 }
 
 pub fn shutdown() {

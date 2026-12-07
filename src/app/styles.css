@@ -683,7 +683,9 @@ html.dock-win .dock.is-blur {
 
 .dock-app {
   padding: 0 5px;
-  animation: dock-item-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
 }
 
 .dock-app img,

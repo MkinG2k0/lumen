@@ -1,6 +1,7 @@
 //! Кнопки своего тулбара повторяют панель Windows, а не все верхние окна.
 //! Закреплённые без окна остаются на месте.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use windows::core::Interface;
@@ -14,8 +15,10 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::Shell::{IShellLinkW, SHGetFileInfoW, SHFILEINFOW, SHGFI_DISPLAYNAME, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::FindWindowExW;
 
-use super::icons::{cached_icon, expand_env_vars, file_icon_cached, icon_at, shell_icon};
-use super::DockApp;
+use super::icons::{cached_icon, expand_env_vars, file_icon_cached, icon_at, is_frame_host, shell_icon};
+use super::win32::parse_hwnd;
+use super::{AppTarget, DockApp};
+use crate::core::models::DockCustomPin;
 
 pub struct OpenWindow {
     pub hwnd: String,
@@ -23,6 +26,14 @@ pub struct OpenWindow {
     pub icon: String,
     pub active: bool,
     pub exe: String,
+}
+
+pub(crate) fn pin_order_key(id: &str) -> String {
+    format!("pin:{}", id.trim().to_ascii_lowercase())
+}
+
+pub(crate) fn hwnd_order_key(hwnd: &str) -> String {
+    format!("hwnd:{}", hwnd.trim().to_ascii_lowercase())
 }
 
 impl OpenWindow {
@@ -33,6 +44,18 @@ impl OpenWindow {
             icon: self.icon.clone(),
             active: self.active,
             launch: String::new(),
+            order_key: hwnd_order_key(&self.hwnd),
+        }
+    }
+
+    fn to_app_for_pin(&self, pin_id: &str) -> DockApp {
+        DockApp {
+            hwnd: self.hwnd.clone(),
+            title: self.title.clone(),
+            icon: self.icon.clone(),
+            active: self.active,
+            launch: String::new(),
+            order_key: pin_order_key(pin_id),
         }
     }
 }
@@ -42,16 +65,141 @@ pub struct TaskLabel {
     pub running: bool,
 }
 
-pub fn arrange(open: Vec<OpenWindow>) -> Vec<DockApp> {
+pub(crate) struct ArrangeResult {
+    pub apps: Vec<DockApp>,
+    pub targets: HashMap<String, AppTarget>,
+}
+
+pub(crate) fn make_custom_pin_id(title: &str, path: &str, existing: &[String]) -> String {
+    let base_raw = stem_of(path);
+    let source = if base_raw.is_empty() {
+        title.to_ascii_lowercase()
+    } else {
+        base_raw
+    };
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in source.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch);
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    let base = if slug.is_empty() {
+        "custom-app".to_string()
+    } else {
+        format!("custom-{slug}")
+    };
+    let taken: HashSet<String> = existing.iter().map(|s| s.to_ascii_lowercase()).collect();
+    if !taken.contains(&base) {
+        return base;
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{base}-{n}");
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+pub(crate) fn friendly_app_title(title: &str, exe_path: &str) -> String {
+    if !exe_path.trim().is_empty() && !is_frame_host(exe_path) {
+        let path = Path::new(exe_path);
+        if let Some(name) = display_name(path) {
+            let trimmed = name
+                .trim()
+                .strip_suffix(".exe")
+                .or_else(|| name.trim().strip_suffix(".EXE"))
+                .unwrap_or(name.trim());
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if !stem.is_empty() {
+            return stem.to_string();
+        }
+    }
+    title.trim().to_string()
+}
+
+pub(crate) fn find_matching_windows_pin_key(exe_path: &str, unpinned: &[String]) -> Option<String> {
+    if exe_path.trim().is_empty() || unpinned.is_empty() {
+        return None;
+    }
+    let unpinned_set: HashSet<String> = unpinned.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let pins = pinned_ordered(&[]);
+    for pin in pins {
+        let key = pin_order_key(&pin.id);
+        if !unpinned_set.contains(&key) {
+            continue;
+        }
+        if let Some(target) = pin.target.as_deref() {
+            if paths_eq(target, exe_path) || stems_eq(target, exe_path) {
+                return Some(key);
+            }
+        }
+    }
+    None
+}
+
+fn arrange_with_pins(
+    open: Vec<OpenWindow>,
+    mut pins: Vec<Pin>,
+    blob: &[u8],
+    buttons: Option<Vec<TaskLabel>>,
+    custom_pins: &[DockCustomPin],
+    unpinned: &[String],
+) -> ArrangeResult {
     let open: Vec<OpenWindow> = open
         .into_iter()
         .filter(|window| !is_find_exe(&window.exe))
         .collect();
-    let blob = taskband_favorites();
-    let pins = pinned_ordered(&blob);
-    let buttons = taskbar_buttons();
+    let unpinned_set: HashSet<String> = unpinned.iter().map(|s| s.to_ascii_lowercase()).collect();
+    pins.retain(|pin| !unpinned_set.contains(&pin_order_key(&pin.id)));
+
+    let mut seen_pin_keys: HashSet<String> = pins.iter().map(|p| pin_order_key(&p.id)).collect();
+    for (idx, cp) in custom_pins.iter().enumerate() {
+        let p = Path::new(&cp.path);
+        if !p.exists() {
+            continue;
+        }
+        let key = pin_order_key(&cp.id);
+        if !seen_pin_keys.insert(key) {
+            continue;
+        }
+        let icon = pin_icon(p, &cp.title, Some(&cp.path), None);
+        let mut names = names_of(&cp.title);
+        let stem = stem_of(&cp.path);
+        if !stem.is_empty() && !names.iter().any(|n| n == &stem) {
+            names.push(stem);
+        }
+        pins.push(Pin {
+            id: cp.id.clone(),
+            path: cp.path.clone(),
+            icon,
+            title: cp.title.clone(),
+            names,
+            target: Some(cp.path.clone()),
+            rank: Some(1_500_000 + idx),
+            custom: true,
+        });
+    }
+
     let mut used = vec![false; open.len()];
     let mut rows: Vec<(usize, usize, DockApp)> = Vec::new();
+    let mut targets: HashMap<String, AppTarget> = HashMap::new();
+
     for (index, pin) in pins.iter().enumerate() {
         let rank = pin.rank.unwrap_or(1_000_000 + index);
         let avoid = buttons.as_ref().map(|list| {
@@ -60,41 +208,120 @@ pub fn arrange(open: Vec<OpenWindow>) -> Vec<DockApp> {
                 .map(|button| button.name.clone())
                 .collect::<Vec<_>>()
         });
-        let app = take_best(
+        let matched = take_best(
             &pin.names,
             pin.target.as_deref(),
             avoid.as_deref().unwrap_or(&[]),
             &open,
             &mut used,
-        )
-        .map(|slot| open[slot].to_app())
-        .unwrap_or_else(|| pin.to_app());
+        );
+        let (app, target) = if let Some(slot) = matched {
+            let win = &open[slot];
+            let app = win.to_app_for_pin(&pin.id);
+            let hwnd_usize = parse_hwnd(&win.hwnd).map(|h| h.0 as usize);
+            let exe_path = (!win.exe.is_empty() && !is_frame_host(&win.exe))
+                .then(|| win.exe.clone())
+                .or_else(|| pin.target.clone())
+                .or_else(|| pin.custom.then(|| pin.path.clone()));
+            let target = AppTarget {
+                order_key: app.order_key.clone(),
+                hwnd: hwnd_usize,
+                title: pin.title.clone(),
+                icon: app.icon.clone(),
+                exe_path,
+                lnk_path: (!pin.custom).then(|| pin.path.clone()),
+                pinned: true,
+                pin_id: Some(pin.id.clone()),
+                custom_pin: pin.custom,
+            };
+            (app, target)
+        } else {
+            let app = pin.to_app();
+            let target = AppTarget {
+                order_key: app.order_key.clone(),
+                hwnd: None,
+                title: pin.title.clone(),
+                icon: app.icon.clone(),
+                exe_path: pin
+                    .target
+                    .clone()
+                    .or_else(|| pin.custom.then(|| pin.path.clone())),
+                lnk_path: (!pin.custom).then(|| pin.path.clone()),
+                pinned: true,
+                pin_id: Some(pin.id.clone()),
+                custom_pin: pin.custom,
+            };
+            (app, target)
+        };
+        targets.insert(target.order_key.clone(), target);
         rows.push((rank, index, app));
     }
+
     if let Some(buttons) = buttons {
         for (index, button) in buttons.into_iter().enumerate() {
             if is_find_name(&button.name) || pins.iter().any(|pin| pin.matches(&button.name)) {
                 continue;
             }
-            if !button.running && pin_rank(&blob, &button.name).is_none() {
+            if !button.running && pin_rank(blob, &button.name).is_none() {
                 continue;
             }
             let Some(slot) = take_best(&[button.name.clone()], None, &[], &open, &mut used) else {
                 continue;
             };
-            let rank = pin_rank(&blob, &button.name).unwrap_or(2_000_000 + index);
-            rows.push((rank, 1_000 + index, open[slot].to_app()));
+            let win = &open[slot];
+            let rank = pin_rank(blob, &button.name).unwrap_or(2_000_000 + index);
+            let app = win.to_app();
+            let target = AppTarget {
+                order_key: app.order_key.clone(),
+                hwnd: parse_hwnd(&win.hwnd).map(|h| h.0 as usize),
+                title: friendly_app_title(&win.title, &win.exe),
+                icon: app.icon.clone(),
+                exe_path: (!win.exe.is_empty()).then(|| win.exe.clone()),
+                lnk_path: None,
+                pinned: false,
+                pin_id: None,
+                custom_pin: false,
+            };
+            targets.insert(target.order_key.clone(), target);
+            rows.push((rank, 1_000 + index, app));
         }
     } else {
-        for (index, window) in open.iter().enumerate() {
+        for (index, win) in open.iter().enumerate() {
             if used[index] {
                 continue;
             }
-            rows.push((3_000_000 + index, index, window.to_app()));
+            let app = win.to_app();
+            let target = AppTarget {
+                order_key: app.order_key.clone(),
+                hwnd: parse_hwnd(&win.hwnd).map(|h| h.0 as usize),
+                title: friendly_app_title(&win.title, &win.exe),
+                icon: app.icon.clone(),
+                exe_path: (!win.exe.is_empty()).then(|| win.exe.clone()),
+                lnk_path: None,
+                pinned: false,
+                pin_id: None,
+                custom_pin: false,
+            };
+            targets.insert(target.order_key.clone(), target);
+            rows.push((3_000_000 + index, index, app));
         }
     }
     rows.sort_by_key(|row| (row.0, row.1));
-    rows.into_iter().map(|row| row.2).collect()
+    ArrangeResult {
+        apps: rows.into_iter().map(|row| row.2).collect(),
+        targets,
+    }
+}
+
+pub(crate) fn arrange(
+    open: Vec<OpenWindow>,
+    custom_pins: &[DockCustomPin],
+    unpinned: &[String],
+) -> ArrangeResult {
+    let blob = taskband_favorites();
+    let pins = pinned_ordered(&blob);
+    let buttons = taskbar_buttons();
+    arrange_with_pins(open, pins, &blob, buttons, custom_pins, unpinned)
 }
 
 fn take_best(
@@ -290,6 +517,7 @@ struct Pin {
     names: Vec<String>,
     target: Option<String>,
     rank: Option<usize>,
+    custom: bool,
 }
 
 impl Pin {
@@ -304,6 +532,7 @@ impl Pin {
             icon: self.icon.clone(),
             active: false,
             launch: self.path.clone(),
+            order_key: pin_order_key(&self.id),
         }
     }
 }
@@ -357,6 +586,7 @@ fn pinned_ordered(blob: &[u8]) -> Vec<Pin> {
             icon,
             target,
             rank,
+            custom: false,
         });
     }
     pins.sort_by(|left, right| {
@@ -677,5 +907,78 @@ mod tests {
         );
         assert!(same_app("Проводник", "File Explorer"));
         assert!(match_score("Cursor", "Grok Build Agents", r"C:\cursor\Cursor.exe") >= 50);
+    }
+
+    #[test]
+    fn custom_pin_id_slugifies_and_deduplicates() {
+        let id1 = super::make_custom_pin_id("Telegram Desktop", r"C:\Apps\Telegram.exe", &[]);
+        assert_eq!(id1, "custom-telegram");
+
+        let id2 = super::make_custom_pin_id(
+            "Telegram Desktop",
+            r"C:\Apps\Telegram.exe",
+            &["custom-telegram".into()],
+        );
+        assert_eq!(id2, "custom-telegram-2");
+
+        let id3 = super::make_custom_pin_id("App", "", &[]);
+        assert_eq!(id3, "custom-app");
+    }
+
+    #[test]
+    fn arrange_filters_unpinned_windows_pins_and_includes_existing_custom_pins() {
+        let dir = std::env::temp_dir().join(format!("lumen-pins-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let custom_exe = dir.join("MyTool.exe");
+        std::fs::write(&custom_exe, b"mz").unwrap();
+        let missing_exe = dir.join("Missing.exe");
+
+        let win_pins = vec![
+            super::Pin {
+                id: "Browser".into(),
+                path: r"C:\Fake\Browser.lnk".into(),
+                icon: String::new(),
+                title: "Browser".into(),
+                names: vec!["browser".into()],
+                target: Some(r"C:\Fake\browser.exe".into()),
+                rank: Some(0),
+                custom: false,
+            },
+            super::Pin {
+                id: "HiddenWinPin".into(),
+                path: r"C:\Fake\Hidden.lnk".into(),
+                icon: String::new(),
+                title: "Hidden".into(),
+                names: vec!["hidden".into()],
+                target: Some(r"C:\Fake\hidden.exe".into()),
+                rank: Some(4),
+                custom: false,
+            },
+        ];
+
+        let custom_pins = vec![
+            super::DockCustomPin {
+                id: "custom-mytool".into(),
+                title: "MyTool".into(),
+                path: custom_exe.to_string_lossy().into_owned(),
+            },
+            super::DockCustomPin {
+                id: "custom-missing".into(),
+                title: "Missing".into(),
+                path: missing_exe.to_string_lossy().into_owned(),
+            },
+        ];
+
+        let unpinned = vec!["pin:hiddenwinpin".to_string()];
+        let res = super::arrange_with_pins(vec![], win_pins, &[], None, &custom_pins, &unpinned);
+
+        let keys: Vec<&str> = res.apps.iter().map(|a| a.order_key.as_str()).collect();
+        assert_eq!(keys, vec!["pin:browser", "pin:custom-mytool"]);
+        assert!(res.targets.contains_key("pin:browser"));
+        assert!(res.targets["pin:custom-mytool"].custom_pin);
+        assert!(!res.targets["pin:browser"].custom_pin);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

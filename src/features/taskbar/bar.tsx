@@ -1,6 +1,15 @@
-import { Fragment, useEffect, useState, type CSSProperties, type Ref } from "react";
+import {
+  Fragment,
+  useEffect,
+  useState,
+  type CSSProperties,
+  type Ref,
+  type RefObject,
+} from "react";
+import { Reorder } from "motion/react";
 
 import type { DockApp, DockFlyoutKind, DockPrefs, DockSnapshot, UpsStatus } from "@shared/model/types";
+import { APP_REORDER_SPRING, appOrderKey } from "./apps-dnd";
 import { dockParts, formatDockDate, formatDockTime } from "./model";
 import { deriveDockThemeVars } from "./themes";
 import { beginTrayPointerDrag } from "./tray-dnd";
@@ -20,14 +29,20 @@ type Props = {
   side?: boolean;
   activeFlyout?: DockFlyoutKind | null;
   barRef?: Ref<HTMLDivElement>;
+  appsRef?: RefObject<HTMLDivElement | null>;
   trayRef?: Ref<HTMLDivElement>;
   chevronRef?: Ref<HTMLButtonElement>;
   trayDrag?: DockTrayDragState | null;
+  draggingAppKey?: string | null;
   onActivate?: (hwnd: string, active: boolean) => void;
   onLaunch?: (path: string) => void;
   onClose?: (hwnd: string) => void;
   onAppHover?: (app: DockApp, anchorX: number, anchorY: number) => void;
   onAppLeave?: () => void;
+  onAppContextMenu?: (app: DockApp, anchorX: number, anchorY: number) => void;
+  onAppReorder?: (nextKeys: string[]) => void;
+  onAppDragStart?: (key: string) => void;
+  onAppDragEnd?: (key: string) => void;
   onStart?: () => void;
   onSearch?: () => void;
   onTray?: (id: string) => void;
@@ -52,14 +67,20 @@ export function DockBar({
   side = false,
   activeFlyout = null,
   barRef,
+  appsRef,
   trayRef,
   chevronRef,
   trayDrag = null,
+  draggingAppKey = null,
   onActivate,
   onLaunch,
   onClose,
   onAppHover,
   onAppLeave,
+  onAppContextMenu,
+  onAppReorder,
+  onAppDragStart,
+  onAppDragEnd,
   onStart,
   onSearch,
   onTray,
@@ -102,6 +123,7 @@ export function DockBar({
       ref={barRef}
       className={`dock${prefs.blur ? " is-blur" : ""}${interactive ? "" : " is-preview"}${side ? " is-side" : ""}${role === "tools" ? " is-tools" : ""}`}
       style={dockStyle}
+      onContextMenu={(event) => event.preventDefault()}
     >
       {parts.map((part, index) => (
         <Fragment key={part}>
@@ -133,43 +155,126 @@ export function DockBar({
             </span>
           ) : null}
           {part === "apps" ? (
-            <div className="dock-apps">
-              {snapshot.apps.map((app) => {
-                const pinnedOnly = app.hwnd.startsWith("pin:");
-                const running = !pinnedOnly;
-                return (
-                  <button
-                    key={app.hwnd}
-                    type="button"
-                    className={`dock-app${running ? " is-running" : ""}${app.active ? " is-active" : ""}`}
-                    title={running && prefs.preview && interactive ? undefined : app.title}
-                    aria-label={app.title}
-                    onMouseEnter={(event) => {
-                      if (!running || !prefs.preview || !onAppHover) return;
-                      const rect = event.currentTarget.getBoundingClientRect();
-                      onAppHover(app, rect.left + rect.width / 2, rect.top + rect.height / 2);
-                    }}
-                    onMouseLeave={() => {
-                      if (running) onAppLeave?.();
-                    }}
-                    onClick={() => {
-                      if (pinnedOnly) onLaunch?.(app.launch ?? "");
-                      else onActivate?.(app.hwnd, app.active);
-                    }}
-                    onAuxClick={(event) => {
-                      if (event.button === 1 && !pinnedOnly) onClose?.(app.hwnd);
-                    }}
-                  >
-                    {app.icon ? (
-                      <img src={app.icon} alt="" draggable={false} />
-                    ) : (
-                      <span className="dock-fallback">{app.title.slice(0, 1)}</span>
-                    )}
-                    {running ? <span className="dock-indicator" aria-hidden="true" /> : null}
-                  </button>
-                );
-              })}
-            </div>
+            interactive && onAppReorder && snapshot.apps.length > 1 ? (
+              <Reorder.Group
+                ref={appsRef}
+                as="div"
+                axis={side ? "y" : "x"}
+                values={snapshot.apps.map(appOrderKey)}
+                onReorder={onAppReorder}
+                className="dock-apps"
+              >
+                {snapshot.apps.map((app) => {
+                  const pinnedOnly = app.hwnd.startsWith("pin:");
+                  const running = !pinnedOnly;
+                  const key = appOrderKey(app);
+                  const isDragged = draggingAppKey === key;
+                  const dragIconStyle = isDragged ? { transform: "scale(1.06)" } : undefined;
+                  return (
+                    <Reorder.Item
+                      as="button"
+                      key={key}
+                      value={key}
+                      type="button"
+                      data-app-key={key}
+                      dragConstraints={appsRef}
+                      dragElastic={0.08}
+                      layout="position"
+                      transition={APP_REORDER_SPRING}
+                      whileDrag={{ scale: 1.04, zIndex: 20, cursor: "grabbing" }}
+                      onDragStart={() => onAppDragStart?.(key)}
+                      onDragEnd={() => onAppDragEnd?.(key)}
+                      className={`dock-app select-none${running ? " is-running" : ""}${app.active ? " is-active" : ""}`}
+                      style={isDragged ? { zIndex: 20 } : undefined}
+                      title={
+                        draggingAppKey || (running && prefs.preview && interactive)
+                          ? undefined
+                          : app.title
+                      }
+                      aria-label={app.title}
+                      onMouseEnter={(event) => {
+                        if (draggingAppKey || !running || !prefs.preview || !onAppHover) return;
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        onAppHover(app, rect.left + rect.width / 2, rect.top + rect.height / 2);
+                      }}
+                      onMouseLeave={() => {
+                        if (running) onAppLeave?.();
+                      }}
+                      onClick={() => {
+                        if (pinnedOnly) onLaunch?.(app.launch ?? "");
+                        else onActivate?.(app.hwnd, app.active);
+                      }}
+                      onAuxClick={(event) => {
+                        if (event.button === 1 && !pinnedOnly) onClose?.(app.hwnd);
+                      }}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (draggingAppKey || !onAppContextMenu) return;
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        onAppContextMenu(app, rect.left + rect.width / 2, rect.top + rect.height / 2);
+                      }}
+                    >
+                      {app.icon ? (
+                        <img src={app.icon} alt="" draggable={false} style={dragIconStyle} />
+                      ) : (
+                        <span className="dock-fallback" style={dragIconStyle}>
+                          {app.title.slice(0, 1)}
+                        </span>
+                      )}
+                      {running ? <span className="dock-indicator" aria-hidden="true" /> : null}
+                    </Reorder.Item>
+                  );
+                })}
+              </Reorder.Group>
+            ) : (
+              <div ref={appsRef} className="dock-apps">
+                {snapshot.apps.map((app) => {
+                  const pinnedOnly = app.hwnd.startsWith("pin:");
+                  const running = !pinnedOnly;
+                  const key = appOrderKey(app);
+                  return (
+                    <button
+                      key={key}
+                      data-app-key={key}
+                      type="button"
+                      className={`dock-app select-none${running ? " is-running" : ""}${app.active ? " is-active" : ""}`}
+                      title={running && prefs.preview && interactive ? undefined : app.title}
+                      aria-label={app.title}
+                      onMouseEnter={(event) => {
+                        if (!running || !prefs.preview || !onAppHover) return;
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        onAppHover(app, rect.left + rect.width / 2, rect.top + rect.height / 2);
+                      }}
+                      onMouseLeave={() => {
+                        if (running) onAppLeave?.();
+                      }}
+                      onClick={() => {
+                        if (pinnedOnly) onLaunch?.(app.launch ?? "");
+                        else onActivate?.(app.hwnd, app.active);
+                      }}
+                      onAuxClick={(event) => {
+                        if (event.button === 1 && !pinnedOnly) onClose?.(app.hwnd);
+                      }}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (!onAppContextMenu) return;
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        onAppContextMenu(app, rect.left + rect.width / 2, rect.top + rect.height / 2);
+                      }}
+                    >
+                      {app.icon ? (
+                        <img src={app.icon} alt="" draggable={false} />
+                      ) : (
+                        <span className="dock-fallback">{app.title.slice(0, 1)}</span>
+                      )}
+                      {running ? <span className="dock-indicator" aria-hidden="true" /> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            )
           ) : null}
           {part === "tray" ? (
             <div

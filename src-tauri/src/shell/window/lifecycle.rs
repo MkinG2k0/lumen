@@ -483,9 +483,7 @@ pub fn install_tray(app: &AppHandle) -> tauri::Result<()> {
             "clipboard" => open(app, "clipboard"),
             "audio" => open_audio(app),
             "quit" => {
-                crate::shell::winkey::restore_on_exit();
-                crate::shell::dock::start_menu::hide_immediate(app);
-                crate::shell::taskbar::restore_on_exit();
+                crate::shell::shutdown_all(app);
                 app.exit(0);
             }
             _ => {}

@@ -615,7 +615,7 @@ fn normalize_zones_ghost_style(value: &str) -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ZonesPrefs {
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default = "default_zones_layout")]
     pub layout: String,
@@ -652,7 +652,7 @@ pub struct ZonesPrefs {
 impl Default for ZonesPrefs {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             layout: default_zones_layout(),
             mode: default_zones_mode(),
             ghost_style: default_zones_ghost_style(),
@@ -696,6 +696,14 @@ impl ZonesPrefs {
         self.easing = normalize_zones_easing(&self.easing);
         self
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockCustomPin {
+    pub id: String,
+    pub title: String,
+    pub path: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -769,6 +777,15 @@ pub struct WindowPrefs {
     /// Порядок значков трея (список устойчивых ключей).
     #[serde(default)]
     pub dock_tray_order: Vec<String>,
+    /// Порядок закреплённых значков приложений на тулбаре (устойчивые ключи `pin:<id>`).
+    #[serde(default)]
+    pub dock_app_order: Vec<String>,
+    /// Приложения, закреплённые пользователем в тулбаре Lumen (не меняют папку TaskBar Windows).
+    #[serde(default)]
+    pub dock_pinned_extra: Vec<DockCustomPin>,
+    /// Ключи `pin:<id>` штатных закреплений Windows, откреплённых пользователем в тулбаре Lumen.
+    #[serde(default)]
+    pub dock_unpinned: Vec<String>,
     /// Настройки плавного перемещения окон по зонам.
     #[serde(default)]
     pub zones: ZonesPrefs,
@@ -809,6 +826,9 @@ impl Default for WindowPrefs {
             welcomed: false,
             dock_tray_visibility: std::collections::HashMap::new(),
             dock_tray_order: Vec::new(),
+            dock_app_order: Vec::new(),
+            dock_pinned_extra: Vec::new(),
+            dock_unpinned: Vec::new(),
             zones: ZonesPrefs::default(),
             zones_hotkeys_v2: true,
         }

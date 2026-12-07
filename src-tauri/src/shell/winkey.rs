@@ -5,12 +5,12 @@
 //! Хук висит на процессе, когда включено кастомное меню «Пуск» или активны
 //! Win-хоткеи зон.
 
-use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU8, Ordering};
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -19,8 +19,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN,
-    VK_SHIFT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU,
+    VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW,
@@ -32,7 +32,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// Неназначенная клавиша. Гасит одиночный тап после отменённого аккорда (например, Win+Shift или Win+Arrow).
 const DUMMY_VK: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 const WM_WAKE: u32 = WM_APP + 1;
-const SELF_TAG: usize = 0x4C55_4D57;
+pub(crate) const SELF_TAG: usize = 0x4C55_4D57;
+
+const WIN_RELEASE_BOUNCE_MS: u64 = 15;
+const WIN_BOUNCE_UP_MS: u64 = 40;
+const STALE_PENDING_MS: u64 = 1200;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChordBinding {
@@ -64,9 +68,11 @@ struct KeyState {
     lwin: WinState,
     rwin: WinState,
     consumed_vk: Option<u32>,
+    consumed_ctrl_esc: bool,
     inj_lwin: WinState,
     inj_rwin: WinState,
     inj_consumed_vk: Option<u32>,
+    inj_chord_used: bool,
 }
 
 impl KeyState {
@@ -75,11 +81,57 @@ impl KeyState {
             lwin: WinState::Up,
             rwin: WinState::Up,
             consumed_vk: None,
+            consumed_ctrl_esc: false,
             inj_lwin: WinState::Up,
             inj_rwin: WinState::Up,
             inj_consumed_vk: None,
+            inj_chord_used: false,
         }
     }
+
+    const fn any_win_active(self) -> bool {
+        !matches!(self.lwin, WinState::Up)
+            || !matches!(self.rwin, WinState::Up)
+            || self.consumed_vk.is_some()
+            || self.consumed_ctrl_esc
+            || !matches!(self.inj_lwin, WinState::Up)
+            || !matches!(self.inj_rwin, WinState::Up)
+            || self.inj_consumed_vk.is_some()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KeyTiming {
+    lwin_pending_ms: u64,
+    rwin_pending_ms: u64,
+    lwin_last_up_ms: u64,
+    rwin_last_up_ms: u64,
+}
+
+impl KeyTiming {
+    const fn new() -> Self {
+        Self {
+            lwin_pending_ms: 0,
+            rwin_pending_ms: 0,
+            lwin_last_up_ms: 0,
+            rwin_last_up_ms: 0,
+        }
+    }
+}
+
+fn is_ghost_vk(vk: u32) -> bool {
+    matches!(
+        vk,
+        0x00 | 0x07
+            | 0x0E..=0x0F
+            | 0x3A..=0x40
+            | 0x88..=0x8F
+            | 0x97..=0x9F
+            | 0xB8..=0xB9
+            | 0xC1..=0xD7
+            | 0xE8
+            | 0xFC..=0xFF
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +153,18 @@ enum HookDecision {
     ReleaseWin(Side),
 }
 
+#[derive(Clone, Copy)]
+struct TraceEvent {
+    vk: u32,
+    show_vk: bool,
+    up: bool,
+    injected: bool,
+    flags: u32,
+    extra: usize,
+    block: bool,
+    tag: &'static str,
+}
+
 enum SendOp {
     Tap,
     Chord {
@@ -115,6 +179,7 @@ enum SendOp {
         extended: bool,
     },
     ReleaseWin(Side),
+    Trace(TraceEvent),
 }
 
 static BLOCK: AtomicBool = AtomicBool::new(false);
@@ -122,44 +187,32 @@ static HAS_CHORDS: AtomicBool = AtomicBool::new(false);
 static HOOK: AtomicIsize = AtomicIsize::new(0);
 static FORWARDED: AtomicU8 = AtomicU8::new(0);
 static HOOK_TID: AtomicU32 = AtomicU32::new(0);
+static EPOCH: OnceLock<Instant> = OnceLock::new();
+static LAST_HANDLED_MS: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     static KEYS: Cell<KeyState> = const { Cell::new(KeyState::new()) };
+    static TIMING: Cell<KeyTiming> = const { Cell::new(KeyTiming::new()) };
+    static LOCAL_CHORDS: RefCell<Vec<ChordBinding>> = const { RefCell::new(Vec::new()) };
 }
 
 static TX: OnceLock<Sender<Cmd>> = OnceLock::new();
 static SEND_TX: OnceLock<Sender<SendOp>> = OnceLock::new();
 static START: Mutex<()> = Mutex::new(());
-static HANDLERS_INSTALLED: AtomicBool = AtomicBool::new(false);
 static ON_TAP: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 static ON_CHORD: OnceLock<Box<dyn Fn(&str) + Send + Sync>> = OnceLock::new();
 static CHORDS: Mutex<Vec<ChordBinding>> = Mutex::new(Vec::new());
 
-#[link(name = "kernel32")]
-extern "system" {
-    fn SetConsoleCtrlHandler(
-        handler: Option<unsafe extern "system" fn(u32) -> i32>,
-        add: i32,
-    ) -> i32;
+pub(crate) fn monotonic_ms() -> u64 {
+    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
 }
 
-unsafe extern "system" fn console_ctrl_handler(_ctrl_type: u32) -> i32 {
-    restore_on_exit();
-    0
+pub(crate) fn last_handled_ms() -> u64 {
+    LAST_HANDLED_MS.load(Ordering::Acquire)
 }
 
-fn install_exit_handlers() {
-    if HANDLERS_INSTALLED.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    unsafe {
-        let _ = SetConsoleCtrlHandler(Some(console_ctrl_handler), 1);
-    }
-    let prev = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        restore_on_exit();
-        prev(info);
-    }));
+pub(crate) fn note_handled() {
+    LAST_HANDLED_MS.store(monotonic_ms(), Ordering::Release);
 }
 
 fn sync_forwarded(keys: KeyState) {
@@ -199,13 +252,16 @@ enum Cmd {
     Sync {
         ack: Sender<Result<(), String>>,
     },
+    Reinstall,
     Stop {
         ack: Sender<()>,
     },
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_injected(
     keys: &mut KeyState,
+    block: bool,
     chords: &[ChordBinding],
     vk: u32,
     side: Option<Side>,
@@ -214,25 +270,43 @@ fn handle_injected(
     alt: bool,
     shift: bool,
 ) -> HookDecision {
-    if chords.is_empty() {
+    if !block && chords.is_empty() {
         return HookDecision::Pass;
     }
 
     if let Some(side) = side {
+        if up {
+            keys.inj_consumed_vk = None;
+            let prev = match side {
+                Side::Left => {
+                    let prev = keys.inj_lwin;
+                    keys.inj_lwin = WinState::Up;
+                    prev
+                }
+                Side::Right => {
+                    let prev = keys.inj_rwin;
+                    keys.inj_rwin = WinState::Up;
+                    prev
+                }
+            };
+            let chord_used = keys.inj_chord_used;
+            if keys.inj_lwin == WinState::Up && keys.inj_rwin == WinState::Up {
+                keys.inj_chord_used = false;
+            }
+            return match prev {
+                WinState::ConsumedFromWin => HookDecision::ReleaseWin(side),
+                WinState::Held if block && !chord_used => HookDecision::ReleaseWin(side),
+                WinState::Up if block => HookDecision::Swallow,
+                _ => HookDecision::Pass,
+            };
+        }
+        if keys.inj_lwin == WinState::Up && keys.inj_rwin == WinState::Up {
+            keys.inj_chord_used = false;
+        }
         let state = match side {
             Side::Left => &mut keys.inj_lwin,
             Side::Right => &mut keys.inj_rwin,
         };
-        if up {
-            keys.inj_consumed_vk = None;
-            return if *state == WinState::ConsumedFromWin {
-                *state = WinState::Up;
-                HookDecision::ReleaseWin(side)
-            } else {
-                *state = WinState::Up;
-                HookDecision::Pass
-            };
-        }
         if *state == WinState::Up {
             *state = WinState::Held;
         }
@@ -247,7 +321,7 @@ fn handle_injected(
         return HookDecision::Pass;
     }
 
-    if vk == 0 || vk == 0xFF || vk == u32::from(DUMMY_VK.0) {
+    if is_ghost_vk(vk) {
         return HookDecision::Pass;
     }
 
@@ -273,14 +347,16 @@ fn handle_injected(
                 suppress_start: false,
             };
         }
+        keys.inj_chord_used = true;
     }
 
     HookDecision::Pass
 }
 
 #[allow(clippy::too_many_arguments)]
-fn handle_key(
+fn handle_key_at(
     keys: &mut KeyState,
+    timing: &mut KeyTiming,
     block: bool,
     chords: &[ChordBinding],
     vk: u32,
@@ -291,6 +367,7 @@ fn handle_key(
     ctrl: bool,
     alt: bool,
     shift: bool,
+    now_ms: u64,
 ) -> HookDecision {
     if !block && chords.is_empty() {
         return HookDecision::Pass;
@@ -305,20 +382,35 @@ fn handle_key(
     };
 
     if injected {
-        return handle_injected(keys, chords, vk, side, up, ctrl, alt, shift);
+        return handle_injected(keys, block, chords, vk, side, up, ctrl, alt, shift);
     }
 
     if let Some(side) = side {
-        let state = match side {
-            Side::Left => &mut keys.lwin,
-            Side::Right => &mut keys.rwin,
+        let (state, pending_ms, last_up_ms) = match side {
+            Side::Left => (
+                &mut keys.lwin,
+                &mut timing.lwin_pending_ms,
+                &mut timing.lwin_last_up_ms,
+            ),
+            Side::Right => (
+                &mut keys.rwin,
+                &mut timing.rwin_pending_ms,
+                &mut timing.rwin_last_up_ms,
+            ),
         };
         if up {
             keys.consumed_vk = None;
+            let prev_up = *last_up_ms;
+            *last_up_ms = now_ms;
+            *pending_ms = 0;
             return match *state {
                 WinState::Up => {
                     if block {
-                        HookDecision::ReleaseWin(side)
+                        if prev_up > 0 && now_ms.saturating_sub(prev_up) <= WIN_BOUNCE_UP_MS {
+                            HookDecision::Swallow
+                        } else {
+                            HookDecision::ReleaseWin(side)
+                        }
                     } else {
                         HookDecision::Pass
                     }
@@ -347,7 +439,13 @@ fn handle_key(
         }
         if block {
             if *state == WinState::Up {
+                if *last_up_ms > 0 && now_ms.saturating_sub(*last_up_ms) <= WIN_RELEASE_BOUNCE_MS {
+                    return HookDecision::Swallow;
+                }
                 *state = WinState::Pending;
+                *pending_ms = now_ms;
+            } else if *state == WinState::Pending {
+                *pending_ms = now_ms;
             }
             return HookDecision::Swallow;
         }
@@ -355,6 +453,43 @@ fn handle_key(
             *state = WinState::Held;
         }
         return HookDecision::Pass;
+    }
+
+    if !up && !is_ghost_vk(vk) {
+        if keys.lwin == WinState::Pending
+            && timing.lwin_pending_ms > 0
+            && now_ms.saturating_sub(timing.lwin_pending_ms) > STALE_PENDING_MS
+        {
+            keys.lwin = WinState::Up;
+            timing.lwin_pending_ms = 0;
+        }
+        if keys.rwin == WinState::Pending
+            && timing.rwin_pending_ms > 0
+            && now_ms.saturating_sub(timing.rwin_pending_ms) > STALE_PENDING_MS
+        {
+            keys.rwin = WinState::Up;
+            timing.rwin_pending_ms = 0;
+        }
+    }
+
+    if vk == u32::from(VK_ESCAPE.0) {
+        if up {
+            if keys.consumed_ctrl_esc {
+                keys.consumed_ctrl_esc = false;
+                return HookDecision::Tap;
+            }
+        } else if keys.consumed_ctrl_esc {
+            return HookDecision::Swallow;
+        } else if block
+            && ctrl
+            && !alt
+            && !shift
+            && keys.lwin == WinState::Up
+            && keys.rwin == WinState::Up
+        {
+            keys.consumed_ctrl_esc = true;
+            return HookDecision::Swallow;
+        }
     }
 
     if up {
@@ -365,7 +500,7 @@ fn handle_key(
         return HookDecision::Pass;
     }
 
-    if vk == 0 || vk == 0xFF || vk == u32::from(DUMMY_VK.0) {
+    if is_ghost_vk(vk) {
         return HookDecision::Pass;
     }
 
@@ -405,9 +540,11 @@ fn handle_key(
         let rwin = keys.rwin == WinState::Pending;
         if lwin {
             keys.lwin = WinState::Forwarded;
+            timing.lwin_pending_ms = 0;
         }
         if rwin {
             keys.rwin = WinState::Forwarded;
+            timing.rwin_pending_ms = 0;
         }
         return HookDecision::StartChord {
             lwin,
@@ -421,8 +558,31 @@ fn handle_key(
     HookDecision::Pass
 }
 
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn handle_key(
+    keys: &mut KeyState,
+    block: bool,
+    chords: &[ChordBinding],
+    vk: u32,
+    scan: u32,
+    up: bool,
+    extended: bool,
+    injected: bool,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+) -> HookDecision {
+    let mut timing = KeyTiming::new();
+    handle_key_at(
+        keys, &mut timing, block, chords, vk, scan, up, extended, injected, ctrl, alt, shift,
+        1_000,
+    )
+}
+
 pub fn set_blocked(blocked: bool) -> Result<(), String> {
     BLOCK.store(blocked, Ordering::SeqCst);
+    crate::shell::start_guard::set_enabled(blocked);
     sync_hook()
 }
 
@@ -434,6 +594,18 @@ pub fn set_chords(chords: Vec<ChordBinding>) -> Result<(), String> {
     }
     HAS_CHORDS.store(has, Ordering::SeqCst);
     sync_hook()
+}
+
+pub(crate) fn reinstall_hook() {
+    if !BLOCK.load(Ordering::Acquire) && !HAS_CHORDS.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(tx) = TX.get() else {
+        return;
+    };
+    if tx.send(Cmd::Reinstall).is_ok() {
+        wake();
+    }
 }
 
 fn sync_hook() -> Result<(), String> {
@@ -450,7 +622,7 @@ fn sync_hook() -> Result<(), String> {
         .recv_timeout(Duration::from_secs(2))
         .map_err(|_| "Хук клавиши Win не ответил".to_string())?;
     if need && res.is_ok() {
-        install_exit_handlers();
+        crate::shell::guardian::install_exit_handlers();
     }
     res
 }
@@ -472,6 +644,7 @@ fn unhook_only() {
 }
 
 pub fn restore_on_exit() {
+    crate::shell::start_guard::shutdown();
     let (raw, release_lwin, release_rwin) =
         clear_for_exit(&BLOCK, &HAS_CHORDS, &HOOK, &FORWARDED);
     if raw != 0 {
@@ -489,6 +662,7 @@ pub fn restore_on_exit() {
 
 pub fn shutdown() {
     restore_on_exit();
+    crate::shell::start_guard::shutdown();
     let Some(tx) = TX.get() else {
         return;
     };
@@ -574,6 +748,20 @@ fn sender_loop(rx: Receiver<SendOp>) {
                     key(side_vk(side), true),
                 ]);
             }
+            SendOp::Trace(ev) => {
+                let line = if ev.show_vk {
+                    format!(
+                        "winkey vk=0x{:02X} up={} inj={} flags=0x{:02X} extra=0x{:X} block={} -> {}",
+                        ev.vk, ev.up, ev.injected, ev.flags, ev.extra, ev.block, ev.tag
+                    )
+                } else {
+                    format!(
+                        "winkey vk=- up={} inj={} flags=0x{:02X} extra=0x{:X} block={} -> {}",
+                        ev.up, ev.injected, ev.flags, ev.extra, ev.block, ev.tag
+                    )
+                };
+                crate::core::debug::note("debug", line);
+            }
         }
     }
 }
@@ -588,14 +776,45 @@ fn wake() {
     }
 }
 
+fn refresh_local_chords() {
+    let next = if HAS_CHORDS.load(Ordering::Acquire) {
+        CHORDS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    } else {
+        Vec::new()
+    };
+    LOCAL_CHORDS.with(|cell| {
+        *cell.borrow_mut() = next;
+    });
+}
+
 fn drain_cmds(rx: &Receiver<Cmd>) -> bool {
     while let Ok(cmd) = rx.try_recv() {
         match cmd {
             Cmd::Sync { ack } => {
                 let _ = ack.send(apply_on_thread());
             }
+            Cmd::Reinstall => {
+                if BLOCK.load(Ordering::SeqCst) || HAS_CHORDS.load(Ordering::SeqCst) {
+                    KEYS.with(|cell| cell.set(KeyState::new()));
+                    TIMING.with(|cell| cell.set(KeyTiming::new()));
+                    unhook_only();
+                    refresh_local_chords();
+                    if let Ok(hook) = install() {
+                        if BLOCK.load(Ordering::SeqCst) || HAS_CHORDS.load(Ordering::SeqCst) {
+                            HOOK.store(hook.0 as isize, Ordering::SeqCst);
+                            crate::core::debug::note("debug", "winkey hook reinstalled");
+                        } else {
+                            unsafe {
+                                let _ = UnhookWindowsHookEx(hook);
+                            }
+                        }
+                    }
+                }
+            }
             Cmd::Stop { ack } => {
                 KEYS.with(|cell| cell.set(KeyState::new()));
+                TIMING.with(|cell| cell.set(KeyTiming::new()));
+                LOCAL_CHORDS.with(|cell| cell.borrow_mut().clear());
                 unhook_only();
                 let _ = ack.send(());
                 return true;
@@ -637,10 +856,12 @@ fn pump(rx: Receiver<Cmd>, ready_tx: Sender<u32>) {
 fn apply_on_thread() -> Result<(), String> {
     let need = BLOCK.load(Ordering::SeqCst) || HAS_CHORDS.load(Ordering::SeqCst);
     if need {
+        refresh_local_chords();
         if HOOK.load(Ordering::SeqCst) != 0 {
             return Ok(());
         }
         KEYS.with(|cell| cell.set(KeyState::new()));
+        TIMING.with(|cell| cell.set(KeyTiming::new()));
         FORWARDED.store(0, Ordering::SeqCst);
         let hook = install()?;
         let still_needed = BLOCK.load(Ordering::SeqCst) || HAS_CHORDS.load(Ordering::SeqCst);
@@ -655,6 +876,8 @@ fn apply_on_thread() -> Result<(), String> {
     }
 
     KEYS.with(|cell| cell.set(KeyState::new()));
+    TIMING.with(|cell| cell.set(KeyTiming::new()));
+    LOCAL_CHORDS.with(|cell| cell.borrow_mut().clear());
     unhook_only();
     Ok(())
 }
@@ -677,6 +900,12 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
     if info.dwExtraInfo == SELF_TAG {
         return next(code, wparam, lparam);
     }
+    let is_win = info.vkCode == u32::from(VK_LWIN.0) || info.vkCode == u32::from(VK_RWIN.0);
+    let any_active = KEYS.with(|cell| cell.get().any_win_active());
+    let maybe_ctrl_esc = block && info.vkCode == u32::from(VK_ESCAPE.0);
+    if !is_win && !any_active && !maybe_ctrl_esc {
+        return next(code, wparam, lparam);
+    }
     let up = matches!(wparam.0 as u32, WM_KEYUP | WM_SYSKEYUP) || info.flags.contains(LLKHF_UP);
     let extended = info.flags.contains(LLKHF_EXTENDED);
     let injected =
@@ -684,31 +913,75 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
     let ctrl = unsafe { GetAsyncKeyState(i32::from(VK_CONTROL.0)) } < 0;
     let alt = unsafe { GetAsyncKeyState(i32::from(VK_MENU.0)) } < 0;
     let shift = unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) } < 0;
-    let chords = if has_chords {
-        CHORDS.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    } else {
-        Vec::new()
-    };
 
-    let decision = KEYS.with(|cell| {
-        let mut keys = cell.get();
-        let decision = handle_key(
-            &mut keys,
-            block,
-            &chords,
-            info.vkCode,
-            info.scanCode,
-            up,
-            extended,
-            injected,
-            ctrl,
-            alt,
-            shift,
-        );
-        cell.set(keys);
-        sync_forwarded(keys);
-        decision
+    let now_ms = monotonic_ms();
+    let decision = LOCAL_CHORDS.with(|chords_cell| {
+        let chords = chords_cell.borrow();
+        KEYS.with(|cell| {
+            TIMING.with(|timing_cell| {
+                let mut keys = cell.get();
+                let mut timing = timing_cell.get();
+                let decision = handle_key_at(
+                    &mut keys,
+                    &mut timing,
+                    block,
+                    chords.as_slice(),
+                    info.vkCode,
+                    info.scanCode,
+                    up,
+                    extended,
+                    injected,
+                    ctrl,
+                    alt,
+                    shift,
+                    now_ms,
+                );
+                cell.set(keys);
+                timing_cell.set(timing);
+                sync_forwarded(keys);
+                decision
+            })
+        })
     });
+
+    if matches!(
+        decision,
+        HookDecision::Tap
+            | HookDecision::Chord { .. }
+            | HookDecision::StartChord { .. }
+            | HookDecision::ReleaseWin(_)
+    ) {
+        note_handled();
+    }
+
+    if let Some(tx) = SEND_TX.get() {
+        let trace_decision = match &decision {
+            HookDecision::Pass => is_win.then_some("Pass"),
+            HookDecision::Swallow => is_win.then_some("Swallow"),
+            HookDecision::Tap => Some("Tap"),
+            HookDecision::Chord { .. } => Some("Chord"),
+            HookDecision::StartChord { .. } => Some("StartChord"),
+            HookDecision::ReleaseWin(_) => Some("ReleaseWin"),
+        };
+        if let Some(tag) = trace_decision {
+            let show_vk = is_win
+                || matches!(
+                    decision,
+                    HookDecision::StartChord { .. } | HookDecision::Chord { .. }
+                );
+            let _ = tx.send(SendOp::Trace(TraceEvent {
+                vk: info.vkCode,
+                show_vk,
+                up,
+                injected,
+                flags: info.flags.0,
+                extra: info.dwExtraInfo,
+                block,
+                tag,
+            }));
+        }
+    }
+
     match decision {
         HookDecision::Pass => next(code, wparam, lparam),
         HookDecision::Swallow => LRESULT(1),
@@ -810,7 +1083,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8};
 
     use super::{
-        clear_for_exit, handle_key, ChordBinding, HookDecision, KeyState, Side, WinState,
+        clear_for_exit, handle_key, handle_key_at, ChordBinding, HookDecision, KeyState,
+        KeyTiming, Side, WinState,
     };
 
     fn zone_chords() -> Vec<ChordBinding> {
@@ -906,18 +1180,14 @@ mod tests {
             handle_key(&mut s, true, &[], 0x5B, 0, false, true, false, false, false, false),
             HookDecision::Swallow
         );
-        assert_eq!(
-            handle_key(&mut s, true, &[], 0x00, 0, false, false, false, false, false, false),
-            HookDecision::Pass
-        );
-        assert_eq!(
-            handle_key(&mut s, true, &[], 0xE8, 0, false, false, false, false, false, false),
-            HookDecision::Pass
-        );
-        assert_eq!(
-            handle_key(&mut s, true, &[], 0xFF, 0, false, false, false, false, false, false),
-            HookDecision::Pass
-        );
+        for ghost_vk in [0x00, 0x07, 0x88, 0xE8, 0xFC, 0xFF] {
+            assert_eq!(
+                handle_key(&mut s, true, &[], ghost_vk, 0, false, false, false, false, false, false),
+                HookDecision::Pass
+            );
+        }
+        assert!(!super::is_ghost_vk(0xC0));
+        assert!(!super::is_ghost_vk(0xDB));
         assert_eq!(s.lwin, WinState::Pending);
         assert_eq!(
             handle_key(&mut s, true, &[], 0x5B, 0, true, true, false, false, false, false),
@@ -1101,7 +1371,7 @@ mod tests {
     }
 
     #[test]
-    fn injected_passes_and_stray_physical_win_up_releases_safely() {
+    fn injected_solo_win_tap_is_masked_when_block_is_true() {
         let mut s = KeyState::new();
         assert_eq!(
             handle_key(&mut s, true, &[], 0x5B, 0, false, true, true, false, false, false),
@@ -1109,9 +1379,24 @@ mod tests {
         );
         assert_eq!(
             handle_key(&mut s, true, &[], 0x5B, 0, true, true, true, false, false, false),
+            HookDecision::ReleaseWin(Side::Left)
+        );
+        assert_eq!(s, KeyState::new());
+
+        assert_eq!(
+            handle_key(&mut s, false, &zone_chords(), 0x5B, 0, false, true, true, false, false, false),
             HookDecision::Pass
         );
-        assert_eq!(s.lwin, WinState::Up);
+        assert_eq!(
+            handle_key(&mut s, false, &zone_chords(), 0x5B, 0, true, true, true, false, false, false),
+            HookDecision::Pass
+        );
+        assert_eq!(s, KeyState::new());
+    }
+
+    #[test]
+    fn stray_physical_win_up_releases_safely() {
+        let mut s = KeyState::new();
         assert_eq!(
             handle_key(&mut s, true, &[], 0x5B, 0, true, true, false, false, false, false),
             HookDecision::ReleaseWin(Side::Left)
@@ -1182,6 +1467,156 @@ mod tests {
         assert_eq!(
             handle_key(&mut s, true, &chords, 0x5B, 0, true, true, true, false, false, false),
             HookDecision::Pass
+        );
+        assert_eq!(s, KeyState::new());
+    }
+
+    #[test]
+    fn ctrl_esc_taps_custom_start_while_ctrl_shift_esc_passes_through() {
+        let mut s = KeyState::new();
+        assert_eq!(
+            handle_key(&mut s, true, &[], 0x1B, 1, false, false, false, true, false, false),
+            HookDecision::Swallow
+        );
+        assert!(s.consumed_ctrl_esc);
+        assert_eq!(
+            handle_key(&mut s, true, &[], 0x1B, 1, false, false, false, true, false, false),
+            HookDecision::Swallow
+        );
+        assert_eq!(
+            handle_key(&mut s, true, &[], 0x1B, 1, true, false, false, true, false, false),
+            HookDecision::Tap
+        );
+        assert_eq!(s, KeyState::new());
+
+        // Ctrl+Shift+Esc (Task Manager) must pass through untouched.
+        assert_eq!(
+            handle_key(&mut s, true, &[], 0x1B, 1, false, false, false, true, false, true),
+            HookDecision::Pass
+        );
+        assert_eq!(
+            handle_key(&mut s, true, &[], 0x1B, 1, true, false, false, true, false, true),
+            HookDecision::Pass
+        );
+        assert_eq!(s, KeyState::new());
+    }
+
+    #[test]
+    fn stray_injected_win_up_is_swallowed_when_blocked() {
+        let mut s = KeyState::new();
+        assert_eq!(
+            handle_key(&mut s, true, &[], 0x5B, 0, true, true, true, false, false, false),
+            HookDecision::Swallow
+        );
+        assert_eq!(
+            handle_key(&mut s, false, &zone_chords(), 0x5B, 0, true, true, true, false, false, false),
+            HookDecision::Pass
+        );
+        assert_eq!(s, KeyState::new());
+    }
+
+    #[test]
+    fn release_bounce_down_within_15ms_does_not_stick_pending_or_hijack_space() {
+        let mut s = KeyState::new();
+        let mut t = KeyTiming::new();
+
+        // Normal Win tap
+        assert_eq!(
+            handle_key_at(&mut s, &mut t, true, &[], 0x5B, 0, false, true, false, false, false, false, 1_000),
+            HookDecision::Swallow
+        );
+        assert_eq!(
+            handle_key_at(&mut s, &mut t, true, &[], 0x5B, 0, true, true, false, false, false, false, 1_100),
+            HookDecision::Tap
+        );
+        // Contact bounce down 5ms after up -> swallowed without sticking Pending
+        assert_eq!(
+            handle_key_at(&mut s, &mut t, true, &[], 0x5B, 0, false, true, false, false, false, false, 1_105),
+            HookDecision::Swallow
+        );
+        assert_eq!(s.lwin, WinState::Up);
+
+        // Space 2s later must pass through as normal key, not StartChord
+        assert_eq!(
+            handle_key_at(&mut s, &mut t, true, &[], 0x20, 57, false, false, false, false, false, false, 3_200),
+            HookDecision::Pass
+        );
+
+        // Next Win tap must fire Tap, not ReleaseWin
+        assert_eq!(
+            handle_key_at(&mut s, &mut t, true, &[], 0x5B, 0, false, true, false, false, false, false, 5_000),
+            HookDecision::Swallow
+        );
+        assert_eq!(
+            handle_key_at(&mut s, &mut t, true, &[], 0x5B, 0, true, true, false, false, false, false, 5_120),
+            HookDecision::Tap
+        );
+        assert_eq!(s, KeyState::new());
+    }
+
+    #[test]
+    fn release_bounce_pair_swallows_both_without_extra_tap_or_release_win() {
+        let mut s = KeyState::new();
+        let mut t = KeyTiming::new();
+
+        assert_eq!(
+            handle_key_at(&mut s, &mut t, true, &[], 0x5B, 0, false, true, false, false, false, false, 1_000),
+            HookDecision::Swallow
+        );
+        assert_eq!(
+            handle_key_at(&mut s, &mut t, true, &[], 0x5B, 0, true, true, false, false, false, false, 1_100),
+            HookDecision::Tap
+        );
+        // Bounce down + up within 20ms
+        assert_eq!(
+            handle_key_at(&mut s, &mut t, true, &[], 0x5B, 0, false, true, false, false, false, false, 1_105),
+            HookDecision::Swallow
+        );
+        assert_eq!(
+            handle_key_at(&mut s, &mut t, true, &[], 0x5B, 0, true, true, false, false, false, false, 1_120),
+            HookDecision::Swallow
+        );
+        assert_eq!(s, KeyState::new());
+    }
+
+    #[test]
+    fn stale_pending_win_expires_before_next_key_while_held_repeat_keeps_chord_alive() {
+        let mut s = KeyState::new();
+        let mut t = KeyTiming::new();
+
+        // Stale Pending expires if > 1200ms elapsed with no repeat
+        assert_eq!(
+            handle_key_at(&mut s, &mut t, true, &[], 0x5B, 0, false, true, false, false, false, false, 1_000),
+            HookDecision::Swallow
+        );
+        assert_eq!(
+            handle_key_at(&mut s, &mut t, true, &[], 0x20, 57, false, false, false, false, false, false, 2_500),
+            HookDecision::Pass
+        );
+        assert_eq!(s.lwin, WinState::Up);
+
+        // Held Win auto-repeat refreshes timestamp, preserving normal Win+E chord after > 1200ms total hold
+        assert_eq!(
+            handle_key_at(&mut s, &mut t, true, &[], 0x5B, 0, false, true, false, false, false, false, 3_000),
+            HookDecision::Swallow
+        );
+        assert_eq!(
+            handle_key_at(&mut s, &mut t, true, &[], 0x5B, 0, false, true, false, false, false, false, 3_800),
+            HookDecision::Swallow
+        );
+        assert_eq!(
+            handle_key_at(&mut s, &mut t, true, &[], 0x45, 18, false, false, false, false, false, false, 4_500),
+            HookDecision::StartChord {
+                lwin: true,
+                rwin: false,
+                vk: 0x45,
+                scan: 18,
+                extended: false,
+            }
+        );
+        assert_eq!(
+            handle_key_at(&mut s, &mut t, true, &[], 0x5B, 0, true, true, false, false, false, false, 4_600),
+            HookDecision::ReleaseWin(Side::Left)
         );
         assert_eq!(s, KeyState::new());
     }

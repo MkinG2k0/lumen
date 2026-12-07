@@ -1,37 +1,49 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::{Mutex, OnceLock};
 
 use tauri::{AppHandle, Emitter, Manager, State};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
-    IsIconic, IsWindow, PostMessageW, SendNotifyMessageW, SetForegroundWindow, ShowWindowAsync,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE,
+    IsIconic, IsWindow, IsZoomed, PostMessageW, SendNotifyMessageW, SetForegroundWindow,
+    ShowWindowAsync, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE,
 };
 
+use super::icons::is_frame_host;
 use super::layout::prefer_saved_height;
-use super::pins::pinned_taskbar_dir;
+use super::pins::{
+    find_matching_windows_pin_key, hwnd_order_key, make_custom_pin_id, pin_order_key,
+    pinned_taskbar_dir,
+};
 use super::tray::{compute_tray_move_order, list_tray, sync_registry_promotion};
 use super::win32::{
-    claim_place_seq, com_init, current_lang, focus_window, foreground_covers, net_online,
-    parse_hwnd, place_dock, remembered_logical, show_placed, slide_dock, system_accent,
+    claim_place_seq, com_init, current_lang, focus_window, foreground_covers, hwnd_key,
+    net_online, parse_hwnd, place_dock, remembered_logical, show_placed, slide_dock, system_accent,
     volume_state, win_key,
 };
-use super::windows::{apply_order, list_windows};
+use super::windows::{app_order_key, apply_order, list_windows, reorder_app_order};
 use super::{
-    sync, tray_slot, DockLive, DockSnapshot, FLYOUT_LABEL, ORDER, REVEALED, SHOWN, TOOLS_LABEL,
+    app_slot, flyout, sync, tray_slot, AppTarget, DockAppMenuInfo, DockLive, DockSnapshot,
+    APPS_LABEL, APP_DRAGGING, FLYOUT_LABEL, ORDER, REVEALED, SHOWN, TOOLS_LABEL,
 };
-use crate::core::models::{DockPrefs, WindowPrefs};
+use crate::core::models::{DockCustomPin, DockPrefs, WindowPrefs};
 use crate::core::state::{guard, AppState};
 use crate::shell::window;
+
+fn app_menu_slot() -> &'static Mutex<Option<DockAppMenuInfo>> {
+    static SLOT: OnceLock<Mutex<Option<DockAppMenuInfo>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
 
 #[tauri::command]
 pub fn dock_boot(state: State<'_, AppState>) -> DockLive {
     let prefs = guard(&state.prefs);
     DockLive {
-        taskbar_shown: prefs.taskbar_shown,
+        taskbar_shown: crate::shell::effective_taskbar_shown(&prefs),
         dock: prefs.dock.clone(),
     }
 }
@@ -112,15 +124,24 @@ pub async fn set_dock(app: AppHandle, value: DockPrefs) -> Result<WindowPrefs, S
     Ok(snapshot)
 }
 
-fn dock_snapshot_sync(visibility: HashMap<String, bool>, order: Vec<String>) -> DockSnapshot {
+fn dock_snapshot_sync(
+    visibility: HashMap<String, bool>,
+    tray_order: Vec<String>,
+    app_order: Vec<String>,
+    custom_pins: Vec<DockCustomPin>,
+    unpinned: Vec<String>,
+) -> DockSnapshot {
     com_init();
-    let mut apps = list_windows();
+    let arranged = list_windows(&custom_pins, &unpinned);
     {
-        let mut order = ORDER.lock().unwrap_or_else(|err| err.into_inner());
-        *order = apps.iter().map(|app| app.hwnd.clone()).collect();
-        apps = apply_order(&mut order, apps);
+        let mut slot = app_slot().lock().unwrap_or_else(|err| err.into_inner());
+        *slot = arranged.targets;
     }
-    let (tray, targets) = list_tray(&visibility, &order);
+    let apps = {
+        let mut order = ORDER.lock().unwrap_or_else(|err| err.into_inner());
+        apply_order(&mut order, &app_order, arranged.apps)
+    };
+    let (tray, targets) = list_tray(&visibility, &tray_order);
     {
         let mut slot = tray_slot().lock().unwrap_or_else(|err| err.into_inner());
         *slot = targets;
@@ -140,14 +161,20 @@ fn dock_snapshot_sync(visibility: HashMap<String, bool>, order: Vec<String>) -> 
 
 #[tauri::command]
 pub async fn dock_snapshot(state: State<'_, AppState>) -> Result<DockSnapshot, String> {
-    let (visibility, order) = {
+    let (visibility, tray_order, app_order, custom_pins, unpinned) = {
         let prefs = guard(&state.prefs);
         (
             prefs.dock_tray_visibility.clone(),
             prefs.dock_tray_order.clone(),
+            prefs.dock_app_order.clone(),
+            prefs.dock_pinned_extra.clone(),
+            prefs.dock_unpinned.clone(),
         )
     };
-    crate::shell::off_ui(move || dock_snapshot_sync(visibility, order)).await
+    crate::shell::off_ui(move || {
+        dock_snapshot_sync(visibility, tray_order, app_order, custom_pins, unpinned)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -222,13 +249,13 @@ pub(crate) fn validate_pinned_launch(raw: &str) -> Result<PathBuf, String> {
     validate_pinned_launch_in(raw, &dir)
 }
 
-fn shell_open(target: &str) -> Result<(), String> {
+fn shell_open_verb(verb: &str, target: &str) -> Result<(), String> {
     let trimmed = target.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
         return Err("Ярлык не найден".into());
     }
     let wide: Vec<u16> = trimmed.encode_utf16().chain(std::iter::once(0)).collect();
-    let op: Vec<u16> = "open\0".encode_utf16().collect();
+    let op: Vec<u16> = format!("{verb}\0").encode_utf16().collect();
     let code = unsafe {
         windows::Win32::UI::Shell::ShellExecuteW(
             None,
@@ -245,14 +272,55 @@ fn shell_open(target: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn shell_open(target: &str) -> Result<(), String> {
+    shell_open_verb("open", target)
+}
+
+pub(crate) fn validate_custom_pin_launch(
+    raw: &str,
+    custom_pins: &[DockCustomPin],
+) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("Ярлык не найден".into());
+    }
+    let candidate = Path::new(trimmed);
+    if !candidate.is_absolute()
+        || candidate
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err("Ярлык не найден".into());
+    }
+    let canonical_target =
+        std::fs::canonicalize(candidate).map_err(|_| "Ярлык не найден".to_string())?;
+    if !canonical_target.is_file() {
+        return Err("Ярлык не найден".into());
+    }
+    let allowed = custom_pins.iter().any(|pin| {
+        std::fs::canonicalize(Path::new(&pin.path))
+            .is_ok_and(|pinned_path| pinned_path == canonical_target)
+    });
+    if !allowed {
+        return Err("Ярлык не найден".into());
+    }
+    Ok(canonical_target)
+}
+
 fn dock_launch_sync(path: String) -> Result<(), String> {
     let verified = validate_pinned_launch(&path)?;
     shell_open(&verified.to_string_lossy())
 }
 
 #[tauri::command]
-pub async fn dock_launch(path: String) -> Result<(), String> {
-    crate::shell::off_ui(move || dock_launch_sync(path)).await?
+pub async fn dock_launch(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    let custom_pins = guard(&state.prefs).dock_pinned_extra.clone();
+    crate::shell::off_ui(move || {
+        let verified = validate_pinned_launch(&path)
+            .or_else(|_| validate_custom_pin_launch(&path, &custom_pins))?;
+        shell_open(&verified.to_string_lossy())
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -273,7 +341,7 @@ pub async fn dock_close(hwnd: String) -> Result<(), String> {
 pub async fn dock_start(app: AppHandle) -> Result<(), String> {
     let custom = app
         .try_state::<AppState>()
-        .is_some_and(|state| !guard(&state.prefs).win_menu);
+        .is_some_and(|state| crate::shell::effective_block_win_menu(&guard(&state.prefs)));
     if custom {
         let handle = app.clone();
         crate::shell::run_on_main(&app, move || {
@@ -293,7 +361,18 @@ pub async fn dock_start(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn dock_search() -> Result<(), String> {
+pub async fn dock_search(app: AppHandle) -> Result<(), String> {
+    let custom = app
+        .try_state::<AppState>()
+        .is_some_and(|state| crate::shell::effective_block_win_menu(&guard(&state.prefs)));
+    if custom {
+        let handle = app.clone();
+        crate::shell::run_on_main(&app, move || {
+            let _ = super::start_menu::open_search(&handle);
+        })
+        .await?;
+        return Ok(());
+    }
     crate::shell::off_ui(|| {
         let _ = shell_open("search-ms:");
     })
@@ -447,12 +526,443 @@ pub async fn dock_tray_move(
     .await?
 }
 
+#[tauri::command]
+pub fn dock_apps_dragging(active: bool) {
+    APP_DRAGGING.store(active, Ordering::SeqCst);
+}
+
+#[tauri::command]
+pub async fn dock_apps_reorder(
+    app: AppHandle,
+    key: String,
+    target_index: usize,
+) -> Result<(), String> {
+    APP_DRAGGING.store(false, Ordering::SeqCst);
+    let handle = app.clone();
+    crate::shell::off_ui(move || {
+        com_init();
+        let state = handle.state::<AppState>();
+        let (prev_saved, custom_pins, unpinned) = {
+            let prefs = guard(&state.prefs);
+            (
+                prefs.dock_app_order.clone(),
+                prefs.dock_pinned_extra.clone(),
+                prefs.dock_unpinned.clone(),
+            )
+        };
+        let arranged = list_windows(&custom_pins, &unpinned);
+        let current_keys: Vec<String> = arranged
+            .apps
+            .iter()
+            .map(|item| app_order_key(item).to_string())
+            .collect();
+        {
+            let mut slot = app_slot().lock().unwrap_or_else(|err| err.into_inner());
+            *slot = arranged.targets;
+        }
+        let next_saved = {
+            let mut order = ORDER.lock().unwrap_or_else(|err| err.into_inner());
+            reorder_app_order(&mut order, &prev_saved, &current_keys, &key, target_index)
+        };
+        if next_saved != prev_saved {
+            let snapshot = {
+                let mut prefs = guard(&state.prefs);
+                prefs.dock_app_order = next_saved;
+                prefs.clone()
+            };
+            window::write_prefs(&state.root, &snapshot)?;
+        }
+        for label in [APPS_LABEL, "main"] {
+            if let Some(win) = handle.get_webview_window(label) {
+                let _ = win.emit("dock-apps-changed", ());
+            }
+        }
+        Ok(())
+    })
+    .await?
+}
+
+pub(crate) fn is_allowed_app_menu_action(action: &str) -> bool {
+    matches!(
+        action,
+        "open"
+            | "run_admin"
+            | "open_location"
+            | "pin"
+            | "unpin"
+            | "minimize"
+            | "restore"
+            | "maximize"
+            | "close"
+    )
+}
+
+fn build_app_menu_info(target: &AppTarget) -> DockAppMenuInfo {
+    let live_hwnd = target
+        .hwnd
+        .map(|raw| HWND(raw as *mut std::ffi::c_void))
+        .filter(|hwnd| unsafe { IsWindow(Some(*hwnd)).as_bool() });
+    let running = live_hwnd.is_some();
+    let minimized = live_hwnd.is_some_and(|hwnd| unsafe { IsIconic(hwnd).as_bool() });
+    let maximized = live_hwnd.is_some_and(|hwnd| unsafe { IsZoomed(hwnd).as_bool() });
+
+    let exe_ok = target
+        .exe_path
+        .as_deref()
+        .is_some_and(|p| !p.is_empty() && !is_frame_host(p) && Path::new(p).exists());
+    let lnk_ok = target
+        .lnk_path
+        .as_deref()
+        .is_some_and(|p| !p.is_empty() && Path::new(p).exists());
+
+    DockAppMenuInfo {
+        order_key: target.order_key.clone(),
+        title: target.title.clone(),
+        icon: target.icon.clone(),
+        running,
+        pinned: target.pinned,
+        minimized,
+        maximized,
+        can_launch: lnk_ok || exe_ok,
+        can_run_as_admin: lnk_ok || exe_ok,
+        can_open_location: exe_ok || lnk_ok,
+        can_pin: !target.pinned && exe_ok,
+    }
+}
+
+fn refresh_app_targets_for(app: &AppHandle) {
+    com_init();
+    let (custom_pins, unpinned) = {
+        let state = app.state::<AppState>();
+        let prefs = guard(&state.prefs);
+        (prefs.dock_pinned_extra.clone(), prefs.dock_unpinned.clone())
+    };
+    let arranged = list_windows(&custom_pins, &unpinned);
+    let mut slot = app_slot().lock().unwrap_or_else(|err| err.into_inner());
+    *slot = arranged.targets;
+}
+
+#[tauri::command]
+pub async fn dock_app_menu_open(
+    app: AppHandle,
+    key: String,
+    anchor_x: f64,
+    anchor_y: f64,
+) -> Result<bool, String> {
+    let same_open = flyout::open_kind().as_deref() == Some("app-menu")
+        && app_menu_slot()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .as_ref()
+            .is_some_and(|info| info.order_key == key);
+    if same_open {
+        let handle = app.clone();
+        crate::shell::run_on_main(&app, move || flyout::close(&handle)).await?;
+        return Ok(false);
+    }
+
+    let handle = app.clone();
+    let key_for_lookup = key.clone();
+    let info = crate::shell::off_ui(move || {
+        let mut target = {
+            let slot = app_slot().lock().unwrap_or_else(|err| err.into_inner());
+            slot.get(&key_for_lookup).cloned()
+        };
+        if target.is_none() {
+            refresh_app_targets_for(&handle);
+            let slot = app_slot().lock().unwrap_or_else(|err| err.into_inner());
+            target = slot.get(&key_for_lookup).cloned();
+        }
+        Ok::<_, String>(target.map(|t| build_app_menu_info(&t)))
+    })
+    .await??;
+
+    let Some(info) = info else {
+        return Ok(false);
+    };
+    {
+        let mut slot = app_menu_slot().lock().unwrap_or_else(|err| err.into_inner());
+        *slot = Some(info);
+    }
+    let handle = app.clone();
+    crate::shell::run_on_main(&app, move || {
+        flyout::open_anchored(&handle, "app-menu", 232.0, 220.0, APPS_LABEL, anchor_x, anchor_y);
+    })
+    .await?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn dock_app_menu_info() -> Option<DockAppMenuInfo> {
+    app_menu_slot()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone()
+}
+
+fn sync_saved_pin_order(order: &[String], prev_saved: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for k in order {
+        if k.starts_with("pin:") && seen.insert(k.clone()) {
+            out.push(k.clone());
+        }
+    }
+    for k in prev_saved {
+        if k.starts_with("pin:") && seen.insert(k.clone()) {
+            out.push(k.clone());
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub async fn dock_app_menu_action(
+    app: AppHandle,
+    key: String,
+    action: String,
+) -> Result<(), String> {
+    if !is_allowed_app_menu_action(&action) {
+        return Err("Недопустимое действие".into());
+    }
+    let handle = app.clone();
+    crate::shell::run_on_main(&app, move || flyout::close(&handle)).await?;
+
+    let handle = app.clone();
+    crate::shell::off_ui(move || {
+        let target = {
+            let slot = app_slot().lock().unwrap_or_else(|err| err.into_inner());
+            slot.get(&key).cloned()
+        };
+        let Some(target) = target else {
+            return Ok(());
+        };
+
+        let launch_target = || {
+            target
+                .lnk_path
+                .as_deref()
+                .filter(|p| !p.is_empty() && Path::new(p).exists())
+                .or_else(|| {
+                    target
+                        .exe_path
+                        .as_deref()
+                        .filter(|p| !p.is_empty() && !is_frame_host(p) && Path::new(p).exists())
+                })
+                .map(str::to_string)
+        };
+
+        let emit_changed = || {
+            for label in [APPS_LABEL, "main"] {
+                if let Some(win) = handle.get_webview_window(label) {
+                    let _ = win.emit("dock-apps-changed", ());
+                }
+            }
+        };
+
+        match action.as_str() {
+            "open" | "run_admin" => {
+                let path = launch_target().ok_or_else(|| "Путь запуска недоступен".to_string())?;
+                unsafe {
+                    let _ = AllowSetForegroundWindow(0xFFFF_FFFF);
+                }
+                let verb = if action == "run_admin" { "runas" } else { "open" };
+                shell_open_verb(verb, &path)?;
+            }
+            "open_location" => {
+                let path = target
+                    .exe_path
+                    .as_deref()
+                    .filter(|p| !p.is_empty() && !is_frame_host(p) && Path::new(p).exists())
+                    .or_else(|| {
+                        target
+                            .lnk_path
+                            .as_deref()
+                            .filter(|p| !p.is_empty() && Path::new(p).exists())
+                    })
+                    .ok_or_else(|| "Расположение файла недоступно".to_string())?;
+                std::process::Command::new("explorer.exe")
+                    .raw_arg(format!("/select,\"{path}\""))
+                    .spawn()
+                    .map_err(|_| "Не удалось открыть Проводник".to_string())?;
+            }
+            "minimize" | "restore" | "maximize" | "close" => {
+                let Some(raw) = target.hwnd else {
+                    return Ok(());
+                };
+                let hwnd = HWND(raw as *mut std::ffi::c_void);
+                unsafe {
+                    if !IsWindow(Some(hwnd)).as_bool() {
+                        return Ok(());
+                    }
+                    match action.as_str() {
+                        "minimize" => {
+                            let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
+                        }
+                        "restore" => {
+                            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+                            focus_window(hwnd);
+                        }
+                        "maximize" => {
+                            let _ = ShowWindowAsync(hwnd, SW_MAXIMIZE);
+                            focus_window(hwnd);
+                        }
+                        "close" => {
+                            let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                            emit_changed();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "pin" => {
+                let exe_path = target
+                    .exe_path
+                    .as_deref()
+                    .filter(|p| !p.is_empty() && !is_frame_host(p) && Path::new(p).exists())
+                    .ok_or_else(|| "Это приложение нельзя закрепить".to_string())?
+                    .to_string();
+
+                let state = handle.state::<AppState>();
+                let snapshot = {
+                    let mut prefs = guard(&state.prefs);
+                    let new_key = if let Some(win_pin_key) =
+                        find_matching_windows_pin_key(&exe_path, &prefs.dock_unpinned)
+                    {
+                        prefs
+                            .dock_unpinned
+                            .retain(|k| !k.eq_ignore_ascii_case(&win_pin_key));
+                        win_pin_key
+                    } else {
+                        let existing_ids: Vec<String> = prefs
+                            .dock_pinned_extra
+                            .iter()
+                            .map(|cp| cp.id.clone())
+                            .collect();
+                        let id = make_custom_pin_id(&target.title, &exe_path, &existing_ids);
+                        let new_key = pin_order_key(&id);
+                        prefs.dock_pinned_extra.push(DockCustomPin {
+                            id,
+                            title: target.title.clone(),
+                            path: exe_path,
+                        });
+                        new_key
+                    };
+
+                    let prev_saved = prefs.dock_app_order.clone();
+                    let next_saved = {
+                        let mut order = ORDER.lock().unwrap_or_else(|err| err.into_inner());
+                        if let Some(pos) = order.iter().position(|item| item == &key) {
+                            order[pos] = new_key.clone();
+                        } else if !order.contains(&new_key) {
+                            order.push(new_key);
+                        }
+                        sync_saved_pin_order(&order, &prev_saved)
+                    };
+                    prefs.dock_app_order = next_saved;
+                    prefs.clone()
+                };
+                window::write_prefs(&state.root, &snapshot)?;
+                emit_changed();
+            }
+            "unpin" => {
+                let pin_key = target.order_key.clone();
+                let state = handle.state::<AppState>();
+                let snapshot = {
+                    let mut prefs = guard(&state.prefs);
+                    if target.custom_pin {
+                        prefs
+                            .dock_pinned_extra
+                            .retain(|cp| !pin_order_key(&cp.id).eq_ignore_ascii_case(&pin_key));
+                    } else if !prefs
+                        .dock_unpinned
+                        .iter()
+                        .any(|k| k.eq_ignore_ascii_case(&pin_key))
+                    {
+                        prefs.dock_unpinned.push(pin_key.clone());
+                    }
+                    prefs
+                        .dock_app_order
+                        .retain(|k| !k.eq_ignore_ascii_case(&pin_key));
+                    prefs.clone()
+                };
+                window::write_prefs(&state.root, &snapshot)?;
+
+                let running_key = target.hwnd.and_then(|raw| {
+                    let hwnd = HWND(raw as *mut std::ffi::c_void);
+                    unsafe { IsWindow(Some(hwnd)).as_bool() }.then(|| hwnd_order_key(&hwnd_key(hwnd)))
+                });
+                {
+                    let mut order = ORDER.lock().unwrap_or_else(|err| err.into_inner());
+                    if let Some(pos) = order.iter().position(|k| k.eq_ignore_ascii_case(&pin_key)) {
+                        if let Some(rk) = running_key {
+                            order[pos] = rk;
+                        } else {
+                            order.remove(pos);
+                        }
+                    }
+                }
+                emit_changed();
+            }
+            _ => {}
+        }
+
+        Ok(())
+    })
+    .await?
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        dock_launch_sync, should_close_flyout_on_tray_action, tray_callback_params,
-        validate_pinned_launch, validate_pinned_launch_in,
+        dock_launch_sync, is_allowed_app_menu_action, should_close_flyout_on_tray_action,
+        tray_callback_params, validate_custom_pin_launch, validate_pinned_launch,
+        validate_pinned_launch_in,
     };
+    use crate::core::models::DockCustomPin;
+
+    #[test]
+    fn app_menu_action_allowlist_accepts_known_and_rejects_unknown() {
+        for action in [
+            "open",
+            "run_admin",
+            "open_location",
+            "pin",
+            "unpin",
+            "minimize",
+            "restore",
+            "maximize",
+            "close",
+        ] {
+            assert!(is_allowed_app_menu_action(action), "{action}");
+        }
+        assert!(!is_allowed_app_menu_action("delete"));
+        assert!(!is_allowed_app_menu_action("cmd"));
+        assert!(!is_allowed_app_menu_action(""));
+    }
+
+    #[test]
+    fn custom_pin_launch_only_allows_registered_paths() {
+        let dir = std::env::temp_dir().join(format!("lumen-custom-pin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let allowed = dir.join("Allowed.exe");
+        let other = dir.join("Other.exe");
+        std::fs::write(&allowed, b"exe").unwrap();
+        std::fs::write(&other, b"exe").unwrap();
+
+        let pins = vec![DockCustomPin {
+            id: "custom-allowed".into(),
+            title: "Allowed".into(),
+            path: allowed.to_string_lossy().into_owned(),
+        }];
+
+        assert!(validate_custom_pin_launch(&allowed.to_string_lossy(), &pins).is_ok());
+        assert!(validate_custom_pin_launch(&other.to_string_lossy(), &pins).is_err());
+        assert!(validate_custom_pin_launch("cmd.exe", &pins).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn right_click_tray_action_keeps_flyout_open() {

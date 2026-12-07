@@ -18,6 +18,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::layout::{dock_visible, edge_from, DockEdge};
+use super::start_menu_catalog::{
+    self, StartMenuCatalogSnapshot, StartMenuPin,
+};
 use super::win32::{dock_monitor, strip_popup_chrome, window_rect};
 use super::{placed_get, APPS_LABEL, START_LABEL};
 use crate::core::models::{DockPrefs, StartMenuPrefs, WindowPrefs};
@@ -31,6 +34,7 @@ pub(crate) const START_PAD: f64 = 16.0;
 pub struct StartMenuEvent {
     pub open: bool,
     pub seq: u64,
+    pub focus_search: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -45,18 +49,16 @@ pub struct StartMenuBoot {
 static OPEN: AtomicBool = AtomicBool::new(false);
 static WATCH_GEN: AtomicU64 = AtomicU64::new(0);
 static EVENT_GEN: AtomicU64 = AtomicU64::new(0);
+static LAST_WIN_TOGGLE_MS: AtomicU64 = AtomicU64::new(0);
+static WARMUP_STARTED: AtomicBool = AtomicBool::new(false);
 static META: Mutex<(f64, f64, f64, String)> = Mutex::new((680.0, 526.0, 12.0, String::new()));
 
 pub(crate) fn is_open() -> bool {
     OPEN.load(Ordering::SeqCst)
 }
 
-fn current_user_name() -> String {
-    std::env::var("USERNAME")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Пользователь".into())
+pub(crate) fn last_win_toggle_ms() -> u64 {
+    LAST_WIN_TOGGLE_MS.load(Ordering::Acquire)
 }
 
 fn apply_focus_style(win: &tauri::WebviewWindow, allow: bool) {
@@ -105,9 +107,13 @@ fn apply_focus_style(win: &tauri::WebviewWindow, allow: bool) {
     }
 }
 
-fn emit_state(app: &AppHandle, open: bool) -> u64 {
+fn emit_state(app: &AppHandle, open: bool, focus_search: bool) -> u64 {
     let seq = EVENT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    let payload = StartMenuEvent { open, seq };
+    let payload = StartMenuEvent {
+        open,
+        seq,
+        focus_search,
+    };
     if let Some(win) = app.get_webview_window(START_LABEL) {
         let _ = win.emit("start-menu-open", &payload);
     }
@@ -135,6 +141,10 @@ pub(crate) fn hide_immediate(app: &AppHandle) {
 }
 
 pub(crate) fn close(app: &AppHandle) {
+    close_inner(app, false);
+}
+
+fn close_inner(app: &AppHandle, from_dismiss: bool) {
     WATCH_GEN.fetch_add(1, Ordering::SeqCst);
     if !OPEN.swap(false, Ordering::SeqCst) {
         if let Some(win) = app.get_webview_window(START_LABEL) {
@@ -142,11 +152,17 @@ pub(crate) fn close(app: &AppHandle) {
         }
         return;
     }
+    if from_dismiss {
+        crate::core::debug::note("debug", "start-menu close (dismiss)");
+    } else {
+        LAST_WIN_TOGGLE_MS.store(crate::shell::winkey::monotonic_ms(), Ordering::Release);
+        crate::core::debug::note("debug", "start-menu close");
+    }
     if let Some(win) = app.get_webview_window(START_LABEL) {
         apply_focus_style(&win, false);
         let _ = win.set_ignore_cursor_events(true);
     }
-    let close_seq = emit_state(app, false);
+    let close_seq = emit_state(app, false, false);
     let hide_app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(160));
@@ -257,7 +273,7 @@ fn position_window(app: &AppHandle, focusable: bool) -> bool {
             (
                 prefs.start_menu.clone(),
                 prefs.dock.clone(),
-                prefs.taskbar_shown,
+                crate::shell::effective_taskbar_shown(&prefs),
             )
         })
         .unwrap_or_default();
@@ -380,17 +396,22 @@ fn watch_dismiss(app: AppHandle) {
             {
                 let owner = unsafe { GetAncestor(fg, GA_ROOTOWNER) };
                 let still_ours = owner == start_hwnd
-                    || apps_hwnd.is_some_and(|hwnd| fg == hwnd || owner == hwnd);
+                    || apps_hwnd.is_some_and(|hwnd| fg == hwnd || owner == hwnd)
+                    || crate::shell::start_guard::is_native_start_or_shell_transition(fg);
                 if !still_ours {
                     let handle = app.clone();
-                    let _ = app.run_on_main_thread(move || close(&handle));
+                    let _ = app.run_on_main_thread(move || close_inner(&handle, true));
                     return;
                 }
             }
             let esc = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } < 0;
-            if esc && !was_esc && fg != start_hwnd {
+            if esc
+                && !was_esc
+                && fg != start_hwnd
+                && !crate::shell::start_guard::is_suppressing_escape()
+            {
                 let handle = app.clone();
-                let _ = app.run_on_main_thread(move || close(&handle));
+                let _ = app.run_on_main_thread(move || close_inner(&handle, true));
                 return;
             }
             was_esc = esc;
@@ -412,7 +433,7 @@ fn watch_dismiss(app: AppHandle) {
                 .is_some_and(|hwnd| unsafe { IsWindowVisible(hwnd).as_bool() } && point_in_hwnd(hwnd, pt));
             if !in_start && !in_apps {
                 let handle = app.clone();
-                let _ = app.run_on_main_thread(move || close(&handle));
+                let _ = app.run_on_main_thread(move || close_inner(&handle, true));
                 return;
             }
         }
@@ -427,14 +448,67 @@ fn point_in_hwnd(hwnd: HWND, pt: POINT) -> bool {
     pt.x >= rect.left && pt.x < rect.right && pt.y >= rect.top && pt.y < rect.bottom
 }
 
-pub(crate) fn toggle(app: &AppHandle) -> bool {
-    if is_open() {
-        close(app);
-        return false;
+fn spawn_open_refresh(app: AppHandle) {
+    std::thread::spawn(move || {
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        let root = state.root.clone();
+        if start_menu_catalog::is_loaded() {
+            let recent = start_menu_catalog::refresh_recent_only(&root);
+            if let Some(win) = app.get_webview_window(START_LABEL) {
+                let _ = win.emit("start-menu-recent", &recent);
+            }
+        } else {
+            let snapshot = start_menu_catalog::get_snapshot(&root, false);
+            for label in [START_LABEL, "main"] {
+                if let Some(win) = app.get_webview_window(label) {
+                    let _ = win.emit("start-menu-catalog", &snapshot);
+                }
+            }
+        }
+    });
+}
+
+pub(crate) fn warmup(app: AppHandle) {
+    if start_menu_catalog::is_loaded() || WARMUP_STARTED.swap(true, Ordering::SeqCst) {
+        return;
     }
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(600));
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        let root = state.root.clone();
+        let snapshot = start_menu_catalog::get_snapshot(&root, false);
+        for label in [START_LABEL, "main"] {
+            if let Some(win) = app.get_webview_window(label) {
+                let _ = win.emit("start-menu-catalog", &snapshot);
+            }
+        }
+    });
+}
+
+pub(crate) fn open_with_options(app: &AppHandle, focus_search: bool) -> bool {
     super::flyout::close(app);
     super::preview_win::hide_now();
+
+    if is_open() {
+        let open_seq = emit_state(app, true, focus_search);
+        if let Some(win) = app.get_webview_window(START_LABEL) {
+            let _ = win.set_ignore_cursor_events(false);
+            let _ = win.show();
+            apply_focus_style(&win, true);
+            position_window(app, true);
+        }
+        let _ = open_seq;
+        spawn_open_refresh(app.clone());
+        return true;
+    }
+
     OPEN.store(true, Ordering::SeqCst);
+    LAST_WIN_TOGGLE_MS.store(crate::shell::winkey::monotonic_ms(), Ordering::Release);
+    crate::core::debug::note("debug", "start-menu open");
 
     if let Some(state) = app.try_state::<AppState>() {
         let prefs = guard(&state.prefs);
@@ -443,14 +517,14 @@ pub(crate) fn toggle(app: &AppHandle) -> bool {
             let _ = win.emit(
                 "dock-prefs",
                 &super::DockLive {
-                    taskbar_shown: prefs.taskbar_shown,
+                    taskbar_shown: crate::shell::effective_taskbar_shown(&prefs),
                     dock: prefs.dock.clone(),
                 },
             );
         }
     }
 
-    let open_seq = emit_state(app, true);
+    let open_seq = emit_state(app, true, focus_search);
     if let Some(win) = app.get_webview_window(START_LABEL) {
         let _ = win.set_ignore_cursor_events(false);
         let _ = win.set_always_on_top(true);
@@ -471,11 +545,45 @@ pub(crate) fn toggle(app: &AppHandle) -> bool {
                     return;
                 }
                 position_window(&target, true);
+                if let Some(win) = target.get_webview_window(START_LABEL) {
+                    if let Ok(foreign) = win.hwnd() {
+                        let hwnd = HWND(foreign.0);
+                        if unsafe { GetForegroundWindow() } != hwnd {
+                            apply_focus_style(&win, true);
+                        }
+                    }
+                }
             });
         });
     }
     watch_dismiss(app.clone());
+    spawn_open_refresh(app.clone());
     true
+}
+
+pub(crate) fn toggle(app: &AppHandle) -> bool {
+    if is_open() {
+        close(app);
+        return false;
+    }
+    open_with_options(app, false)
+}
+
+pub(crate) fn refocus_if_open(app: &AppHandle) {
+    if !is_open() {
+        return;
+    }
+    if let Some(win) = app.get_webview_window(START_LABEL) {
+        let _ = win.set_ignore_cursor_events(false);
+        let _ = win.set_always_on_top(true);
+        let _ = win.show();
+        apply_focus_style(&win, true);
+        position_window(app, true);
+    }
+}
+
+pub(crate) fn open_search(app: &AppHandle) -> bool {
+    open_with_options(app, true)
 }
 
 pub(crate) fn sync_prefs(app: &AppHandle, prefs: &WindowPrefs) {
@@ -484,7 +592,7 @@ pub(crate) fn sync_prefs(app: &AppHandle, prefs: &WindowPrefs) {
         let _ = win.emit(
             "dock-prefs",
             &super::DockLive {
-                taskbar_shown: prefs.taskbar_shown,
+                taskbar_shown: crate::shell::effective_taskbar_shown(prefs),
                 dock: prefs.dock.clone(),
             },
         );
@@ -500,7 +608,7 @@ pub fn start_menu_boot(state: State<'_, AppState>) -> StartMenuBoot {
     StartMenuBoot {
         start_menu: prefs.start_menu.clone(),
         dock: prefs.dock.clone(),
-        user_name: current_user_name(),
+        user_name: start_menu_catalog::current_user_name(),
         open: is_open(),
     }
 }
@@ -538,6 +646,93 @@ pub async fn start_menu_toggle(app: AppHandle) -> Result<bool, String> {
 pub async fn start_menu_close(app: AppHandle) -> Result<(), String> {
     let handle = app.clone();
     crate::shell::run_on_main(&app, move || close(&handle)).await
+}
+
+#[tauri::command]
+pub async fn start_menu_catalog(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    refresh: bool,
+) -> Result<StartMenuCatalogSnapshot, String> {
+    let root = state.root.clone();
+    let snapshot = crate::shell::off_ui(move || start_menu_catalog::get_snapshot(&root, refresh)).await?;
+    for label in [START_LABEL, "main"] {
+        if let Some(win) = app.get_webview_window(label) {
+            let _ = win.emit("start-menu-catalog", &snapshot);
+        }
+    }
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn start_menu_set_pins(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pins: Vec<StartMenuPin>,
+) -> Result<Vec<StartMenuPin>, String> {
+    let root = state.root.clone();
+    let saved = crate::shell::off_ui(move || start_menu_catalog::set_pins(&root, pins)).await??;
+    for label in [START_LABEL, "main"] {
+        if let Some(win) = app.get_webview_window(label) {
+            let _ = win.emit("start-menu-pins", &saved);
+        }
+    }
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn start_menu_reset_pins(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<StartMenuPin>, String> {
+    let root = state.root.clone();
+    let saved = crate::shell::off_ui(move || start_menu_catalog::reset_pins(&root)).await??;
+    for label in [START_LABEL, "main"] {
+        if let Some(win) = app.get_webview_window(label) {
+            let _ = win.emit("start-menu-pins", &saved);
+        }
+    }
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn start_menu_launch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    as_admin: bool,
+) -> Result<(), String> {
+    let close_handle = app.clone();
+    crate::shell::run_on_main(&app, move || close(&close_handle)).await?;
+    let root = state.root.clone();
+    let root_for_recent = root.clone();
+    crate::shell::off_ui(move || start_menu_catalog::launch_entry(&root, &id, as_admin)).await??;
+    let recent =
+        crate::shell::off_ui(move || start_menu_catalog::refresh_recent_only(&root_for_recent))
+            .await?;
+    for label in [START_LABEL, "main"] {
+        if let Some(win) = app.get_webview_window(label) {
+            let _ = win.emit("start-menu-recent", &recent);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn start_menu_open_location(app: AppHandle, id: String) -> Result<(), String> {
+    let close_handle = app.clone();
+    crate::shell::run_on_main(&app, move || close(&close_handle)).await?;
+    crate::shell::off_ui(move || start_menu_catalog::open_location(&id)).await?
+}
+
+#[tauri::command]
+pub async fn start_menu_quick_action(app: AppHandle, action: String) -> Result<(), String> {
+    if !start_menu_catalog::is_allowed_quick_action(&action) {
+        return Err("Неизвестное действие".into());
+    }
+    let close_handle = app.clone();
+    crate::shell::run_on_main(&app, move || close(&close_handle)).await?;
+    crate::shell::off_ui(move || start_menu_catalog::run_quick_action(&action)).await?
 }
 
 #[cfg(test)]

@@ -742,6 +742,31 @@ fn with_promotions<R>(f: impl FnOnce(&PromotionTable) -> R) -> R {
     f(table)
 }
 
+const SYSTEM_DUPLICATE_TRAY_GUIDS: &[&str] = &[
+    "7820ae72-23e3-4229-82c1-e41cb67d5b9c", // Clock
+    "7820ae73-23e3-4229-82c1-e41cb67d5b9c", // Volume (SndVolSSO)
+    "7820ae74-23e3-4229-82c1-e41cb67d5b9c", // Network (pnidui)
+    "7820ae75-23e3-4229-82c1-e41cb67d5b9c", // Power / Battery (batmeter)
+    "7820ae76-23e3-4229-82c1-e41cb67d5b9c", // Action Center
+    "7820ae83-23e3-4229-82c1-e41cb67d5b9c", // Volume (Windows 11)
+];
+
+/// Встроенные системные значки Windows (`explorer.exe`), которые дублируют
+/// собственные элементы панели Lumen (часы, звук, сеть, питание, уведомления)
+/// и на Windows 11 не открывают системный флайаут при клике.
+pub(crate) fn is_system_duplicate_tray_icon(guid: Option<&str>) -> bool {
+    let Some(raw) = guid else {
+        return false;
+    };
+    let normalized = raw.trim().trim_start_matches('{').trim_end_matches('}');
+    if normalized.is_empty() {
+        return false;
+    }
+    SYSTEM_DUPLICATE_TRAY_GUIDS
+        .iter()
+        .any(|blocked| normalized.eq_ignore_ascii_case(blocked))
+}
+
 pub(crate) fn tray_pref_key(
     guid: Option<&str>,
     exe_path: Option<&str>,
@@ -938,6 +963,9 @@ pub(crate) fn list_tray(
                     break;
                 }
                 if (entry.state & NIS_HIDDEN) != 0 {
+                    continue;
+                }
+                if is_system_duplicate_tray_icon(entry.guid.as_deref()) {
                     continue;
                 }
                 let hwnd = HWND(entry.hwnd as *mut std::ffi::c_void);
@@ -1733,5 +1761,42 @@ mod tests {
             compute_tray_move_order(&current, &prev, "h2", true, Some(0)),
             vec!["kv1", "kv2", "kh2", "kh1", "k-offline"]
         );
+    }
+
+    #[test]
+    fn system_duplicate_tray_icons_are_filtered_while_usb_and_apps_remain() {
+        assert!(is_system_duplicate_tray_icon(Some(
+            "{7820ae83-23e3-4229-82c1-e41cb67d5b9c}"
+        )));
+        assert!(is_system_duplicate_tray_icon(Some(
+            "{7820AE73-23E3-4229-82C1-E41CB67D5B9C}"
+        )));
+        assert!(is_system_duplicate_tray_icon(Some(
+            "7820ae74-23e3-4229-82c1-e41cb67d5b9c"
+        )));
+        assert!(is_system_duplicate_tray_icon(Some(
+            "{7820ae75-23e3-4229-82c1-e41cb67d5b9c}"
+        )));
+        assert!(is_system_duplicate_tray_icon(Some(
+            "{7820ae76-23e3-4229-82c1-e41cb67d5b9c}"
+        )));
+        assert!(is_system_duplicate_tray_icon(Some(
+            "{7820ae72-23e3-4229-82c1-e41cb67d5b9c}"
+        )));
+
+        assert!(!is_system_duplicate_tray_icon(None));
+        assert!(!is_system_duplicate_tray_icon(Some("")));
+        // Safely Remove Hardware (USB)
+        assert!(!is_system_duplicate_tray_icon(Some(
+            "{7820ae78-23e3-4229-82c1-e41cb67d5b9c}"
+        )));
+        // Windows Update
+        assert!(!is_system_duplicate_tray_icon(Some(
+            "{7820ae81-23e3-4229-82c1-e41cb67d5b9c}"
+        )));
+        // Arbitrary app GUID
+        assert!(!is_system_duplicate_tray_icon(Some(
+            "{11223344-5566-7788-99aa-bbccddeeff00}"
+        )));
     }
 }

@@ -24,4 +24,12 @@ describe("start-menu app search", () => {
     const calcHits = searchStartApps("rfkmr");
     expect(calcHits[0]?.name).toBe("Калькулятор");
   });
+
+  it("supports custom generic app lists", () => {
+    const custom = [
+      { id: "a", name: "Obsidian", category: "Производительность" },
+      { id: "b", name: "Blender", category: "Творчество" },
+    ];
+    expect(searchStartApps("obs", custom)).toEqual([custom[0]]);
+  });
 });

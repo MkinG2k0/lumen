@@ -14,6 +14,7 @@ pub mod preview_win;
 pub mod profiles;
 pub mod quick;
 pub mod start_menu;
+pub mod start_menu_catalog;
 pub mod tray;
 pub mod tray_drag;
 pub mod win32;
@@ -43,6 +44,9 @@ pub struct DockApp {
     /// Ярлык закреплённой кнопки без открытого окна.
     #[serde(default)]
     pub launch: String,
+    /// Устойчивый ключ для порядка кнопок (`pin:<id>` или `hwnd:<id>`).
+    #[serde(default)]
+    pub order_key: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -52,6 +56,22 @@ pub struct DockTray {
     pub tip: String,
     pub icon: String,
     pub hidden: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockAppMenuInfo {
+    pub order_key: String,
+    pub title: String,
+    pub icon: String,
+    pub running: bool,
+    pub pinned: bool,
+    pub minimized: bool,
+    pub maximized: bool,
+    pub can_launch: bool,
+    pub can_run_as_admin: bool,
+    pub can_open_location: bool,
+    pub can_pin: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -82,6 +102,7 @@ pub(crate) static SLIDE_GEN: AtomicU64 = AtomicU64::new(0);
 pub(crate) static ARMED: AtomicBool = AtomicBool::new(false);
 pub(crate) static DOCK_HWND: AtomicIsize = AtomicIsize::new(0);
 pub(crate) static RESTORING: AtomicBool = AtomicBool::new(false);
+pub(crate) static APP_DRAGGING: AtomicBool = AtomicBool::new(false);
 
 pub(crate) const APPS_LABEL: &str = "dock";
 pub(crate) const TOOLS_LABEL: &str = "dock-tools";
@@ -168,11 +189,30 @@ pub(crate) fn tray_slot() -> &'static Mutex<HashMap<String, TrayTarget>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct AppTarget {
+    pub(crate) order_key: String,
+    pub(crate) hwnd: Option<usize>,
+    pub(crate) title: String,
+    pub(crate) icon: String,
+    pub(crate) exe_path: Option<String>,
+    pub(crate) lnk_path: Option<String>,
+    pub(crate) pinned: bool,
+    pub(crate) pin_id: Option<String>,
+    pub(crate) custom_pin: bool,
+}
+
+pub(crate) fn app_slot() -> &'static Mutex<HashMap<String, AppTarget>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, AppTarget>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
     if !ARMED.swap(true, Ordering::SeqCst) && prefs.dock.auto_hide {
         REVEALED.store(false, Ordering::SeqCst);
     }
-    let show = dock_visible(prefs.taskbar_shown, prefs.dock.enabled);
+    let taskbar_shown = crate::shell::effective_taskbar_shown(prefs);
+    let show = dock_visible(taskbar_shown, prefs.dock.enabled);
     let fresh = show && !SHOWN.swap(true, Ordering::SeqCst);
     if !show && SHOWN.swap(false, Ordering::SeqCst) {
         EPOCH.fetch_add(1, Ordering::SeqCst);
@@ -185,6 +225,7 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
     } else {
         preview_win::hide_now();
         tray_drag::cancel();
+        APP_DRAGGING.store(false, Ordering::SeqCst);
         tray::stop();
         flyout::close_immediate(app);
     }
@@ -208,7 +249,7 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
     }
     arm_hotzone(app);
     let live = DockLive {
-        taskbar_shown: prefs.taskbar_shown,
+        taskbar_shown,
         dock: prefs.dock.clone(),
     };
     let _ = app.emit("dock-prefs", &live);

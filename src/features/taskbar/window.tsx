@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { api, desktop } from "@shared/api";
 import type { DockApp, DockFlyoutEvent, DockFlyoutKind, DockTrayDragEvent, UpsStatus } from "@shared/model/types";
+import { appOrderKey, reorderAppsByKeys } from "./apps-dnd";
 import { DockBar, type DockTrayDragState } from "./bar";
 import { CALENDAR_FLYOUT_DEFAULT_HEIGHT, CALENDAR_FLYOUT_WIDTH } from "./flyout/calendar-flyout";
 import { LANG_FLYOUT_WIDTH, langFlyoutHeight } from "./flyout/lang-flyout";
@@ -27,6 +28,7 @@ export function DockScreen() {
 function LiveDock() {
   const role = getCurrentWindow().label === "dock-tools" ? "tools" : "apps";
   const barRef = useRef<HTMLDivElement>(null);
+  const appsRef = useRef<HTMLDivElement>(null);
   const trayRef = useRef<HTMLDivElement>(null);
   const chevronRef = useRef<HTMLButtonElement>(null);
   const [prefs, setPrefs] = useState<DockPrefs>(defaultDock);
@@ -36,6 +38,7 @@ function LiveDock() {
   const [activeFlyout, setActiveFlyout] = useState<DockFlyoutKind | null>(null);
   const [ups, setUps] = useState<UpsStatus | null>(null);
   const [trayDrag, setTrayDrag] = useState<DockTrayDragState | null>(null);
+  const [draggingAppKey, setDraggingAppKey] = useState<string | null>(null);
 
   const prefsRef = useRef(prefs);
   const shownRef = useRef(shown);
@@ -43,6 +46,12 @@ function LiveDock() {
   const activeFlyoutRef = useRef(activeFlyout);
   const chevronOpenTimerRef = useRef<number | null>(null);
   const suppressTrayClickUntilRef = useRef(0);
+  const appDragActiveRef = useRef(false);
+  const suppressAppClickUntilRef = useRef(0);
+  const dragStartIndexRef = useRef(-1);
+  const latestOrderedKeysRef = useRef<string[] | null>(null);
+  const snapEpochRef = useRef(0);
+  const tickRef = useRef<(() => void) | null>(null);
   prefsRef.current = prefs;
   shownRef.current = shown;
   snapRef.current = snap;
@@ -96,24 +105,34 @@ function LiveDock() {
     });
     let snapBusy = false;
     const tick = () => {
-      if (snapBusy) return;
+      if (snapBusy || appDragActiveRef.current) return;
       snapBusy = true;
+      const epoch = snapEpochRef.current;
       void api
         .dockSnapshot()
         .then((next) => {
-          if (!stop) setSnap(next);
+          if (!stop && !appDragActiveRef.current && epoch === snapEpochRef.current) {
+            setSnap(next);
+          }
         })
         .catch(() => undefined)
         .finally(() => {
           snapBusy = false;
         });
     };
+    tickRef.current = tick;
     tick();
     const snapId = window.setInterval(tick, 700);
     const prefsId = window.setInterval(pull, 5000);
     const unlistenTrayChanged = listen("dock-tray-changed", () => {
       if (!stop) tick();
     });
+    const unlistenAppsChanged =
+      role === "apps"
+        ? listen("dock-apps-changed", () => {
+            if (!stop) tick();
+          })
+        : null;
 
     const clearChevronTimer = () => {
       if (chevronOpenTimerRef.current !== null) {
@@ -197,12 +216,14 @@ function LiveDock() {
 
     return () => {
       stop = true;
+      tickRef.current = null;
       clearChevronTimer();
       window.clearInterval(snapId);
       window.clearInterval(prefsId);
       void unlisten.then((drop) => drop());
       void unlistenFlyout.then((drop) => drop());
       void unlistenTrayChanged.then((drop) => drop());
+      if (unlistenAppsChanged) void unlistenAppsChanged.then((drop) => drop());
       if (unlistenTrayDrag) void unlistenTrayDrag.then((drop) => drop());
     };
   }, [role]);
@@ -265,7 +286,7 @@ function LiveDock() {
     prefs.monitor,
     hidden,
     snap.lang,
-    snap.apps.map((app) => app.hwnd).join("|"),
+    [...snap.apps.map((app) => app.hwnd)].sort().join("|"),
     snap.tray.map((icon) => `${icon.id}:${icon.hidden ? 1 : 0}`).join("|"),
   ].join("~");
 
@@ -280,7 +301,7 @@ function LiveDock() {
 
     const measureAndPlace = (force: boolean) => {
       const el = barRef.current;
-      if (!el || cancel) return;
+      if (!el || cancel || appDragActiveRef.current) return;
       const prevW = el.style.width;
       const prevH = el.style.height;
       el.style.width = side ? `${prefs.height}px` : "max-content";
@@ -329,13 +350,54 @@ function LiveDock() {
     };
   }, [shape, visible, prefs, role]);
 
+  const handleAppDragStart = (key: string) => {
+    appDragActiveRef.current = true;
+    setDraggingAppKey(key);
+    dismissPreviewNow();
+    dragStartIndexRef.current = snapRef.current.apps.findIndex((a) => appOrderKey(a) === key);
+    latestOrderedKeysRef.current = snapRef.current.apps.map(appOrderKey);
+    void api.dockAppsDragging(true);
+  };
+
+  const handleAppReorder = (nextKeys: string[]) => {
+    latestOrderedKeysRef.current = nextKeys;
+    snapEpochRef.current += 1;
+    setSnap((prev) => ({
+      ...prev,
+      apps: reorderAppsByKeys(prev.apps, nextKeys),
+    }));
+  };
+
+  const handleAppDragEnd = (key: string) => {
+    suppressAppClickUntilRef.current = Date.now() + 350;
+    appDragActiveRef.current = false;
+    setDraggingAppKey(null);
+    void api.dockAppsDragging(false);
+    const ordered = latestOrderedKeysRef.current ?? snapRef.current.apps.map(appOrderKey);
+    const finalIndex = ordered.indexOf(key);
+    latestOrderedKeysRef.current = null;
+    if (finalIndex >= 0 && finalIndex !== dragStartIndexRef.current) {
+      snapEpochRef.current += 1;
+      void api.dockAppsReorder(key, finalIndex).finally(() => {
+        tickRef.current?.();
+      });
+    }
+    dragStartIndexRef.current = -1;
+  };
+
   return (
-    <div className="dock-host" style={{ opacity: visible ? 1 : 0 }}>
+    <div
+      className="dock-host"
+      style={{ opacity: visible ? 1 : 0 }}
+      onContextMenu={(event) => event.preventDefault()}
+    >
       <DockBar
         barRef={barRef}
+        appsRef={role === "apps" ? appsRef : undefined}
         trayRef={role === "tools" ? trayRef : undefined}
         chevronRef={role === "tools" ? chevronRef : undefined}
         trayDrag={role === "tools" ? trayDrag : null}
+        draggingAppKey={role === "apps" ? draggingAppKey : null}
         prefs={prefs}
         snapshot={snap}
         role={role}
@@ -372,13 +434,26 @@ function LiveDock() {
           void api.dockTrayAction(id, "right");
         }}
         onActivate={(hwnd, active) => {
+          if (Date.now() < suppressAppClickUntilRef.current) return;
           dismissPreviewNow();
           void api.dockActivate(hwnd, prefs.minimizeActive && active);
         }}
         onLaunch={(path) => {
+          if (Date.now() < suppressAppClickUntilRef.current) return;
           dismissPreviewNow();
           void api.dockLaunch(path);
         }}
+        onAppReorder={role === "apps" ? handleAppReorder : undefined}
+        onAppDragStart={role === "apps" ? handleAppDragStart : undefined}
+        onAppDragEnd={role === "apps" ? handleAppDragEnd : undefined}
+        onAppContextMenu={
+          role === "apps"
+            ? (app, anchorX, anchorY) => {
+                dismissPreviewNow();
+                void api.dockAppMenuOpen(appOrderKey(app), anchorX, anchorY);
+              }
+            : undefined
+        }
         onClose={(hwnd) => {
           dismissPreviewNow();
           void api.dockClose(hwnd);

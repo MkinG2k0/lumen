@@ -315,7 +315,7 @@ pub fn apply(app: &AppHandle) {
     let mut errors = Vec::new();
     let mut win_chords = Vec::new();
     for action in ACTIONS {
-        if action.starts_with("zones.") && !crate::features::zones::is_active(&prefs) {
+        if !action_enabled(action, &prefs) {
             continue;
         }
         let value = resolve(&prefs, action);
@@ -361,6 +361,20 @@ fn register_reload(app: &AppHandle) {
             Some(prev) => format!("{prev} {line}"),
             None => line,
         });
+    }
+}
+
+fn action_enabled(action: &str, prefs: &WindowPrefs) -> bool {
+    if action.starts_with("zones.") {
+        return crate::features::zones::is_active(prefs);
+    }
+    match action {
+        "clipboard.open" => prefs.features.on("clipboard"),
+        "audio.open" => prefs.features.on("audio"),
+        _ => match action_feature(action) {
+            Some(feat) => prefs.features.on(feat),
+            None => true,
+        },
     }
 }
 
@@ -582,6 +596,39 @@ mod tests {
             .hotkeys
             .insert("panel.toggle".into(), "alt+x".into());
         assert!(validate_unique(&prefs).is_ok());
+    }
+
+    #[test]
+    fn disabled_features_release_their_action_hotkeys() {
+        use super::action_enabled;
+        use crate::core::models::WindowPrefs;
+
+        let mut prefs = WindowPrefs::default();
+        prefs.zones.enabled = false;
+        assert!(!action_enabled("zones.prev", &prefs));
+        assert!(!action_enabled("zones.next", &prefs));
+        assert!(!action_enabled("zones.cycle_prev", &prefs));
+        assert!(!action_enabled("zones.cycle_next", &prefs));
+
+        prefs.zones.enabled = true;
+        prefs.features.set_flag("zones", false).unwrap();
+        assert!(!action_enabled("zones.prev", &prefs));
+
+        prefs.features.set_flag("zones", true).unwrap();
+        assert!(action_enabled("zones.prev", &prefs));
+
+        prefs.features.set_flag("translate", false).unwrap();
+        assert!(!action_enabled("translate.overlay", &prefs));
+        assert!(!action_enabled("translate.copy", &prefs));
+        assert!(!action_enabled("translate.repeat", &prefs));
+        assert!(!action_enabled("translate.watch", &prefs));
+        assert!(action_enabled("translate.open", &prefs));
+
+        prefs.features.set_flag("clipboard", false).unwrap();
+        assert!(!action_enabled("clipboard.open", &prefs));
+
+        prefs.features.set_flag("audio", false).unwrap();
+        assert!(!action_enabled("audio.open", &prefs));
     }
 
     #[test]

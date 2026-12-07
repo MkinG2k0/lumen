@@ -273,7 +273,7 @@ pub(crate) fn arm_hotzone(app: &AppHandle) {
                 let prefs = guard(&state.prefs);
                 (
                     prefs.dock.auto_hide,
-                    prefs.taskbar_shown,
+                    crate::shell::effective_taskbar_shown(&prefs),
                     prefs.dock.enabled,
                 )
             };
@@ -296,6 +296,7 @@ pub(crate) fn arm_hotzone(app: &AppHandle) {
                 || super::start_menu::is_open()
                 || super::preview_win::is_hovered()
                 || super::tray_drag::is_dragging()
+                || super::APP_DRAGGING.load(Ordering::SeqCst)
             {
                 hide_at = None;
                 if !REVEALED.load(Ordering::SeqCst) {
@@ -394,7 +395,7 @@ fn post_slide(app: &AppHandle, open: bool) {
             (
                 prefs.dock.auto_hide,
                 ms,
-                prefs.taskbar_shown,
+                crate::shell::effective_taskbar_shown(&prefs),
                 prefs.dock.enabled,
             )
         };
