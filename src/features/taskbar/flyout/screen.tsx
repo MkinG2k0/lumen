@@ -12,6 +12,7 @@ import { LangFlyout } from "./lang-flyout";
 import { QuickFlyout } from "./quick-flyout";
 import { TrayFlyout } from "./tray-flyout";
 import { UpsFlyout } from "./ups-flyout";
+import "./flyout.css";
 
 function previewKindFromUrl(): DockFlyoutKind | null {
   const raw = new URLSearchParams(window.location.search).get("kind");

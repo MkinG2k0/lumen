@@ -37,6 +37,12 @@ pub(crate) const SELF_TAG: usize = 0x4C55_4D57;
 const WIN_RELEASE_BOUNCE_MS: u64 = 15;
 const WIN_BOUNCE_UP_MS: u64 = 40;
 const STALE_PENDING_MS: u64 = 1200;
+const VK_Q: u32 = 0x51;
+const VK_S: u32 = 0x53;
+
+fn is_blocked_search_chord(block: bool, vk: u32, ctrl: bool, alt: bool, shift: bool) -> bool {
+    block && !ctrl && !alt && !shift && (vk == VK_S || vk == VK_Q)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChordBinding {
@@ -348,6 +354,15 @@ fn handle_injected(
             };
         }
         keys.inj_chord_used = true;
+        if is_blocked_search_chord(block, vk, ctrl, alt, shift) {
+            keys.inj_consumed_vk = Some(vk);
+            for state in [&mut keys.inj_lwin, &mut keys.inj_rwin] {
+                if *state == WinState::Held {
+                    *state = WinState::ConsumedFromWin;
+                }
+            }
+            return HookDecision::Swallow;
+        }
     }
 
     HookDecision::Pass
@@ -533,6 +548,22 @@ fn handle_key_at(
                 suppress_start,
             };
         }
+        if is_blocked_search_chord(block, vk, ctrl, alt, shift) {
+            keys.consumed_vk = Some(vk);
+            if keys.lwin == WinState::Pending {
+                keys.lwin = WinState::Consumed;
+                timing.lwin_pending_ms = 0;
+            } else if keys.lwin == WinState::Held {
+                keys.lwin = WinState::ConsumedFromWin;
+            }
+            if keys.rwin == WinState::Pending {
+                keys.rwin = WinState::Consumed;
+                timing.rwin_pending_ms = 0;
+            } else if keys.rwin == WinState::Held {
+                keys.rwin = WinState::ConsumedFromWin;
+            }
+            return HookDecision::Swallow;
+        }
     }
 
     if block && (keys.lwin == WinState::Pending || keys.rwin == WinState::Pending) {
@@ -644,7 +675,7 @@ fn unhook_only() {
 }
 
 pub fn restore_on_exit() {
-    crate::shell::start_guard::shutdown();
+    crate::shell::start_guard::restore_on_exit();
     let (raw, release_lwin, release_rwin) =
         clear_for_exit(&BLOCK, &HAS_CHORDS, &HOOK, &FORWARDED);
     if raw != 0 {
@@ -944,20 +975,23 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
         })
     });
 
+    let trace_search = block && any_active && (info.vkCode == VK_S || info.vkCode == VK_Q);
+
     if matches!(
         decision,
         HookDecision::Tap
             | HookDecision::Chord { .. }
             | HookDecision::StartChord { .. }
             | HookDecision::ReleaseWin(_)
-    ) {
+    ) || (matches!(decision, HookDecision::Swallow) && trace_search && !up)
+    {
         note_handled();
     }
 
     if let Some(tx) = SEND_TX.get() {
         let trace_decision = match &decision {
             HookDecision::Pass => is_win.then_some("Pass"),
-            HookDecision::Swallow => is_win.then_some("Swallow"),
+            HookDecision::Swallow => (is_win || trace_search).then_some("Swallow"),
             HookDecision::Tap => Some("Tap"),
             HookDecision::Chord { .. } => Some("Chord"),
             HookDecision::StartChord { .. } => Some("StartChord"),
@@ -965,6 +999,7 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
         };
         if let Some(tag) = trace_decision {
             let show_vk = is_win
+                || trace_search
                 || matches!(
                     decision,
                     HookDecision::StartChord { .. } | HookDecision::Chord { .. }
@@ -1616,6 +1651,126 @@ mod tests {
         );
         assert_eq!(
             handle_key_at(&mut s, &mut t, true, &[], 0x5B, 0, true, true, false, false, false, false, 4_600),
+            HookDecision::ReleaseWin(Side::Left)
+        );
+        assert_eq!(s, KeyState::new());
+    }
+
+    #[test]
+    fn win_s_and_win_q_search_chords_are_swallowed_when_blocked_and_snipping_preserved() {
+        let mut s = KeyState::new();
+        // Win+S while blocked -> Swallow all without Tap or StartChord
+        for vk in [0x53u32, 0x51u32] {
+            assert_eq!(
+                handle_key(&mut s, true, &[], 0x5B, 0, false, true, false, false, false, false),
+                HookDecision::Swallow
+            );
+            assert_eq!(
+                handle_key(&mut s, true, &[], vk, 0, false, false, false, false, false, false),
+                HookDecision::Swallow
+            );
+            assert_eq!(
+                handle_key(&mut s, true, &[], vk, 0, true, false, false, false, false, false),
+                HookDecision::Swallow
+            );
+            assert_eq!(
+                handle_key(&mut s, true, &[], 0x5B, 0, true, true, false, false, false, false),
+                HookDecision::Swallow
+            );
+            assert_eq!(s, KeyState::new());
+        }
+
+        // Win+Shift+S (with Shift already down) -> StartChord passes through
+        assert_eq!(
+            handle_key(&mut s, true, &[], 0x5B, 0, false, true, false, false, false, true),
+            HookDecision::Swallow
+        );
+        assert_eq!(
+            handle_key(&mut s, true, &[], 0x53, 31, false, false, false, false, false, true),
+            HookDecision::StartChord {
+                lwin: true,
+                rwin: false,
+                vk: 0x53,
+                scan: 31,
+                extended: false,
+            }
+        );
+        assert_eq!(
+            handle_key(&mut s, true, &[], 0x53, 31, true, false, false, false, false, true),
+            HookDecision::Pass
+        );
+        assert_eq!(
+            handle_key(&mut s, true, &[], 0x5B, 0, true, true, false, false, false, false),
+            HookDecision::ReleaseWin(Side::Left)
+        );
+        assert_eq!(s, KeyState::new());
+
+        // Win+S while block == false -> Pass
+        assert_eq!(
+            handle_key(&mut s, false, &[], 0x5B, 0, false, true, false, false, false, false),
+            HookDecision::Pass
+        );
+        assert_eq!(
+            handle_key(&mut s, false, &[], 0x53, 31, false, false, false, false, false, false),
+            HookDecision::Pass
+        );
+        assert_eq!(
+            handle_key(&mut s, false, &[], 0x53, 31, true, false, false, false, false, false),
+            HookDecision::Pass
+        );
+        assert_eq!(
+            handle_key(&mut s, false, &[], 0x5B, 0, true, true, false, false, false, false),
+            HookDecision::Pass
+        );
+        assert_eq!(s, KeyState::new());
+    }
+
+    #[test]
+    fn user_chord_on_win_s_takes_precedence_and_injected_win_s_is_swallowed() {
+        let mut s = KeyState::new();
+        let chords = vec![ChordBinding {
+            ctrl: false,
+            alt: false,
+            shift: false,
+            vk: 0x53,
+            action: "custom.s".into(),
+        }];
+        assert_eq!(
+            handle_key(&mut s, true, &chords, 0x5B, 0, false, true, false, false, false, false),
+            HookDecision::Swallow
+        );
+        assert_eq!(
+            handle_key(&mut s, true, &chords, 0x53, 31, false, false, false, false, false, false),
+            HookDecision::Chord {
+                action: "custom.s".into(),
+                suppress_start: false,
+            }
+        );
+        assert_eq!(
+            handle_key(&mut s, true, &chords, 0x53, 31, true, false, false, false, false, false),
+            HookDecision::Swallow
+        );
+        assert_eq!(
+            handle_key(&mut s, true, &chords, 0x5B, 0, true, true, false, false, false, false),
+            HookDecision::Swallow
+        );
+        assert_eq!(s, KeyState::new());
+
+        // Injected Win+S when blocked is swallowed
+        assert_eq!(
+            handle_key(&mut s, true, &[], 0x5B, 0, false, true, true, false, false, false),
+            HookDecision::Pass
+        );
+        assert_eq!(
+            handle_key(&mut s, true, &[], 0x53, 31, false, false, true, false, false, false),
+            HookDecision::Swallow
+        );
+        assert_eq!(
+            handle_key(&mut s, true, &[], 0x53, 31, true, false, true, false, false, false),
+            HookDecision::Swallow
+        );
+        assert_eq!(
+            handle_key(&mut s, true, &[], 0x5B, 0, true, true, true, false, false, false),
             HookDecision::ReleaseWin(Side::Left)
         );
         assert_eq!(s, KeyState::new());

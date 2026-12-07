@@ -13,6 +13,7 @@ import { trayFlyoutSize } from "./flyout/tray-flyout";
 import { UPS_FLYOUT_HEIGHT, UPS_FLYOUT_WIDTH } from "./flyout/ups-flyout";
 import { SAMPLE_DOCK, clampDock, defaultDock, dockPrefsKey, edgeIsSide, type DockLive, type DockPrefs, type DockSnapshot } from "./model";
 import { adjustMoveIndex, computeBarInsertIndex, pointInRect } from "./tray-dnd";
+import "./dock.css";
 
 export function DockScreen() {
   if (!desktop()) {

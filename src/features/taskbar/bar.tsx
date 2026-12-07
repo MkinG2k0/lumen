@@ -13,6 +13,7 @@ import { APP_REORDER_SPRING, appOrderKey } from "./apps-dnd";
 import { dockParts, formatDockDate, formatDockTime } from "./model";
 import { deriveDockThemeVars } from "./themes";
 import { beginTrayPointerDrag } from "./tray-dnd";
+import "./dock.css";
 
 export type DockTrayDragState = {
   dragId: string;

@@ -1,23 +1,27 @@
-//! Страховочный контур против системного меню «Пуск» (`StartMenuExperienceHost.exe`).
+//! Страховочный контур против системного меню «Пуск» (`StartMenuExperienceHost.exe`)
+//! и системного поиска Windows (`SearchHost.exe` / `SearchApp.exe`).
 //!
 //! Низкоуровневый хук `WH_KEYBOARD_LL` может быть обойдён из-за UIPI (когда в фокусе
 //! окно с правами администратора), гонки при быстром двойном нажатии `Win` или
 //! сторонних хуков. `SetWinEventHook` ловит появление/снятие cloak у окна
-//! `Windows.UI.Core.CoreWindow` процесса `StartMenuExperienceHost.exe` и мгновенно
-//! гасит нативный «Пуск», синхронизируя состояние с кастомным меню Lumen.
+//! `Windows.UI.Core.CoreWindow` системного меню или поиска и мгновенно гасит его,
+//! синхронизируя состояние с кастомным меню Lumen.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::AppHandle;
+use windows::core::w;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
-    PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+    TerminateProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -25,13 +29,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetClassNameW, GetForegroundWindow, GetMessageW, GetShellWindow,
-    GetWindowThreadProcessId, IsWindow, IsWindowVisible, PeekMessageW, PostMessageW,
-    PostThreadMessageW, SetForegroundWindow, SetWindowPos, ShowWindowAsync, TranslateMessage,
-    EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, HWND_BOTTOM, MSG, OBJID_WINDOW, PM_NOREMOVE,
-    SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CLOSE, WM_KEYDOWN, WM_KEYUP,
+    DispatchMessageW, FindWindowExW, GetClassNameW, GetForegroundWindow, GetMessageW,
+    GetShellWindow, GetWindowThreadProcessId, IsWindow, IsWindowVisible, PeekMessageW,
+    PostMessageW, PostThreadMessageW, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
+    TranslateMessage, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, HWND_BOTTOM, HWND_TOPMOST, MSG,
+    OBJID_WINDOW, PM_NOREMOVE, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNA, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CLOSE, WM_KEYDOWN, WM_KEYUP,
 };
+
+use super::guardian::{self, BootPlan};
 
 const EVENT_OBJECT_UNCLOAKED: u32 = 0x8018;
 const WM_ACTIVATE: u32 = 0x0006;
@@ -55,6 +62,12 @@ const CORE_WINDOW_CLASS_UTF16: &[u16] = &[
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NativeShellKind {
+    StartMenu,
+    Search,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GuardAction {
     DismissOnly,
     DismissAndRefocusCustom,
@@ -68,6 +81,7 @@ enum Cmd {
 
 struct WorkItem {
     hwnd_raw: isize,
+    kind: NativeShellKind,
     event: u32,
     action: GuardAction,
     custom_open: bool,
@@ -75,49 +89,106 @@ struct WorkItem {
 }
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
+static ROOT: OnceLock<PathBuf> = OnceLock::new();
 static ENABLED: AtomicBool = AtomicBool::new(false);
+static OWNED_BY_ME: AtomicBool = AtomicBool::new(false);
+static TOUCHED_START: AtomicBool = AtomicBool::new(false);
+static TOUCHED_SEARCH: AtomicBool = AtomicBool::new(false);
+static LAST_START_HWND: AtomicIsize = AtomicIsize::new(0);
+static LAST_SEARCH_HWND: AtomicIsize = AtomicIsize::new(0);
 static GUARD_TID: AtomicU32 = AtomicU32::new(0);
 static LAST_EXTERNAL_FG: AtomicIsize = AtomicIsize::new(0);
-static LAST_DISMISS_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_START_DISMISS_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_SEARCH_DISMISS_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_GUARD_TOGGLE_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_GUARD_ESCAPE_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_REINSTALL_MS: AtomicU64 = AtomicU64::new(0);
 static CACHED_START_PID: AtomicU32 = AtomicU32::new(0);
 static CACHED_START_PID_MS: AtomicU64 = AtomicU64::new(0);
+static CACHED_SEARCH_PID: AtomicU32 = AtomicU32::new(0);
+static CACHED_SEARCH_PID_MS: AtomicU64 = AtomicU64::new(0);
 
 static START: Mutex<()> = Mutex::new(());
 static CMD_TX: OnceLock<Sender<Cmd>> = OnceLock::new();
 static WORK_TX: OnceLock<Sender<WorkItem>> = OnceLock::new();
 
+fn marker_path(root: &Path) -> PathBuf {
+    root.join("start-hidden")
+}
+
 pub fn init(app: AppHandle) {
     let _ = APP.set(app);
 }
 
+pub fn boot(root: &Path, want_blocked: bool) {
+    let _ = ROOT.set(root.to_path_buf());
+    let path = marker_path(root);
+    let owner = guardian::read_owner(&path);
+    let other_owns =
+        owner.is_some_and(|pid| pid != std::process::id() && guardian::process_alive(pid));
+    match guardian::boot_plan(other_owns, owner.is_some(), want_blocked) {
+        BootPlan::Restore | BootPlan::RestoreThenApply => {
+            restore_native_shell_hosts(true);
+            let _ = std::fs::remove_file(&path);
+        }
+        BootPlan::Leave | BootPlan::Apply => {}
+    }
+}
+
+pub fn restore_for_dead_owner(root: &Path, pid: u32) {
+    let path = marker_path(root);
+    if guardian::read_owner(&path) == Some(pid) {
+        restore_native_shell_hosts(true);
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
 pub fn set_enabled(enabled: bool) {
     ENABLED.store(enabled, Ordering::SeqCst);
-    if !enabled && CMD_TX.get().is_none() {
+    if enabled {
+        if let Some(root) = ROOT.get() {
+            let path = marker_path(root);
+            if std::fs::write(&path, std::process::id().to_string()).is_ok() {
+                OWNED_BY_ME.store(true, Ordering::SeqCst);
+                guardian::ensure_guardian(root);
+            }
+        }
+        let Ok(tx) = ensure() else {
+            return;
+        };
+        let (ack_tx, ack_rx) = mpsc::channel();
+        if tx.send(Cmd::Sync { ack: ack_tx }).is_ok() {
+            wake();
+            let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+        }
         return;
     }
-    let Ok(tx) = ensure() else {
-        return;
-    };
-    let (ack_tx, ack_rx) = mpsc::channel();
-    if tx.send(Cmd::Sync { ack: ack_tx }).is_ok() {
-        wake();
-        let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+
+    if let Some(tx) = CMD_TX.get() {
+        let (ack_tx, ack_rx) = mpsc::channel();
+        if tx.send(Cmd::Sync { ack: ack_tx }).is_ok() {
+            wake();
+            let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+        }
     }
+    restore_if_owned(true);
+}
+
+pub fn restore_on_exit() {
+    ENABLED.store(false, Ordering::SeqCst);
+    restore_if_owned(true);
 }
 
 pub fn shutdown() {
     ENABLED.store(false, Ordering::SeqCst);
-    let Some(tx) = CMD_TX.get() else {
-        return;
-    };
-    let (ack_tx, ack_rx) = mpsc::channel();
-    if tx.send(Cmd::Stop { ack: ack_tx }).is_ok() {
-        wake();
-        let _ = ack_rx.recv_timeout(Duration::from_millis(300));
+    if let Some(tx) = CMD_TX.get() {
+        let (ack_tx, ack_rx) = mpsc::channel();
+        if tx.send(Cmd::Stop { ack: ack_tx }).is_ok() {
+            wake();
+            let _ = ack_rx.recv_timeout(Duration::from_millis(300));
+        }
     }
+    restore_if_owned(true);
 }
 
 fn ensure() -> Result<Sender<Cmd>, String> {
@@ -181,8 +252,8 @@ pub(crate) fn is_suppressing_escape() -> bool {
     now.saturating_sub(last) <= ESCAPE_SUPPRESS_MS
 }
 
-pub(crate) fn is_native_start_or_shell_transition(hwnd: HWND) -> bool {
-    if is_native_start_menu_hwnd(hwnd) {
+pub(crate) fn is_protected_shell_window(hwnd: HWND) -> bool {
+    if native_shell_kind(hwnd).is_some() {
         return true;
     }
     if hwnd.0.is_null() {
@@ -199,18 +270,47 @@ pub(crate) fn is_native_start_or_shell_transition(hwnd: HWND) -> bool {
         .any(|class| utf16_eq_ascii(slice, class))
 }
 
-fn is_start_menu_exe_path(path: &str) -> bool {
-    let file = path.rsplit(['\\', '/']).next().unwrap_or(path).trim();
-    file.eq_ignore_ascii_case("StartMenuExperienceHost.exe")
+pub(crate) fn is_start_transition_for_dismiss(hwnd: HWND) -> bool {
+    if native_shell_kind(hwnd) == Some(NativeShellKind::StartMenu) && is_window_really_visible(hwnd)
+    {
+        return true;
+    }
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut buf = [0u16; 40];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len <= 0 {
+        return false;
+    }
+    utf16_eq_ascii(&buf[..len as usize], "ForegroundStaging")
 }
 
-fn decide_native_start_action(
+fn classify_native_exe_path(path: &str) -> Option<NativeShellKind> {
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(path).trim();
+    if file.eq_ignore_ascii_case("StartMenuExperienceHost.exe") {
+        Some(NativeShellKind::StartMenu)
+    } else if file.eq_ignore_ascii_case("SearchHost.exe")
+        || file.eq_ignore_ascii_case("SearchApp.exe")
+    {
+        Some(NativeShellKind::Search)
+    } else {
+        None
+    }
+}
+
+fn decide_native_action(
+    kind: NativeShellKind,
     now_ms: u64,
     last_win_handled_ms: u64,
     last_custom_toggle_ms: u64,
     last_guard_toggle_ms: u64,
     custom_open: bool,
 ) -> GuardAction {
+    if kind == NativeShellKind::Search {
+        return GuardAction::DismissOnly;
+    }
+
     let recently_handled = (last_win_handled_ms > 0
         && now_ms.saturating_sub(last_win_handled_ms) <= RECENT_WIN_SUPPRESS_MS)
         || (last_custom_toggle_ms > 0
@@ -255,35 +355,61 @@ fn query_process_image_path(pid: u32) -> Option<String> {
     }
 }
 
-pub(crate) fn is_native_start_menu_hwnd(hwnd: HWND) -> bool {
+fn native_shell_kind(hwnd: HWND) -> Option<NativeShellKind> {
     if hwnd.0.is_null() || !is_core_window_hwnd(hwnd) {
-        return false;
+        return None;
     }
     let mut pid = 0u32;
     unsafe {
         let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
     }
     if pid == 0 {
-        return false;
+        return None;
     }
     let now = crate::shell::winkey::monotonic_ms();
-    let cached_pid = CACHED_START_PID.load(Ordering::Acquire);
-    let cached_ms = CACHED_START_PID_MS.load(Ordering::Acquire);
-    if cached_pid == pid && cached_ms > 0 && now.saturating_sub(cached_ms) < PID_CACHE_TTL_MS {
-        return true;
+    let cached_start_pid = CACHED_START_PID.load(Ordering::Acquire);
+    let cached_start_ms = CACHED_START_PID_MS.load(Ordering::Acquire);
+    if cached_start_pid == pid
+        && cached_start_ms > 0
+        && now.saturating_sub(cached_start_ms) < PID_CACHE_TTL_MS
+    {
+        return Some(NativeShellKind::StartMenu);
     }
-    let Some(path) = query_process_image_path(pid) else {
-        return false;
-    };
-    if is_start_menu_exe_path(&path) {
-        CACHED_START_PID.store(pid, Ordering::Release);
-        CACHED_START_PID_MS.store(now, Ordering::Release);
-        true
-    } else {
-        if cached_pid == pid {
-            CACHED_START_PID.store(0, Ordering::Release);
+    let cached_search_pid = CACHED_SEARCH_PID.load(Ordering::Acquire);
+    let cached_search_ms = CACHED_SEARCH_PID_MS.load(Ordering::Acquire);
+    if cached_search_pid == pid
+        && cached_search_ms > 0
+        && now.saturating_sub(cached_search_ms) < PID_CACHE_TTL_MS
+    {
+        return Some(NativeShellKind::Search);
+    }
+    let path = query_process_image_path(pid)?;
+    match classify_native_exe_path(&path) {
+        Some(NativeShellKind::StartMenu) => {
+            CACHED_START_PID.store(pid, Ordering::Release);
+            CACHED_START_PID_MS.store(now, Ordering::Release);
+            if cached_search_pid == pid {
+                CACHED_SEARCH_PID.store(0, Ordering::Release);
+            }
+            Some(NativeShellKind::StartMenu)
         }
-        false
+        Some(NativeShellKind::Search) => {
+            CACHED_SEARCH_PID.store(pid, Ordering::Release);
+            CACHED_SEARCH_PID_MS.store(now, Ordering::Release);
+            if cached_start_pid == pid {
+                CACHED_START_PID.store(0, Ordering::Release);
+            }
+            Some(NativeShellKind::Search)
+        }
+        None => {
+            if cached_start_pid == pid {
+                CACHED_START_PID.store(0, Ordering::Release);
+            }
+            if cached_search_pid == pid {
+                CACHED_SEARCH_PID.store(0, Ordering::Release);
+            }
+            None
+        }
     }
 }
 
@@ -305,6 +431,31 @@ fn is_window_really_visible(hwnd: HWND) -> bool {
         .is_ok()
     };
     ok && cloaked == 0
+}
+
+fn is_native_active(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() || unsafe { !IsWindow(Some(hwnd)).as_bool() } {
+        return false;
+    }
+    is_window_really_visible(hwnd) || unsafe { GetForegroundWindow() == hwnd }
+}
+
+fn deactivate_native(native_hwnd: HWND) {
+    unsafe {
+        let _ = PostMessageW(Some(native_hwnd), WM_ACTIVATE, WPARAM(0), LPARAM(0));
+        let _ = PostMessageW(
+            Some(native_hwnd),
+            WM_KEYDOWN,
+            WPARAM(VK_ESCAPE.0 as usize),
+            LPARAM(0),
+        );
+        let _ = PostMessageW(
+            Some(native_hwnd),
+            WM_KEYUP,
+            WPARAM(VK_ESCAPE.0 as usize),
+            LPARAM(0),
+        );
+    }
 }
 
 struct Hooks {
@@ -380,7 +531,21 @@ impl Hooks {
     }
 }
 
-fn hide_native_immediately(hwnd: HWND) {
+fn mark_touched(hwnd: HWND, kind: NativeShellKind) {
+    match kind {
+        NativeShellKind::StartMenu => {
+            TOUCHED_START.store(true, Ordering::SeqCst);
+            LAST_START_HWND.store(hwnd.0 as isize, Ordering::Release);
+        }
+        NativeShellKind::Search => {
+            TOUCHED_SEARCH.store(true, Ordering::SeqCst);
+            LAST_SEARCH_HWND.store(hwnd.0 as isize, Ordering::Release);
+        }
+    }
+}
+
+fn hide_native_immediately(hwnd: HWND, kind: NativeShellKind) {
+    mark_touched(hwnd, kind);
     unsafe {
         let _ = ShowWindowAsync(hwnd, SW_HIDE);
         let _ = SetWindowPos(
@@ -395,6 +560,160 @@ fn hide_native_immediately(hwnd: HWND) {
     }
 }
 
+fn should_restore_native_window(visible: bool, touched: bool, force_all: bool) -> bool {
+    !visible || touched || force_all
+}
+
+fn collect_native_shell_pids() -> Vec<(u32, NativeShellKind)> {
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    let mut out = Vec::new();
+    for (pid, process) in system.processes() {
+        let name = process.name().to_string_lossy();
+        if let Some(kind) = classify_native_exe_path(&name) {
+            let pid_u32 = pid.as_u32();
+            if pid_u32 != 0 && !out.iter().any(|(seen, _)| *seen == pid_u32) {
+                out.push((pid_u32, kind));
+            }
+        }
+    }
+    out
+}
+
+fn find_native_core_windows() -> Vec<(HWND, u32, NativeShellKind)> {
+    let mut out = Vec::new();
+    let mut after: Option<HWND> = None;
+    unsafe {
+        for _ in 0..64 {
+            let Ok(hwnd) =
+                FindWindowExW(None, after, w!("Windows.UI.Core.CoreWindow"), None)
+            else {
+                break;
+            };
+            if hwnd.0.is_null() {
+                break;
+            }
+            if let Some(kind) = native_shell_kind(hwnd) {
+                let mut pid = 0u32;
+                let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                if pid != 0 && !out.iter().any(|(seen, _, _)| *seen == hwnd) {
+                    out.push((hwnd, pid, kind));
+                }
+            }
+            after = Some(hwnd);
+        }
+        for (raw, fallback_kind) in [
+            (LAST_START_HWND.load(Ordering::Acquire), NativeShellKind::StartMenu),
+            (LAST_SEARCH_HWND.load(Ordering::Acquire), NativeShellKind::Search),
+        ] {
+            if raw == 0 {
+                continue;
+            }
+            let hwnd = HWND(raw as *mut std::ffi::c_void);
+            if !IsWindow(Some(hwnd)).as_bool() || out.iter().any(|(seen, _, _)| *seen == hwnd) {
+                continue;
+            }
+            let kind = native_shell_kind(hwnd).unwrap_or(fallback_kind);
+            let mut pid = 0u32;
+            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != 0 {
+                out.push((hwnd, pid, kind));
+            }
+        }
+    }
+    out
+}
+
+fn restore_native_host_process(pid: u32, fallback_hwnds: &[HWND]) -> bool {
+    unsafe {
+        if let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+            let ok = TerminateProcess(handle, 0).is_ok();
+            let _ = CloseHandle(handle);
+            if ok {
+                return true;
+            }
+        }
+        let mut restored = false;
+        for &hwnd in fallback_hwnds {
+            if hwnd.0.is_null() || !IsWindow(Some(hwnd)).as_bool() {
+                continue;
+            }
+            let _ = ShowWindowAsync(hwnd, SW_SHOWNA);
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_ASYNCWINDOWPOS | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            restored = true;
+        }
+        restored
+    }
+}
+
+fn restore_native_shell_hosts(force_all: bool) {
+    let touched_start = TOUCHED_START.swap(false, Ordering::SeqCst);
+    let touched_search = TOUCHED_SEARCH.swap(false, Ordering::SeqCst);
+    let pids = collect_native_shell_pids();
+    let windows = find_native_core_windows();
+    let mut restored_count = 0usize;
+
+    for (pid, kind) in pids {
+        let hwnds: Vec<HWND> = windows
+            .iter()
+            .filter_map(|&(hwnd, win_pid, _)| (win_pid == pid).then_some(hwnd))
+            .collect();
+        let any_hidden = hwnds
+            .iter()
+            .any(|&hwnd| unsafe { !IsWindowVisible(hwnd).as_bool() });
+        let touched = match kind {
+            NativeShellKind::StartMenu => touched_start,
+            NativeShellKind::Search => touched_search,
+        };
+        if !should_restore_native_window(!any_hidden, touched, force_all) {
+            continue;
+        }
+        if restore_native_host_process(pid, &hwnds) {
+            restored_count += 1;
+        }
+    }
+
+    if restored_count > 0 {
+        CACHED_START_PID.store(0, Ordering::Release);
+        CACHED_SEARCH_PID.store(0, Ordering::Release);
+        LAST_START_HWND.store(0, Ordering::Release);
+        LAST_SEARCH_HWND.store(0, Ordering::Release);
+        crate::core::debug::note(
+            "info",
+            format!("нативный Пуск: восстановлено хостов {restored_count}"),
+        );
+    }
+}
+
+fn restore_if_owned(force_all: bool) {
+    let owned = OWNED_BY_ME.swap(false, Ordering::SeqCst);
+    let marker_mine = ROOT
+        .get()
+        .is_some_and(|root| guardian::read_owner(&marker_path(root)) == Some(std::process::id()));
+    if !owned && !marker_mine {
+        if TOUCHED_START.load(Ordering::SeqCst) || TOUCHED_SEARCH.load(Ordering::SeqCst) {
+            restore_native_shell_hosts(false);
+        }
+        return;
+    }
+    restore_native_shell_hosts(force_all);
+    if let Some(root) = ROOT.get() {
+        let _ = std::fs::remove_file(marker_path(root));
+    }
+}
+
 fn drain_cmds(rx: &Receiver<Cmd>, hooks: &mut Hooks) -> bool {
     while let Ok(cmd) = rx.try_recv() {
         match cmd {
@@ -402,8 +721,12 @@ fn drain_cmds(rx: &Receiver<Cmd>, hooks: &mut Hooks) -> bool {
                 if ENABLED.load(Ordering::SeqCst) {
                     hooks.install();
                     let fg = unsafe { GetForegroundWindow() };
-                    if is_native_start_menu_hwnd(fg) && is_window_really_visible(fg) {
-                        hide_native_immediately(fg);
+                    if let Some(kind) = native_shell_kind(fg) {
+                        if is_window_really_visible(fg) {
+                            hide_native_immediately(fg, kind);
+                            deactivate_native(fg);
+                            focus_fallback_window(fg);
+                        }
                     }
                 } else {
                     hooks.uninstall();
@@ -453,13 +776,16 @@ fn pump(rx: Receiver<Cmd>, ready_tx: Sender<u32>) {
     GUARD_TID.store(0, Ordering::Release);
 }
 
-fn claim_burst_slot(now: u64) -> bool {
-    let prev = LAST_DISMISS_MS.load(Ordering::Acquire);
+fn claim_burst_slot(kind: NativeShellKind, now: u64) -> bool {
+    let slot = match kind {
+        NativeShellKind::StartMenu => &LAST_START_DISMISS_MS,
+        NativeShellKind::Search => &LAST_SEARCH_DISMISS_MS,
+    };
+    let prev = slot.load(Ordering::Acquire);
     if prev > 0 && now.saturating_sub(prev) < BURST_THROTTLE_MS {
         return false;
     }
-    LAST_DISMISS_MS
-        .compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
+    slot.compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
         .is_ok()
 }
 
@@ -480,27 +806,36 @@ unsafe extern "system" fn win_event_proc(
         return;
     }
 
-    let is_native = is_native_start_menu_hwnd(hwnd);
-    if event == EVENT_SYSTEM_FOREGROUND && !is_native {
-        LAST_EXTERNAL_FG.store(hwnd.0 as isize, Ordering::Release);
+    let kind = native_shell_kind(hwnd);
+    if event == EVENT_SYSTEM_FOREGROUND && kind.is_none() {
+        if !is_protected_shell_window(hwnd) {
+            LAST_EXTERNAL_FG.store(hwnd.0 as isize, Ordering::Release);
+        }
         return;
     }
-    if !is_native || !is_window_really_visible(hwnd) {
+    let Some(kind) = kind else {
+        return;
+    };
+    if !is_window_really_visible(hwnd) {
         return;
     }
 
-    // Немедленно скрываем системное окно в синхронной части WinEvent, чтобы оно не мелькало до воркера.
-    hide_native_immediately(hwnd);
+    // Немедленно скрываем и деактивируем системное окно в синхронной части WinEvent,
+    // чтобы оно не мелькало и не перехватывало ввод до воркера.
+    hide_native_immediately(hwnd, kind);
+    deactivate_native(hwnd);
 
     let now = crate::shell::winkey::monotonic_ms();
-    if !claim_burst_slot(now) {
+    if !claim_burst_slot(kind, now) {
         return;
     }
 
-    let prev_reinstall = LAST_REINSTALL_MS.load(Ordering::Acquire);
-    if prev_reinstall == 0 || now.saturating_sub(prev_reinstall) >= REINSTALL_COOLDOWN_MS {
-        LAST_REINSTALL_MS.store(now, Ordering::Release);
-        crate::shell::winkey::reinstall_hook();
+    if kind == NativeShellKind::StartMenu {
+        let prev_reinstall = LAST_REINSTALL_MS.load(Ordering::Acquire);
+        if prev_reinstall == 0 || now.saturating_sub(prev_reinstall) >= REINSTALL_COOLDOWN_MS {
+            LAST_REINSTALL_MS.store(now, Ordering::Release);
+            crate::shell::winkey::reinstall_hook();
+        }
     }
 
     let last_win = crate::shell::winkey::last_handled_ms();
@@ -508,7 +843,7 @@ unsafe extern "system" fn win_event_proc(
     let last_guard = LAST_GUARD_TOGGLE_MS.load(Ordering::Acquire);
     let custom_open = crate::shell::dock::start_menu::is_open();
 
-    let action = decide_native_start_action(now, last_win, last_custom, last_guard, custom_open);
+    let action = decide_native_action(kind, now, last_win, last_custom, last_guard, custom_open);
     if action == GuardAction::DismissAndToggleCustom {
         LAST_GUARD_TOGGLE_MS.store(now, Ordering::Release);
     }
@@ -522,6 +857,7 @@ unsafe extern "system" fn win_event_proc(
     if let Some(tx) = WORK_TX.get() {
         let _ = tx.send(WorkItem {
             hwnd_raw: hwnd.0 as isize,
+            kind,
             event,
             action,
             custom_open,
@@ -583,7 +919,8 @@ fn focus_fallback_window(native_hwnd: HWND) {
         let valid_candidate = !target.0.is_null()
             && target != native_hwnd
             && IsWindow(Some(target)).as_bool()
-            && IsWindowVisible(target).as_bool();
+            && IsWindowVisible(target).as_bool()
+            && !is_protected_shell_window(target);
         if !valid_candidate {
             target = GetShellWindow();
         }
@@ -602,22 +939,21 @@ fn focus_fallback_window(native_hwnd: HWND) {
     }
 }
 
-fn dismiss_only(native_hwnd: HWND) {
-    hide_native_immediately(native_hwnd);
-    unsafe {
-        let _ = PostMessageW(Some(native_hwnd), WM_ACTIVATE, WPARAM(0), LPARAM(0));
-    }
+fn dismiss_only(native_hwnd: HWND, kind: NativeShellKind) {
+    hide_native_immediately(native_hwnd, kind);
+    deactivate_native(native_hwnd);
     send_escape_if_foreground(native_hwnd);
     focus_fallback_window(native_hwnd);
     for (idx, delay) in [15u64, 35, 70].into_iter().enumerate() {
         thread::sleep(Duration::from_millis(delay));
-        if !is_window_really_visible(native_hwnd) {
+        if !is_native_active(native_hwnd) {
             break;
         }
-        hide_native_immediately(native_hwnd);
+        hide_native_immediately(native_hwnd, kind);
+        deactivate_native(native_hwnd);
         send_escape_if_foreground(native_hwnd);
         focus_fallback_window(native_hwnd);
-        if idx == 2 && is_window_really_visible(native_hwnd) {
+        if idx == 2 && is_native_active(native_hwnd) {
             unsafe {
                 let _ = PostMessageW(Some(native_hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
@@ -625,19 +961,20 @@ fn dismiss_only(native_hwnd: HWND) {
     }
 }
 
-fn verify_refocus_custom(app: &AppHandle, native_hwnd: HWND) {
+fn verify_refocus_custom(app: &AppHandle, native_hwnd: HWND, kind: NativeShellKind) {
     for (idx, delay) in [15u64, 35, 70].into_iter().enumerate() {
         thread::sleep(Duration::from_millis(delay));
-        if !is_window_really_visible(native_hwnd) {
+        if !is_native_active(native_hwnd) {
             break;
         }
-        hide_native_immediately(native_hwnd);
+        hide_native_immediately(native_hwnd, kind);
+        deactivate_native(native_hwnd);
         send_escape_if_foreground(native_hwnd);
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             crate::shell::dock::start_menu::refocus_if_open(&handle);
         });
-        if idx == 2 && is_window_really_visible(native_hwnd) {
+        if idx == 2 && is_native_active(native_hwnd) {
             unsafe {
                 let _ = PostMessageW(Some(native_hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
@@ -652,42 +989,44 @@ fn dismiss_worker(rx: Receiver<WorkItem>) {
         crate::core::debug::note(
             "debug",
             format!(
-                "start-guard ev=0x{:04X} action={:?} custom_open={} recent_win_ms={} fg_is_native={}",
-                item.event, item.action, item.custom_open, item.recent_win_ms, fg_is_native
+                "start-guard kind={:?} ev=0x{:04X} action={:?} custom_open={} recent_win_ms={} fg_is_native={}",
+                item.kind, item.event, item.action, item.custom_open, item.recent_win_ms, fg_is_native
             ),
         );
 
         let Some(app) = APP.get() else {
-            dismiss_only(native_hwnd);
+            dismiss_only(native_hwnd, item.kind);
             continue;
         };
 
         match item.action {
             GuardAction::DismissAndRefocusCustom => {
-                hide_native_immediately(native_hwnd);
+                hide_native_immediately(native_hwnd, item.kind);
+                deactivate_native(native_hwnd);
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || {
                     crate::shell::dock::start_menu::refocus_if_open(&handle);
                 });
-                verify_refocus_custom(app, native_hwnd);
+                verify_refocus_custom(app, native_hwnd, item.kind);
             }
             GuardAction::DismissOnly => {
-                dismiss_only(native_hwnd);
+                dismiss_only(native_hwnd, item.kind);
             }
             GuardAction::DismissAndToggleCustom => {
                 if !item.custom_open {
-                    hide_native_immediately(native_hwnd);
+                    hide_native_immediately(native_hwnd, item.kind);
+                    deactivate_native(native_hwnd);
                     let handle = app.clone();
                     let _ = app.run_on_main_thread(move || {
                         let _ = crate::shell::dock::start_menu::open_with_options(&handle, false);
                     });
-                    verify_refocus_custom(app, native_hwnd);
+                    verify_refocus_custom(app, native_hwnd, item.kind);
                 } else {
                     let handle = app.clone();
                     let _ = app.run_on_main_thread(move || {
                         crate::shell::dock::start_menu::close(&handle);
                     });
-                    dismiss_only(native_hwnd);
+                    dismiss_only(native_hwnd, item.kind);
                 }
             }
         }
@@ -697,14 +1036,22 @@ fn dismiss_worker(rx: Receiver<WorkItem>) {
 #[cfg(test)]
 mod tests {
     use super::{
-        decide_native_start_action, is_core_window_class, is_shell_transition_class,
-        is_start_menu_exe_path, GuardAction,
+        classify_native_exe_path, decide_native_action, is_core_window_class,
+        is_shell_transition_class, should_restore_native_window, GuardAction, NativeShellKind,
     };
+
+    #[test]
+    fn should_restore_native_window_checks_visibility_touched_and_force() {
+        assert!(should_restore_native_window(false, false, false));
+        assert!(should_restore_native_window(true, true, false));
+        assert!(should_restore_native_window(true, false, true));
+        assert!(!should_restore_native_window(true, false, false));
+    }
 
     #[test]
     fn recent_win_tap_with_custom_open_dismisses_and_refocuses_custom() {
         assert_eq!(
-            decide_native_start_action(1_500, 1_300, 0, 0, true),
+            decide_native_action(NativeShellKind::StartMenu, 1_500, 1_300, 0, 0, true),
             GuardAction::DismissAndRefocusCustom
         );
     }
@@ -712,7 +1059,7 @@ mod tests {
     #[test]
     fn recent_win_tap_with_custom_closed_only_dismisses() {
         assert_eq!(
-            decide_native_start_action(1_500, 1_300, 0, 0, false),
+            decide_native_action(NativeShellKind::StartMenu, 1_500, 1_300, 0, 0, false),
             GuardAction::DismissOnly
         );
     }
@@ -720,11 +1067,11 @@ mod tests {
     #[test]
     fn recent_custom_toggle_suppresses_guard_toggle() {
         assert_eq!(
-            decide_native_start_action(2_000, 0, 1_500, 0, false),
+            decide_native_action(NativeShellKind::StartMenu, 2_000, 0, 1_500, 0, false),
             GuardAction::DismissOnly
         );
         assert_eq!(
-            decide_native_start_action(2_000, 0, 1_500, 0, true),
+            decide_native_action(NativeShellKind::StartMenu, 2_000, 0, 1_500, 0, true),
             GuardAction::DismissAndRefocusCustom
         );
     }
@@ -732,11 +1079,11 @@ mod tests {
     #[test]
     fn guard_debounce_prevents_double_toggle() {
         assert_eq!(
-            decide_native_start_action(3_000, 0, 0, 2_800, false),
+            decide_native_action(NativeShellKind::StartMenu, 3_000, 0, 0, 2_800, false),
             GuardAction::DismissOnly
         );
         assert_eq!(
-            decide_native_start_action(3_000, 0, 0, 2_800, true),
+            decide_native_action(NativeShellKind::StartMenu, 3_000, 0, 0, 2_800, true),
             GuardAction::DismissAndRefocusCustom
         );
     }
@@ -744,31 +1091,69 @@ mod tests {
     #[test]
     fn unintercepted_native_open_toggles_custom_menu() {
         assert_eq!(
-            decide_native_start_action(5_000, 1_000, 1_000, 1_000, false),
+            decide_native_action(NativeShellKind::StartMenu, 5_000, 1_000, 1_000, 1_000, false),
             GuardAction::DismissAndToggleCustom
         );
         assert_eq!(
-            decide_native_start_action(5_000, 0, 0, 0, true),
+            decide_native_action(NativeShellKind::StartMenu, 5_000, 0, 0, 0, true),
             GuardAction::DismissAndToggleCustom
         );
     }
 
     #[test]
-    fn matches_only_start_menu_experience_host_exe() {
-        assert!(is_start_menu_exe_path(
-            r"C:\Windows\SystemApps\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\StartMenuExperienceHost.exe"
-        ));
-        assert!(is_start_menu_exe_path("startmenuexperiencehost.exe"));
-        assert!(!is_start_menu_exe_path(
-            r"C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\SearchHost.exe"
-        ));
-        assert!(!is_start_menu_exe_path(
-            r"C:\Windows\SystemApps\ShellExperienceHost_cw5n1h2txyewy\ShellExperienceHost.exe"
-        ));
-        assert!(!is_start_menu_exe_path(
-            r"C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\TextInputHost.exe"
-        ));
-        assert!(!is_start_menu_exe_path(r"C:\Windows\explorer.exe"));
+    fn search_host_always_dismisses_without_toggling_custom_menu() {
+        assert_eq!(
+            decide_native_action(NativeShellKind::Search, 5_000, 0, 0, 0, false),
+            GuardAction::DismissOnly
+        );
+        assert_eq!(
+            decide_native_action(NativeShellKind::Search, 1_500, 1_300, 1_300, 0, false),
+            GuardAction::DismissOnly
+        );
+        assert_eq!(
+            decide_native_action(NativeShellKind::Search, 5_000, 0, 0, 0, true),
+            GuardAction::DismissOnly
+        );
+    }
+
+    #[test]
+    fn classifies_start_menu_and_search_hosts_only() {
+        assert_eq!(
+            classify_native_exe_path(
+                r"C:\Windows\SystemApps\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\StartMenuExperienceHost.exe"
+            ),
+            Some(NativeShellKind::StartMenu)
+        );
+        assert_eq!(
+            classify_native_exe_path("startmenuexperiencehost.exe"),
+            Some(NativeShellKind::StartMenu)
+        );
+        assert_eq!(
+            classify_native_exe_path(
+                r"C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\SearchHost.exe"
+            ),
+            Some(NativeShellKind::Search)
+        );
+        assert_eq!(
+            classify_native_exe_path("searchapp.exe"),
+            Some(NativeShellKind::Search)
+        );
+        assert_eq!(
+            classify_native_exe_path(
+                r"C:\Windows\SystemApps\ShellExperienceHost_cw5n1h2txyewy\ShellExperienceHost.exe"
+            ),
+            None
+        );
+        assert_eq!(
+            classify_native_exe_path(
+                r"C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\TextInputHost.exe"
+            ),
+            None
+        );
+        assert_eq!(
+            classify_native_exe_path(r"C:\Windows\explorer.exe"),
+            None
+        );
     }
 
     #[test]
@@ -792,7 +1177,7 @@ mod tests {
         // When custom menu closed only via auto-dismiss (last_win_toggle_ms = 0) and hook missed
         // the Win key, start_guard still treats the native open as a real Win toggle.
         assert_eq!(
-            decide_native_start_action(5_000, 1_500, 0, 0, false),
+            decide_native_action(NativeShellKind::StartMenu, 5_000, 1_500, 0, 0, false),
             GuardAction::DismissAndToggleCustom
         );
     }

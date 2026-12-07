@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 
 import { clampDock, defaultDock, dockPrefsKey } from "@features/taskbar";
@@ -15,6 +15,7 @@ import type {
 import { clampStartMenu, defaultStartMenu, startMenuPrefsKey } from "./model";
 import { mockCatalogSnapshot } from "./pins";
 import { StartMenuCard } from "./start-menu-card";
+import "./start-menu.css";
 
 export function StartMenuScreen() {
   const live = desktop();
@@ -26,6 +27,7 @@ export function StartMenuScreen() {
   );
   const [open, setOpen] = useState(!live);
   const [closing, setClosing] = useState(false);
+  const [closeMs, setCloseMs] = useState(140);
   const [animSeq, setAnimSeq] = useState(0);
   const [focusSearchNonce, setFocusSearchNonce] = useState(0);
 
@@ -129,6 +131,8 @@ export function StartMenuScreen() {
         }
       } else if (openRef.current) {
         clearCloseTimer();
+        const duration = Math.max(0, Math.round(event.payload.closeMs ?? 140));
+        setCloseMs(duration);
         setClosing(true);
         closeTimerRef.current = window.setTimeout(() => {
           closeTimerRef.current = null;
@@ -137,7 +141,7 @@ export function StartMenuScreen() {
             openRef.current = false;
             setOpen(false);
           }
-        }, 150);
+        }, duration + 10);
       }
     });
 
@@ -157,7 +161,11 @@ export function StartMenuScreen() {
 
   return (
     <div className="sm-stage" data-edge={dockPrefs.appsEdge}>
-      <div key={animSeq} className={`sm-anim${closing ? " is-closing" : ""}`}>
+      <div
+        key={animSeq}
+        className={`sm-anim${closing ? " is-closing" : ""}`}
+        style={{ "--sm-close-ms": `${closeMs}ms` } as CSSProperties}
+      >
         <StartMenuCard
           prefs={prefs}
           dockPrefs={dockPrefs}

@@ -36,6 +36,7 @@ import {
 } from "./pins";
 import { searchStartApps } from "./search";
 import { deriveStartMenuThemeVars } from "./themes";
+import "./start-menu.css";
 
 type Props = {
   prefs: StartMenuPrefs;

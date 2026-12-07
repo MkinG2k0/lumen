@@ -58,6 +58,7 @@ export type StartMenuEvent = {
   open: boolean;
   seq: number;
   focusSearch?: boolean;
+  closeMs?: number;
 };
 
 export type StartMenuApp = {

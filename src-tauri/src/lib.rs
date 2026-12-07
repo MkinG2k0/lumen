@@ -404,6 +404,7 @@ pub fn run() {
                     let root = state.root.clone();
                     taskbar::boot(&root, show);
                     zones::boot(app, &root, zones::is_active(&prefs));
+                    shell::start_guard::boot(&root, block_menu);
                     dock::sync(app, &prefs);
                     if block_menu {
                         if let Err(err) = winkey::set_blocked(true) {

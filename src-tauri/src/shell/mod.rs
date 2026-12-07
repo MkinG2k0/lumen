@@ -21,7 +21,7 @@ pub fn effective_block_win_menu(prefs: &WindowPrefs) -> bool {
 
 /// Восстанавливает системные настройки Windows без AppHandle (безопасно для Ctrl+C и panic).
 pub fn restore_os_on_exit() {
-    start_guard::shutdown();
+    start_guard::restore_on_exit();
     winkey::restore_on_exit();
     crate::features::zones::win_snap::restore_on_exit();
     taskbar::restore_on_exit();

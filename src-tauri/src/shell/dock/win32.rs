@@ -379,9 +379,58 @@ fn cursor_wants_dock() -> Option<bool> {
     }))
 }
 
+pub(crate) fn sync_dock_for_start_menu(app: &AppHandle, opening: bool) -> Option<u32> {
+    if !SHOWN.load(Ordering::SeqCst) {
+        return None;
+    }
+    let state = app.try_state::<AppState>()?;
+    let (auto, ms, shown, enabled) = {
+        let prefs = guard(&state.prefs);
+        let ms = if opening {
+            prefs.dock.show_ms
+        } else {
+            prefs.dock.hide_ms
+        };
+        (
+            prefs.dock.auto_hide,
+            ms.min(1500),
+            crate::shell::effective_taskbar_shown(&prefs),
+            prefs.dock.enabled,
+        )
+    };
+    if !auto || !dock_visible(shown, enabled) {
+        return None;
+    }
+    if opening {
+        if !REVEALED.swap(true, Ordering::SeqCst) {
+            slide_dock(app, true, ms, true);
+            return Some(ms);
+        }
+        return None;
+    }
+    if super::flyout::is_open()
+        || super::preview_win::is_hovered()
+        || super::tray_drag::is_dragging()
+        || super::APP_DRAGGING.load(Ordering::SeqCst)
+    {
+        return None;
+    }
+    if cursor_wants_dock() != Some(false) {
+        return None;
+    }
+    if REVEALED.swap(false, Ordering::SeqCst) {
+        slide_dock(app, false, ms, true);
+        return Some(ms);
+    }
+    None
+}
+
 fn post_slide(app: &AppHandle, open: bool) {
     let app = app.clone();
     let _ = app.clone().run_on_main_thread(move || {
+        if REVEALED.load(Ordering::SeqCst) != open {
+            return;
+        }
         let Some(state) = app.try_state::<AppState>() else {
             return;
         };

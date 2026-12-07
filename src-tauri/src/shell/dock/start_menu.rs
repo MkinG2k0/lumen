@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -10,11 +10,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
-    GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, GA_ROOTOWNER, GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    BringWindowToTop, GetAncestor, GetCursorPos, GetForegroundWindow, GetShellWindow,
+    GetWindowLongPtrW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, GA_ROOTOWNER, GWL_EXSTYLE, HWND_TOPMOST,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use super::layout::{dock_visible, edge_from, DockEdge};
@@ -35,6 +35,7 @@ pub struct StartMenuEvent {
     pub open: bool,
     pub seq: u64,
     pub focus_search: bool,
+    pub close_ms: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -50,6 +51,7 @@ static OPEN: AtomicBool = AtomicBool::new(false);
 static WATCH_GEN: AtomicU64 = AtomicU64::new(0);
 static EVENT_GEN: AtomicU64 = AtomicU64::new(0);
 static LAST_WIN_TOGGLE_MS: AtomicU64 = AtomicU64::new(0);
+static PREV_FG: AtomicIsize = AtomicIsize::new(0);
 static WARMUP_STARTED: AtomicBool = AtomicBool::new(false);
 static META: Mutex<(f64, f64, f64, String)> = Mutex::new((680.0, 526.0, 12.0, String::new()));
 
@@ -107,12 +109,20 @@ fn apply_focus_style(win: &tauri::WebviewWindow, allow: bool) {
     }
 }
 
-fn emit_state(app: &AppHandle, open: bool, focus_search: bool) -> u64 {
+fn close_anim_ms(dock_hide_ms: Option<u32>) -> u32 {
+    match dock_hide_ms {
+        Some(ms) => ms.clamp(120, 400),
+        None => 140,
+    }
+}
+
+fn emit_state(app: &AppHandle, open: bool, focus_search: bool, close_ms: u32) -> u64 {
     let seq = EVENT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let payload = StartMenuEvent {
         open,
         seq,
         focus_search,
+        close_ms,
     };
     if let Some(win) = app.get_webview_window(START_LABEL) {
         let _ = win.emit("start-menu-open", &payload);
@@ -144,8 +154,48 @@ pub(crate) fn close(app: &AppHandle) {
     close_inner(app, false);
 }
 
+fn restore_previous_focus(prev: isize, start_hwnd: Option<HWND>) {
+    unsafe {
+        let mut target = HWND(prev as *mut std::ffi::c_void);
+        let valid_prev = prev != 0
+            && !target.0.is_null()
+            && Some(target) != start_hwnd
+            && IsWindow(Some(target)).as_bool()
+            && IsWindowVisible(target).as_bool()
+            && !crate::shell::start_guard::is_protected_shell_window(target);
+        if !valid_prev {
+            let fg = GetForegroundWindow();
+            let need_shell_fallback = Some(fg) == start_hwnd
+                || (!fg.0.is_null()
+                    && crate::shell::start_guard::is_protected_shell_window(fg));
+            if !need_shell_fallback {
+                return;
+            }
+            target = GetShellWindow();
+        }
+        if target.0.is_null() || Some(target) == start_hwnd {
+            return;
+        }
+        let current_thread = GetCurrentThreadId();
+        let fg = GetForegroundWindow();
+        let fg_thread = if !fg.0.is_null() {
+            GetWindowThreadProcessId(fg, None)
+        } else {
+            0
+        };
+        let attached = fg_thread != 0
+            && fg_thread != current_thread
+            && AttachThreadInput(current_thread, fg_thread, true).as_bool();
+        let _ = SetForegroundWindow(target);
+        if attached {
+            let _ = AttachThreadInput(current_thread, fg_thread, false);
+        }
+    }
+}
+
 fn close_inner(app: &AppHandle, from_dismiss: bool) {
     WATCH_GEN.fetch_add(1, Ordering::SeqCst);
+    let prev = PREV_FG.swap(0, Ordering::AcqRel);
     if !OPEN.swap(false, Ordering::SeqCst) {
         if let Some(win) = app.get_webview_window(START_LABEL) {
             hide_window(&win);
@@ -158,14 +208,23 @@ fn close_inner(app: &AppHandle, from_dismiss: bool) {
         LAST_WIN_TOGGLE_MS.store(crate::shell::winkey::monotonic_ms(), Ordering::Release);
         crate::core::debug::note("debug", "start-menu close");
     }
+    let start_hwnd = app
+        .get_webview_window(START_LABEL)
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| HWND(h.0));
     if let Some(win) = app.get_webview_window(START_LABEL) {
         apply_focus_style(&win, false);
         let _ = win.set_ignore_cursor_events(true);
     }
-    let close_seq = emit_state(app, false, false);
+    let dock_hide_ms = super::win32::sync_dock_for_start_menu(app, false);
+    let close_ms = close_anim_ms(dock_hide_ms);
+    if !from_dismiss {
+        restore_previous_focus(prev, start_hwnd);
+    }
+    let close_seq = emit_state(app, false, false, close_ms);
     let hide_app = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(160));
+        std::thread::sleep(Duration::from_millis(u64::from(close_ms) + 20));
         if EVENT_GEN.load(Ordering::SeqCst) != close_seq {
             return;
         }
@@ -385,7 +444,7 @@ fn watch_dismiss(app: AppHandle) {
         let mut was_esc = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } < 0;
         let mut saw_fg = false;
         while WATCH_GEN.load(Ordering::SeqCst) == ticket && is_open() {
-            std::thread::sleep(Duration::from_millis(30));
+            std::thread::sleep(Duration::from_millis(15));
             if !unsafe { IsWindowVisible(start_hwnd).as_bool() } {
                 continue;
             }
@@ -397,7 +456,7 @@ fn watch_dismiss(app: AppHandle) {
                 let owner = unsafe { GetAncestor(fg, GA_ROOTOWNER) };
                 let still_ours = owner == start_hwnd
                     || apps_hwnd.is_some_and(|hwnd| fg == hwnd || owner == hwnd)
-                    || crate::shell::start_guard::is_native_start_or_shell_transition(fg);
+                    || crate::shell::start_guard::is_start_transition_for_dismiss(fg);
                 if !still_ours {
                     let handle = app.clone();
                     let _ = app.run_on_main_thread(move || close_inner(&handle, true));
@@ -494,7 +553,7 @@ pub(crate) fn open_with_options(app: &AppHandle, focus_search: bool) -> bool {
     super::preview_win::hide_now();
 
     if is_open() {
-        let open_seq = emit_state(app, true, focus_search);
+        let open_seq = emit_state(app, true, focus_search, 0);
         if let Some(win) = app.get_webview_window(START_LABEL) {
             let _ = win.set_ignore_cursor_events(false);
             let _ = win.show();
@@ -505,6 +564,26 @@ pub(crate) fn open_with_options(app: &AppHandle, focus_search: bool) -> bool {
         spawn_open_refresh(app.clone());
         return true;
     }
+
+    let start_hwnd = app
+        .get_webview_window(START_LABEL)
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| HWND(h.0));
+    let apps_hwnd = app
+        .get_webview_window(APPS_LABEL)
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| HWND(h.0));
+    let fg = unsafe { GetForegroundWindow() };
+    let prev = if !fg.0.is_null()
+        && Some(fg) != start_hwnd
+        && Some(fg) != apps_hwnd
+        && !crate::shell::start_guard::is_protected_shell_window(fg)
+    {
+        fg.0 as isize
+    } else {
+        0
+    };
+    PREV_FG.store(prev, Ordering::Release);
 
     OPEN.store(true, Ordering::SeqCst);
     LAST_WIN_TOGGLE_MS.store(crate::shell::winkey::monotonic_ms(), Ordering::Release);
@@ -524,7 +603,8 @@ pub(crate) fn open_with_options(app: &AppHandle, focus_search: bool) -> bool {
         }
     }
 
-    let open_seq = emit_state(app, true, focus_search);
+    let _ = super::win32::sync_dock_for_start_menu(app, true);
+    let open_seq = emit_state(app, true, focus_search, 0);
     if let Some(win) = app.get_webview_window(START_LABEL) {
         let _ = win.set_ignore_cursor_events(false);
         let _ = win.set_always_on_top(true);
@@ -737,8 +817,16 @@ pub async fn start_menu_quick_action(app: AppHandle, action: String) -> Result<(
 
 #[cfg(test)]
 mod tests {
-    use super::{start_menu_rect, START_PAD};
+    use super::{close_anim_ms, start_menu_rect, START_PAD};
     use crate::shell::dock::layout::DockEdge;
+
+    #[test]
+    fn close_anim_ms_clamps_dock_hide_or_uses_default() {
+        assert_eq!(close_anim_ms(None), 140);
+        assert_eq!(close_anim_ms(Some(50)), 120);
+        assert_eq!(close_anim_ms(Some(200)), 200);
+        assert_eq!(close_anim_ms(Some(800)), 400);
+    }
 
     #[test]
     fn start_menu_centers_above_bottom_dock() {
