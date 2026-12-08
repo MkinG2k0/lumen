@@ -46,6 +46,7 @@ fn is_blocked_search_chord(block: bool, vk: u32, ctrl: bool, alt: bool, shift: b
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChordBinding {
+    pub win: bool,
     pub ctrl: bool,
     pub alt: bool,
     pub shift: bool,
@@ -340,7 +341,7 @@ fn handle_injected(
     if win_active {
         if let Some(binding) = chords
             .iter()
-            .find(|b| b.vk == vk && b.ctrl == ctrl && b.alt == alt && b.shift == shift)
+            .find(|b| b.win && b.vk == vk && b.ctrl == ctrl && b.alt == alt && b.shift == shift)
         {
             keys.inj_consumed_vk = Some(vk);
             for state in [&mut keys.inj_lwin, &mut keys.inj_rwin] {
@@ -363,6 +364,15 @@ fn handle_injected(
             }
             return HookDecision::Swallow;
         }
+    } else if let Some(binding) = chords
+        .iter()
+        .find(|b| !b.win && b.vk == vk && b.ctrl == ctrl && b.alt == alt && b.shift == shift)
+    {
+        keys.inj_consumed_vk = Some(vk);
+        return HookDecision::Chord {
+            action: binding.action.clone(),
+            suppress_start: false,
+        };
     }
 
     HookDecision::Pass
@@ -529,7 +539,7 @@ fn handle_key_at(
     if win_active {
         if let Some(binding) = chords
             .iter()
-            .find(|b| b.vk == vk && b.ctrl == ctrl && b.alt == alt && b.shift == shift)
+            .find(|b| b.win && b.vk == vk && b.ctrl == ctrl && b.alt == alt && b.shift == shift)
         {
             keys.consumed_vk = Some(vk);
             let mut suppress_start = false;
@@ -584,6 +594,19 @@ fn handle_key_at(
             scan,
             extended,
         };
+    }
+
+    if !win_active && keys.lwin == WinState::Up && keys.rwin == WinState::Up {
+        if let Some(binding) = chords
+            .iter()
+            .find(|b| !b.win && b.vk == vk && b.ctrl == ctrl && b.alt == alt && b.shift == shift)
+        {
+            keys.consumed_vk = Some(vk);
+            return HookDecision::Chord {
+                action: binding.action.clone(),
+                suppress_start: false,
+            };
+        }
     }
 
     HookDecision::Pass
@@ -921,6 +944,19 @@ fn install() -> Result<HHOOK, String> {
     }
 }
 
+fn should_enter_hook(
+    block: bool,
+    has_chords: bool,
+    chords: &[ChordBinding],
+    vk: u32,
+    any_active: bool,
+) -> bool {
+    let is_win = vk == u32::from(VK_LWIN.0) || vk == u32::from(VK_RWIN.0);
+    let maybe_ctrl_esc = block && vk == u32::from(VK_ESCAPE.0);
+    let maybe_standalone = has_chords && chords.iter().any(|b| !b.win && b.vk == vk);
+    is_win || any_active || maybe_ctrl_esc || maybe_standalone
+}
+
 unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let block = BLOCK.load(Ordering::Acquire);
     let has_chords = HAS_CHORDS.load(Ordering::Acquire);
@@ -933,8 +969,16 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
     }
     let is_win = info.vkCode == u32::from(VK_LWIN.0) || info.vkCode == u32::from(VK_RWIN.0);
     let any_active = KEYS.with(|cell| cell.get().any_win_active());
-    let maybe_ctrl_esc = block && info.vkCode == u32::from(VK_ESCAPE.0);
-    if !is_win && !any_active && !maybe_ctrl_esc {
+    let enter = if is_win || any_active || (block && info.vkCode == u32::from(VK_ESCAPE.0)) {
+        true
+    } else if has_chords {
+        LOCAL_CHORDS.with(|cell| {
+            should_enter_hook(block, has_chords, cell.borrow().as_slice(), info.vkCode, any_active)
+        })
+    } else {
+        false
+    };
+    if !enter {
         return next(code, wparam, lparam);
     }
     let up = matches!(wparam.0 as u32, WM_KEYUP | WM_SYSKEYUP) || info.flags.contains(LLKHF_UP);
@@ -1118,13 +1162,14 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8};
 
     use super::{
-        clear_for_exit, handle_key, handle_key_at, ChordBinding, HookDecision, KeyState,
-        KeyTiming, Side, WinState,
+        clear_for_exit, handle_key, handle_key_at, should_enter_hook, ChordBinding, HookDecision,
+        KeyState, KeyTiming, Side, WinState,
     };
 
     fn zone_chords() -> Vec<ChordBinding> {
         vec![
             ChordBinding {
+                win: true,
                 ctrl: false,
                 alt: false,
                 shift: false,
@@ -1132,6 +1177,7 @@ mod tests {
                 action: "zones.prev".into(),
             },
             ChordBinding {
+                win: true,
                 ctrl: false,
                 alt: false,
                 shift: false,
@@ -1729,6 +1775,7 @@ mod tests {
     fn user_chord_on_win_s_takes_precedence_and_injected_win_s_is_swallowed() {
         let mut s = KeyState::new();
         let chords = vec![ChordBinding {
+            win: true,
             ctrl: false,
             alt: false,
             shift: false,
@@ -1774,5 +1821,77 @@ mod tests {
             HookDecision::ReleaseWin(Side::Left)
         );
         assert_eq!(s, KeyState::new());
+    }
+
+    #[test]
+    fn standalone_printscreen_swallows_down_and_up_and_respects_modifiers() {
+        let mut s = KeyState::new();
+        let chords = vec![ChordBinding {
+            win: false,
+            ctrl: false,
+            alt: false,
+            shift: false,
+            vk: 0x2C, // VK_SNAPSHOT
+            action: "capture.region".into(),
+        }];
+
+        // Plain PrintScreen fires when block=false and swallows repeat + keyup.
+        assert_eq!(
+            handle_key(&mut s, false, &chords, 0x2C, 0, false, true, false, false, false, false),
+            HookDecision::Chord {
+                action: "capture.region".into(),
+                suppress_start: false,
+            }
+        );
+        assert_eq!(
+            handle_key(&mut s, false, &chords, 0x2C, 0, false, true, false, false, false, false),
+            HookDecision::Swallow
+        );
+        assert_eq!(
+            handle_key(&mut s, false, &chords, 0x2C, 0, true, true, false, false, false, false),
+            HookDecision::Swallow
+        );
+        assert_eq!(s, KeyState::new());
+
+        // Ctrl+PrintScreen does not match standalone PrintScreen.
+        assert_eq!(
+            handle_key(&mut s, false, &chords, 0x2C, 0, false, true, false, true, false, false),
+            HookDecision::Pass
+        );
+        assert_eq!(
+            handle_key(&mut s, false, &chords, 0x2C, 0, true, true, false, true, false, false),
+            HookDecision::Pass
+        );
+
+        // Win+PrintScreen does not match non-Win PrintScreen.
+        assert_eq!(
+            handle_key(&mut s, false, &chords, 0x5B, 0, false, true, false, false, false, false),
+            HookDecision::Pass
+        );
+        assert_eq!(
+            handle_key(&mut s, false, &chords, 0x2C, 0, false, true, false, false, false, false),
+            HookDecision::Pass
+        );
+        assert_eq!(
+            handle_key(&mut s, false, &chords, 0x5B, 0, true, true, false, false, false, false),
+            HookDecision::Pass
+        );
+        assert_eq!(s, KeyState::new());
+    }
+
+    #[test]
+    fn hook_filter_admits_standalone_printscreen_and_skips_normal_keys() {
+        let chords = vec![ChordBinding {
+            win: false,
+            ctrl: false,
+            alt: false,
+            shift: false,
+            vk: 0x2C,
+            action: "capture.region".into(),
+        }];
+        assert!(should_enter_hook(false, true, &chords, 0x2C, false));
+        assert!(!should_enter_hook(false, true, &chords, 0x41, false));
+        assert!(!should_enter_hook(false, false, &chords, 0x2C, false));
+        assert!(should_enter_hook(false, false, &[], 0x5B, false));
     }
 }

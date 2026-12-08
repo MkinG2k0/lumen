@@ -13,6 +13,7 @@ pub mod pins;
 pub mod preview_win;
 pub mod profiles;
 pub mod quick;
+pub mod reveal_overlay;
 pub mod start_menu;
 pub mod start_menu_catalog;
 pub mod tray;
@@ -146,6 +147,7 @@ pub(crate) struct Placed {
     pub(crate) mon_w: i32,
     pub(crate) mon_h: i32,
     pub(crate) zone_px: i32,
+    pub(crate) zone_width_pct: u32,
     /// 0 низ, 1 верх, 2 лево, 3 право.
     pub(crate) edge: u8,
     pub(crate) bounds: Bounds,
@@ -259,11 +261,17 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
             let _ = window.hide();
         }
     }
+    if !prefs.dock.auto_hide {
+        reveal_overlay::hide();
+    }
     if fresh {
         let epoch = EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
         settle(app.clone(), epoch);
     }
     arm_hotzone(app);
+    if show && prefs.dock.auto_hide {
+        reveal_overlay::raise_if_visible();
+    }
     let live = DockLive {
         taskbar_shown,
         dock: prefs.dock.clone(),

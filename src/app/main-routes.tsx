@@ -1,25 +1,8 @@
-import type { ReactElement } from "react";
+import { Suspense, lazy, type ReactElement } from "react";
 import { Navigate, Route, Routes } from "react-router";
 
 import { useMainState } from "@entities/app";
-import { AudioScreen } from "@features/audio";
-import { CaptureView } from "@features/capture";
-import { ChatScreen } from "@features/chat";
-import { ClipboardScreen } from "@features/clipboard";
-import { CursorScreen } from "@features/cursor";
-import { DebugView } from "@features/debug";
-import { DevicesScreen } from "@features/devices";
-import { UpsScreen } from "@features/ups";
-import { ClimateScreen } from "@features/climate";
-import { PhoneScreen } from "@features/phone";
-import { DispatcherScreen } from "@features/dispatcher";
-import { LoadScreen } from "@features/load";
-import { NotesScreen } from "@features/notes";
-import { ObsidianScreen } from "@features/obsidian";
-import { PanelView } from "@features/panel";
-import { ToolsView } from "@features/tools";
-import { TranslateView } from "@features/translate";
-import { ZonesView } from "@features/zones";
+import { useExtensionService } from "@entities/extension";
 import { Home } from "@pages/home";
 import { SettingsPage } from "@pages/settings";
 import { api } from "@shared/api";
@@ -27,8 +10,68 @@ import { resolveHotkey, translateHotkeyHint } from "@shared/lib/hotkeys";
 import { MODES, type Mode } from "@shared/model/types";
 import { MainLayout } from "./main-layout";
 import { tabPath } from "./paths";
-import { TaskbarTab } from "./taskbar-tab";
 import { useGoTab } from "./use-go-tab";
+
+const AudioScreen = lazy(() =>
+  import("@features/audio").then((m) => ({ default: m.AudioScreen })),
+);
+const CaptureView = lazy(() =>
+  import("@features/capture").then((m) => ({ default: m.CaptureView })),
+);
+const ChatScreen = lazy(() =>
+  import("@features/chat").then((m) => ({ default: m.ChatScreen })),
+);
+const ClipboardScreen = lazy(() =>
+  import("@features/clipboard").then((m) => ({ default: m.ClipboardScreen })),
+);
+const ClimateScreen = lazy(() =>
+  import("@features/climate").then((m) => ({ default: m.ClimateScreen })),
+);
+const CursorScreen = lazy(() =>
+  import("@features/cursor").then((m) => ({ default: m.CursorScreen })),
+);
+const DebugView = lazy(() =>
+  import("@features/debug").then((m) => ({ default: m.DebugView })),
+);
+const DevicesScreen = lazy(() =>
+  import("@features/devices").then((m) => ({ default: m.DevicesScreen })),
+);
+const DispatcherScreen = lazy(() =>
+  import("@features/dispatcher").then((m) => ({ default: m.DispatcherScreen })),
+);
+const LoadScreen = lazy(() =>
+  import("@features/load").then((m) => ({ default: m.LoadScreen })),
+);
+const NotesScreen = lazy(() =>
+  import("@features/notes").then((m) => ({ default: m.NotesScreen })),
+);
+const ObsidianScreen = lazy(() =>
+  import("@features/obsidian").then((m) => ({ default: m.ObsidianScreen })),
+);
+const PanelView = lazy(() =>
+  import("@features/panel").then((m) => ({ default: m.PanelView })),
+);
+const PhoneScreen = lazy(() =>
+  import("@features/phone").then((m) => ({ default: m.PhoneScreen })),
+);
+const TaskbarTab = lazy(() =>
+  import("./taskbar-tab").then((m) => ({ default: m.TaskbarTab })),
+);
+const ToolsView = lazy(() =>
+  import("@features/tools").then((m) => ({ default: m.ToolsView })),
+);
+const TranslateView = lazy(() =>
+  import("@features/translate").then((m) => ({ default: m.TranslateView })),
+);
+const UpsScreen = lazy(() =>
+  import("@features/ups").then((m) => ({ default: m.UpsScreen })),
+);
+const ZonesView = lazy(() =>
+  import("@features/zones").then((m) => ({ default: m.ZonesView })),
+);
+const StorePage = lazy(() =>
+  import("@pages/store").then((m) => ({ default: m.StorePage })),
+);
 
 const tabs: Record<Mode, ReactElement> = {
   home: <HomeTab />,
@@ -51,22 +94,25 @@ const tabs: Record<Mode, ReactElement> = {
   taskbar: <TaskbarTab />,
   panel: <PanelView />,
   zones: <ZonesView />,
+  store: <StorePage />,
   settings: <SettingsPage />,
 };
 
 export function MainRoutes() {
   return (
-    <Routes>
-      <Route path="/" element={<Navigate to={tabPath("home")} replace />} />
-      <Route path="/main" element={<MainLayout />}>
-        <Route index element={<Navigate to="home" replace />} />
-        {MODES.map((mode) => (
-          <Route key={mode} path={mode} element={tabs[mode]} />
-        ))}
+    <Suspense fallback={<div className="p-4 text-[12px] text-faint">Загрузка…</div>}>
+      <Routes>
+        <Route path="/" element={<Navigate to={tabPath("home")} replace />} />
+        <Route path="/main" element={<MainLayout />}>
+          <Route index element={<Navigate to="home" replace />} />
+          {MODES.map((mode) => (
+            <Route key={mode} path={mode} element={tabs[mode]} />
+          ))}
+          <Route path="*" element={<Navigate to={tabPath("home")} replace />} />
+        </Route>
         <Route path="*" element={<Navigate to={tabPath("home")} replace />} />
-      </Route>
-      <Route path="*" element={<Navigate to={tabPath("home")} replace />} />
-    </Routes>
+      </Routes>
+    </Suspense>
   );
 }
 
@@ -86,14 +132,7 @@ function HomeTab() {
 
 function ClipboardTab() {
   const state = useMainState();
-  return (
-    <ClipboardScreen
-      layout={state.clipboardLayout}
-      showObsidian={state.features.obsidian}
-      showAppendLast={state.features.obsidian && state.obsidianAppendLast}
-      onToast={state.say}
-    />
-  );
+  return <ClipboardScreen layout={state.clipboardLayout} onToast={state.say} />;
 }
 
 function AudioTab() {
@@ -165,31 +204,18 @@ function PhoneTab() {
 
 function CaptureTab() {
   const state = useMainState();
-  const go = useGoTab();
+  const translateService = useExtensionService("text.translate@1");
   return (
     <CaptureView
-      busy={state.captureBusy}
-      result={state.ocr}
-      error={state.captureError}
-      canTranslate={state.features.translate}
-      onStart={() => {
-        state.setCaptureError("");
-        state.setCaptureBusy(true);
-        void api
-          .beginCapture()
-          .then(() => state.setSelecting(true))
-          .catch((reason: unknown) => {
-            state.setCaptureError(reason instanceof Error ? reason.message : "Снимок не начался");
-          })
-          .finally(() => state.setCaptureBusy(false));
-      }}
-      onTranslate={(text) => {
-        state.setDraft(text);
-        go("translate");
-      }}
-      onCopy={(text) => {
+      hotkeys={state.hotkeys}
+      screenshotDir={state.screenshotDir}
+      canTranslate={Boolean(translateService)}
+      onTranslate={(text) => translateService?.openWithText(text)}
+      onCopyText={(text) => {
         void state.copyText(text);
       }}
+      onOpenSettings={() => state.setFeatureSettings("capture")}
+      onToast={state.say}
     />
   );
 }

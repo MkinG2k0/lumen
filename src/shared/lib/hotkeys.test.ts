@@ -19,10 +19,18 @@ describe("hotkeys", () => {
     expect(formatHotkey("super+arrowleft")).toBe("Win+←");
     expect(formatHotkey("super+pageup")).toBe("Win+PgUp");
     expect(formatHotkey("super+pagedown")).toBe("Win+PgDn");
+    expect(normalizeHotkey("PrtScr")).toBe("printscreen");
+    expect(normalizeHotkey("Ctrl+PrintScreen")).toBe("ctrl+printscreen");
+    expect(resolveHotkey({}, "capture.region")).toBe("printscreen");
+    expect(formatHotkey("printscreen")).toBe("PrtScr");
   });
 
   it("gives translate several slots and taskbar none", () => {
     expect(featureHotkeys("translate").map((slot) => slot.id)).toContain("translate.overlay");
+    expect(featureHotkeys("capture").map((slot) => slot.id)).toEqual([
+      "capture.region",
+      "capture.open",
+    ]);
     expect(featureHotkeys("zones").map((slot) => slot.id)).toEqual([
       "zones.prev",
       "zones.next",

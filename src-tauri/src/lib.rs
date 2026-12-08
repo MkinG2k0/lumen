@@ -12,7 +12,7 @@ use core::state::{
     guard, AppState, CaptureState, ChatState, ClipboardState, CursorState, GrokState, NotesState,
     PanelState, StatsState,
 };
-use features::{audio, clipboard, devices, phone, phone_companion, phone_stream, ups, zones};
+use features::{audio, clipboard, devices, phone, phone_companion, phone_stream, screenshot, ups, zones};
 use features::ai::{chat, config as ai, cursor as cursorinfo, grok};
 use features::notes::{obsidian, vault};
 use features::panel::{bambu, layout as panel_layout, profiles as panel_profiles, serial as panel, stream as panel_stream};
@@ -80,6 +80,7 @@ pub fn run() {
             app.manage(CaptureState {
                 session: Mutex::new(None),
             });
+            app.manage(screenshot::ScreenshotState::default());
             app.manage(StatsState {
                 stats: Mutex::new(MachineStats::empty()),
             });
@@ -111,6 +112,16 @@ pub fn run() {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
                         window::hide_studio(&handle);
+                    }
+                });
+            }
+
+            if let Some(shot_win) = app.get_webview_window("screenshot") {
+                let handle = app.handle().clone();
+                shot_win.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        screenshot::cancel_overlay(&handle);
                     }
                 });
             }
@@ -248,6 +259,23 @@ pub fn run() {
             capture::capture_reveal,
             capture::capture_recognize,
             capture::capture_cancel,
+            screenshot::screenshot_begin,
+            screenshot::screenshot_pending,
+            screenshot::screenshot_frame,
+            screenshot::screenshot_reveal,
+            screenshot::screenshot_cancel,
+            screenshot::screenshot_save,
+            screenshot::screenshot_copy_only,
+            screenshot::screenshot_ocr_png,
+            screenshot::screenshot_list,
+            screenshot::screenshot_read,
+            screenshot::screenshot_copy_file,
+            screenshot::screenshot_ocr_file,
+            screenshot::screenshot_open_file,
+            screenshot::screenshot_delete_file,
+            screenshot::screenshot_open_dir,
+            screenshot::screenshot_pick_dir,
+            screenshot::screenshot_set_dir,
             screen_translate::screen_translate_begin,
             screen_translate::screen_translate_region,
             screen_translate::screen_translate_cancel,
@@ -378,6 +406,10 @@ pub fn run() {
             shell::window::commands::set_autostart,
             shell::window::commands::set_pinned,
             shell::window::commands::set_feature,
+            shell::window::commands::install_extension,
+            shell::window::commands::uninstall_extension,
+            shell::window::commands::get_extension_setting,
+            shell::window::commands::set_extension_setting,
             shell::window::commands::finish_welcome,
             shell::window::commands::set_taskbar_shown,
             shell::window::commands::set_win_menu,
@@ -399,6 +431,7 @@ pub fn run() {
             shell::dock::tray_drag::dock_tray_drag_start,
             shell::dock::commands::dock_place,
             shell::dock::commands::dock_reveal,
+            shell::dock::commands::dock_reveal_zone_preview,
             shell::dock::commands::set_dock,
             shell::dock::flyout::dock_flyout_toggle,
             shell::dock::flyout::dock_flyout_resize,

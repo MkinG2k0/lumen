@@ -25,6 +25,10 @@ import type {
   PhoneStatus,
   PhoneStreamMeta,
   PhoneStreamOptions,
+  ScreenshotHistory,
+  ScreenshotItem,
+  ScreenshotSessionMeta,
+  WindowPrefs,
 } from "@shared/model/types";
 import { call, desktop } from "./client";
 import type {
@@ -190,6 +194,65 @@ export const featuresApi = {
   recognize: (region: { x: number; y: number; width: number; height: number }) =>
     call<OcrResult>("capture_recognize", { region }),
   cancelCapture: () => call<void>("capture_cancel"),
+  screenshotBegin: () =>
+    desktop() ? call<void>("screenshot_begin") : Promise.resolve(),
+  screenshotPending: () =>
+    desktop() ? call<ScreenshotSessionMeta | null>("screenshot_pending") : Promise.resolve(null),
+  screenshotFrame: (seq: number) =>
+    desktop() ? call<ArrayBuffer>("screenshot_frame", { seq }) : Promise.resolve(new ArrayBuffer(0)),
+  screenshotReveal: (seq: number) =>
+    desktop() ? call<void>("screenshot_reveal", { seq }) : Promise.resolve(),
+  screenshotCancel: () =>
+    desktop() ? call<void>("screenshot_cancel") : Promise.resolve(),
+  screenshotSave: (pngBase64: string, copyToClipboard = true) =>
+    desktop()
+      ? call<ScreenshotItem>("screenshot_save", { pngBase64, copyToClipboard })
+      : Promise.resolve({
+          id: `mock-${Date.now()}`,
+          name: `lumen_demo_${Date.now()}.png`,
+          path: `C:\\Users\\mk\\Pictures\\lumen\\screenshot\\lumen_demo_${Date.now()}.png`,
+          width: 800,
+          height: 600,
+          sizeBytes: 12480,
+          createdAt: Date.now(),
+          thumb: "",
+        } satisfies ScreenshotItem),
+  screenshotCopyOnly: (pngBase64: string) =>
+    desktop() ? call<void>("screenshot_copy_only", { pngBase64 }) : Promise.resolve(),
+  screenshotOcrPng: (pngBase64: string) =>
+    desktop()
+      ? call<OcrResult>("screenshot_ocr_png", { pngBase64 })
+      : Promise.resolve({ text: "Пример распознанного текста", preview: "", error: null }),
+  screenshotList: (limit?: number) =>
+    desktop()
+      ? call<ScreenshotHistory>("screenshot_list", { limit: limit ?? null })
+      : Promise.resolve({
+          dir: "C:\\Users\\mk\\Pictures\\lumen\\screenshot",
+          defaultDir: "C:\\Users\\mk\\Pictures\\lumen\\screenshot",
+          customDir: false,
+          total: 0,
+          items: [],
+        } satisfies ScreenshotHistory),
+  screenshotRead: (path: string) =>
+    desktop() ? call<string>("screenshot_read", { path }) : Promise.resolve(""),
+  screenshotCopyFile: (path: string) =>
+    desktop() ? call<void>("screenshot_copy_file", { path }) : Promise.resolve(),
+  screenshotOcrFile: (path: string) =>
+    desktop()
+      ? call<OcrResult>("screenshot_ocr_file", { path })
+      : Promise.resolve({ text: "Пример текста со скриншота", preview: "", error: null }),
+  screenshotOpenFile: (path: string, reveal = true) =>
+    desktop() ? call<void>("screenshot_open_file", { path, reveal }) : Promise.resolve(),
+  screenshotDeleteFile: (path: string) =>
+    desktop() ? call<void>("screenshot_delete_file", { path }) : Promise.resolve(),
+  screenshotOpenDir: () =>
+    desktop() ? call<void>("screenshot_open_dir") : Promise.resolve(),
+  screenshotPickDir: () =>
+    desktop() ? call<string | null>("screenshot_pick_dir") : Promise.resolve(null),
+  screenshotSetDir: (path: string | null) =>
+    desktop()
+      ? call<WindowPrefs>("screenshot_set_dir", { path })
+      : Promise.resolve({ screenshotDir: path ?? "" } as WindowPrefs),
   screenTranslateBegin: (purpose: "overlay" | "copy" = "overlay") =>
     call<void>("screen_translate_begin", { purpose }),
   screenTranslateRegion: (region: { x: number; y: number; width: number; height: number }) =>

@@ -117,6 +117,7 @@ pub fn remember(app: &AppHandle) {
 }
 
 pub fn hide_main(app: &AppHandle) {
+    crate::shell::dock::reveal_overlay::hide();
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -438,6 +439,7 @@ pub(crate) fn is_known_mode(mode: &str) -> bool {
             | "taskbar"
             | "panel"
             | "zones"
+            | "store"
             | "settings"
     )
 }

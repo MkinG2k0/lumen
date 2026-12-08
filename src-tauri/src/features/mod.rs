@@ -7,6 +7,7 @@ pub mod panel;
 pub mod phone;
 pub mod phone_companion;
 pub mod phone_stream;
+pub mod screenshot;
 pub mod system;
 pub mod translate;
 pub mod ups;

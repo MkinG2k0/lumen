@@ -12,6 +12,7 @@ import type {
   AiConfigStatus,
   ClipboardLayout,
   DockPrefs,
+  ExtensionSettingsMap,
   FeatureId,
   Features,
   KeyStatus,
@@ -32,14 +33,20 @@ export type MainState = {
   setShortcutError: Dispatch<SetStateAction<string | null>>;
   pinned: boolean;
   setPinned: Dispatch<SetStateAction<boolean>>;
+  installedFeatures: Features;
+  setInstalledFeatures: Dispatch<SetStateAction<Features>>;
   features: Features;
   setFeatures: Dispatch<SetStateAction<Features>>;
+  extensionSettings: ExtensionSettingsMap;
+  setExtensionSettings: Dispatch<SetStateAction<ExtensionSettingsMap>>;
   hotkeyHints: boolean;
   setHotkeyHints: Dispatch<SetStateAction<boolean>>;
   hotkeys: Hotkeys;
   setHotkeys: Dispatch<SetStateAction<Hotkeys>>;
   navOrder: Mode[];
   setNavOrder: Dispatch<SetStateAction<Mode[]>>;
+  navHidden: Mode[];
+  setNavHidden: Dispatch<SetStateAction<Mode[]>>;
   featureSettings: FeatureId | null;
   setFeatureSettings: Dispatch<SetStateAction<FeatureId | null>>;
   say: (text: string, ms?: number) => void;
@@ -87,6 +94,8 @@ export type MainState = {
   setStartMenu: Dispatch<SetStateAction<StartMenuPrefs>>;
   zones: ZonesPrefs;
   setZones: Dispatch<SetStateAction<ZonesPrefs>>;
+  screenshotDir: string;
+  setScreenshotDir: Dispatch<SetStateAction<string>>;
   theme: UiTheme;
   setTheme: Dispatch<SetStateAction<UiTheme>>;
   closeOutside: boolean;

@@ -12,11 +12,31 @@ pub struct HotkeyHook {
     pub kind: String,
 }
 
+fn default_tier() -> String {
+    "default".into()
+}
+
+fn default_runtime() -> String {
+    "builtin".into()
+}
+
 #[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FeatureEntry {
     pub id: String,
     #[allow(dead_code)]
     pub label: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub summary: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub category: String,
+    #[serde(default = "default_tier")]
+    pub tier: String,
+    #[serde(default = "default_runtime")]
+    #[allow(dead_code)]
+    pub runtime: String,
     #[serde(default)]
     pub default: bool,
     pub mode: String,
@@ -24,6 +44,22 @@ pub struct FeatureEntry {
     pub background: String,
     #[serde(default)]
     pub hotkeys: Vec<HotkeyHook>,
+    #[serde(default)]
+    pub requires: Vec<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub optional_requires: Vec<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub provides: Vec<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub contributes: Vec<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub requirements: Vec<String>,
+    #[serde(default)]
+    pub public_settings: Vec<String>,
 }
 
 pub struct HotkeyBinding {
@@ -42,15 +78,37 @@ pub fn entries() -> &'static [FeatureEntry] {
         .as_slice()
 }
 
+pub fn entry(id: &str) -> Option<&'static FeatureEntry> {
+    entries().iter().find(|entry| entry.id == id)
+}
+
 pub fn known(id: &str) -> bool {
-    entries().iter().any(|entry| entry.id == id)
+    entry(id).is_some()
 }
 
 pub fn default_on(id: &str) -> bool {
+    entry(id).is_some_and(|entry| entry.default)
+}
+
+pub fn default_installed(id: &str) -> bool {
+    entry(id).is_some_and(|entry| entry.tier == "default" || entry.default)
+}
+
+pub fn can_uninstall(id: &str) -> bool {
+    entry(id).is_some_and(|entry| entry.tier == "store")
+}
+
+#[allow(dead_code)]
+pub fn dependents(id: &str) -> Vec<&'static str> {
     entries()
         .iter()
-        .find(|entry| entry.id == id)
-        .is_some_and(|entry| entry.default)
+        .filter(|entry| entry.requires.iter().any(|req| req == id))
+        .map(|entry| entry.id.as_str())
+        .collect()
+}
+
+pub fn is_public_setting(ext_id: &str, key: &str) -> bool {
+    entry(ext_id).is_some_and(|entry| entry.public_settings.iter().any(|item| item == key))
 }
 
 fn leak(value: &str) -> &'static str {
@@ -83,7 +141,7 @@ pub fn hotkey(action: &str) -> Option<HotkeyBinding> {
 }
 
 pub fn mode_allowed(mode: &str, features: &Features) -> bool {
-    if matches!(mode, "home" | "settings") {
+    if matches!(mode, "home" | "store" | "settings") {
         return true;
     }
     let owners: Vec<_> = entries()
@@ -98,11 +156,15 @@ pub fn mode_allowed(mode: &str, features: &Features) -> bool {
 
 pub fn enabled(app: &tauri::AppHandle, id: &str) -> bool {
     app.try_state::<AppState>()
-        .is_some_and(|state| guard(&state.prefs).features.on(id))
+        .is_some_and(|state| guard(&state.prefs).is_active(id))
 }
 
 pub fn require(state: &AppState, id: &str) -> Result<(), String> {
-    if guard(&state.prefs).features.on(id) {
+    let prefs = guard(&state.prefs);
+    if !prefs.is_installed(id) {
+        return Err("Расширение не установлено".into());
+    }
+    if prefs.features.on(id) {
         Ok(())
     } else {
         Err("Фича выключена".into())
@@ -111,7 +173,9 @@ pub fn require(state: &AppState, id: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{entries, hotkey, known, mode_allowed};
+    use super::{
+        can_uninstall, default_installed, entries, hotkey, is_public_setting, known, mode_allowed,
+    };
     use crate::core::models::Features;
 
     #[test]
@@ -121,6 +185,8 @@ mod tests {
         for entry in entries() {
             assert!(known(&entry.id));
             assert_eq!(features.on(&entry.id), entry.default, "{}", entry.id);
+            assert!(entry.tier == "default" || entry.tier == "store");
+            assert_eq!(entry.runtime, "builtin");
             for hook in &entry.hotkeys {
                 let binding = hotkey(&hook.id).expect(&hook.id);
                 assert_eq!(binding.feature, entry.id);
@@ -134,12 +200,28 @@ mod tests {
     #[test]
     fn tools_mode_is_any_of_its_flags() {
         let mut features = Features::default();
+        assert!(mode_allowed("store", &features));
+        assert!(mode_allowed("home", &features));
+        assert!(mode_allowed("settings", &features));
         assert!(!mode_allowed("tools", &features));
         features.set_flag("timer", true).unwrap();
         assert!(mode_allowed("tools", &features));
-        assert!(mode_allowed("panel", &features));
-        features.set_flag("panel", false).unwrap();
+        assert!(mode_allowed("clipboard", &features));
+        features.set_flag("clipboard", false).unwrap();
+        assert!(!mode_allowed("clipboard", &features));
         assert!(!mode_allowed("panel", &features));
+        features.set_flag("panel", true).unwrap();
+        assert!(mode_allowed("panel", &features));
         assert!(!mode_allowed("missing", &features));
+    }
+
+    #[test]
+    fn tiers_and_public_settings_metadata_are_consistent() {
+        assert!(default_installed("clipboard"));
+        assert!(!can_uninstall("clipboard"));
+        assert!(!default_installed("obsidian"));
+        assert!(can_uninstall("obsidian"));
+        assert!(is_public_setting("obsidian", "appendLast"));
+        assert!(!is_public_setting("obsidian", "vaultPath"));
     }
 }

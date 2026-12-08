@@ -10,8 +10,11 @@ import {
   applyObsidianPath,
   applyPanelIgnoredPorts,
   applyUpsShowTemperature,
+  toggleNavVisibility,
   useMainState,
 } from "@entities/app";
+import { featureEntry, isHideableNavMode } from "@entities/feature";
+import { CaptureSettingsFields } from "@features/capture";
 import { PhoneSettingsFields } from "@features/phone";
 import { ZonesSettingsFields } from "@features/zones";
 import {
@@ -28,6 +31,7 @@ import {
   HotkeyField,
   primaryButtonClass,
   rowButtonClass,
+  SettingToggle,
   settingsInputClass,
   statusBadgeClass,
 } from "./controls";
@@ -45,6 +49,10 @@ export function FeatureSettingsHost({
   const [portDraft, setPortDraft] = useState("");
   const [localError, setLocalError] = useState("");
   const slots = featureHotkeys(featureId);
+  const entry = featureEntry(featureId);
+  const navMode = entry && isHideableNavMode(entry.mode) ? entry.mode : null;
+  const showNavToggle = Boolean(navMode && state.features[featureId]);
+  const shownInNav = navMode ? !state.navHidden.includes(navMode) : true;
 
   useEffect(() => {
     setObsidianDraft(state.obsidianPath);
@@ -116,8 +124,31 @@ export function FeatureSettingsHost({
             </p>
           ) : null}
 
+          {showNavToggle && navMode ? (
+            <div className="-mx-1.5">
+              <SettingToggle
+                label="Отображать в тулбаре"
+                hint={
+                  navMode === "tools"
+                    ? "Иконка раздела «Ещё» в нижней панели главного окна. При выключении расширение остаётся активным и доступным с главной и по хоткеям."
+                    : "Иконка в нижней панели главного окна. При выключении расширение остаётся активным и доступным с главной и по хоткеям."
+                }
+                on={shownInNav}
+                onToggle={() => {
+                  toggleNavVisibility(state, navMode);
+                }}
+              />
+            </div>
+          ) : null}
+
           {slots.length > 0 ? (
-            <>
+            <div
+              className={
+                showNavToggle
+                  ? "flex flex-col gap-2 border-t border-line pt-3"
+                  : "flex flex-col gap-2"
+              }
+            >
               <span className="block text-[12px] leading-relaxed text-faint">
                 Сочетание клавиш для быстрого вызова. Нельзя назначить одно и то же разным
                 действиям.
@@ -144,7 +175,7 @@ export function FeatureSettingsHost({
                   />
                 ))}
               </div>
-            </>
+            </div>
           ) : null}
 
           {featureId === "ups" ? (
@@ -312,7 +343,13 @@ export function FeatureSettingsHost({
           ) : null}
 
           {featureId === "panel" ? (
-            <div className="flex flex-col gap-2.5">
+            <div
+              className={
+                showNavToggle
+                  ? "flex flex-col gap-2.5 border-t border-line pt-3"
+                  : "flex flex-col gap-2.5"
+              }
+            >
               <span className="block text-[13px] text-ink">Игнорируемые COM-порты</span>
               <span className="block text-[12px] leading-relaxed text-faint">
                 Порты, которые Lumen не опрашивает при поиске платы (например, COM13 от другого
@@ -386,6 +423,12 @@ export function FeatureSettingsHost({
           {featureId === "phone" ? (
             <div className="border-t border-line pt-3">
               <PhoneSettingsFields />
+            </div>
+          ) : null}
+
+          {featureId === "capture" ? (
+            <div className="border-t border-line pt-3">
+              <CaptureSettingsFields onError={setLocalError} />
             </div>
           ) : null}
         </div>

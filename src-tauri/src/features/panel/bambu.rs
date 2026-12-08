@@ -59,6 +59,15 @@ fn run(app: AppHandle) {
     let mut now = PrintNow::default();
     let mut idle = Idle::None;
     loop {
+        if !crate::core::catalog::enabled(&app, "panel") {
+            if idle != Idle::Panel {
+                idle = Idle::Panel;
+                now = PrintNow::default();
+                publish(&app, &now, false);
+            }
+            thread::sleep(Duration::from_secs(3));
+            continue;
+        }
         let Some(root) = app.try_state::<AppState>().map(|state| state.root.clone()) else {
             thread::sleep(Duration::from_secs(2));
             continue;

@@ -2,6 +2,17 @@ import type catalog from "../../../features.json";
 
 export type FeatureId = (typeof catalog)[number]["id"];
 export type Features = Record<FeatureId, boolean>;
+export type FeatureTier = "default" | "store";
+export type FeatureRuntime = "builtin" | "esm" | "sidecar";
+export type FeatureCategory =
+  | "system"
+  | "workspace"
+  | "productivity"
+  | "notes"
+  | "ai"
+  | "hardware"
+  | "dev";
+export type ExtensionSettingsMap = Record<string, Record<string, unknown>>;
 
 export type DockEdge = "bottom" | "top" | "left" | "right";
 export type ToolsPlace = "right" | "left" | "above" | "below";
@@ -146,6 +157,7 @@ export type DockPrefs = {
   showMs: number;
   hideMs: number;
   revealZone: number;
+  revealWidth: number;
   peek: number;
   monitor: "primary" | "cursor";
   appsEdge: DockEdge;
@@ -363,6 +375,7 @@ export const MODES = [
   "taskbar",
   "panel",
   "zones",
+  "store",
   "settings",
 ] as const;
 
@@ -821,6 +834,8 @@ export type WindowPrefs = {
   windowMonitor?: WindowMonitor;
   windowMargin?: number;
   features: Features;
+  installedFeatures?: Features;
+  extensionSettings?: ExtensionSettingsMap;
   obsidianPath?: string;
   obsidianAppendLast?: boolean;
   /** Нагрузка: цвет приложений на полосе. Нет поля = выкл, полоса белая. */
@@ -851,6 +866,8 @@ export type WindowPrefs = {
   upsShowTemperature?: boolean;
   /** Плавное перемещение и масштабирование окон по зонам. */
   zones?: ZonesPrefs;
+  /** Папка сохранения скриншотов. Пустая строка — дефолтная папка. */
+  screenshotDir?: string;
 };
 
 export type UpsLink = {
@@ -911,6 +928,42 @@ export type OcrResult = {
   text: string;
   preview: string;
   error: string | null;
+};
+
+export type DetectTarget = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  kind: "window" | "block" | "screen";
+  zIndex: number;
+};
+
+export type ScreenshotSessionMeta = {
+  seq: number;
+  width: number;
+  height: number;
+  scale: number;
+  targets: DetectTarget[];
+};
+
+export type ScreenshotItem = {
+  id: string;
+  name: string;
+  path: string;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  createdAt: number;
+  thumb: string;
+};
+
+export type ScreenshotHistory = {
+  dir: string;
+  defaultDir: string;
+  customDir: boolean;
+  total: number;
+  items: ScreenshotItem[];
 };
 
 export type TimerState = {

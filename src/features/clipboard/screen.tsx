@@ -8,8 +8,6 @@ import { ClipboardView } from "./view";
 type Props = {
   popup?: boolean;
   layout: ClipboardLayout;
-  showObsidian: boolean;
-  showAppendLast: boolean;
   onHide?: () => void;
   onToast: (text: string) => void;
 };
@@ -17,8 +15,6 @@ type Props = {
 export function ClipboardScreen({
   popup = false,
   layout,
-  showObsidian,
-  showAppendLast,
   onHide,
   onToast,
 }: Props) {
@@ -28,9 +24,12 @@ export function ClipboardScreen({
     let alive = true;
     const stops: Array<() => void> = [];
     const load = () => {
-      void api.clips().then((rows) => {
-        if (alive) setClips(rows);
-      }).catch(() => undefined);
+      void api
+        .clips()
+        .then((rows) => {
+          if (alive) setClips(rows);
+        })
+        .catch(() => undefined);
     };
     load();
     if (!desktop()) {
@@ -55,39 +54,22 @@ export function ClipboardScreen({
       popup={popup}
       layout={layout}
       clips={clips}
-      showObsidian={showObsidian}
-      showAppendLast={showAppendLast}
       onHide={onHide}
+      onToast={onToast}
       onCopy={(id) => {
         const action = popup ? api.pasteClip(id) : api.copyClip(id);
         void action.catch((reason: unknown) => {
-          onToast(reason instanceof Error ? reason.message : popup ? "Не вставилось" : "Не скопировалось");
+          onToast(
+            reason instanceof Error
+              ? reason.message
+              : popup
+                ? "Не вставилось"
+                : "Не скопировалось",
+          );
           if (popup) void api.openClipboardPopup();
         });
       }}
       onPin={(id) => void api.pinClip(id).then(setClips)}
-      onSaveToObsidian={
-        showObsidian
-          ? async (id) => {
-              try {
-                await api.obsidianFromClip(id, false);
-              } catch (reason) {
-                onToast(reason instanceof Error ? reason.message : "Не сохранилось");
-              }
-            }
-          : undefined
-      }
-      onAppendToLast={
-        showAppendLast
-          ? async (id) => {
-              try {
-                await api.obsidianFromClip(id, true);
-              } catch (reason) {
-                onToast(reason instanceof Error ? reason.message : "Не дописалось");
-              }
-            }
-          : undefined
-      }
       onRemove={(id) => void api.removeClip(id).then(setClips)}
       onClear={() => void api.clearClips().then(setClips)}
     />

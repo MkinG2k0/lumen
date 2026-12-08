@@ -31,7 +31,14 @@ import type {
   ZonesPrefs,
 } from "@shared/model/types";
 import { call, desktop } from "./client";
-import { getSampleWindowPrefs, patchSampleWindowPrefs, sampleDockSnapshot } from "./mocks";
+import {
+  getSampleWindowPrefs,
+  mockInstallExtension,
+  mockSetExtensionSetting,
+  mockUninstallExtension,
+  patchSampleWindowPrefs,
+  sampleDockSnapshot,
+} from "./mocks";
 
 export const shellApi = {
   hide: () =>
@@ -78,6 +85,22 @@ export const shellApi = {
   setAutostart: (value: boolean) => call<WindowPrefs>("set_autostart", { value }),
   setPinned: (value: boolean) => call<WindowPrefs>("set_pinned", { value }),
   setFeature: (id: FeatureId, value: boolean) => call<WindowPrefs>("set_feature", { id, value }),
+  installExtension: (id: FeatureId) =>
+    desktop()
+      ? call<WindowPrefs>("install_extension", { id })
+      : Promise.resolve(mockInstallExtension(id)),
+  uninstallExtension: (id: FeatureId) =>
+    desktop()
+      ? call<WindowPrefs>("uninstall_extension", { id })
+      : Promise.resolve(mockUninstallExtension(id)),
+  getExtensionSetting: (extId: FeatureId, key: string, publicOnly = true) =>
+    desktop()
+      ? call<unknown>("get_extension_setting", { extId, key, publicOnly })
+      : Promise.resolve(undefined),
+  setExtensionSetting: (extId: FeatureId, key: string, value: unknown) =>
+    desktop()
+      ? call<WindowPrefs>("set_extension_setting", { extId, key, value })
+      : Promise.resolve(mockSetExtensionSetting(extId, key, value)),
   finishWelcome: (features: Features) =>
     desktop()
       ? call<WindowPrefs>("finish_welcome", {
@@ -179,6 +202,10 @@ export const shellApi = {
   dockPlace: (width: number, height: number, seq: number) =>
     call<number>("dock_place", { width, height, seq }),
   dockReveal: (open: boolean, ms: number) => call<void>("dock_reveal", { open, ms }),
+  dockRevealZonePreview: (show: boolean, revealZone: number, revealWidth: number) =>
+    desktop()
+      ? call<void>("dock_reveal_zone_preview", { show, revealZone, revealWidth })
+      : Promise.resolve(),
   dockFlyoutToggle: (
     kind: DockFlyoutKind,
     width: number,

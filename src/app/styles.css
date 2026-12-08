@@ -175,6 +175,15 @@ html.audio-win #root {
   background: transparent;
 }
 
+html.screenshot-win,
+html.screenshot-win body,
+html.screenshot-win #root {
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+}
+
 html.studio #root {
   padding: 0;
 }
@@ -227,6 +236,13 @@ html.studio #root {
     outline: 1px solid rgba(255, 255, 255, 0.45);
     outline-offset: 2px;
   }
+
+  .overflow-auto,
+  .overflow-y-auto,
+  .overflow-scroll,
+  .overflow-y-scroll {
+    scrollbar-gutter: stable both-edges;
+  }
 }
 
 button:disabled {
@@ -234,9 +250,30 @@ button:disabled {
   opacity: 0.45;
 }
 
-* {
-  scrollbar-width: thin;
-  scrollbar-color: var(--color-line) transparent;
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--color-line);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--color-ink) 28%, var(--color-line));
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-line) transparent;
+  }
 }
 
 ::selection {

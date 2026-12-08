@@ -369,6 +369,7 @@ html.dock-flyout-win :focus-visible {
   gap: 6px;
   max-height: 196px;
   overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
   padding: 4px 10px 12px;
 }
 
@@ -915,6 +916,7 @@ html.dock-flyout-win :focus-visible {
   gap: 2px;
   max-height: 272px;
   overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
   padding: 8px;
 }
 

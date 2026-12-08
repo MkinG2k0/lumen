@@ -48,7 +48,7 @@ fn monitor_under(x: i32, y: i32) -> Result<(xcap::Monitor, Geom), String> {
     Err("Монитор под курсором не найден".into())
 }
 
-fn recognize_png(png: &[u8]) -> Result<String, String> {
+pub(crate) fn recognize_png(png: &[u8]) -> Result<String, String> {
     let stream = InMemoryRandomAccessStream::new().map_err(|err| err.to_string())?;
     let writer = DataWriter::CreateDataWriter(&stream).map_err(|err| err.to_string())?;
     writer.WriteBytes(png).map_err(|err| err.to_string())?;
@@ -95,7 +95,7 @@ fn recognize_png(png: &[u8]) -> Result<String, String> {
     }
 }
 
-fn jpeg_preview(image: &RgbaImage) -> Result<String, String> {
+pub(crate) fn jpeg_preview(image: &RgbaImage) -> Result<String, String> {
     let thumb = if image.width() > 720 {
         let height = ((image.height() as f32) * 720.0 / image.width() as f32)
             .round()

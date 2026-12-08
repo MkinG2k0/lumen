@@ -178,6 +178,18 @@ fn serial_loop(app: AppHandle) {
     let mut force_stream = false;
     let mut snap_tick = 0u8;
     loop {
+        if !crate::core::catalog::enabled(&app, "panel") {
+            if port.is_some() {
+                port = None;
+                if let Some(state) = app.try_state::<PanelState>() {
+                    let mut live = guard(&state.live);
+                    live.linked = false;
+                    live.port = None;
+                }
+            }
+            thread::sleep(Duration::from_secs(2));
+            continue;
+        }
         if app
             .try_state::<PanelState>()
             .is_some_and(|state| state.resync.swap(false, Ordering::SeqCst))
@@ -618,6 +630,10 @@ fn feeds_loop(app: AppHandle) {
     let mut weather_key: Option<(String, String)> = None;
     let mut prayer_key: Option<(String, String, u8, u8)> = None;
     loop {
+        if !crate::core::catalog::enabled(&app, "panel") {
+            thread::sleep(Duration::from_secs(2));
+            continue;
+        }
         let (city, weather_lang, prayer_method, prayer_school) = current_feed_settings(&app);
         if city.trim().is_empty() {
             weather_key = None;

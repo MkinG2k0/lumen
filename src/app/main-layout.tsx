@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { Suspense, useEffect, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Outlet, useLocation, useNavigate } from "react-router";
 
@@ -83,9 +83,12 @@ export function MainLayout() {
       onDrag={state.onDrag}
       onFeatureSettings={state.setFeatureSettings}
       navOrder={state.navOrder}
+      navHidden={state.navHidden}
       updateAvailable={state.updater.phase === "available"}
     >
-      <Outlet />
+      <Suspense fallback={<div className="p-4 text-[12px] text-faint">Загрузка…</div>}>
+        <Outlet />
+      </Suspense>
       {desktop() && state.features.panel ? <BoardStream /> : null}
       {state.featureSettings ? (
         <FeatureSettingsHost

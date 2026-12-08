@@ -154,7 +154,7 @@ export function ChatView({
           );
         })}
       </div>
-      <div ref={scroller} className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto pr-1 pb-2 pt-0.5">
+      <div ref={scroller} className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto -mx-1.5 pb-2 pt-0.5">
         {active && active.messages.length === 0 && !shownPending && (
           <div className="rounded-[14px] border border-line bg-[color-mix(in_srgb,var(--color-void)_70%,var(--color-surface))] p-3">
             <p className="m-0 text-[12px] leading-[1.55] text-faint">

@@ -44,6 +44,21 @@ pub fn adopt_zones_win_hotkeys(prefs: &mut WindowPrefs) -> bool {
     true
 }
 
+pub fn adopt_installed_features(prefs: &mut WindowPrefs, legacy: bool) -> bool {
+    if !legacy {
+        return false;
+    }
+    let mut changed = false;
+    for entry in crate::core::catalog::entries() {
+        let should_install = entry.tier == "default" || prefs.features.on(&entry.id);
+        if should_install && !prefs.installed_features.has(&entry.id) {
+            let _ = prefs.installed_features.set(&entry.id, true);
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub fn load_prefs(root: &Path) -> WindowPrefs {
     let raw = std::fs::read(root.join("window.json")).ok();
     let value = match raw.as_ref() {
@@ -75,6 +90,12 @@ pub fn load_prefs(root: &Path) -> WindowPrefs {
             .is_some_and(|item| item.get("taskbarShown").is_none());
     let migrated = adopt_taskbar_screen(&mut prefs, legacy);
     let migrated_zones = parsed.is_some() && adopt_zones_win_hotkeys(&mut prefs);
+    let legacy_installed = parsed.is_some()
+        && value
+            .as_ref()
+            .is_some_and(|item| item.get("installedFeatures").is_none());
+    let migrated_installed = adopt_installed_features(&mut prefs, legacy_installed);
+    let synced_invariant = prefs.sync_installed_invariant();
     let (width, height) = prefs_size(&prefs);
     let theme = normalize_theme(&prefs.theme);
     let clipboard_layout = normalize_clipboard_layout(&prefs.clipboard_layout);
@@ -83,6 +104,8 @@ pub fn load_prefs(root: &Path) -> WindowPrefs {
     let window_margin = clamp_window_margin(prefs.window_margin);
     let mutated = migrated
         || migrated_zones
+        || migrated_installed
+        || synced_invariant
         || prefs.w != Some(width)
         || prefs.h != Some(height)
         || prefs.theme != theme
@@ -242,6 +265,36 @@ mod tests {
         assert_eq!(loaded.window_position, "top-center");
         assert_eq!(loaded.window_monitor, "cursor");
         assert_eq!(loaded.window_margin, 200);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_prefs_adopt_enabled_store_features_as_installed() {
+        let dir = std::env::temp_dir().join(format!("lumen-prefs-{}-installed", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy_json = serde_json::json!({
+            "features": {
+                "obsidian": true,
+                "panel": true,
+                "ups": false
+            }
+        });
+        std::fs::write(
+            dir.join("window.json"),
+            serde_json::to_vec_pretty(&legacy_json).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = load_prefs(&dir);
+        assert!(loaded.is_installed("clipboard"));
+        assert!(loaded.is_installed("obsidian"));
+        assert!(loaded.is_active("obsidian"));
+        assert!(loaded.is_installed("panel"));
+        assert!(loaded.is_active("panel"));
+        assert!(!loaded.is_installed("ups"));
+        assert!(!loaded.is_active("ups"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

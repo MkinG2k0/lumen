@@ -29,6 +29,7 @@ const ACTIONS: &[&str] = &[
     "translate.repeat",
     "translate.watch",
     "capture.open",
+    "capture.region",
     "notes.open",
     "obsidian.open",
     "timer.open",
@@ -51,6 +52,7 @@ pub fn default_hotkey(action: &str) -> &'static str {
         "translate.copy" => "ctrl+shift+e",
         "translate.repeat" => "ctrl+shift+y",
         "translate.watch" => "ctrl+shift+w",
+        "capture.region" => "printscreen",
         "zones.prev" => "super+arrowleft",
         "zones.next" => "super+arrowright",
         "zones.cycle_prev" => "super+pageup",
@@ -87,6 +89,9 @@ pub fn normalize(raw: &str) -> String {
                     key = match stripped {
                         "pgup" => "pageup".to_string(),
                         "pgdn" => "pagedown".to_string(),
+                        "prtsc" | "prtscr" | "prntscrn" | "snapshot" | "printscreen" => {
+                            "printscreen".to_string()
+                        }
                         _ => stripped.to_string(),
                     };
                 }
@@ -142,6 +147,7 @@ fn to_shortcut_str(normalized: &str) -> String {
             "arrowdown" => "ArrowDown",
             "pageup" => "PageUp",
             "pagedown" => "PageDown",
+            "printscreen" => "PrintScreen",
             other => other,
         };
     }
@@ -156,6 +162,7 @@ fn token_to_vk(token: &str) -> Option<u32> {
         "arrowdown" => Some(0x28),
         "pageup" => Some(0x21),
         "pagedown" => Some(0x22),
+        "printscreen" => Some(0x2C),
         "home" => Some(0x24),
         "end" => Some(0x23),
         "space" => Some(0x20),
@@ -190,7 +197,7 @@ fn token_to_vk(token: &str) -> Option<u32> {
     }
 }
 
-pub fn parse_win_chord(normalized: &str, action: &str) -> Option<winkey::ChordBinding> {
+pub fn parse_hook_chord(normalized: &str, action: &str) -> Option<winkey::ChordBinding> {
     let parts: Vec<&str> = normalized.split('+').filter(|p| !p.is_empty()).collect();
     if parts.is_empty() {
         return None;
@@ -209,16 +216,25 @@ pub fn parse_win_chord(normalized: &str, action: &str) -> Option<winkey::ChordBi
             other => vk = token_to_vk(other),
         }
     }
-    if !has_super {
+    let vk = vk?;
+    let is_printscreen = vk == 0x2C;
+    let is_zone_win = action.starts_with("zones.") && has_super;
+    if !is_printscreen && !is_zone_win {
         return None;
     }
     Some(winkey::ChordBinding {
+        win: has_super,
         ctrl,
         alt,
         shift,
-        vk: vk?,
+        vk,
         action: action.to_string(),
     })
+}
+
+#[cfg(test)]
+pub fn parse_win_chord(normalized: &str, action: &str) -> Option<winkey::ChordBinding> {
+    parse_hook_chord(normalized, action).filter(|binding| binding.win)
 }
 
 fn shortcut_id(value: &str) -> Option<u32> {
@@ -322,11 +338,9 @@ pub fn apply(app: &AppHandle) {
         if value.is_empty() {
             continue;
         }
-        if action.starts_with("zones.") {
-            if let Some(binding) = parse_win_chord(&value, action) {
-                win_chords.push(binding);
-                continue;
-            }
+        if let Some(binding) = parse_hook_chord(&value, action) {
+            win_chords.push(binding);
+            continue;
         }
         let parsed = to_shortcut_str(&value);
         if let Err(err) = app.global_shortcut().register(parsed.as_str()) {
@@ -366,13 +380,13 @@ fn register_reload(app: &AppHandle) {
 
 fn action_enabled(action: &str, prefs: &WindowPrefs) -> bool {
     if action.starts_with("zones.") {
-        return crate::features::zones::is_active(prefs);
+        return prefs.is_installed("zones") && crate::features::zones::is_active(prefs);
     }
     match action {
-        "clipboard.open" => prefs.features.on("clipboard"),
-        "audio.open" => prefs.features.on("audio"),
+        "clipboard.open" => prefs.is_active("clipboard"),
+        "audio.open" => prefs.is_active("audio"),
         _ => match action_feature(action) {
-            Some(feat) => prefs.features.on(feat),
+            Some(feat) => prefs.is_active(feat),
             None => true,
         },
     }
@@ -382,7 +396,7 @@ fn feature_on(app: &AppHandle, id: &str) -> bool {
     let Some(state) = app.try_state::<AppState>() else {
         return false;
     };
-    let on = guard(&state.prefs).features.on(id);
+    let on = guard(&state.prefs).is_active(id);
     on
 }
 
@@ -416,6 +430,7 @@ pub fn dispatch(app: &AppHandle, action: &str) {
         "translate.copy" => screen::start_from_hotkey(app, screen::CaptureIntent::Copy),
         "translate.repeat" => screen::repeat_last(app),
         "translate.watch" => screen::toggle_watch(app),
+        "capture.region" => crate::features::screenshot::start_from_hotkey(app),
         "zones.prev" => {
             let _ = crate::features::zones::move_active(app, -1);
         }
@@ -468,6 +483,7 @@ pub fn format_hotkey(raw: &str) -> String {
             "arrowdown" => "↓".to_string(),
             "pageup" => "PgUp".to_string(),
             "pagedown" => "PgDn".to_string(),
+            "printscreen" => "PrtScr".to_string(),
             other if other.len() == 1 => other.to_ascii_uppercase(),
             other => {
                 let mut chars = other.chars();
@@ -512,7 +528,10 @@ pub fn is_action(action: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_hotkey, gated_mode, is_action, parse_win_chord, shortcut_id, ACTIONS};
+    use super::{
+        format_hotkey, gated_mode, is_action, normalize, parse_hook_chord, parse_win_chord,
+        shortcut_id, ACTIONS,
+    };
     use crate::core::models::Features;
 
     #[test]
@@ -629,6 +648,30 @@ mod tests {
 
         prefs.features.set_flag("audio", false).unwrap();
         assert!(!action_enabled("audio.open", &prefs));
+
+        prefs.features.set_flag("capture", false).unwrap();
+        assert!(!action_enabled("capture.region", &prefs));
+        assert!(action_enabled("capture.open", &prefs));
+        prefs.installed_features.set("capture", true).unwrap();
+        prefs.features.set_flag("capture", true).unwrap();
+        assert!(action_enabled("capture.region", &prefs));
+    }
+
+    #[test]
+    fn printscreen_parses_formats_and_routes_to_hook_binding() {
+        assert_eq!(normalize("PrtScr"), "printscreen");
+        assert_eq!(normalize("Ctrl+PrintScreen"), "ctrl+printscreen");
+        assert!(shortcut_id("printscreen").is_some());
+        assert_eq!(format_hotkey("printscreen"), "PrtScr");
+        assert_eq!(format_hotkey("ctrl+printscreen"), "Ctrl+PrtScr");
+
+        let binding = parse_hook_chord("printscreen", "capture.region").expect("printscreen hook");
+        assert!(!binding.win);
+        assert!(!binding.ctrl && !binding.alt && !binding.shift);
+        assert_eq!(binding.vk, 0x2C);
+        assert_eq!(binding.action, "capture.region");
+        assert!(parse_win_chord("printscreen", "capture.region").is_none());
+        assert!(parse_hook_chord("ctrl+shift+4", "capture.region").is_none());
     }
 
     #[test]

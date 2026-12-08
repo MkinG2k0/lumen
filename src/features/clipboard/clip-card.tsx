@@ -1,23 +1,9 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 
+import { ExtensionSlot } from "@entities/extension";
 import { ago } from "@shared/lib/format";
 import type { Clip, ClipboardLayout } from "@shared/model/types";
-import {
-  AppendNoteIcon,
-  CheckIcon,
-  ExpandIcon,
-  ObsidianIcon,
-  PinIcon,
-  TrashIcon,
-} from "@shared/ui";
-
-type Feedback = "idle" | "busy" | "ok" | "err";
-
-function feedbackClass(state: Feedback) {
-  if (state === "ok") return " text-[#86efac] hover:text-[#86efac] animate-[icon-pop_420ms_ease]";
-  if (state === "err") return " text-[#fca5a5] hover:text-[#fca5a5] animate-[icon-shake_420ms_ease]";
-  return "";
-}
+import { ExpandIcon, PinIcon, TrashIcon } from "@shared/ui";
 
 const iconButtonClass =
   "inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted outline-none focus-visible:outline-none hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink";
@@ -26,38 +12,26 @@ export function ClipCard({
   clip,
   layout,
   open,
-  showObsidian,
-  showAppendLast,
   onPaste,
   onToggle,
   onPin,
-  onSaveToObsidian,
-  onAppendToLast,
   onRemove,
+  onToast,
   popup = false,
 }: {
   clip: Clip;
   layout: ClipboardLayout;
   open: boolean;
-  showObsidian: boolean;
-  showAppendLast: boolean;
   onPaste: () => void;
   onToggle: () => void;
   onPin: () => void;
-  onSaveToObsidian?: () => Promise<void>;
-  onAppendToLast?: () => Promise<void>;
   onRemove: () => void;
+  onToast: (text: string) => void;
   popup?: boolean;
 }) {
   const textRef = useRef<HTMLParagraphElement>(null);
   const [overflows, setOverflows] = useState(false);
-  const [newState, setNewState] = useState<Feedback>("idle");
-  const [lastState, setLastState] = useState<Feedback>("idle");
   const showExpand = clip.kind !== "image" && (overflows || open);
-  const hasPayload =
-    clip.kind === "image" ? Boolean(clip.thumb) : Boolean(clip.text?.trim());
-  const canObsidian = showObsidian && hasPayload && Boolean(onSaveToObsidian);
-  const canAppend = showAppendLast && hasPayload && Boolean(onAppendToLast);
 
   useEffect(() => {
     const node = textRef.current;
@@ -83,23 +57,6 @@ export function ClipCard({
     if (event.key !== "Enter" && event.key !== " ") return;
     event.preventDefault();
     onPaste();
-  };
-
-  const runSave = (
-    action: (() => Promise<void>) | undefined,
-    setState: (value: Feedback) => void,
-  ) => {
-    if (!action) return;
-    setState("busy");
-    void action()
-      .then(() => {
-        setState("ok");
-        window.setTimeout(() => setState("idle"), 1400);
-      })
-      .catch(() => {
-        setState("err");
-        window.setTimeout(() => setState("idle"), 1400);
-      });
   };
 
   return (
@@ -176,60 +133,7 @@ export function ClipCard({
               <ExpandIcon open={open} />
             </button>
           )}
-          {canObsidian && onSaveToObsidian ? (
-            <button
-              type="button"
-              className={`${iconButtonClass}${feedbackClass(newState)}`}
-              title={
-                newState === "ok"
-                  ? "Добавлено"
-                  : newState === "err"
-                    ? "Не добавилось"
-                    : "Новая заметка Obsidian"
-              }
-              aria-label={
-                newState === "ok"
-                  ? "Добавлено"
-                  : newState === "err"
-                    ? "Не добавилось"
-                    : "Новая заметка Obsidian"
-              }
-              disabled={newState === "busy" || newState === "ok"}
-              onClick={(event) => {
-                stop(event);
-                runSave(onSaveToObsidian, setNewState);
-              }}
-            >
-              {newState === "ok" ? <CheckIcon /> : <ObsidianIcon />}
-            </button>
-          ) : null}
-          {canAppend && onAppendToLast ? (
-            <button
-              type="button"
-              className={`${iconButtonClass}${feedbackClass(lastState)}`}
-              title={
-                lastState === "ok"
-                  ? "Добавлено"
-                  : lastState === "err"
-                    ? "Не добавилось"
-                    : "В последнюю заметку"
-              }
-              aria-label={
-                lastState === "ok"
-                  ? "Добавлено"
-                  : lastState === "err"
-                    ? "Не добавилось"
-                    : "В последнюю заметку"
-              }
-              disabled={lastState === "busy" || lastState === "ok"}
-              onClick={(event) => {
-                stop(event);
-                runSave(onAppendToLast, setLastState);
-              }}
-            >
-              {lastState === "ok" ? <CheckIcon /> : <AppendNoteIcon />}
-            </button>
-          ) : null}
+          <ExtensionSlot name="clipboard.item.actions" payload={{ clip, onToast }} />
           <button
             type="button"
             className={iconButtonClass}

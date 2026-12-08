@@ -8,30 +8,24 @@ type Props = {
   clips: Clip[];
   layout?: ClipboardLayout;
   popup?: boolean;
-  showObsidian?: boolean;
-  showAppendLast?: boolean;
   onCopy: (id: string) => void;
   onPin: (id: string) => void;
   onRemove: (id: string) => void;
-  onSaveToObsidian?: (id: string) => Promise<void>;
-  onAppendToLast?: (id: string) => Promise<void>;
   onClear: () => void;
   onHide?: () => void;
+  onToast?: (text: string) => void;
 };
 
 export function ClipboardView({
   clips,
   layout = "grid",
   popup = false,
-  showObsidian = false,
-  showAppendLast = false,
   onCopy,
   onPin,
   onRemove,
-  onSaveToObsidian,
-  onAppendToLast,
   onClear,
   onHide,
+  onToast = () => undefined,
 }: Props) {
   const [query, setQuery] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
@@ -132,14 +126,11 @@ export function ClipboardView({
             clip={clip}
             layout={layout}
             open={openId === clip.id}
-            showObsidian={showObsidian && Boolean(onSaveToObsidian)}
-            showAppendLast={showAppendLast && Boolean(onAppendToLast)}
             onPaste={() => onCopy(clip.id)}
             onToggle={() => setOpenId((value) => (value === clip.id ? null : clip.id))}
             onPin={() => onPin(clip.id)}
-            onSaveToObsidian={onSaveToObsidian ? () => onSaveToObsidian(clip.id) : undefined}
-            onAppendToLast={onAppendToLast ? () => onAppendToLast(clip.id) : undefined}
             onRemove={() => onRemove(clip.id)}
+            onToast={onToast}
             popup={popup}
           />
         ))}

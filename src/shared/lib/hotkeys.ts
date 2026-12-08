@@ -17,6 +17,7 @@ export type HotkeyActionId =
   | "translate.repeat"
   | "translate.watch"
   | "capture.open"
+  | "capture.region"
   | "notes.open"
   | "obsidian.open"
   | "timer.open"
@@ -52,6 +53,7 @@ export const DEFAULT_HOTKEYS: Record<HotkeyActionId, string> = {
   "translate.repeat": "ctrl+shift+y",
   "translate.watch": "ctrl+shift+w",
   "capture.open": "",
+  "capture.region": "printscreen",
   "notes.open": "",
   "obsidian.open": "",
   "timer.open": "",
@@ -72,6 +74,8 @@ const SLOT_LABEL: Record<string, string> = {
   "translate.copy": "Копия OCR",
   "translate.repeat": "Повтор последней",
   "translate.watch": "Наблюдение",
+  "capture.open": "Открыть историю",
+  "capture.region": "Снимок области / окна",
   "zones.prev": "Зона влево",
   "zones.next": "Зона вправо",
   "zones.cycle_prev": "Предыдущее окно (в зоне)",
@@ -94,6 +98,7 @@ const ACTION_LABELS: Record<HotkeyActionId, string> = {
   "translate.repeat": "Перевод · повтор",
   "translate.watch": "Перевод · наблюдение",
   "capture.open": "Снимок",
+  "capture.region": "Снимок · область / окно",
   "notes.open": "Заметки",
   "obsidian.open": "Obsidian",
   "timer.open": "Таймер",
@@ -154,7 +159,18 @@ export function normalizeHotkey(raw: string): string {
       mods.add("super");
     } else if (!key) {
       const stripped = part.replace(/^key/, "");
-      key = stripped === "pgup" ? "pageup" : stripped === "pgdn" ? "pagedown" : stripped;
+      key =
+        stripped === "pgup"
+          ? "pageup"
+          : stripped === "pgdn"
+            ? "pagedown"
+            : stripped === "prtsc" ||
+                stripped === "prtscr" ||
+                stripped === "prntscrn" ||
+                stripped === "snapshot" ||
+                stripped === "printscreen"
+              ? "printscreen"
+              : stripped;
     }
   }
   if (!key) return "";
@@ -184,6 +200,7 @@ export function formatHotkey(raw: string): string {
       if (part === "arrowdown") return "↓";
       if (part === "pageup") return "PgUp";
       if (part === "pagedown") return "PgDn";
+      if (part === "printscreen") return "PrtScr";
       if (part.length === 1) return part.toUpperCase();
       return part.charAt(0).toUpperCase() + part.slice(1);
     })
@@ -235,14 +252,15 @@ export function hotkeyFromKeyboardEvent(event: KeyboardEvent): string | null {
       ArrowRight: "arrowright",
       PageUp: "pageup",
       PageDown: "pagedown",
+      PrintScreen: "printscreen",
       Home: "home",
       End: "end",
     };
-    token = map[event.code] ?? "";
+    token = map[event.code] ?? (event.key === "PrintScreen" ? "printscreen" : "");
   }
 
   if (!token) return null;
-  if (mods.length === 0 && !/^f\d{1,2}$/i.test(token)) return null;
+  if (mods.length === 0 && token !== "printscreen" && !/^f\d{1,2}$/i.test(token)) return null;
 
   return normalizeHotkey([...mods, token].join("+"));
 }

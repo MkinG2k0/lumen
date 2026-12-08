@@ -70,6 +70,74 @@ impl<'de> Deserialize<'de> for Features {
     }
 }
 
+/// Установленные расширения (базовый пакет + доустановленные из магазина).
+#[derive(Debug, Clone)]
+pub struct InstalledFeatures {
+    flags: BTreeMap<String, bool>,
+}
+
+impl InstalledFeatures {
+    pub fn has(&self, id: &str) -> bool {
+        self.flags
+            .get(id)
+            .copied()
+            .unwrap_or_else(|| crate::core::catalog::default_installed(id))
+    }
+
+    pub fn set(&mut self, id: &str, value: bool) -> Result<(), String> {
+        if !crate::core::catalog::known(id) {
+            return Err("Неизвестное расширение".into());
+        }
+        self.flags.insert(id.to_string(), value);
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub fn rows(&self) -> Vec<(String, bool)> {
+        crate::core::catalog::entries()
+            .iter()
+            .map(|entry| (entry.id.clone(), self.has(&entry.id)))
+            .collect()
+    }
+}
+
+impl Default for InstalledFeatures {
+    fn default() -> Self {
+        let mut flags = BTreeMap::new();
+        for entry in crate::core::catalog::entries() {
+            flags.insert(
+                entry.id.clone(),
+                crate::core::catalog::default_installed(&entry.id),
+            );
+        }
+        Self { flags }
+    }
+}
+
+impl Serialize for InstalledFeatures {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let entries = crate::core::catalog::entries();
+        let mut map = serializer.serialize_map(Some(entries.len()))?;
+        for entry in entries {
+            map.serialize_entry(&entry.id, &self.has(&entry.id))?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for InstalledFeatures {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = BTreeMap::<String, bool>::deserialize(deserializer)?;
+        let mut installed = InstalledFeatures::default();
+        for (id, value) in raw {
+            if crate::core::catalog::known(&id) {
+                installed.flags.insert(id, value);
+            }
+        }
+        Ok(installed)
+    }
+}
+
 fn default_hotkey_hints() -> bool {
     true
 }
@@ -174,6 +242,10 @@ fn default_slide_ms() -> u32 {
 
 fn default_reveal_zone() -> u32 {
     32
+}
+
+fn default_reveal_width() -> u32 {
+    100
 }
 
 fn default_apps_edge() -> String {
@@ -283,6 +355,9 @@ pub struct DockPrefs {
     /// Насколько близко к нижнему краю экрана должен подойти курсор, логические px.
     #[serde(default = "default_reveal_zone")]
     pub reveal_zone: u32,
+    /// Ширина зоны открытия в процентах от ширины тулбара. 100 — точно по ширине тулбара.
+    #[serde(default = "default_reveal_width")]
+    pub reveal_width: u32,
     /// Сколько логических пикселей свёрнутой панели остаётся на экране. 0 — целиком за краем.
     #[serde(default)]
     pub peek: u32,
@@ -332,6 +407,7 @@ impl Default for DockPrefs {
             show_ms: default_slide_ms(),
             hide_ms: default_slide_ms(),
             reveal_zone: default_reveal_zone(),
+            reveal_width: default_reveal_width(),
             peek: 0,
             monitor: default_dock_monitor(),
             apps_edge: default_apps_edge(),
@@ -356,6 +432,7 @@ impl DockPrefs {
         self.show_ms = self.show_ms.clamp(0, 10000);
         self.hide_ms = self.hide_ms.clamp(0, 10000);
         self.reveal_zone = self.reveal_zone.clamp(1, 1000);
+        self.reveal_width = self.reveal_width.clamp(10, 500);
         self.peek = self.peek.clamp(0, 400);
         if self.monitor != "cursor" {
             self.monitor = default_dock_monitor();
@@ -572,7 +649,7 @@ fn default_zones_layout() -> String {
     "grid-no-space".into()
 }
 
-fn normalize_zones_layout(value: &str) -> String {
+pub fn normalize_zones_layout(value: &str) -> String {
     match value {
         "grid-no-space" | "priority-grid" | "columns-2" | "columns-3" | "main-side"
         | "main-stack" | "quad" | "focus" | "custom" => value.to_string(),
@@ -752,6 +829,11 @@ pub struct WindowPrefs {
     #[serde(default = "default_window_margin")]
     pub window_margin: u32,
     pub features: Features,
+    #[serde(default)]
+    pub installed_features: InstalledFeatures,
+    /// Универсальные namespaced-настройки расширений (`extId -> { key: value }`).
+    #[serde(default)]
+    pub extension_settings: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
     #[serde(default = "default_obsidian_path")]
     pub obsidian_path: String,
     /// Кнопка «в последнюю заметку» в буфере.
@@ -820,6 +902,9 @@ pub struct WindowPrefs {
     /// Одноразовая миграция старых хоткеев зон (Alt+←/→, Alt+[/], Win+↑/↓) на Win+←/→ и Win+PgUp/PgDn.
     #[serde(default)]
     pub zones_hotkeys_v2: bool,
+    /// Папка для сохранения скриншотов. Пустая строка — папка по умолчанию (<Pictures>\lumen\screenshot).
+    #[serde(default)]
+    pub screenshot_dir: String,
 }
 
 impl Default for WindowPrefs {
@@ -839,6 +924,8 @@ impl Default for WindowPrefs {
             window_monitor: default_window_monitor(),
             window_margin: default_window_margin(),
             features: Features::default(),
+            installed_features: InstalledFeatures::default(),
+            extension_settings: BTreeMap::new(),
             obsidian_path: default_obsidian_path(),
             obsidian_append_last: true,
             load_color_apps: false,
@@ -862,6 +949,35 @@ impl Default for WindowPrefs {
             dock_unpinned: Vec::new(),
             zones: ZonesPrefs::default(),
             zones_hotkeys_v2: true,
+            screenshot_dir: String::new(),
         }
+    }
+}
+
+impl WindowPrefs {
+    pub fn is_installed(&self, id: &str) -> bool {
+        self.installed_features.has(id)
+    }
+
+    pub fn is_active(&self, id: &str) -> bool {
+        self.is_installed(id) && self.features.on(id)
+    }
+
+    /// Гарантирует два инварианта:
+    /// 1) все базовые фичи (`tier == "default"`) всегда установлены;
+    /// 2) неустановленные фичи не могут быть включены.
+    pub fn sync_installed_invariant(&mut self) -> bool {
+        let mut changed = false;
+        for entry in crate::core::catalog::entries() {
+            if entry.tier == "default" && !self.installed_features.has(&entry.id) {
+                let _ = self.installed_features.set(&entry.id, true);
+                changed = true;
+            }
+            if !self.installed_features.has(&entry.id) && self.features.on(&entry.id) {
+                let _ = self.features.set_flag(&entry.id, false);
+                changed = true;
+            }
+        }
+        changed
     }
 }

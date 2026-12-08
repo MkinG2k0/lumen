@@ -53,6 +53,7 @@ export function defaultDock(): DockPrefs {
     showMs: 200,
     hideMs: 200,
     revealZone: 32,
+    revealWidth: 100,
     peek: 0,
     monitor: "primary",
     appsEdge: "bottom",
@@ -95,6 +96,7 @@ export function clampDock(value: Partial<DockPrefs>): DockPrefs {
   next.showMs = clamp(Math.round(Number.isFinite(next.showMs) ? next.showMs : 200), 0, 10000);
   next.hideMs = clamp(Math.round(Number.isFinite(next.hideMs) ? next.hideMs : 200), 0, 10000);
   next.revealZone = clamp(Math.round(Number.isFinite(next.revealZone) ? next.revealZone : 32), 1, 1000);
+  next.revealWidth = clamp(Math.round(Number.isFinite(next.revealWidth) ? next.revealWidth : 100), 10, 500);
   next.peek = clamp(Math.round(Number.isFinite(next.peek) ? next.peek : 0), 0, 400);
   next.monitor = next.monitor === "cursor" ? "cursor" : "primary";
   next.search = Boolean(next.search);

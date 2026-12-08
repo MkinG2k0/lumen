@@ -1,10 +1,20 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { HashRouter } from "react-router";
+import { HashRouter, useNavigate } from "react-router";
 
-import { MainStateProvider, type MainState } from "@entities/app";
-import { defaultFeatures } from "@entities/feature";
+import { applyExtensionSetting, MainStateProvider, type MainState } from "@entities/app";
+import {
+  ExtensionHostProvider,
+  registerBuiltinExtensions,
+  type ExtensionServiceMap,
+  type ExtensionSettingsSnapshot,
+} from "@entities/extension";
+import {
+  defaultFeatures,
+  effectiveFeatures,
+  resolveInstalledFeatures,
+} from "@entities/feature";
 import { AudioScreen } from "@features/audio";
 import { ClipboardScreen } from "@features/clipboard";
 import { PanelStudio } from "@features/panel";
@@ -23,6 +33,9 @@ import { useAppPrefs } from "./hooks/use-app-prefs";
 import { useTimer } from "./hooks/use-timer";
 import { useUpdater } from "./hooks/use-updater";
 import { MainRoutes } from "./main-routes";
+import { tabPath } from "./paths";
+
+registerBuiltinExtensions();
 
 export default function App() {
   const label = desktop() ? getCurrentWindow().label : "";
@@ -71,6 +84,37 @@ export default function App() {
 
   const { timer, setTimer } = useTimer(prefs.features.timer, say);
   const updater = useUpdater(desktop() && !studio && !clipboardWin && !audioWin, say);
+
+  const extensionSnapshot = useMemo<ExtensionSettingsSnapshot>(
+    () => ({
+      features: prefs.features,
+      installedFeatures: prefs.installedFeatures,
+      obsidianPath: prefs.obsidianPath,
+      obsidianAppendLast: prefs.obsidianAppendLast,
+      clipboardLayout: prefs.clipboardLayout,
+      clipboardCloseOnPaste: prefs.clipboardCloseOnPaste,
+      audioFollowPlug: prefs.audioFollowPlug,
+      loadColorApps: prefs.loadColorApps,
+      upsShowTemperature: prefs.upsShowTemperature,
+      zonesEnabled: prefs.zones.enabled,
+      zonesLayout: prefs.zones.layout,
+      extensionSettings: prefs.extensionSettings,
+    }),
+    [
+      prefs.audioFollowPlug,
+      prefs.clipboardCloseOnPaste,
+      prefs.clipboardLayout,
+      prefs.extensionSettings,
+      prefs.features,
+      prefs.installedFeatures,
+      prefs.loadColorApps,
+      prefs.obsidianAppendLast,
+      prefs.obsidianPath,
+      prefs.upsShowTemperature,
+      prefs.zones.enabled,
+      prefs.zones.layout,
+    ],
+  );
 
   useEffect(() => {
     if (!desktop() || studio || clipboardWin || audioWin) return;
@@ -131,14 +175,19 @@ export default function App() {
 
   if (clipboardWin) {
     return (
-      <ClipboardScreen
-        popup
-        layout={prefs.clipboardLayout}
-        showObsidian={prefs.features.obsidian}
-        showAppendLast={prefs.features.obsidian && prefs.obsidianAppendLast}
-        onHide={() => void api.hide()}
-        onToast={say}
-      />
+      <ExtensionHostProvider
+        settingsSnapshot={extensionSnapshot}
+        onSetSetting={(extId, key, value) =>
+          api.setExtensionSetting(extId, key, value).then(() => undefined)
+        }
+      >
+        <ClipboardScreen
+          popup
+          layout={prefs.clipboardLayout}
+          onHide={() => void api.hide()}
+          onToast={say}
+        />
+      </ExtensionHostProvider>
     );
   }
 
@@ -194,7 +243,13 @@ export default function App() {
   return (
     <MainStateProvider value={mainState}>
       <HashRouter>
-        <MainRoutes />
+        <MainHostBridge
+          mainState={mainState}
+          extensionSnapshot={extensionSnapshot}
+          onDraft={setDraft}
+        >
+          <MainRoutes />
+        </MainHostBridge>
         {welcome.phase === "pending" ? (
           <section className="fixed inset-0 z-40 rounded-[18px] bg-panel" />
         ) : null}
@@ -207,7 +262,17 @@ export default function App() {
               void welcome
                 .finish()
                 .then((nextPrefs) => {
-                  prefs.setFeatures({ ...defaultFeatures(), ...nextPrefs.features });
+                  const nextInstalled = resolveInstalledFeatures(
+                    nextPrefs.installedFeatures,
+                    nextPrefs.features,
+                  );
+                  prefs.setInstalledFeatures(nextInstalled);
+                  prefs.setFeatures(
+                    effectiveFeatures(
+                      { ...defaultFeatures(), ...nextPrefs.features },
+                      nextInstalled,
+                    ),
+                  );
                   welcome.dismiss();
                 })
                 .catch((reason: unknown) => {
@@ -257,5 +322,55 @@ export default function App() {
         ) : null}
       </HashRouter>
     </MainStateProvider>
+  );
+}
+
+function MainHostBridge({
+  mainState,
+  extensionSnapshot,
+  onDraft,
+  children,
+}: {
+  mainState: MainState;
+  extensionSnapshot: ExtensionSettingsSnapshot;
+  onDraft: (text: string) => void;
+  children: ReactNode;
+}) {
+  const navigate = useNavigate();
+  const translateActive = Boolean(
+    extensionSnapshot.installedFeatures.translate && extensionSnapshot.features.translate,
+  );
+
+  const services = useMemo<Partial<ExtensionServiceMap>>(
+    () =>
+      translateActive
+        ? {
+            "text.translate@1": {
+              openWithText: (text: string) => {
+                onDraft(text);
+                navigate(tabPath("translate"));
+              },
+              translate: (text: string, source: string, target: string) =>
+                api.translate(text, source, target),
+            },
+          }
+        : {},
+    [navigate, onDraft, translateActive],
+  );
+
+  const handleSetSetting = useCallback(
+    (extId: FeatureId, key: string, value: unknown) =>
+      applyExtensionSetting(mainState, extId, key, value),
+    [mainState],
+  );
+
+  return (
+    <ExtensionHostProvider
+      settingsSnapshot={extensionSnapshot}
+      services={services}
+      onSetSetting={handleSetSetting}
+    >
+      {children}
+    </ExtensionHostProvider>
   );
 }

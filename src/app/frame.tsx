@@ -4,7 +4,7 @@ import { NavLink } from "react-router";
 import { FEATURES, NAV, visibleNav } from "@entities/feature";
 import { featureLabel, formatHotkey, resolveHotkey, type Hotkeys } from "@shared/lib/hotkeys";
 import type { FeatureId, Features, Mode } from "@shared/model/types";
-import { FeatureIcon, HideIcon, ModeIcon, PinIcon, ReloadButton, SettingsIcon } from "@shared/ui";
+import { FeatureIcon, HideIcon, ModeIcon, PinIcon, ReloadButton, SettingsIcon, StoreIcon } from "@shared/ui";
 import { tabPath } from "./paths";
 
 type Props = {
@@ -20,6 +20,7 @@ type Props = {
   onDrag: () => void;
   onFeatureSettings: (id: FeatureId) => void;
   navOrder: Mode[];
+  navHidden?: Mode[];
   updateAvailable?: boolean;
   children: ReactNode;
 };
@@ -37,6 +38,7 @@ export function Shell({
   onDrag,
   onFeatureSettings,
   navOrder,
+  navHidden = [],
   updateAvailable = false,
   children,
 }: Props) {
@@ -115,6 +117,15 @@ export function Shell({
                 ))}
               </div>
             ) : null}
+            <NavLink
+              to={mode === "store" ? tabPath("home") : tabPath("store")}
+              className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted no-underline hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
+              title="Магазин расширений"
+              aria-label="Магазин расширений"
+              aria-pressed={mode === "store"}
+            >
+              <StoreIcon />
+            </NavLink>
             <ReloadButton />
             <button
               className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
@@ -139,13 +150,13 @@ export function Shell({
           className={
             mode === "chat"
               ? "flex min-h-0 flex-1 flex-col overflow-hidden px-[14px] pt-1 pb-3 [&>*]:min-h-0 [&>*]:flex-1"
-              : "min-h-0 flex-1 overflow-auto px-[14px] pt-1 pb-3"
+              : "min-h-0 flex-1 overflow-auto px-2 pt-1 pb-3"
           }
         >
           {children}
         </div>
         <nav className={`flex w-full items-stretch px-1.5${hotkeyHints ? " pb-1" : " pb-2.5"}`}>
-          {visibleNav(features, navOrder).map((item) => (
+          {visibleNav(features, navOrder, navHidden).map((item) => (
             <NavButton
               key={item.id}
               id={item.id}
@@ -212,6 +223,7 @@ function gearTarget(mode: Mode, features: Features): FeatureId[] | null {
 
 function modeSubtitle(mode: Mode) {
   if (mode === "home") return "рабочий слой";
+  if (mode === "store") return "магазин";
   return NAV.find((item) => item.id === mode)?.label.toLowerCase() ?? "рабочий слой";
 }
 

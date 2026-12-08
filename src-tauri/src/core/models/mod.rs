@@ -68,6 +68,7 @@ mod tests {
         assert_eq!(prefs.window_monitor, "cursor");
         assert_eq!(prefs.window_margin, 16);
         assert_eq!(prefs.dock.theme, "windows");
+        assert_eq!(prefs.dock.reveal_width, 100);
         assert!(prefs.dock.custom_theme.is_none());
         assert!(!prefs.ups_show_temperature);
         assert_eq!(prefs.zones.layout, "grid-no-space");
@@ -183,6 +184,23 @@ mod tests {
         .clamped();
         assert_eq!(bad.theme, "lumen");
         assert!(bad.custom_theme.is_none());
+    }
+
+    #[test]
+    fn dock_reveal_width_defaults_and_clamps() {
+        assert_eq!(DockPrefs::default().reveal_width, 100);
+        let low = DockPrefs {
+            reveal_width: 0,
+            ..DockPrefs::default()
+        }
+        .clamped();
+        assert_eq!(low.reveal_width, 10);
+        let high = DockPrefs {
+            reveal_width: 999,
+            ..DockPrefs::default()
+        }
+        .clamped();
+        assert_eq!(high.reveal_width, 500);
     }
 
     #[test]

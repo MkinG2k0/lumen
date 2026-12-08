@@ -1,7 +1,14 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 
-import { defaultFeatures, readNavOrder } from "@entities/feature";
+import {
+  defaultFeatures,
+  defaultInstalled,
+  effectiveFeatures,
+  readNavHidden,
+  readNavOrder,
+  resolveInstalledFeatures,
+} from "@entities/feature";
 import { clampStartMenu, defaultStartMenu, startMenuPrefsKey } from "@features/start-menu";
 import { clampDock, defaultDock } from "@features/taskbar";
 import { api, desktop } from "@shared/api";
@@ -26,6 +33,7 @@ import {
   readUpsLink,
   type ClipboardLayout,
   type DockPrefs,
+  type ExtensionSettingsMap,
   type Features,
   type Mode,
   type StartMenuPrefs,
@@ -84,6 +92,7 @@ export function useAppPrefs(
   const [hotkeys, setHotkeys] = useState<Hotkeys>({});
   const [theme, setTheme] = useState<UiTheme>(() => readStoredTheme());
   const [navOrder, setNavOrder] = useState<Mode[]>(readNavOrder);
+  const [navHidden, setNavHidden] = useState<Mode[]>(readNavHidden);
   const [clipboardLayout, setClipboardLayout] = useState<ClipboardLayout>(defaultClipboardLayout);
   const [clipboardCloseOnPaste, setClipboardCloseOnPaste] = useState(true);
   const [audioFollowPlug, setAudioFollowPlug] = useState(true);
@@ -106,7 +115,12 @@ export function useAppPrefs(
   const [dock, setDock] = useState<DockPrefs>(defaultDock);
   const [startMenu, setStartMenu] = useState<StartMenuPrefs>(defaultStartMenu);
   const [zones, setZones] = useState<ZonesPrefs>(() => ({ ...DEFAULT_ZONES_PREFS }));
-  const [features, setFeatures] = useState<Features>(defaultFeatures);
+  const [screenshotDir, setScreenshotDir] = useState("");
+  const [installedFeatures, setInstalledFeatures] = useState<Features>(defaultInstalled);
+  const [features, setFeatures] = useState<Features>(() =>
+    effectiveFeatures(defaultFeatures(), defaultInstalled()),
+  );
+  const [extensionSettings, setExtensionSettings] = useState<ExtensionSettingsMap>({});
 
   useEffect(() => {
     void api
@@ -151,7 +165,13 @@ export function useAppPrefs(
       if (prefs.dock) setDock(clampDock(prefs.dock));
       if (prefs.startMenu) setStartMenu(clampStartMenu(prefs.startMenu));
       if (prefs.zones) setZones(clampZonesPrefs(prefs.zones));
-      setFeatures({ ...defaultFeatures(), ...prefs.features });
+      if (typeof prefs.screenshotDir === "string") setScreenshotDir(prefs.screenshotDir);
+      const nextInstalled = resolveInstalledFeatures(prefs.installedFeatures, prefs.features);
+      setInstalledFeatures(nextInstalled);
+      setFeatures(effectiveFeatures({ ...defaultFeatures(), ...prefs.features }, nextInstalled));
+      if (prefs.extensionSettings && typeof prefs.extensionSettings === "object") {
+        setExtensionSettings(prefs.extensionSettings);
+      }
       resolveWelcome(prefs.welcomed);
       let hints = readHotkeyHints();
       try {
@@ -185,7 +205,12 @@ export function useAppPrefs(
       void api
         .windowPrefs()
         .then((prefs) => {
-          setFeatures({ ...defaultFeatures(), ...prefs.features });
+          const nextInstalled = resolveInstalledFeatures(prefs.installedFeatures, prefs.features);
+          setInstalledFeatures(nextInstalled);
+          setFeatures(effectiveFeatures({ ...defaultFeatures(), ...prefs.features }, nextInstalled));
+          if (prefs.extensionSettings && typeof prefs.extensionSettings === "object") {
+            setExtensionSettings(prefs.extensionSettings);
+          }
           if (typeof prefs.obsidianPath === "string") setObsidianPath(prefs.obsidianPath);
           if (typeof prefs.obsidianAppendLast === "boolean") {
             setObsidianAppendLast(prefs.obsidianAppendLast);
@@ -245,6 +270,8 @@ export function useAppPrefs(
     setTheme,
     navOrder,
     setNavOrder,
+    navHidden,
+    setNavHidden,
     clipboardLayout,
     setClipboardLayout,
     clipboardCloseOnPaste,
@@ -289,7 +316,13 @@ export function useAppPrefs(
     setStartMenu,
     zones,
     setZones,
+    screenshotDir,
+    setScreenshotDir,
+    installedFeatures,
+    setInstalledFeatures,
     features,
     setFeatures,
+    extensionSettings,
+    setExtensionSettings,
   };
 }

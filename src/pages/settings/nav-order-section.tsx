@@ -1,10 +1,10 @@
 import { useRef, useState } from "react";
 import { Reorder } from "motion/react";
 
-import { applyNavOrder, useMainState } from "@entities/app";
+import { applyNavOrder, toggleNavVisibility, useMainState } from "@entities/app";
 import { moveNav, reorderNav, visibleNav } from "@entities/feature";
 import type { Mode } from "@shared/model/types";
-import { ExpandIcon, GripIcon, ModeIcon } from "@shared/ui";
+import { ExpandIcon, EyeIcon, EyeOffIcon, GripIcon, ModeIcon } from "@shared/ui";
 import { settingsCardClass } from "./controls";
 
 const NAV_REORDER_SPRING = {
@@ -24,6 +24,7 @@ export function NavOrderSection() {
     (item) => item.id !== "settings",
   );
   const itemIds = items.map((item) => item.id);
+  const hiddenCount = items.filter((item) => state.navHidden.includes(item.id)).length;
 
   const handleReorder = (nextIds: Mode[]) => {
     const next = reorderNav(state.navOrder, nextIds, state.features);
@@ -45,7 +46,9 @@ export function NavOrderSection() {
       >
         <span className="text-[11px] tracking-[0.01em] text-muted">порядок внизу</span>
         <span className="flex shrink-0 items-center gap-2">
-          <span className="text-[11px] text-faint">настройки справа</span>
+          <span className="text-[11px] text-faint">
+            {hiddenCount > 0 ? `скрыто ${hiddenCount} · настройки справа` : "настройки справа"}
+          </span>
           <ExpandIcon open={navOrderOpen} />
         </span>
       </button>
@@ -62,6 +65,7 @@ export function NavOrderSection() {
           >
             {items.map((item) => {
               const isDragged = draggingId === item.id;
+              const isHidden = state.navHidden.includes(item.id);
               return (
                 <Reorder.Item
                   as="div"
@@ -93,12 +97,38 @@ export function NavOrderSection() {
                       : `border-transparent bg-transparent${draggingId === null ? " hover:bg-[var(--color-hover)]" : ""}`
                   }`}
                 >
-                  <span className="inline-flex text-muted">
+                  <span className={`inline-flex text-muted${isHidden ? " opacity-50" : ""}`}>
                     <ModeIcon mode={item.id} />
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-[13px] text-ink">
+                  <span
+                    className={`min-w-0 flex-1 truncate text-[13px] ${
+                      isHidden ? "text-muted opacity-50" : "text-ink"
+                    }`}
+                  >
                     {item.label}
                   </span>
+                  <button
+                    type="button"
+                    className={`inline-flex size-7 shrink-0 items-center justify-center rounded-lg border-0 bg-transparent p-0 transition-[background-color,color] duration-150 [&_svg]:size-4 ${
+                      isHidden
+                        ? "text-faint hover:bg-[var(--color-hover)] hover:text-ink"
+                        : "text-muted hover:bg-[var(--color-hover)] hover:text-ink"
+                    }`}
+                    aria-pressed={isHidden}
+                    title={isHidden ? "Показывать в тулбаре на главной" : "Не отображать в тулбаре на главной"}
+                    aria-label={
+                      isHidden
+                        ? `Показывать в тулбаре: ${item.label}`
+                        : `Не отображать в тулбаре: ${item.label}`
+                    }
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      toggleNavVisibility(state, item.id);
+                    }}
+                  >
+                    {isHidden ? <EyeOffIcon /> : <EyeIcon />}
+                  </button>
                   <span
                     className={`inline-flex shrink-0 transition-colors duration-150 ${
                       isDragged ? "text-ink" : "text-faint group-hover:text-muted"
@@ -113,17 +143,44 @@ export function NavOrderSection() {
           </Reorder.Group>
         ) : (
           <div className="flex flex-col gap-1 px-1.5 pb-2">
-            {items.map((item) => (
-              <div
-                key={item.id}
-                className="flex min-h-9 items-center gap-2 rounded-xl border border-transparent px-2 py-1.5"
-              >
-                <span className="inline-flex text-muted">
-                  <ModeIcon mode={item.id} />
-                </span>
-                <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{item.label}</span>
-              </div>
-            ))}
+            {items.map((item) => {
+              const isHidden = state.navHidden.includes(item.id);
+              return (
+                <div
+                  key={item.id}
+                  className="flex min-h-9 items-center gap-2 rounded-xl border border-transparent px-2 py-1.5"
+                >
+                  <span className={`inline-flex text-muted${isHidden ? " opacity-50" : ""}`}>
+                    <ModeIcon mode={item.id} />
+                  </span>
+                  <span
+                    className={`min-w-0 flex-1 truncate text-[13px] ${
+                      isHidden ? "text-muted opacity-50" : "text-ink"
+                    }`}
+                  >
+                    {item.label}
+                  </span>
+                  <button
+                    type="button"
+                    className={`inline-flex size-7 shrink-0 items-center justify-center rounded-lg border-0 bg-transparent p-0 transition-[background-color,color] duration-150 [&_svg]:size-4 ${
+                      isHidden
+                        ? "text-faint hover:bg-[var(--color-hover)] hover:text-ink"
+                        : "text-muted hover:bg-[var(--color-hover)] hover:text-ink"
+                    }`}
+                    aria-pressed={isHidden}
+                    title={isHidden ? "Показывать в тулбаре на главной" : "Не отображать в тулбаре на главной"}
+                    aria-label={
+                      isHidden
+                        ? `Показывать в тулбаре: ${item.label}`
+                        : `Не отображать в тулбаре: ${item.label}`
+                    }
+                    onClick={() => toggleNavVisibility(state, item.id)}
+                  >
+                    {isHidden ? <EyeOffIcon /> : <EyeIcon />}
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )
       ) : null}

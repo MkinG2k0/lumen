@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 
 import { StartMenuCustomizeView, type StartMenuPrefs } from "@features/start-menu";
@@ -37,6 +37,70 @@ export function TaskbarView({
   const [hidden, setHidden] = useState(false);
   const [subTab, setSubTab] = useState<"dock" | "start">("dock");
   const locked = shown;
+  const dockRef = useRef(dock);
+  dockRef.current = dock;
+  const activeAdjustersRef = useRef(0);
+  const hidePreviewTimerRef = useRef<number | null>(null);
+
+  const clearHidePreviewTimer = () => {
+    if (hidePreviewTimerRef.current !== null) {
+      window.clearTimeout(hidePreviewTimerRef.current);
+      hidePreviewTimerRef.current = null;
+    }
+  };
+
+  const hideZonePreviewNow = () => {
+    clearHidePreviewTimer();
+    activeAdjustersRef.current = 0;
+    void api.dockRevealZonePreview(false, 0, 0).catch(() => undefined);
+  };
+
+  const showZonePreview = (zone: number, width: number, transient: boolean) => {
+    clearHidePreviewTimer();
+    const z = Math.min(1000, Math.max(1, Math.round(zone)));
+    const w = Math.min(500, Math.max(10, Math.round(width)));
+    void api.dockRevealZonePreview(true, z, w).catch(() => undefined);
+    if (transient) {
+      hidePreviewTimerRef.current = window.setTimeout(() => {
+        hidePreviewTimerRef.current = null;
+        void api.dockRevealZonePreview(false, 0, 0).catch(() => undefined);
+      }, 900);
+    }
+  };
+
+  const startZonePreview = () => {
+    activeAdjustersRef.current += 1;
+    showZonePreview(dockRef.current.revealZone, dockRef.current.revealWidth, false);
+  };
+
+  const updateZonePreview = (zone: number, width: number) => {
+    showZonePreview(zone, width, activeAdjustersRef.current <= 0);
+  };
+
+  const endZonePreview = () => {
+    activeAdjustersRef.current = Math.max(0, activeAdjustersRef.current - 1);
+    if (activeAdjustersRef.current > 0) return;
+    clearHidePreviewTimer();
+    hidePreviewTimerRef.current = window.setTimeout(() => {
+      hidePreviewTimerRef.current = null;
+      void api.dockRevealZonePreview(false, 0, 0).catch(() => undefined);
+    }, 500);
+  };
+
+  useEffect(() => {
+    if (subTab !== "dock" || !dock.autoHide) {
+      hideZonePreviewNow();
+    }
+  }, [subTab, dock.autoHide]);
+
+  useEffect(() => {
+    const onBlur = () => hideZonePreviewNow();
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("blur", onBlur);
+      hideZonePreviewNow();
+    };
+  }, []);
 
   useEffect(() => {
     if (!desktop()) return;
@@ -71,7 +135,11 @@ export function TaskbarView({
     };
   }, []);
 
-  const set = (patch: Partial<DockPrefs>) => onDock(clampDock({ ...dock, ...patch }));
+  const set = (patch: Partial<DockPrefs>) => {
+    const next = clampDock({ ...dock, ...patch });
+    dockRef.current = next;
+    onDock(next);
+  };
 
   return (
     <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
@@ -295,12 +363,30 @@ export function TaskbarView({
               onChange={(peek) => set({ peek })}
             />
             <Slider
-              label="Зона появления"
+              label="Ширина открытия"
+              value={dock.revealWidth}
+              min={10}
+              max={250}
+              suffix="%"
+              onChange={(revealWidth) => set({ revealWidth })}
+              onAdjustStart={startZonePreview}
+              onAdjustEnd={endZonePreview}
+              onDraftValue={(revealWidth) =>
+                updateZonePreview(dockRef.current.revealZone, revealWidth)
+              }
+            />
+            <Slider
+              label="Высота открытия"
               value={dock.revealZone}
               min={8}
               max={240}
               suffix="px"
               onChange={(revealZone) => set({ revealZone })}
+              onAdjustStart={startZonePreview}
+              onAdjustEnd={endZonePreview}
+              onDraftValue={(revealZone) =>
+                updateZonePreview(revealZone, dockRef.current.revealWidth)
+              }
             />
             <Slider
               label="Появление"
@@ -320,8 +406,9 @@ export function TaskbarView({
             />
             <p className="px-2.5 pb-1 text-[11px] leading-relaxed text-faint">
               Ноль у «Выступ свёрнутой» прячет панель целиком. Больше нуля — у края остаётся полоска
-              такой высоты. Панель выезжает, когда курсор ближе зоны появления к её краю. После
-              ухода курсора ждёт 0,3 с и уезжает за край.
+              такой высоты. Тулбар открывается только в своём месте у края экрана (100% — по
+              ширине самого тулбара); при настройке ширины и высоты открытия область подсвечивается
+              на экране. После ухода курсора ждёт 0,3 с и уезжает за край.
             </p>
           </>
         ) : null}

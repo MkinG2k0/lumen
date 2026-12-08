@@ -164,6 +164,22 @@
         "visible": false,
         "center": true,
         "backgroundColor": "#101012"
+      },
+      {
+        "label": "screenshot",
+        "title": "Скриншот",
+        "url": "index.html?screenshot=1",
+        "width": 800,
+        "height": 600,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "shadow": false,
+        "center": false,
+        "dragDropEnabled": false
       }
     ],
     "security": {

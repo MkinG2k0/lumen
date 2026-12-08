@@ -68,6 +68,10 @@ describe("dock prefs", () => {
     expect(clampDock({ ...defaultDock(), revealZone: 4 }).revealZone).toBe(4);
     expect(clampDock({ ...defaultDock(), revealZone: 800 }).revealZone).toBe(800);
     expect(clampDock({ ...defaultDock(), revealZone: 2500 }).revealZone).toBe(1000);
+    expect(defaultDock().revealWidth).toBe(100);
+    expect(clampDock({ ...defaultDock(), revealWidth: 2 }).revealWidth).toBe(10);
+    expect(clampDock({ ...defaultDock(), revealWidth: 140 }).revealWidth).toBe(140);
+    expect(clampDock({ ...defaultDock(), revealWidth: 999 }).revealWidth).toBe(500);
     expect(defaultDock().peek).toBe(0);
     expect(clampDock({ ...defaultDock(), peek: -3 }).peek).toBe(0);
     expect(clampDock({ ...defaultDock(), peek: 40 }).peek).toBe(40);
@@ -179,6 +183,7 @@ const LIVE_SETTINGS: [keyof DockPrefs, DockPrefs[keyof DockPrefs]][] = [
   ["showMs", 480],
   ["hideMs", 720],
   ["revealZone", 96],
+  ["revealWidth", 140],
   ["peek", 6],
   ["monitor", "cursor"],
   ["search", true],

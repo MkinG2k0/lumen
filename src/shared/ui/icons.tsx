@@ -233,11 +233,23 @@ function modePaths(mode: Mode): ReactNode {
           <path d="M6 10.5V20h12v-9.5" />
         </>
       );
+    case "store":
+      return STORE_PATHS;
     case "settings":
     default:
       return SETTINGS_PATHS;
   }
 }
+
+const STORE_PATHS = (
+  <>
+    <rect x="3.5" y="3.5" width="7" height="7" rx="1.5" />
+    <rect x="13.5" y="3.5" width="7" height="7" rx="1.5" />
+    <rect x="3.5" y="13.5" width="7" height="7" rx="1.5" />
+    <path d="M17 13.5v7" />
+    <path d="M13.5 17h7" />
+  </>
+);
 
 export function FeatureIcon({ id }: { id: FeatureId }) {
   return <Glyph>{featurePaths(id)}</Glyph>;
@@ -276,6 +288,10 @@ export function ExpandIcon({ open }: { open: boolean }) {
 
 export function SettingsIcon() {
   return <Glyph>{SETTINGS_PATHS}</Glyph>;
+}
+
+export function StoreIcon() {
+  return <Glyph>{STORE_PATHS}</Glyph>;
 }
 
 export function HideIcon() {
@@ -356,6 +372,26 @@ export function GripIcon() {
       <circle cx="15" cy="12" r="1.1" fill="currentColor" stroke="none" />
       <circle cx="9" cy="18" r="1.1" fill="currentColor" stroke="none" />
       <circle cx="15" cy="18" r="1.1" fill="currentColor" stroke="none" />
+    </Glyph>
+  );
+}
+
+export function EyeIcon() {
+  return (
+    <Glyph>
+      <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z" />
+      <circle cx="12" cy="12" r="3" />
+    </Glyph>
+  );
+}
+
+export function EyeOffIcon() {
+  return (
+    <Glyph>
+      <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
+      <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
+      <path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
+      <path d="M2 2l20 20" />
     </Glyph>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ColorPickerButton } from "./color-picker";
 import type { DockEdge, ToolsPlace } from "./model";
@@ -166,6 +166,9 @@ export function Slider({
   max,
   suffix = "",
   onChange,
+  onAdjustStart,
+  onAdjustEnd,
+  onDraftValue,
 }: {
   label: string;
   value: number;
@@ -173,9 +176,14 @@ export function Slider({
   max: number;
   suffix?: string;
   onChange: (value: number) => void;
+  onAdjustStart?: () => void;
+  onAdjustEnd?: () => void;
+  onDraftValue?: (value: number) => void;
 }) {
   const [draft, setDraft] = useState(String(value));
+  const pointerCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => setDraft(String(value)), [value]);
+  useEffect(() => () => pointerCleanupRef.current?.(), []);
 
   const commit = () => {
     const raw = draft.trim();
@@ -187,6 +195,23 @@ export function Slider({
     const rounded = Math.max(0, Math.round(next));
     setDraft(String(rounded));
     if (rounded !== value) onChange(rounded);
+  };
+
+  const handleRangePointerDown = () => {
+    pointerCleanupRef.current?.();
+    onAdjustStart?.();
+    const finish = () => {
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      pointerCleanupRef.current = null;
+      onAdjustEnd?.();
+    };
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+    pointerCleanupRef.current = () => {
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+    };
   };
 
   const sliderVal = Math.min(max, Math.max(min, value));
@@ -203,7 +228,12 @@ export function Slider({
         value={sliderVal}
         aria-label={label}
         style={{ "--fill": `${fill}%` }}
-        onChange={(event) => onChange(Number(event.target.value))}
+        onPointerDown={handleRangePointerDown}
+        onChange={(event) => {
+          const next = Number(event.target.value);
+          onChange(next);
+          onDraftValue?.(next);
+        }}
       />
       <input
         type="number"
@@ -212,8 +242,21 @@ export function Slider({
         value={draft}
         aria-label={`${label}: значение`}
         className="w-14 shrink-0 rounded-md border border-line bg-transparent px-1 py-0.5 text-right font-mono text-[11px] text-ink outline-none focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
+        onFocus={() => onAdjustStart?.()}
+        onChange={(event) => {
+          const raw = event.target.value;
+          setDraft(raw);
+          const trimmed = raw.trim();
+          if (trimmed === "") return;
+          const next = Number(trimmed);
+          if (Number.isFinite(next) && next >= 0) {
+            onDraftValue?.(Math.round(next));
+          }
+        }}
+        onBlur={() => {
+          commit();
+          onAdjustEnd?.();
+        }}
         onWheel={(event) => event.currentTarget.blur()}
         onKeyDown={(event) => {
           if (event.key === "Enter") event.currentTarget.blur();

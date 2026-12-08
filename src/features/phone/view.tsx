@@ -723,7 +723,7 @@ export function PhoneView() {
           Здесь появятся фото, видео и любые файлы, отправленные с телефона через «Поделиться → Lumen» или скачанные кнопкой «На ПК».
         </p>
       ) : (
-        <div className="mt-2 flex max-h-[220px] flex-col gap-1.5 overflow-y-auto pr-0.5">
+        <div className="mt-2 flex max-h-[220px] flex-col gap-1.5 overflow-y-auto">
           {pcFiles.map((file) => (
             <div
               key={file.path}

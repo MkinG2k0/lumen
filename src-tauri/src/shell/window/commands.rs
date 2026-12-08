@@ -452,6 +452,10 @@ fn sync_feature_side_effects(
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || hide_audio(&handle));
     }
+    if (id.is_none() || id == Some("capture")) && !snapshot.features.on("capture") {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || crate::features::screenshot::cancel_overlay(&handle));
+    }
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || hotkeys::apply(&handle));
 }
@@ -465,8 +469,13 @@ pub fn finish_welcome(
     let snapshot = {
         let mut prefs = guard(&state.prefs);
         for feature in &features {
-            apply_feature(&mut prefs.features, &feature.id, feature.on)?;
+            if feature.on {
+                crate::core::extensions::install(&mut prefs, &feature.id)?;
+            } else {
+                apply_feature(&mut prefs.features, &feature.id, false)?;
+            }
         }
+        prefs.sync_installed_invariant();
         prefs.welcomed = true;
         prefs.clone()
     };
@@ -485,12 +494,91 @@ pub fn set_feature(
 ) -> Result<WindowPrefs, String> {
     let snapshot = {
         let mut prefs = guard(&state.prefs);
-        apply_feature(&mut prefs.features, &id, value)?;
+        if value {
+            crate::core::extensions::install(&mut prefs, &id)?;
+        } else {
+            apply_feature(&mut prefs.features, &id, false)?;
+            prefs.sync_installed_invariant();
+        }
         prefs.clone()
     };
     write_prefs(&state.root, &snapshot)?;
     arm_dismiss(&state);
     sync_feature_side_effects(&app, &state.root, &snapshot, Some(&id));
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn install_extension(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<WindowPrefs, String> {
+    let snapshot = {
+        let mut prefs = guard(&state.prefs);
+        crate::core::extensions::install(&mut prefs, &id)?;
+        prefs.clone()
+    };
+    write_prefs(&state.root, &snapshot)?;
+    arm_dismiss(&state);
+    sync_feature_side_effects(&app, &state.root, &snapshot, None);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn uninstall_extension(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<WindowPrefs, String> {
+    let snapshot = {
+        let mut prefs = guard(&state.prefs);
+        crate::core::extensions::uninstall(&mut prefs, &id)?;
+        prefs.clone()
+    };
+    write_prefs(&state.root, &snapshot)?;
+    arm_dismiss(&state);
+    sync_feature_side_effects(&app, &state.root, &snapshot, Some(&id));
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn get_extension_setting(
+    state: State<'_, AppState>,
+    ext_id: String,
+    key: String,
+    public_only: Option<bool>,
+) -> Option<serde_json::Value> {
+    let prefs = guard(&state.prefs);
+    if public_only.unwrap_or(true) {
+        crate::core::extensions::read_public_setting(&prefs, &ext_id, &key)
+    } else {
+        crate::core::extensions::read_setting(&prefs, &ext_id, &key)
+    }
+}
+
+#[tauri::command]
+pub fn set_extension_setting(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ext_id: String,
+    key: String,
+    value: serde_json::Value,
+) -> Result<WindowPrefs, String> {
+    let snapshot = {
+        let mut prefs = guard(&state.prefs);
+        crate::core::extensions::write_setting(&mut prefs, &ext_id, &key, value.clone())?;
+        prefs.clone()
+    };
+    write_prefs(&state.root, &snapshot)?;
+    let _ = app.emit(
+        "extension-setting-changed",
+        serde_json::json!({
+            "extId": ext_id,
+            "key": key,
+            "value": value,
+        }),
+    );
     Ok(snapshot)
 }
 

@@ -117,6 +117,16 @@ export function HotkeyField({
             onChange(next);
             setListening(false);
           }}
+          onKeyUp={(event) => {
+            if (!listening) return;
+            if (event.code !== "PrintScreen" && event.key !== "PrintScreen") return;
+            event.preventDefault();
+            event.stopPropagation();
+            const next = hotkeyFromKeyboardEvent(event.nativeEvent);
+            if (!next) return;
+            onChange(next);
+            setListening(false);
+          }}
         >
           {listening ? "нажми сочетание…" : value ? formatHotkey(value) : "не задано"}
         </button>

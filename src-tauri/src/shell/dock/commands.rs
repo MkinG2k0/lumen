@@ -102,6 +102,31 @@ pub async fn dock_reveal(app: AppHandle, open: bool, ms: u32) -> Result<(), Stri
 }
 
 #[tauri::command]
+pub async fn dock_reveal_zone_preview(
+    app: AppHandle,
+    show: bool,
+    reveal_zone: u32,
+    reveal_width: u32,
+) -> Result<(), String> {
+    if !show {
+        super::reveal_overlay::hide();
+        return Ok(());
+    }
+    let prefs = {
+        let state = app.state::<AppState>();
+        let dock = guard(&state.prefs).dock.clone().clamped();
+        dock
+    };
+    let spec = super::win32::reveal_preview_spec(&app, &prefs, reveal_zone, reveal_width).await;
+    if let Some(spec) = spec {
+        super::reveal_overlay::show(spec);
+    } else {
+        super::reveal_overlay::hide();
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn set_dock(app: AppHandle, value: DockPrefs) -> Result<WindowPrefs, String> {
     let handle = app.clone();
     let snapshot = crate::shell::off_ui(move || {

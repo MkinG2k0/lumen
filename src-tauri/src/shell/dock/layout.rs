@@ -1,6 +1,6 @@
 use crate::core::models::DockPrefs;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DockEdge {
     Bottom = 0,
     Top = 1,
@@ -113,32 +113,92 @@ pub(crate) fn dock_iconic_park(x: i32, y: i32) -> bool {
     x <= -32000 || y <= -32000
 }
 
-/// Курсор в полосе у нижнего края монитора или уже над самим тулбаром.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn dock_wants_open(
-    x: i32,
-    y: i32,
+/// Точка внутри прямоугольника `(x, y, w, h)`.
+pub(crate) fn point_in_rect(x: i32, y: i32, rect: (i32, i32, i32, i32)) -> bool {
+    let (rx, ry, rw, rh) = rect;
+    rw > 0
+        && rh > 0
+        && x >= rx
+        && x < rx.saturating_add(rw)
+        && y >= ry
+        && y < ry.saturating_add(rh)
+}
+
+/// Объединённый отрезок всех частей тулбара вдоль его края монитора `(start, len)`.
+pub(crate) fn dock_edge_span(
+    edge: DockEdge,
     mon_x: i32,
     mon_y: i32,
     mon_w: i32,
     mon_h: i32,
+    rects: &[(i32, i32, i32, i32)],
+) -> Option<(i32, i32)> {
+    let vertical = matches!(edge, DockEdge::Left | DockEdge::Right);
+    let mon_start = if vertical { mon_y } else { mon_x };
+    let mon_span = if vertical { mon_h } else { mon_w };
+    if mon_span <= 0 {
+        return None;
+    }
+    let mon_end = mon_start.saturating_add(mon_span);
+    let mut min_start = i32::MAX;
+    let mut max_end = i32::MIN;
+    for &(rx, ry, rw, rh) in rects {
+        if rw <= 0 || rh <= 0 {
+            continue;
+        }
+        let (s, l) = if vertical { (ry, rh) } else { (rx, rw) };
+        let e = s.saturating_add(l);
+        if s < min_start {
+            min_start = s;
+        }
+        if e > max_end {
+            max_end = e;
+        }
+    }
+    if min_start == i32::MAX {
+        return None;
+    }
+    let start = min_start.clamp(mon_start, mon_end);
+    let end = max_end.clamp(mon_start, mon_end);
+    (end > start).then_some((start, end - start))
+}
+
+/// Прямоугольник зоны открытия у края монитора по месту тулбара.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dock_reveal_rect(
+    mon_x: i32,
+    mon_y: i32,
+    mon_w: i32,
+    mon_h: i32,
+    edge: DockEdge,
+    span_start: i32,
+    span_len: i32,
     zone_px: i32,
-    dock: (i32, i32, i32, i32),
-) -> bool {
-    let bottom = mon_y.saturating_add(mon_h);
-    let zone = zone_px.max(1);
-    let in_zone = x >= mon_x
-        && x < mon_x.saturating_add(mon_w.max(0))
-        && y >= bottom.saturating_sub(zone)
-        && y < bottom;
-    let (dx, dy, dw, dh) = dock;
-    let over = dw > 0
-        && dh > 0
-        && x >= dx
-        && x < dx.saturating_add(dw)
-        && y >= dy
-        && y < dy.saturating_add(dh);
-    in_zone || over
+    width_pct: u32,
+) -> (i32, i32, i32, i32) {
+    let vertical = matches!(edge, DockEdge::Left | DockEdge::Right);
+    let mon_w = mon_w.max(1);
+    let mon_h = mon_h.max(1);
+    let (mon_start, mon_span, mon_cross) = if vertical {
+        (mon_y, mon_h, mon_w)
+    } else {
+        (mon_x, mon_w, mon_h)
+    };
+    let depth = zone_px.clamp(1, mon_cross);
+    let base_len = span_len.clamp(1, mon_span);
+    let pct = width_pct.clamp(10, 500) as f64 / 100.0;
+    let len = ((base_len as f64) * pct)
+        .round()
+        .clamp(1.0, mon_span as f64) as i32;
+    let center = span_start as f64 + (base_len as f64) / 2.0;
+    let max_start = mon_start.saturating_add(mon_span - len);
+    let along = ((center - (len as f64) / 2.0).round() as i32).clamp(mon_start, max_start);
+    match edge {
+        DockEdge::Bottom => (along, mon_y.saturating_add(mon_h - depth), len, depth),
+        DockEdge::Top => (along, mon_y, len, depth),
+        DockEdge::Left => (mon_x, along, depth, len),
+        DockEdge::Right => (mon_x.saturating_add(mon_w - depth), along, depth, len),
+    }
 }
 
 /// Значки рядом с панелью приложений, не у края экрана.
@@ -303,59 +363,12 @@ pub(crate) fn dock_applied_rect(
     (x, y, w, h)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn dock_hot(
-    x: i32,
-    y: i32,
-    mon_x: i32,
-    mon_y: i32,
-    mon_w: i32,
-    mon_h: i32,
-    zone_px: i32,
-    edge: DockEdge,
-    dock: (i32, i32, i32, i32),
-) -> bool {
-    if edge == DockEdge::Bottom {
-        return dock_wants_open(x, y, mon_x, mon_y, mon_w, mon_h, zone_px, dock);
-    }
-    let zone = zone_px.max(1);
-    let in_zone = match edge {
-        DockEdge::Top => {
-            x >= mon_x
-                && x < mon_x.saturating_add(mon_w.max(0))
-                && y >= mon_y
-                && y < mon_y.saturating_add(zone)
-        }
-        DockEdge::Left => {
-            y >= mon_y
-                && y < mon_y.saturating_add(mon_h.max(0))
-                && x >= mon_x
-                && x < mon_x.saturating_add(zone)
-        }
-        DockEdge::Right => {
-            let right = mon_x.saturating_add(mon_w);
-            y >= mon_y
-                && y < mon_y.saturating_add(mon_h.max(0))
-                && x >= right.saturating_sub(zone)
-                && x < right
-        }
-        DockEdge::Bottom => false,
-    };
-    let (dx, dy, dw, dh) = dock;
-    let over = dw > 0
-        && dh > 0
-        && x >= dx
-        && x < dx.saturating_add(dw)
-        && y >= dy
-        && y < dy.saturating_add(dh);
-    in_zone || over
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        dock_applied_box, dock_beside, dock_bounds, dock_ease, dock_iconic_park, dock_peek_y,
-        dock_visible, dock_wants_open, prefer_saved_height, DockEdge, ToolsPlace,
+        dock_applied_box, dock_beside, dock_bounds, dock_ease, dock_edge_span, dock_iconic_park,
+        dock_peek_y, dock_reveal_rect, dock_visible, point_in_rect, prefer_saved_height, DockEdge,
+        ToolsPlace,
     };
 
     #[test]
@@ -411,67 +424,78 @@ mod tests {
     }
 
     #[test]
-    fn bottom_zone_opens_the_bar_and_the_bar_itself_keeps_it_open() {
-        assert!(dock_wants_open(
-            400,
-            1070,
-            0,
-            0,
-            1920,
-            1080,
+    fn reveal_zone_stays_at_toolbar_place_and_scales_with_width_pct() {
+        let apps = (600, 1020, 720, 52);
+        let tools = (1328, 1020, 280, 52);
+        let (span_x, span_w) =
+            dock_edge_span(DockEdge::Bottom, 0, 0, 1920, 1080, &[apps, tools]).expect("span");
+        assert_eq!((span_x, span_w), (600, 1008));
+
+        let rect_100 = dock_reveal_rect(0, 0, 1920, 1080, DockEdge::Bottom, span_x, span_w, 32, 100);
+        assert_eq!(rect_100, (600, 1048, 1008, 32));
+        // Outside toolbar span at bottom edge must NOT open the dock.
+        assert!(!point_in_rect(400, 1070, rect_100));
+        assert!(!point_in_rect(1750, 1070, rect_100));
+        // Inside apps, inside gap between bars, and inside tools must open.
+        assert!(point_in_rect(700, 1070, rect_100));
+        assert!(point_in_rect(1324, 1070, rect_100));
+        assert!(point_in_rect(1500, 1070, rect_100));
+        // Above reveal zone height is outside.
+        assert!(!point_in_rect(900, 1040, rect_100));
+
+        // 50% shrinks symmetrically around toolbar center (600 + 504 = 1104).
+        let rect_50 = dock_reveal_rect(0, 0, 1920, 1080, DockEdge::Bottom, span_x, span_w, 32, 50);
+        assert_eq!(rect_50, (852, 1048, 504, 32));
+
+        // 150% expands around center (1512px -> 348..1860).
+        let rect_150 = dock_reveal_rect(0, 0, 1920, 1080, DockEdge::Bottom, span_x, span_w, 32, 150);
+        assert_eq!(rect_150, (348, 1048, 1512, 32));
+
+        // 300% caps at full monitor width.
+        let rect_300 = dock_reveal_rect(0, 0, 1920, 1080, DockEdge::Bottom, span_x, span_w, 32, 300);
+        assert_eq!(rect_300, (0, 1048, 1920, 32));
+    }
+
+    #[test]
+    fn reveal_zone_supports_all_edges_and_negative_monitor_origin() {
+        assert_eq!(
+            dock_reveal_rect(0, 0, 1920, 1080, DockEdge::Top, 600, 720, 24, 100),
+            (600, 0, 720, 24)
+        );
+        assert_eq!(
+            dock_reveal_rect(0, 0, 1920, 1080, DockEdge::Left, 340, 400, 28, 100),
+            (0, 340, 28, 400)
+        );
+        assert_eq!(
+            dock_reveal_rect(0, 0, 1920, 1080, DockEdge::Right, 340, 400, 28, 100),
+            (1892, 340, 28, 400)
+        );
+
+        let left_mon = (-1920, 0, 1920, 1080);
+        let span = dock_edge_span(
+            DockEdge::Bottom,
+            left_mon.0,
+            left_mon.1,
+            left_mon.2,
+            left_mon.3,
+            &[(-1320, 1020, 720, 52)],
+        )
+        .expect("left mon span");
+        assert_eq!(span, (-1320, 720));
+        let rect = dock_reveal_rect(
+            left_mon.0,
+            left_mon.1,
+            left_mon.2,
+            left_mon.3,
+            DockEdge::Bottom,
+            span.0,
+            span.1,
             32,
-            (800, 1020, 400, 60)
-        ));
-        assert!(!dock_wants_open(
-            400,
-            1000,
-            0,
-            0,
-            1920,
-            1080,
-            32,
-            (800, 1020, 400, 60)
-        ));
-        assert!(dock_wants_open(
-            900,
-            1030,
-            0,
-            0,
-            1920,
-            1080,
-            16,
-            (800, 1020, 400, 60)
-        ));
-        assert!(dock_wants_open(
-            -100,
-            1060,
-            -1920,
-            0,
-            1920,
-            1080,
-            32,
-            (0, 0, 0, 0)
-        ));
-        assert!(!dock_wants_open(
             100,
-            1060,
-            -1920,
-            0,
-            1920,
-            1080,
-            32,
-            (0, 0, 0, 0)
-        ));
-        assert!(!dock_wants_open(
-            400,
-            1080,
-            0,
-            0,
-            1920,
-            1080,
-            32,
-            (0, 0, 0, 0)
-        ));
+        );
+        assert_eq!(rect, (-1320, 1048, 720, 32));
+        assert!(point_in_rect(-1000, 1060, rect));
+        assert!(!point_in_rect(-1800, 1060, rect));
     }
 
     #[test]

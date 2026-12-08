@@ -26,6 +26,7 @@ const COMMANDS: Command[] = [
   { title: "Тулбар", hint: "свой тулбар и меню Пуск", mode: "taskbar" },
   { title: "Панель", hint: "экран на столе", mode: "panel" },
   { title: "Зоны", hint: "плавное перемещение окон · Win+стрелки", mode: "zones" },
+  { title: "Магазин расширений", hint: "установка и управление фичами", mode: "store" },
 ];
 
 type Row = { key: string; title: string; hint: string; run: () => void };

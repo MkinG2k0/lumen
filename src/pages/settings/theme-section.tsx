@@ -15,7 +15,13 @@ import {
 } from "@shared/lib/theme";
 import { UI_THEMES, type UiTheme } from "@shared/model/types";
 import { EditIcon, ExpandIcon } from "@shared/ui";
-import { ColorField, ghostButtonClass, primaryButtonClass, settingsCardClass } from "./controls";
+import {
+  ColorField,
+  ghostButtonClass,
+  primaryButtonClass,
+  rowButtonClass,
+  settingsCardClass,
+} from "./controls";
 
 const THEME_SWATCHES: Record<UiTheme, [string, string, string, string]> = {
   graphite: ["#101012", "#f4f4f5", "#2a2a2e", "#d5ddd0"],
@@ -39,6 +45,7 @@ export function ThemeSection({
   onError: (message: string) => void;
 }) {
   const state = useMainState();
+  const [themeOpen, setThemeOpen] = useState(false);
   const [customOpen, setCustomOpen] = useState(false);
   const [customThemes, setCustomThemes] = useState<CustomTheme[]>(() => readStoredCustomThemes());
   const [activeCustomId, setActiveCustomId] = useState<string | null>(() => readActiveCustomId());
@@ -103,17 +110,37 @@ export function ThemeSection({
     previewCustomTheme(next);
   };
 
+  const activeThemeLabel = activeCustomId
+    ? (customThemes.find((item) => item.id === activeCustomId)?.name ?? "своя")
+    : UI_THEMES.find((item) => item.id === state.theme)?.label;
+
   return (
-    <section className={settingsCardClass}>
-      <div className="flex items-baseline justify-between gap-3 px-0 pb-0.5 text-[11px] tracking-[0.01em] text-muted">
-        <span>тема</span>
-        <span className="text-faint">
-          {activeCustomId
-            ? customThemes.find((item) => item.id === activeCustomId)?.name ?? "своя"
-            : UI_THEMES.find((item) => item.id === state.theme)?.label}
+    <section className={`${settingsCardClass} !p-1.5`}>
+      <button
+        type="button"
+        className={rowButtonClass}
+        aria-expanded={themeOpen}
+        onClick={() => {
+          if (themeOpen && previewingRef.current) {
+            resetEditor(true);
+          }
+          setThemeOpen((open) => !open);
+        }}
+      >
+        <span className="shrink-0 text-[13px] tracking-tight text-ink">Тема</span>
+        <span className="flex min-w-0 items-center gap-2">
+          {activeThemeLabel ? (
+            <span className="truncate text-[11px] text-faint">{activeThemeLabel}</span>
+          ) : null}
+          <span className="inline-flex shrink-0">
+            <ExpandIcon open={themeOpen} />
+          </span>
         </span>
-      </div>
-      <div className="mt-1 grid grid-cols-2 gap-2">
+      </button>
+
+      {themeOpen ? (
+        <div className="px-1.5 pt-1 pb-1.5">
+          <div className="grid grid-cols-2 gap-2">
         {UI_THEMES.map((item) => {
           const [panel, ink, line, signal] = THEME_SWATCHES[item.id];
           const pressed = !activeCustomId && state.theme === item.id;
@@ -304,6 +331,8 @@ export function ThemeSection({
           </>
         ) : null}
       </div>
+        </div>
+      ) : null}
     </section>
   );
 }

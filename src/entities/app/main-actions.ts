@@ -1,4 +1,13 @@
-import { defaultFeatures, writeNavOrder } from "@entities/feature";
+import {
+  CATALOG,
+  defaultFeatures,
+  effectiveFeatures,
+  featureEntry,
+  resolveInstalledFeatures,
+  toggleNavHidden,
+  writeNavHidden,
+  writeNavOrder,
+} from "@entities/feature";
 import { api, desktop } from "@shared/api";
 import { devLog } from "@shared/lib/dev-log";
 import type { HotkeyActionId } from "@shared/lib/hotkeys";
@@ -15,6 +24,7 @@ import {
   readUpsLink,
   type ClipboardLayout,
   type FeatureId,
+  type Mode,
   type UiTheme,
   type UpsLink,
   type WindowMonitor,
@@ -169,13 +179,91 @@ export async function applyZones(state: MainState, value: ZonesPrefs) {
   }
 }
 
+export async function applyScreenshotDir(state: MainState, path: string | null) {
+  const normalized = path?.trim() ?? "";
+  if (!desktop()) {
+    state.setScreenshotDir(normalized);
+    return;
+  }
+  const next = await api.screenshotSetDir(normalized || null);
+  state.setScreenshotDir(typeof next.screenshotDir === "string" ? next.screenshotDir : normalized);
+}
+
+function syncPrefsFeatures(
+  state: MainState,
+  next: {
+    features: MainState["features"];
+    installedFeatures?: MainState["installedFeatures"];
+    extensionSettings?: MainState["extensionSettings"];
+  },
+) {
+  const installed = resolveInstalledFeatures(next.installedFeatures, next.features);
+  state.setInstalledFeatures(installed);
+  state.setFeatures(effectiveFeatures({ ...defaultFeatures(), ...next.features }, installed));
+  if (next.extensionSettings && typeof next.extensionSettings === "object") {
+    state.setExtensionSettings(next.extensionSettings);
+  }
+}
+
 export async function applyFeature(state: MainState, id: FeatureId, value: boolean) {
   if (!desktop()) {
+    if (value) {
+      state.setInstalledFeatures((current) => ({ ...current, [id]: true }));
+    }
     state.setFeatures((current) => ({ ...current, [id]: value }));
     return;
   }
   const next = await api.setFeature(id, value);
-  state.setFeatures({ ...defaultFeatures(), ...next.features });
+  syncPrefsFeatures(state, next);
+}
+
+export async function applyInstallExtension(state: MainState, id: FeatureId) {
+  const next = await api.installExtension(id);
+  syncPrefsFeatures(state, next);
+}
+
+export async function applyUninstallExtension(state: MainState, id: FeatureId) {
+  const next = await api.uninstallExtension(id);
+  syncPrefsFeatures(state, next);
+  const entry = featureEntry(id);
+  if (entry && state.navHidden.includes(entry.mode as Mode)) {
+    const nextInstalled = resolveInstalledFeatures(next.installedFeatures, next.features);
+    const stillHasMode = CATALOG.some(
+      (item) => item.mode === entry.mode && nextInstalled[item.id],
+    );
+    if (!stillHasMode) {
+      applyNavHidden(
+        state,
+        state.navHidden.filter((mode) => mode !== entry.mode),
+      );
+    }
+  }
+}
+
+export async function applyExtensionSetting(
+  state: MainState,
+  extId: FeatureId,
+  key: string,
+  value: unknown,
+) {
+  const next = await api.setExtensionSetting(extId, key, value);
+  if (extId === "obsidian" && key === "appendLast") {
+    state.setObsidianAppendLast(Boolean(next.obsidianAppendLast ?? value));
+  } else if (extId === "obsidian" && key === "vaultPath") {
+    state.setObsidianPath(typeof next.obsidianPath === "string" ? next.obsidianPath : String(value ?? ""));
+  } else if (extId === "clipboard" && key === "layout" && typeof next.clipboardLayout === "string" && isClipboardLayout(next.clipboardLayout)) {
+    state.setClipboardLayout(next.clipboardLayout);
+  } else if (extId === "clipboard" && key === "closeOnPaste") {
+    state.setClipboardCloseOnPaste(next.clipboardCloseOnPaste !== false);
+  } else if (extId === "audio" && key === "followPlug") {
+    state.setAudioFollowPlug(next.audioFollowPlug !== false);
+  } else if (extId === "load" && key === "colorApps") {
+    state.setLoadColorApps(next.loadColorApps === true);
+  } else if (extId === "ups" && key === "showTemperature") {
+    state.setUpsShowTemperature(next.upsShowTemperature === true);
+  } else if (next.extensionSettings && typeof next.extensionSettings === "object") {
+    state.setExtensionSettings(next.extensionSettings);
+  }
 }
 
 export async function applyCloseOutside(state: MainState, value: boolean) {
@@ -268,6 +356,17 @@ export async function applyAutostart(state: MainState, value: boolean) {
 export function applyNavOrder(state: MainState, order: MainState["navOrder"]) {
   writeNavOrder(order);
   state.setNavOrder(order);
+}
+
+export function applyNavHidden(state: MainState, hidden: MainState["navHidden"]) {
+  writeNavHidden(hidden);
+  state.setNavHidden(hidden);
+}
+
+export function toggleNavVisibility(state: MainState, id: Mode): boolean {
+  const next = toggleNavHidden(state.navHidden, id);
+  applyNavHidden(state, next);
+  return next.includes(id);
 }
 
 export async function saveApiKey(state: MainState, key: string) {

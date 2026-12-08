@@ -38,8 +38,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::layout::{
-    bar_place, dock_applied_rect, dock_beside, dock_bounds, dock_ease, dock_hot, dock_iconic_park,
-    dock_margin_px, dock_peek_px, dock_visible, edge_from, parse_place,
+    bar_place, dock_applied_rect, dock_beside, dock_bounds, dock_ease, dock_edge_span,
+    dock_iconic_park, dock_margin_px, dock_peek_px, dock_reveal_rect, dock_visible, edge_from,
+    parse_edge, parse_place, point_in_rect, DockEdge,
 };
 use super::{
     hwnd_labels, place_seqs, placed_get, placed_map, placed_set, Bounds, Placed, APPS_LABEL,
@@ -174,6 +175,7 @@ pub(crate) fn place_dock(
         mon_w: size.width.max(1) as i32,
         mon_h: size.height.max(1) as i32,
         zone_px,
+        zone_width_pct: prefs.reveal_width.clamp(10, 500),
         edge: edge as u8,
         bounds: Bounds {
             x: applied_x,
@@ -211,6 +213,12 @@ fn stick_tools(window: &tauri::WebviewWindow, apps: &Placed, prefs: &DockPrefs, 
     tools.scale = scale;
     tools.rest_x = x;
     tools.rest_y = y;
+    tools.mon_x = apps.mon_x;
+    tools.mon_y = apps.mon_y;
+    tools.mon_w = apps.mon_w;
+    tools.mon_h = apps.mon_h;
+    tools.zone_px = apps.zone_px;
+    tools.zone_width_pct = apps.zone_width_pct;
     tools.edge = apps.edge;
     let revealed = !prefs.auto_hide || REVEALED.load(Ordering::SeqCst);
     let (ax, ay, aw, ah) = follow_apps(
@@ -329,54 +337,244 @@ pub(crate) fn arm_hotzone(app: &AppHandle) {
     });
 }
 
-fn cursor_wants_dock() -> Option<bool> {
-    let slots: Vec<Placed> = placed_map()
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .values()
-        .copied()
+fn reveal_zone_from_slots(slots: &[Placed], anchor: &Placed) -> Option<(i32, i32, i32, i32)> {
+    let edge = edge_from(anchor.edge);
+    let rects: Vec<(i32, i32, i32, i32)> = slots
+        .iter()
+        .filter(|slot| {
+            slot.edge == anchor.edge && slot.mon_x == anchor.mon_x && slot.mon_y == anchor.mon_y
+        })
+        .map(|slot| (slot.rest_x, slot.rest_y, slot.rest_w, slot.rest_h))
         .collect();
-    if slots.is_empty() {
-        return None;
-    }
+    let (span_start, span_len) = dock_edge_span(
+        edge,
+        anchor.mon_x,
+        anchor.mon_y,
+        anchor.mon_w,
+        anchor.mon_h,
+        &rects,
+    )?;
+    Some(dock_reveal_rect(
+        anchor.mon_x,
+        anchor.mon_y,
+        anchor.mon_w,
+        anchor.mon_h,
+        edge,
+        span_start,
+        span_len,
+        anchor.zone_px,
+        anchor.zone_width_pct,
+    ))
+}
+
+fn cursor_wants_dock() -> Option<bool> {
+    let (slots, anchor) = {
+        let map = placed_map()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if map.is_empty() {
+            return None;
+        }
+        let anchor = map
+            .get(APPS_LABEL)
+            .or_else(|| map.values().next())
+            .copied()?;
+        let slots: Vec<Placed> = map.values().copied().collect();
+        (slots, anchor)
+    };
     let mut point = POINT::default();
     unsafe { GetCursorPos(&mut point).ok()? };
-    let revealed = REVEALED.load(Ordering::SeqCst);
+    let in_zone = reveal_zone_from_slots(&slots, &anchor)
+        .is_some_and(|rect| point_in_rect(point.x, point.y, rect));
+    if in_zone {
+        return Some(true);
+    }
+    if !REVEALED.load(Ordering::SeqCst) {
+        return Some(false);
+    }
     Some(slots.iter().any(|slot| {
         let edge = edge_from(slot.edge);
-        let pad = if revealed { slot.margin_px.max(0) } else { 0 };
+        let pad = slot.margin_px.max(0);
         let hitbox = match edge {
-            super::layout::DockEdge::Bottom => {
-                (slot.bounds.x, slot.bounds.y, slot.bounds.w, slot.bounds.h + pad)
-            }
-            super::layout::DockEdge::Top => (
+            DockEdge::Bottom => (slot.bounds.x, slot.bounds.y, slot.bounds.w, slot.bounds.h + pad),
+            DockEdge::Top => (
                 slot.bounds.x,
                 slot.bounds.y.saturating_sub(pad),
                 slot.bounds.w,
                 slot.bounds.h + pad,
             ),
-            super::layout::DockEdge::Left => (
+            DockEdge::Left => (
                 slot.bounds.x.saturating_sub(pad),
                 slot.bounds.y,
                 slot.bounds.w + pad,
                 slot.bounds.h,
             ),
-            super::layout::DockEdge::Right => {
-                (slot.bounds.x, slot.bounds.y, slot.bounds.w + pad, slot.bounds.h)
-            }
+            DockEdge::Right => (slot.bounds.x, slot.bounds.y, slot.bounds.w + pad, slot.bounds.h),
         };
-        dock_hot(
-            point.x,
-            point.y,
-            slot.mon_x,
-            slot.mon_y,
-            slot.mon_w,
-            slot.mon_h,
-            slot.zone_px,
-            edge,
-            hitbox,
-        )
+        point_in_rect(point.x, point.y, hitbox)
     }))
+}
+
+pub(crate) async fn reveal_preview_spec(
+    app: &AppHandle,
+    prefs: &DockPrefs,
+    reveal_zone: u32,
+    reveal_width: u32,
+) -> Option<super::reveal_overlay::OverlaySpec> {
+    let reveal_zone = reveal_zone.clamp(1, 1000);
+    let reveal_width = reveal_width.clamp(10, 500);
+    let edge = parse_edge(&prefs.apps_edge);
+    let accent = super::reveal_overlay::resolve_overlay_accent(prefs);
+    let label = format!("{reveal_width}% · {reveal_zone} px");
+
+    if SHOWN.load(Ordering::SeqCst) {
+        let live = {
+            let map = placed_map()
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            map.get(APPS_LABEL)
+                .or_else(|| map.values().next())
+                .copied()
+                .filter(|anchor| edge_from(anchor.edge) == edge)
+                .map(|anchor| {
+                    let slots: Vec<Placed> = map.values().copied().collect();
+                    (anchor, slots)
+                })
+        };
+        if let Some((anchor, slots)) = live {
+            let rects: Vec<(i32, i32, i32, i32)> = slots
+                .iter()
+                .filter(|slot| {
+                    slot.edge == anchor.edge
+                        && slot.mon_x == anchor.mon_x
+                        && slot.mon_y == anchor.mon_y
+                })
+                .map(|slot| (slot.rest_x, slot.rest_y, slot.rest_w, slot.rest_h))
+                .collect();
+            if let Some((span_start, span_len)) = dock_edge_span(
+                edge,
+                anchor.mon_x,
+                anchor.mon_y,
+                anchor.mon_w,
+                anchor.mon_h,
+                &rects,
+            ) {
+                let span = anchor.mon_h.max(anchor.mon_w).max(1) as f64;
+                let zone_px = (reveal_zone as f64 * anchor.scale)
+                    .round()
+                    .clamp(1.0, span) as i32;
+                let (x, y, w, h) = dock_reveal_rect(
+                    anchor.mon_x,
+                    anchor.mon_y,
+                    anchor.mon_w,
+                    anchor.mon_h,
+                    edge,
+                    span_start,
+                    span_len,
+                    zone_px,
+                    reveal_width,
+                );
+                return Some(super::reveal_overlay::OverlaySpec {
+                    x,
+                    y,
+                    w,
+                    h,
+                    edge,
+                    scale: anchor.scale,
+                    accent,
+                    label,
+                });
+            }
+        }
+    }
+
+    let handle = app.clone();
+    let prefs_fallback = prefs.clone();
+    let label_fallback = label.clone();
+    crate::shell::run_on_main(app, move || {
+        let win = handle
+            .get_webview_window(APPS_LABEL)
+            .or_else(|| handle.get_webview_window("main"))?;
+        let monitor = dock_monitor(&win, &prefs_fallback.monitor)?;
+        let pos = monitor.position();
+        let size = monitor.size();
+        let raw_scale = monitor.scale_factor();
+        let scale = if raw_scale.is_finite() {
+            raw_scale.max(0.5)
+        } else {
+            1.0
+        };
+        let (apps_w, _) = remembered_size(APPS_LABEL, prefs_fallback.height);
+        let (tools_w, _) = remembered_size(TOOLS_LABEL, prefs_fallback.height);
+        let h_logical = prefs_fallback.height.max(16) as f64;
+        let (ax, ay, aw, ah, _) = dock_bounds(
+            pos.x,
+            pos.y,
+            size.width,
+            size.height,
+            scale,
+            apps_w,
+            h_logical,
+            prefs_fallback.margin,
+            edge,
+            false,
+        );
+        let (_, _, tw, th, _) = dock_bounds(
+            pos.x,
+            pos.y,
+            size.width,
+            size.height,
+            scale,
+            tools_w,
+            h_logical,
+            prefs_fallback.margin,
+            edge,
+            false,
+        );
+        let gap = (8.0 * scale).round().max(4.0) as i32;
+        let (bx, by) = dock_beside(
+            (ax, ay, aw, ah),
+            (tw, th),
+            parse_place(&prefs_fallback.tools_place),
+            gap,
+        );
+        let mon_w = size.width.max(1) as i32;
+        let mon_h = size.height.max(1) as i32;
+        let (span_start, span_len) = dock_edge_span(
+            edge,
+            pos.x,
+            pos.y,
+            mon_w,
+            mon_h,
+            &[(ax, ay, aw, ah), (bx, by, tw, th)],
+        )?;
+        let span = mon_h.max(mon_w).max(1) as f64;
+        let zone_px = (reveal_zone as f64 * scale).round().clamp(1.0, span) as i32;
+        let (x, y, w, h) = dock_reveal_rect(
+            pos.x,
+            pos.y,
+            mon_w,
+            mon_h,
+            edge,
+            span_start,
+            span_len,
+            zone_px,
+            reveal_width,
+        );
+        Some(super::reveal_overlay::OverlaySpec {
+            x,
+            y,
+            w,
+            h,
+            edge,
+            scale,
+            accent,
+            label: label_fallback,
+        })
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 pub(crate) fn sync_dock_for_start_menu(app: &AppHandle, opening: bool) -> Option<u32> {

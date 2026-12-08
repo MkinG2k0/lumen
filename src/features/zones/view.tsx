@@ -59,7 +59,7 @@ export function ZonesView() {
   };
 
   return (
-    <div className="flex h-full flex-col gap-3 overflow-auto pr-0.5">
+    <div className="flex h-full flex-col gap-3 overflow-auto">
       <button
         type="button"
         className={cardButtonClass}

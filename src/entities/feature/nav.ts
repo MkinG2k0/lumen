@@ -2,6 +2,7 @@ import { isMode, type Features, type Mode } from "@shared/model/types";
 import { modeAllowed } from "./catalog";
 
 const ORDER_KEY = "lumen.navOrder";
+const HIDDEN_KEY = "lumen.navHidden";
 const PINNED_END: Mode[] = ["settings"];
 
 export const NAV: { id: Mode; label: string }[] = [
@@ -26,6 +27,50 @@ export const NAV: { id: Mode; label: string }[] = [
   { id: "zones", label: "Зоны" },
   { id: "settings", label: "Настройки" },
 ];
+
+const NAV_HIDEABLE = new Set<Mode>(
+  NAV.map((item) => item.id).filter((id) => !PINNED_END.includes(id)),
+);
+
+export function isHideableNavMode(mode: string): mode is Mode {
+  return isMode(mode) && NAV_HIDEABLE.has(mode);
+}
+
+export function sanitizeNavHidden(raw: unknown): Mode[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<Mode>();
+  const out: Mode[] = [];
+  for (const item of raw) {
+    if (typeof item === "string" && isHideableNavMode(item) && !seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+export function readNavHidden(): Mode[] {
+  try {
+    const raw = window.localStorage.getItem(HIDDEN_KEY);
+    if (!raw) return [];
+    return sanitizeNavHidden(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+export function writeNavHidden(hidden: readonly Mode[]) {
+  try {
+    window.localStorage.setItem(HIDDEN_KEY, JSON.stringify(hidden));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function toggleNavHidden(hidden: readonly Mode[], id: Mode): Mode[] {
+  if (!isHideableNavMode(id)) return [...hidden];
+  return hidden.includes(id) ? hidden.filter((item) => item !== id) : [...hidden, id];
+}
 
 export function defaultNavOrder(): Mode[] {
   return NAV.map((item) => item.id).filter((id) => !PINNED_END.includes(id));
@@ -117,9 +162,16 @@ export function reorderNav(
 export function visibleNav(
   features: Features,
   order: Mode[] = defaultNavOrder(),
+  hidden: readonly Mode[] = [],
 ): { id: Mode; label: string }[] {
   const rank = new Map(order.map((id, index) => [id, index]));
-  const items = NAV.filter((item) => modeAllowed(item.id, features) && !PINNED_END.includes(item.id));
+  const hiddenSet = new Set(hidden);
+  const items = NAV.filter(
+    (item) =>
+      modeAllowed(item.id, features) &&
+      !PINNED_END.includes(item.id) &&
+      !hiddenSet.has(item.id),
+  );
   items.sort((left, right) => (rank.get(left.id) ?? 1000) - (rank.get(right.id) ?? 1000));
   const pinned = NAV.filter((item) => PINNED_END.includes(item.id) && modeAllowed(item.id, features));
   return [...items, ...pinned];

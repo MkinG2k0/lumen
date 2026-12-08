@@ -34,6 +34,14 @@ function mockDefaultFeatures(): Features {
   return features;
 }
 
+function mockDefaultInstalled(): Features {
+  const installed = {} as Features;
+  for (const entry of catalog) {
+    installed[entry.id as FeatureId] = entry.tier === "default" || entry.default;
+  }
+  return installed;
+}
+
 function mockDefaultDock(): DockPrefs {
   return {
     enabled: true,
@@ -64,6 +72,7 @@ function mockDefaultDock(): DockPrefs {
     showMs: 200,
     hideMs: 200,
     revealZone: 32,
+    revealWidth: 100,
     peek: 0,
     monitor: "primary",
     appsEdge: "bottom",
@@ -558,6 +567,8 @@ let browserPrefs: WindowPrefs = {
   windowMonitor: "cursor",
   windowMargin: 16,
   features: mockDefaultFeatures(),
+  installedFeatures: mockDefaultInstalled(),
+  extensionSettings: {},
   obsidianPath: "",
   obsidianAppendLast: true,
   loadColorApps: false,
@@ -591,6 +602,65 @@ export function getSampleWindowPrefs(): WindowPrefs {
 export function patchSampleWindowPrefs(patch: Partial<WindowPrefs>): WindowPrefs {
   browserPrefs = { ...browserPrefs, ...patch };
   return browserPrefs;
+}
+
+export function mockInstallExtension(id: FeatureId): WindowPrefs {
+  const installedFeatures = {
+    ...(browserPrefs.installedFeatures ?? mockDefaultInstalled()),
+    [id]: true,
+  };
+  const features = {
+    ...browserPrefs.features,
+    [id]: true,
+  };
+  browserPrefs = { ...browserPrefs, installedFeatures, features };
+  return browserPrefs;
+}
+
+export function mockUninstallExtension(id: FeatureId): WindowPrefs {
+  const entry = catalog.find((item) => item.id === id);
+  if (entry && entry.tier !== "store") {
+    throw new Error("Базовое расширение нельзя удалить — его можно выключить");
+  }
+  const installedFeatures = {
+    ...(browserPrefs.installedFeatures ?? mockDefaultInstalled()),
+    [id]: false,
+  };
+  const features = {
+    ...browserPrefs.features,
+    [id]: false,
+  };
+  browserPrefs = { ...browserPrefs, installedFeatures, features };
+  return browserPrefs;
+}
+
+export function mockSetExtensionSetting(extId: FeatureId, key: string, value: unknown): WindowPrefs {
+  const patch: Partial<WindowPrefs> = {};
+  if (extId === "obsidian" && key === "appendLast") {
+    patch.obsidianAppendLast = Boolean(value);
+  } else if (extId === "obsidian" && key === "vaultPath") {
+    patch.obsidianPath = String(value ?? "");
+  } else if (extId === "clipboard" && key === "layout") {
+    patch.clipboardLayout = String(value ?? "grid");
+  } else if (extId === "clipboard" && key === "closeOnPaste") {
+    patch.clipboardCloseOnPaste = Boolean(value);
+  } else if (extId === "audio" && key === "followPlug") {
+    patch.audioFollowPlug = Boolean(value);
+  } else if (extId === "load" && key === "colorApps") {
+    patch.loadColorApps = Boolean(value);
+  } else if (extId === "ups" && key === "showTemperature") {
+    patch.upsShowTemperature = Boolean(value);
+  } else {
+    const prev = browserPrefs.extensionSettings ?? {};
+    patch.extensionSettings = {
+      ...prev,
+      [extId]: {
+        ...(prev[extId] ?? {}),
+        [key]: value,
+      },
+    };
+  }
+  return patchSampleWindowPrefs(patch);
 }
 
 export const sampleAudioSnapshot: AudioSnapshot = {

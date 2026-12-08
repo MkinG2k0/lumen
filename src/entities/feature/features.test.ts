@@ -1,8 +1,25 @@
 import { describe, expect, it } from "vitest";
 
 import type { FeatureId, Mode } from "@shared/model/types";
-import { FEATURES, defaultFeatures, modeAllowed } from "./catalog";
-import { defaultNavOrder, reorderNav, visibleNav } from "./nav";
+import {
+  CATALOG,
+  FEATURES,
+  defaultFeatures,
+  defaultInstalled,
+  effectiveFeatures,
+  integratesWith,
+  isPublicSetting,
+  modeAllowed,
+  resolveInstalledFeatures,
+} from "./catalog";
+import {
+  defaultNavOrder,
+  isHideableNavMode,
+  reorderNav,
+  sanitizeNavHidden,
+  toggleNavHidden,
+  visibleNav,
+} from "./nav";
 
 const modes: Mode[] = [
   "home",
@@ -25,29 +42,40 @@ const modes: Mode[] = [
   "taskbar",
   "panel",
   "zones",
+  "store",
   "settings",
 ];
 
 describe("features", () => {
-  it("defaults match the catalog flags", () => {
+  it("defaults match the catalog flags and tiers", () => {
     const features = defaultFeatures();
+    const installed = defaultInstalled();
     for (const feature of FEATURES) {
       expect(typeof features[feature.id]).toBe("boolean");
+      expect(typeof installed[feature.id]).toBe("boolean");
     }
     expect(features.clipboard).toBe(true);
-    expect(features.capture).toBe(false);
     expect(features.taskbar).toBe(true);
-    expect(features.panel).toBe(true);
+    expect(features.zones).toBe(true);
+    expect(features.capture).toBe(false);
+    expect(features.panel).toBe(false);
+    expect(features.ups).toBe(false);
+    expect(installed.clipboard).toBe(true);
+    expect(installed.panel).toBe(false);
+    expect(installed.obsidian).toBe(false);
   });
 
-  it("hides a mode when its flag is off and keeps shell modes", () => {
+  it("hides a mode when its flag is off and keeps shell modes including store", () => {
     const features = defaultFeatures();
     for (const mode of modes) {
-      if (mode === "home" || mode === "settings") {
+      if (mode === "home" || mode === "store" || mode === "settings") {
+        expect(modeAllowed(mode, features)).toBe(true);
+      }
+      if (mode === "clipboard") {
         expect(modeAllowed(mode, features)).toBe(true);
       }
       if (mode === "panel") {
-        expect(modeAllowed(mode, features)).toBe(true);
+        expect(modeAllowed(mode, features)).toBe(false);
       }
     }
     features.clipboard = false;
@@ -57,6 +85,8 @@ describe("features", () => {
     features.timer = false;
     features.units = false;
     expect(modeAllowed("tools", features)).toBe(false);
+    features.panel = true;
+    expect(modeAllowed("panel", features)).toBe(true);
   });
 
   it("drops a disabled section from the nav and keeps settings", () => {
@@ -111,5 +141,56 @@ describe("features", () => {
 
     const next = reorderNav(order, visibleIds, features);
     expect(next).toBe(order);
+  });
+
+  it("resolves installed state from legacy prefs and masks uninstalled features", () => {
+    const installed = resolveInstalledFeatures(undefined, { obsidian: true, ups: false });
+    expect(installed.clipboard).toBe(true);
+    expect(installed.obsidian).toBe(true);
+    expect(installed.ups).toBe(false);
+
+    const rawFeatures = { ...defaultFeatures(), obsidian: true, panel: true };
+    const effective = effectiveFeatures(rawFeatures, defaultInstalled());
+    expect(effective.obsidian).toBe(false);
+    expect(effective.panel).toBe(false);
+    expect(effective.clipboard).toBe(true);
+  });
+
+  it("exposes integrations and publicSettings metadata", () => {
+    expect(CATALOG.length).toBe(20);
+    expect(integratesWith("clipboard").map((item) => item.id)).toContain("obsidian");
+    expect(isPublicSetting("obsidian", "appendLast")).toBe(true);
+    expect(isPublicSetting("obsidian", "vaultPath")).toBe(false);
+  });
+
+  it("hides selected modes from visibleNav while keeping settings", () => {
+    const features = defaultFeatures();
+    features.clipboard = true;
+    features.load = true;
+    const order = defaultNavOrder();
+    const ids = visibleNav(features, order, ["clipboard", "settings"]).map((item) => item.id);
+    expect(ids).not.toContain("clipboard");
+    expect(ids).toContain("load");
+    expect(ids).toContain("settings");
+  });
+
+  it("toggles and sanitizes navHidden modes safely", () => {
+    expect(isHideableNavMode("clipboard")).toBe(true);
+    expect(isHideableNavMode("tools")).toBe(true);
+    expect(isHideableNavMode("settings")).toBe(false);
+    expect(isHideableNavMode("home")).toBe(false);
+    expect(isHideableNavMode("store")).toBe(false);
+
+    const added = toggleNavHidden([], "clipboard");
+    expect(added).toEqual(["clipboard"]);
+    expect(toggleNavHidden(added, "clipboard")).toEqual([]);
+    expect(toggleNavHidden(added, "settings")).toEqual(["clipboard"]);
+    expect(toggleNavHidden(added, "home")).toEqual(["clipboard"]);
+    expect(toggleNavHidden(added, "store")).toEqual(["clipboard"]);
+
+    expect(
+      sanitizeNavHidden(["clipboard", "settings", "home", "store", "clipboard", "unknown", 123]),
+    ).toEqual(["clipboard"]);
+    expect(sanitizeNavHidden("not-an-array")).toEqual([]);
   });
 });
