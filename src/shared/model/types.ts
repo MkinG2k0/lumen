@@ -140,6 +140,7 @@ export type DockPrefs = {
   trayHidden: boolean;
   minimizeActive: boolean;
   preview: boolean;
+  groupApps: boolean;
   overFullscreen: boolean;
   autoHide: boolean;
   showMs: number;
@@ -155,6 +156,12 @@ export type DockPrefs = {
   customTheme: DockThemeColors | null;
 };
 
+export type DockAppWindow = {
+  hwnd: string;
+  title: string;
+  active: boolean;
+};
+
 export type DockApp = {
   hwnd: string;
   title: string;
@@ -162,6 +169,7 @@ export type DockApp = {
   active: boolean;
   launch?: string;
   orderKey?: string;
+  windows?: DockAppWindow[];
 };
 
 export type DockTray = {
@@ -212,6 +220,7 @@ export type DockAppMenuInfo = {
   canRunAsAdmin: boolean;
   canOpenLocation: boolean;
   canPin: boolean;
+  windowCount?: number;
 };
 
 export type UpsStatus = {

@@ -36,6 +36,7 @@ type Props = {
   trayDrag?: DockTrayDragState | null;
   draggingAppKey?: string | null;
   onActivate?: (hwnd: string, active: boolean) => void;
+  onAppGroupClick?: (app: DockApp, anchorX: number, anchorY: number) => void;
   onLaunch?: (path: string) => void;
   onClose?: (hwnd: string) => void;
   onAppHover?: (app: DockApp, anchorX: number, anchorY: number) => void;
@@ -74,6 +75,7 @@ export function DockBar({
   trayDrag = null,
   draggingAppKey = null,
   onActivate,
+  onAppGroupClick,
   onLaunch,
   onClose,
   onAppHover,
@@ -168,6 +170,8 @@ export function DockBar({
                 {snapshot.apps.map((app) => {
                   const pinnedOnly = app.hwnd.startsWith("pin:");
                   const running = !pinnedOnly;
+                  const winCount = app.windows?.length ?? (running ? 1 : 0);
+                  const grouped = running && winCount > 1;
                   const key = appOrderKey(app);
                   const isDragged = draggingAppKey === key;
                   const dragIconStyle = isDragged ? { transform: "scale(1.06)" } : undefined;
@@ -185,7 +189,7 @@ export function DockBar({
                       whileDrag={{ scale: 1.04, zIndex: 20, cursor: "grabbing" }}
                       onDragStart={() => onAppDragStart?.(key)}
                       onDragEnd={() => onAppDragEnd?.(key)}
-                      className={`dock-app select-none${running ? " is-running" : ""}${app.active ? " is-active" : ""}`}
+                      className={`dock-app select-none${running ? " is-running" : ""}${grouped ? " is-grouped" : ""}${app.active ? " is-active" : ""}`}
                       style={isDragged ? { zIndex: 20 } : undefined}
                       title={
                         draggingAppKey || (running && prefs.preview && interactive)
@@ -201,9 +205,12 @@ export function DockBar({
                       onMouseLeave={() => {
                         if (running) onAppLeave?.();
                       }}
-                      onClick={() => {
+                      onClick={(event) => {
                         if (pinnedOnly) onLaunch?.(app.launch ?? "");
-                        else onActivate?.(app.hwnd, app.active);
+                        else if (grouped && onAppGroupClick) {
+                          const rect = event.currentTarget.getBoundingClientRect();
+                          onAppGroupClick(app, rect.left + rect.width / 2, rect.top + rect.height / 2);
+                        } else onActivate?.(app.hwnd, app.active);
                       }}
                       onAuxClick={(event) => {
                         if (event.button === 1 && !pinnedOnly) onClose?.(app.hwnd);
@@ -233,13 +240,15 @@ export function DockBar({
                 {snapshot.apps.map((app) => {
                   const pinnedOnly = app.hwnd.startsWith("pin:");
                   const running = !pinnedOnly;
+                  const winCount = app.windows?.length ?? (running ? 1 : 0);
+                  const grouped = running && winCount > 1;
                   const key = appOrderKey(app);
                   return (
                     <button
                       key={key}
                       data-app-key={key}
                       type="button"
-                      className={`dock-app select-none${running ? " is-running" : ""}${app.active ? " is-active" : ""}`}
+                      className={`dock-app select-none${running ? " is-running" : ""}${grouped ? " is-grouped" : ""}${app.active ? " is-active" : ""}`}
                       title={running && prefs.preview && interactive ? undefined : app.title}
                       aria-label={app.title}
                       onMouseEnter={(event) => {
@@ -250,9 +259,12 @@ export function DockBar({
                       onMouseLeave={() => {
                         if (running) onAppLeave?.();
                       }}
-                      onClick={() => {
+                      onClick={(event) => {
                         if (pinnedOnly) onLaunch?.(app.launch ?? "");
-                        else onActivate?.(app.hwnd, app.active);
+                        else if (grouped && onAppGroupClick) {
+                          const rect = event.currentTarget.getBoundingClientRect();
+                          onAppGroupClick(app, rect.left + rect.width / 2, rect.top + rect.height / 2);
+                        } else onActivate?.(app.hwnd, app.active);
                       }}
                       onAuxClick={(event) => {
                         if (event.button === 1 && !pinnedOnly) onClose?.(app.hwnd);

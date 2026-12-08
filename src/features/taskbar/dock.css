@@ -179,6 +179,43 @@ html.dock-win .dock.is-blur {
   border-color: var(--dock-tile-border, rgba(255, 255, 255, 0.08));
 }
 
+.dock-app.is-grouped {
+  background: var(--dock-hover, rgba(255, 255, 255, 0.06));
+  border-color: var(--dock-tile-border, rgba(255, 255, 255, 0.08));
+  margin-right: 3px;
+}
+
+.dock-app.is-grouped::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  right: -4px;
+  width: 3px;
+  border-radius: 0 4px 4px 0;
+  background: var(--dock-hover, rgba(255, 255, 255, 0.07));
+  border: 1px solid var(--dock-tile-border, rgba(255, 255, 255, 0.09));
+  border-left: 0;
+  pointer-events: none;
+}
+
+.dock.is-side .dock-app.is-grouped {
+  margin-right: 0;
+  margin-bottom: 3px;
+}
+
+.dock.is-side .dock-app.is-grouped::after {
+  top: auto;
+  bottom: -4px;
+  left: 3px;
+  right: 3px;
+  width: auto;
+  height: 3px;
+  border-radius: 0 0 4px 4px;
+  border: 1px solid var(--dock-tile-border, rgba(255, 255, 255, 0.09));
+  border-top: 0;
+}
+
 .dock-app.is-active:hover {
   background: var(--dock-active-bg, rgba(255, 255, 255, 0.14));
 }
@@ -263,6 +300,10 @@ html.dock-win .dock.is-blur {
   background: var(--dock-accent, #c6c6c6);
 }
 
+.dock-app.is-grouped:not(.is-active) .dock-indicator {
+  width: 10px;
+}
+
 .dock.is-side .dock-indicator {
   bottom: auto;
   left: 2px;
@@ -275,6 +316,11 @@ html.dock-win .dock.is-blur {
 .dock.is-side .dock-app.is-active .dock-indicator {
   width: 3px;
   height: 16px;
+}
+
+.dock.is-side .dock-app.is-grouped:not(.is-active) .dock-indicator {
+  width: 3px;
+  height: 10px;
 }
 
 .dock-tray-btn,

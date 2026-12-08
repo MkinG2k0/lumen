@@ -39,15 +39,35 @@ use super::{placed_get, APPS_LABEL, SHOWN};
 use crate::core::models::{DockPrefs, DockThemeColors};
 use crate::core::state::{guard, AppState};
 
-const CARD_W: f64 = 248.0;
-const HEADER_H: f64 = 36.0;
-const PAD: f64 = 10.0;
-const CARD_H: f64 = 178.0;
+const CARD_W: f64 = 232.0;
+const MIN_CARD_W: f64 = 120.0;
+const OUTER_PAD: f64 = 8.0;
+const CARD_GAP: f64 = 8.0;
+const CARD_PAD: f64 = 4.0;
+const HEADER_H: f64 = 34.0;
+const CARD_H: f64 = 162.0;
 const GAP: f64 = 10.0;
+const MAX_PREVIEW_CARDS: usize = 8;
 
 const WM_APP_WAKE: u32 = 0x8001;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const HIDE_TIMER_ID: usize = 1;
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewWindowInput {
+    pub hwnd: String,
+    pub title: String,
+    #[serde(default)]
+    pub active: bool,
+}
+
+#[derive(Clone, Debug)]
+struct PreviewTargetSpec {
+    target_hwnd: isize,
+    title: String,
+    active: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PreviewPalette {
@@ -60,9 +80,11 @@ pub(crate) struct PreviewPalette {
 
 enum PreviewCmd {
     Show {
-        target_hwnd: isize,
-        title: String,
-        rect: (i32, i32, i32, i32),
+        windows: Vec<PreviewTargetSpec>,
+        slot_rect: (i32, i32, i32, i32),
+        mon_rect: (i32, i32, i32, i32),
+        edge: DockEdge,
+        anchor: (f64, f64),
         scale: f64,
         palette: PreviewPalette,
     },
@@ -73,18 +95,30 @@ enum PreviewCmd {
     Shutdown,
 }
 
-struct PreviewState {
-    hwnd_raw: isize,
-    thumb: isize,
+struct PreviewCard {
     target_hwnd: isize,
     title: String,
+    active: bool,
+    thumb: isize,
     icon_raw: isize,
     icon_owned: bool,
-    scale: f64,
-    palette: PreviewPalette,
+    card_rect: RECT,
+    box_rect: RECT,
     thumb_rect: RECT,
     close_rect: RECT,
-    close_hovered: bool,
+}
+
+struct PreviewState {
+    hwnd_raw: isize,
+    cards: Vec<PreviewCard>,
+    slot_rect: (i32, i32, i32, i32),
+    mon_rect: (i32, i32, i32, i32),
+    edge: DockEdge,
+    anchor: (f64, f64),
+    scale: f64,
+    palette: PreviewPalette,
+    hovered_card: Option<usize>,
+    hovered_close: Option<usize>,
     tracking_leave: bool,
 }
 
@@ -92,16 +126,15 @@ impl Default for PreviewState {
     fn default() -> Self {
         Self {
             hwnd_raw: 0,
-            thumb: 0,
-            target_hwnd: 0,
-            title: String::new(),
-            icon_raw: 0,
-            icon_owned: false,
+            cards: Vec::new(),
+            slot_rect: (0, 0, 0, 0),
+            mon_rect: (0, 0, 1920, 1080),
+            edge: DockEdge::Bottom,
+            anchor: (0.0, 0.0),
             scale: 1.0,
             palette: theme_palette("windows", None),
-            thumb_rect: RECT::default(),
-            close_rect: RECT::default(),
-            close_hovered: false,
+            hovered_card: None,
+            hovered_close: None,
             tracking_leave: false,
         }
     }
@@ -122,8 +155,29 @@ unsafe fn load_preview_cursor() -> Option<HCURSOR> {
 }
 
 static PREVIEW_HOVERED: AtomicBool = AtomicBool::new(false);
+static PREVIEW_VISIBLE: AtomicBool = AtomicBool::new(false);
 static PREVIEW_HWND: AtomicIsize = AtomicIsize::new(0);
 static GATE: Mutex<()> = Mutex::new(());
+
+fn current_hwnds_cell() -> &'static Mutex<Vec<isize>> {
+    static CELL: OnceLock<Mutex<Vec<isize>>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn set_tracked_preview(visible: bool, hwnds: Vec<isize>) {
+    PREVIEW_VISIBLE.store(visible, Ordering::SeqCst);
+    *current_hwnds_cell()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner()) = hwnds;
+}
+
+fn matches_tracked_preview(hwnds: &[isize]) -> bool {
+    PREVIEW_VISIBLE.load(Ordering::SeqCst)
+        && *current_hwnds_cell()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            == hwnds
+}
 
 fn channel_slot() -> &'static Mutex<Option<mpsc::Sender<PreviewCmd>>> {
     static SLOT: OnceLock<Mutex<Option<mpsc::Sender<PreviewCmd>>>> = OnceLock::new();
@@ -141,6 +195,17 @@ pub(crate) fn is_hovered() -> bool {
 
 fn rgb(r: u8, g: u8, b: u8) -> u32 {
     u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16)
+}
+
+fn shift_color(color: u32, delta: i16) -> u32 {
+    let r = (i16::from((color & 0xFF) as u8) + delta).clamp(0, 255) as u8;
+    let g = (i16::from(((color >> 8) & 0xFF) as u8) + delta).clamp(0, 255) as u8;
+    let b = (i16::from(((color >> 16) & 0xFF) as u8) + delta).clamp(0, 255) as u8;
+    rgb(r, g, b)
+}
+
+fn point_in_rect(rc: RECT, x: i32, y: i32) -> bool {
+    x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom
 }
 
 fn parse_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
@@ -215,25 +280,30 @@ pub(crate) fn theme_palette(theme: &str, custom: Option<&DockThemeColors>) -> Pr
     }
 }
 
-pub(crate) fn preview_rect(
+pub(crate) fn preview_strip_rect(
     slot_rect: (i32, i32, i32, i32),
     mon: (i32, i32, i32, i32),
     scale: f64,
     edge: DockEdge,
     anchor_x: f64,
     anchor_y: f64,
+    count: usize,
 ) -> (i32, i32, i32, i32) {
     let scale = if scale.is_finite() {
         scale.max(0.5)
     } else {
         1.0
     };
+    let count = count.clamp(1, MAX_PREVIEW_CARDS);
     let (ax, ay, aw, ah) = slot_rect;
     let (mx, my, mw, mh) = mon;
-    let w = (CARD_W * scale).round() as i32;
-    let h = (CARD_H * scale).round() as i32;
     let gap = (GAP * scale).round() as i32;
     let margin = (8.0 * scale).round() as i32;
+    let natural_w = OUTER_PAD * 2.0 + (count as f64) * CARD_W + ((count - 1) as f64) * CARD_GAP;
+    let natural_h = OUTER_PAD * 2.0 + CARD_H;
+    let max_w = (mw - 2 * margin).max((MIN_CARD_W * scale).round() as i32).max(1);
+    let w = ((natural_w * scale).round() as i32).min(max_w).max(1);
+    let h = (natural_h * scale).round().max(1.0) as i32;
 
     let min_x = mx + margin;
     let max_x = mx + mw - margin - w;
@@ -252,6 +322,74 @@ pub(crate) fn preview_rect(
         DockEdge::Right => (clamp_x(ax - gap - w), clamp_y(cy - h / 2)),
     };
     (x, y, w, h)
+}
+
+#[cfg(test)]
+pub(crate) fn preview_rect(
+    slot_rect: (i32, i32, i32, i32),
+    mon: (i32, i32, i32, i32),
+    scale: f64,
+    edge: DockEdge,
+    anchor_x: f64,
+    anchor_y: f64,
+) -> (i32, i32, i32, i32) {
+    preview_strip_rect(slot_rect, mon, scale, edge, anchor_x, anchor_y, 1)
+}
+
+pub(crate) fn layout_cards(
+    count: usize,
+    total_w: i32,
+    total_h: i32,
+    scale: f64,
+) -> Vec<(RECT, RECT, RECT)> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let scale = if scale.is_finite() {
+        scale.max(0.5)
+    } else {
+        1.0
+    };
+    let outer = (OUTER_PAD * scale).round() as i32;
+    let gap = (CARD_GAP * scale).round() as i32;
+    let in_pad = (CARD_PAD * scale).round() as i32;
+    let header_h = (HEADER_H * scale).round() as i32;
+    let close_sz = (22.0 * scale).round() as i32;
+    let count_i = count as i32;
+    let avail_w = (total_w - outer * 2 - gap * (count_i - 1)).max(count_i);
+    let base_w = avail_w / count_i;
+    let extra = avail_w % count_i;
+    let card_top = outer;
+    let card_bottom = (total_h - outer).max(card_top + header_h + in_pad + 2);
+
+    let mut out = Vec::with_capacity(count);
+    let mut x = outer;
+    for i in 0..count {
+        let cw = base_w + if (i as i32) < extra { 1 } else { 0 };
+        let card_rect = RECT {
+            left: x,
+            top: card_top,
+            right: x + cw,
+            bottom: card_bottom,
+        };
+        let close_right = (card_rect.right - in_pad).max(card_rect.left + close_sz + 2);
+        let close_top = card_rect.top + (header_h - close_sz) / 2;
+        let close_rect = RECT {
+            left: close_right - close_sz,
+            top: close_top,
+            right: close_right,
+            bottom: close_top + close_sz,
+        };
+        let box_rect = RECT {
+            left: card_rect.left + in_pad,
+            top: card_rect.top + header_h,
+            right: (card_rect.right - in_pad).max(card_rect.left + in_pad + 1),
+            bottom: (card_rect.bottom - in_pad).max(card_rect.top + header_h + 1),
+        };
+        out.push((card_rect, box_rect, close_rect));
+        x += cw + gap;
+    }
+    out
 }
 
 pub(crate) fn fit_thumbnail_rect(src_w: i32, src_h: i32, box_rect: RECT) -> RECT {
@@ -331,6 +469,7 @@ fn send_cmd(cmd: PreviewCmd) {
 
 pub(crate) fn hide_now() {
     PREVIEW_HOVERED.store(false, Ordering::SeqCst);
+    set_tracked_preview(false, Vec::new());
     send_cmd(PreviewCmd::HideNow);
 }
 
@@ -344,6 +483,7 @@ pub(crate) fn schedule_hide(delay_ms: u32) {
 
 pub(crate) fn shutdown() {
     PREVIEW_HOVERED.store(false, Ordering::SeqCst);
+    set_tracked_preview(false, Vec::new());
     let _gate = GATE.lock().unwrap_or_else(|err| err.into_inner());
     let tx = {
         channel_slot()
@@ -439,12 +579,14 @@ unsafe fn drain_commands(rx: &mpsc::Receiver<PreviewCmd>) {
     while let Ok(cmd) = rx.try_recv() {
         match cmd {
             PreviewCmd::Show {
-                target_hwnd,
-                title,
-                rect,
+                windows,
+                slot_rect,
+                mon_rect,
+                edge,
+                anchor,
                 scale,
                 palette,
-            } => handle_show(target_hwnd, title, rect, scale, palette),
+            } => handle_show(windows, slot_rect, mon_rect, edge, anchor, scale, palette),
             PreviewCmd::ScheduleHide { delay_ms } => handle_schedule_hide(delay_ms),
             PreviewCmd::HideNow => hide_internal(),
             PreviewCmd::Shutdown => {
@@ -462,40 +604,47 @@ unsafe fn drain_commands(rx: &mpsc::Receiver<PreviewCmd>) {
     }
 }
 
+unsafe fn drop_card_resources(card: &mut PreviewCard) {
+    if card.thumb != 0 {
+        let _ = DwmUnregisterThumbnail(card.thumb);
+        card.thumb = 0;
+    }
+    if card.icon_owned && card.icon_raw != 0 {
+        let _ = DestroyIcon(as_hicon(card.icon_raw));
+    }
+    card.icon_raw = 0;
+    card.icon_owned = false;
+}
+
 unsafe fn cleanup_resources() {
-    let mut st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
-    if st.thumb != 0 {
-        let _ = DwmUnregisterThumbnail(st.thumb);
-        st.thumb = 0;
+    let mut cards = {
+        let mut st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
+        std::mem::take(&mut st.cards)
+    };
+    for card in &mut cards {
+        drop_card_resources(card);
     }
-    if st.icon_owned && st.icon_raw != 0 {
-        let _ = DestroyIcon(as_hicon(st.icon_raw));
-    }
-    st.icon_raw = 0;
-    st.icon_owned = false;
-    st.target_hwnd = 0;
+    set_tracked_preview(false, Vec::new());
 }
 
 unsafe fn hide_internal() {
     PREVIEW_HOVERED.store(false, Ordering::SeqCst);
-    let mut st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
-    if st.hwnd_raw != 0 {
-        let hwnd = as_hwnd(st.hwnd_raw);
+    set_tracked_preview(false, Vec::new());
+    let (hwnd_raw, mut cards) = {
+        let mut st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
+        st.hovered_card = None;
+        st.hovered_close = None;
+        st.tracking_leave = false;
+        (st.hwnd_raw, std::mem::take(&mut st.cards))
+    };
+    if hwnd_raw != 0 {
+        let hwnd = as_hwnd(hwnd_raw);
         let _ = KillTimer(Some(hwnd), HIDE_TIMER_ID);
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
-    if st.thumb != 0 {
-        let _ = DwmUnregisterThumbnail(st.thumb);
-        st.thumb = 0;
+    for card in &mut cards {
+        drop_card_resources(card);
     }
-    if st.icon_owned && st.icon_raw != 0 {
-        let _ = DestroyIcon(as_hicon(st.icon_raw));
-    }
-    st.icon_raw = 0;
-    st.icon_owned = false;
-    st.target_hwnd = 0;
-    st.close_hovered = false;
-    st.tracking_leave = false;
 }
 
 unsafe fn handle_schedule_hide(delay_ms: u32) {
@@ -568,37 +717,65 @@ unsafe fn resolve_small_icon(target: HWND) -> (HICON, bool) {
     (HICON::default(), false)
 }
 
+unsafe fn update_card_thumbnails(cards: &mut [PreviewCard]) {
+    for card in cards.iter_mut() {
+        if card.thumb != 0 {
+            let (sw, sh) = DwmQueryThumbnailSourceSize(card.thumb)
+                .map(|sz| (sz.cx, sz.cy))
+                .unwrap_or((0, 0));
+            let dest = fit_thumbnail_rect(sw, sh, card.box_rect);
+            let props = DWM_THUMBNAIL_PROPERTIES {
+                dwFlags: DWM_TNP_RECTDESTINATION
+                    | DWM_TNP_VISIBLE
+                    | DWM_TNP_OPACITY
+                    | DWM_TNP_SOURCECLIENTAREAONLY,
+                rcDestination: dest,
+                rcSource: RECT::default(),
+                opacity: 255,
+                fVisible: BOOL(1),
+                fSourceClientAreaOnly: BOOL(0),
+            };
+            let _ = DwmUpdateThumbnailProperties(card.thumb, &props);
+            card.thumb_rect = dest;
+        } else {
+            card.thumb_rect = card.box_rect;
+        }
+    }
+}
+
 unsafe fn handle_show(
-    target_raw: isize,
-    title: String,
-    rect: (i32, i32, i32, i32),
+    windows: Vec<PreviewTargetSpec>,
+    slot_rect: (i32, i32, i32, i32),
+    mon_rect: (i32, i32, i32, i32),
+    edge: DockEdge,
+    anchor: (f64, f64),
     scale: f64,
     palette: PreviewPalette,
 ) {
-    let target = HWND(target_raw as *mut std::ffi::c_void);
-    if target.0.is_null() || !IsWindow(Some(target)).as_bool() {
+    let live_specs: Vec<PreviewTargetSpec> = windows
+        .into_iter()
+        .filter(|spec| {
+            spec.target_hwnd != 0 && IsWindow(Some(as_hwnd(spec.target_hwnd))).as_bool()
+        })
+        .take(MAX_PREVIEW_CARDS)
+        .collect();
+    if live_specs.is_empty() {
         hide_internal();
         return;
     }
 
-    let (x, y, w, h) = rect;
-    let pad = (PAD * scale).round() as i32;
-    let header_h = (HEADER_H * scale).round() as i32;
-    let close_sz = (24.0 * scale).round() as i32;
-    let close_rect = RECT {
-        left: w - pad - close_sz,
-        top: (header_h - close_sz) / 2,
-        right: w - pad,
-        bottom: (header_h - close_sz) / 2 + close_sz,
-    };
-    let box_rect = RECT {
-        left: pad,
-        top: header_h,
-        right: (w - pad).max(pad + 1),
-        bottom: (h - pad).max(header_h + 1),
-    };
+    let (x, y, w, h) = preview_strip_rect(
+        slot_rect,
+        mon_rect,
+        scale,
+        edge,
+        anchor.0,
+        anchor.1,
+        live_specs.len(),
+    );
+    let rects = layout_cards(live_specs.len(), w, h, scale);
 
-    let (hwnd, old_thumb, border_changed) = {
+    let (hwnd, border_changed, mut recycled, mut old_cards) = {
         let mut st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
         if st.hwnd_raw == 0 {
             return;
@@ -608,28 +785,27 @@ unsafe fn handle_show(
         let border_changed = st.palette.border != palette.border;
         st.scale = scale;
         st.palette = palette;
-        st.title = title;
-        st.close_rect = close_rect;
-
-        let changed = st.target_hwnd != target_raw;
-        let old_thumb = if changed {
-            let t = st.thumb;
-            st.thumb = 0;
-            if st.icon_owned && st.icon_raw != 0 {
-                let _ = DestroyIcon(as_hicon(st.icon_raw));
+        st.slot_rect = slot_rect;
+        st.mon_rect = mon_rect;
+        st.edge = edge;
+        st.anchor = anchor;
+        st.hovered_card = None;
+        st.hovered_close = None;
+        let existing = std::mem::take(&mut st.cards);
+        let mut by_hwnd = Vec::new();
+        let mut dropped = Vec::new();
+        for card in existing {
+            if live_specs.iter().any(|s| s.target_hwnd == card.target_hwnd) {
+                by_hwnd.push(card);
+            } else {
+                dropped.push(card);
             }
-            st.icon_raw = 0;
-            st.icon_owned = false;
-            st.target_hwnd = target_raw;
-            t
-        } else {
-            0
-        };
-        (hwnd, old_thumb, border_changed)
+        }
+        (hwnd, border_changed, by_hwnd, dropped)
     };
 
-    if old_thumb != 0 {
-        let _ = DwmUnregisterThumbnail(old_thumb);
+    for card in &mut old_cards {
+        drop_card_resources(card);
     }
 
     if border_changed {
@@ -642,34 +818,49 @@ unsafe fn handle_show(
         );
     }
 
-    let need_icon = state_cell()
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .icon_raw
-        == 0;
-    if need_icon {
-        let (icon, owned) = resolve_small_icon(target);
-        let mut st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
-        if st.target_hwnd == target_raw {
-            st.icon_raw = icon.0 as isize;
-            st.icon_owned = owned;
-        } else if owned && !icon.0.is_null() {
-            let _ = DestroyIcon(icon);
+    let mut new_cards = Vec::with_capacity(live_specs.len());
+    for (spec, (card_rect, box_rect, close_rect)) in live_specs.iter().zip(rects) {
+        let reused = recycled
+            .iter()
+            .position(|c| c.target_hwnd == spec.target_hwnd)
+            .map(|idx| recycled.swap_remove(idx));
+        let mut card = match reused {
+            Some(mut c) => {
+                c.title = spec.title.clone();
+                c.active = spec.active;
+                c.card_rect = card_rect;
+                c.box_rect = box_rect;
+                c.close_rect = close_rect;
+                c
+            }
+            None => {
+                let target = as_hwnd(spec.target_hwnd);
+                let (icon, owned) = resolve_small_icon(target);
+                let thumb = DwmRegisterThumbnail(hwnd, target).unwrap_or(0);
+                PreviewCard {
+                    target_hwnd: spec.target_hwnd,
+                    title: spec.title.clone(),
+                    active: spec.active,
+                    thumb,
+                    icon_raw: icon.0 as isize,
+                    icon_owned: owned,
+                    card_rect,
+                    box_rect,
+                    thumb_rect: box_rect,
+                    close_rect,
+                }
+            }
+        };
+        if card.thumb == 0 {
+            if let Ok(new_thumb) = DwmRegisterThumbnail(hwnd, as_hwnd(spec.target_hwnd)) {
+                card.thumb = new_thumb;
+            }
         }
+        new_cards.push(card);
     }
 
-    let mut thumb = state_cell()
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .thumb;
-    if thumb == 0 {
-        if let Ok(new_thumb) = DwmRegisterThumbnail(hwnd, target) {
-            thumb = new_thumb;
-            state_cell()
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .thumb = thumb;
-        }
+    for mut leftover in recycled {
+        drop_card_resources(&mut leftover);
     }
 
     let _ = SetWindowPos(
@@ -682,33 +873,77 @@ unsafe fn handle_show(
         SWP_NOACTIVATE | SWP_SHOWWINDOW,
     );
 
-    let dest_rect = if thumb != 0 {
-        let (sw, sh) = DwmQueryThumbnailSourceSize(thumb)
-            .map(|sz| (sz.cx, sz.cy))
-            .unwrap_or((0, 0));
-        let dest = fit_thumbnail_rect(sw, sh, box_rect);
-        let props = DWM_THUMBNAIL_PROPERTIES {
-            dwFlags: DWM_TNP_RECTDESTINATION
-                | DWM_TNP_VISIBLE
-                | DWM_TNP_OPACITY
-                | DWM_TNP_SOURCECLIENTAREAONLY,
-            rcDestination: dest,
-            rcSource: RECT::default(),
-            opacity: 255,
-            fVisible: BOOL(1),
-            fSourceClientAreaOnly: BOOL(0),
-        };
-        let _ = DwmUpdateThumbnailProperties(thumb, &props);
-        dest
-    } else {
-        box_rect
-    };
-
+    update_card_thumbnails(&mut new_cards);
+    let tracked: Vec<isize> = new_cards.iter().map(|c| c.target_hwnd).collect();
     {
         let mut st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
-        st.thumb_rect = dest_rect;
+        st.cards = new_cards;
     }
+    set_tracked_preview(true, tracked);
     let _ = InvalidateRect(Some(hwnd), None, false);
+}
+
+unsafe fn remove_card_and_reflow(hwnd: HWND, idx: usize) {
+    let mut removed = {
+        let mut st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
+        if idx >= st.cards.len() {
+            return;
+        }
+        st.hovered_card = None;
+        st.hovered_close = None;
+        st.cards.remove(idx)
+    };
+    let target_raw = removed.target_hwnd;
+    drop_card_resources(&mut removed);
+    if target_raw != 0 {
+        let target = as_hwnd(target_raw);
+        if IsWindow(Some(target)).as_bool() {
+            let _ = PostMessageW(Some(target), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    let reflow_rect = {
+        let mut st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
+        if st.cards.is_empty() {
+            None
+        } else {
+            let count = st.cards.len();
+            let (x, y, w, h) = preview_strip_rect(
+                st.slot_rect,
+                st.mon_rect,
+                st.scale,
+                st.edge,
+                st.anchor.0,
+                st.anchor.1,
+                count,
+            );
+            let rects = layout_cards(count, w, h, st.scale);
+            for (card, (card_rect, box_rect, close_rect)) in st.cards.iter_mut().zip(rects) {
+                card.card_rect = card_rect;
+                card.box_rect = box_rect;
+                card.close_rect = close_rect;
+            }
+            update_card_thumbnails(&mut st.cards);
+            let tracked: Vec<isize> = st.cards.iter().map(|c| c.target_hwnd).collect();
+            Some((x, y, w, h, tracked))
+        }
+    };
+
+    if let Some((x, y, w, h, tracked)) = reflow_rect {
+        set_tracked_preview(true, tracked);
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            x,
+            y,
+            w.max(1),
+            h.max(1),
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    } else {
+        hide_internal();
+    }
 }
 
 unsafe extern "system" fn preview_wnd_proc(
@@ -738,12 +973,14 @@ unsafe extern "system" fn preview_wnd_proc(
                 if need_track {
                     st.tracking_leave = true;
                 }
-                let in_close = x >= st.close_rect.left
-                    && x < st.close_rect.right
-                    && y >= st.close_rect.top
-                    && y < st.close_rect.bottom;
-                let changed = in_close != st.close_hovered;
-                st.close_hovered = in_close;
+                let next_card = st
+                    .cards
+                    .iter()
+                    .position(|card| point_in_rect(card.card_rect, x, y));
+                let next_close = next_card.filter(|&i| point_in_rect(st.cards[i].close_rect, x, y));
+                let changed = next_card != st.hovered_card || next_close != st.hovered_close;
+                st.hovered_card = next_card;
+                st.hovered_close = next_close;
                 (need_track, changed)
             };
             if need_track {
@@ -765,9 +1002,10 @@ unsafe extern "system" fn preview_wnd_proc(
             let changed = {
                 let mut st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
                 st.tracking_leave = false;
-                let c = st.close_hovered;
-                st.close_hovered = false;
-                c
+                let had = st.hovered_card.is_some() || st.hovered_close.is_some();
+                st.hovered_card = None;
+                st.hovered_close = None;
+                had
             };
             if changed {
                 let _ = InvalidateRect(Some(hwnd), None, false);
@@ -787,41 +1025,58 @@ unsafe extern "system" fn preview_wnd_proc(
         WM_LBUTTONUP => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            let (target_raw, in_close) = {
+            enum ClickHit {
+                Close(usize),
+                Focus(isize),
+                None,
+            }
+            let hit = {
                 let st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
-                let in_close = x >= st.close_rect.left
-                    && x < st.close_rect.right
-                    && y >= st.close_rect.top
-                    && y < st.close_rect.bottom;
-                (st.target_hwnd, in_close)
-            };
-            hide_internal();
-            if target_raw != 0 {
-                let target = HWND(target_raw as *mut std::ffi::c_void);
-                if IsWindow(Some(target)).as_bool() {
-                    if in_close {
-                        let _ = PostMessageW(Some(target), WM_CLOSE, WPARAM(0), LPARAM(0));
+                if let Some(idx) = st
+                    .cards
+                    .iter()
+                    .position(|card| point_in_rect(card.card_rect, x, y))
+                {
+                    if point_in_rect(st.cards[idx].close_rect, x, y) {
+                        ClickHit::Close(idx)
                     } else {
-                        if IsIconic(target).as_bool() {
-                            let _ = ShowWindowAsync(target, SW_RESTORE);
+                        ClickHit::Focus(st.cards[idx].target_hwnd)
+                    }
+                } else {
+                    ClickHit::None
+                }
+            };
+            match hit {
+                ClickHit::Close(idx) => {
+                    remove_card_and_reflow(hwnd, idx);
+                }
+                ClickHit::Focus(target_raw) => {
+                    hide_internal();
+                    if target_raw != 0 {
+                        let target = as_hwnd(target_raw);
+                        if IsWindow(Some(target)).as_bool() {
+                            if IsIconic(target).as_bool() {
+                                let _ = ShowWindowAsync(target, SW_RESTORE);
+                            }
+                            focus_window(target);
                         }
-                        focus_window(target);
                     }
                 }
+                ClickHit::None => {}
             }
             LRESULT(0)
         }
         WM_MBUTTONUP => {
-            let target_raw = state_cell()
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let idx = state_cell()
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
-                .target_hwnd;
-            hide_internal();
-            if target_raw != 0 {
-                let target = HWND(target_raw as *mut std::ffi::c_void);
-                if IsWindow(Some(target)).as_bool() {
-                    let _ = PostMessageW(Some(target), WM_CLOSE, WPARAM(0), LPARAM(0));
-                }
+                .cards
+                .iter()
+                .position(|card| point_in_rect(card.card_rect, x, y));
+            if let Some(i) = idx {
+                remove_card_and_reflow(hwnd, i);
             }
             LRESULT(0)
         }
@@ -849,16 +1104,36 @@ unsafe fn paint_preview(hwnd: HWND) {
     let bmp = CreateCompatibleBitmap(hdc, w, h);
     let old_bmp = SelectObject(mem, bmp.into());
 
-    let (title, icon_raw, scale, palette, close_rect, close_hovered, thumb_rect) = {
+    #[derive(Clone)]
+    struct CardDraw {
+        title: String,
+        active: bool,
+        icon_raw: isize,
+        card_rect: RECT,
+        thumb_rect: RECT,
+        close_rect: RECT,
+    }
+
+    let (cards, scale, palette, hovered_card, hovered_close) = {
         let st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
+        let cards: Vec<CardDraw> = st
+            .cards
+            .iter()
+            .map(|c| CardDraw {
+                title: c.title.clone(),
+                active: c.active,
+                icon_raw: c.icon_raw,
+                card_rect: c.card_rect,
+                thumb_rect: c.thumb_rect,
+                close_rect: c.close_rect,
+            })
+            .collect();
         (
-            st.title.clone(),
-            st.icon_raw,
+            cards,
             st.scale,
             st.palette,
-            st.close_rect,
-            st.close_hovered,
-            st.thumb_rect,
+            st.hovered_card,
+            st.hovered_close,
         )
     };
 
@@ -866,32 +1141,12 @@ unsafe fn paint_preview(hwnd: HWND) {
     let _ = FillRect(mem, &client, bg_brush);
     let _ = DeleteObject(bg_brush.into());
 
-    if thumb_rect.right > thumb_rect.left && thumb_rect.bottom > thumb_rect.top {
-        let well_brush = CreateSolidBrush(COLORREF(palette.well));
-        let _ = FillRect(mem, &thumb_rect, well_brush);
-        let _ = DeleteObject(well_brush.into());
-    }
-
-    let pad = (PAD * scale).round() as i32;
+    let hover_bg = shift_color(palette.bg, if palette.is_dark { 18 } else { -12 });
+    let active_bg = shift_color(palette.bg, if palette.is_dark { 10 } else { -6 });
     let header_h = (HEADER_H * scale).round() as i32;
+    let in_pad = (CARD_PAD * scale).round() as i32;
     let icon_sz = (16.0 * scale).round() as i32;
-    let mut text_left = pad;
-    if icon_raw != 0 {
-        let iy = (header_h - icon_sz) / 2;
-        let _ = DrawIconEx(
-            mem,
-            pad,
-            iy,
-            as_hicon(icon_raw),
-            icon_sz,
-            icon_sz,
-            0,
-            None,
-            DI_NORMAL,
-        );
-        text_left += icon_sz + (8.0 * scale).round() as i32;
-    }
-
+    let card_rad = (8.0 * scale).round() as i32;
     let font_h = -((12.5 * scale).round() as i32);
     let font = CreateFontW(
         font_h,
@@ -912,67 +1167,125 @@ unsafe fn paint_preview(hwnd: HWND) {
     let old_font = SelectObject(mem, font.into());
     let _ = SetBkMode(mem, TRANSPARENT);
     let _ = SetTextColor(mem, COLORREF(palette.ink));
-    let mut text_rc = RECT {
-        left: text_left,
-        top: 0,
-        right: (close_rect.left - (6.0 * scale).round() as i32).max(text_left + 1),
-        bottom: header_h,
-    };
-    let mut wide: Vec<u16> = title.encode_utf16().collect();
-    if !wide.is_empty() {
-        let _ = DrawTextW(
-            mem,
-            &mut wide,
-            &mut text_rc,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+
+    let multi = cards.len() > 1;
+    for (idx, card) in cards.iter().enumerate() {
+        let is_hovered = hovered_card == Some(idx);
+        let is_close_hovered = hovered_close == Some(idx);
+
+        if is_hovered || (multi && card.active) {
+            let fill = if is_hovered { hover_bg } else { active_bg };
+            let brush = CreateSolidBrush(COLORREF(fill));
+            let pen = if multi && card.active && !is_hovered {
+                CreatePen(PS_SOLID, 1, COLORREF(palette.border))
+            } else {
+                CreatePen(PS_NULL, 0, COLORREF(0))
+            };
+            let old_b = SelectObject(mem, brush.into());
+            let old_p = SelectObject(mem, pen.into());
+            let _ = RoundRect(
+                mem,
+                card.card_rect.left,
+                card.card_rect.top,
+                card.card_rect.right,
+                card.card_rect.bottom,
+                card_rad,
+                card_rad,
+            );
+            let _ = SelectObject(mem, old_b);
+            let _ = SelectObject(mem, old_p);
+            let _ = DeleteObject(brush.into());
+            let _ = DeleteObject(pen.into());
+        }
+
+        if card.thumb_rect.right > card.thumb_rect.left
+            && card.thumb_rect.bottom > card.thumb_rect.top
+        {
+            let well_brush = CreateSolidBrush(COLORREF(palette.well));
+            let _ = FillRect(mem, &card.thumb_rect, well_brush);
+            let _ = DeleteObject(well_brush.into());
+        }
+
+        let mut text_left = card.card_rect.left + in_pad;
+        if card.icon_raw != 0 {
+            let iy = card.card_rect.top + (header_h - icon_sz) / 2;
+            let _ = DrawIconEx(
+                mem,
+                text_left,
+                iy,
+                as_hicon(card.icon_raw),
+                icon_sz,
+                icon_sz,
+                0,
+                None,
+                DI_NORMAL,
+            );
+            text_left += icon_sz + (7.0 * scale).round() as i32;
+        }
+
+        let mut text_rc = RECT {
+            left: text_left,
+            top: card.card_rect.top,
+            right: (card.close_rect.left - (4.0 * scale).round() as i32).max(text_left + 1),
+            bottom: card.card_rect.top + header_h,
+        };
+        let mut wide: Vec<u16> = card.title.encode_utf16().collect();
+        if !wide.is_empty() {
+            let _ = DrawTextW(
+                mem,
+                &mut wide,
+                &mut text_rc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+        }
+
+        if is_close_hovered {
+            let red = CreateSolidBrush(COLORREF(rgb(196, 43, 28)));
+            let null_pen = CreatePen(PS_NULL, 0, COLORREF(0));
+            let old_b = SelectObject(mem, red.into());
+            let old_p = SelectObject(mem, null_pen.into());
+            let rad = (6.0 * scale).round() as i32;
+            let _ = RoundRect(
+                mem,
+                card.close_rect.left,
+                card.close_rect.top,
+                card.close_rect.right,
+                card.close_rect.bottom,
+                rad,
+                rad,
+            );
+            let _ = SelectObject(mem, old_b);
+            let _ = SelectObject(mem, old_p);
+            let _ = DeleteObject(red.into());
+            let _ = DeleteObject(null_pen.into());
+        }
+
+        let x_color = if is_close_hovered {
+            rgb(255, 255, 255)
+        } else if palette.is_dark {
+            rgb(190, 190, 196)
+        } else {
+            rgb(96, 96, 102)
+        };
+        let x_pen = CreatePen(
+            PS_SOLID,
+            (1.25 * scale).round().max(1.0) as i32,
+            COLORREF(x_color),
         );
+        let old_p = SelectObject(mem, x_pen.into());
+        let cx = (card.close_rect.left + card.close_rect.right) / 2;
+        let cy = (card.close_rect.top + card.close_rect.bottom) / 2;
+        let arm = (4.0 * scale).round().max(3.0) as i32;
+        let _ = MoveToEx(mem, cx - arm, cy - arm, None);
+        let _ = LineTo(mem, cx + arm + 1, cy + arm + 1);
+        let _ = MoveToEx(mem, cx + arm, cy - arm, None);
+        let _ = LineTo(mem, cx - arm - 1, cy + arm + 1);
+        let _ = SelectObject(mem, old_p);
+        let _ = DeleteObject(x_pen.into());
     }
+
     let _ = SelectObject(mem, old_font);
     let _ = DeleteObject(font.into());
-
-    if close_hovered {
-        let red = CreateSolidBrush(COLORREF(rgb(196, 43, 28)));
-        let null_pen = CreatePen(PS_NULL, 0, COLORREF(0));
-        let old_b = SelectObject(mem, red.into());
-        let old_p = SelectObject(mem, null_pen.into());
-        let rad = (6.0 * scale).round() as i32;
-        let _ = RoundRect(
-            mem,
-            close_rect.left,
-            close_rect.top,
-            close_rect.right,
-            close_rect.bottom,
-            rad,
-            rad,
-        );
-        let _ = SelectObject(mem, old_b);
-        let _ = SelectObject(mem, old_p);
-        let _ = DeleteObject(red.into());
-        let _ = DeleteObject(null_pen.into());
-    }
-
-    let x_color = if close_hovered {
-        rgb(255, 255, 255)
-    } else if palette.is_dark {
-        rgb(190, 190, 196)
-    } else {
-        rgb(96, 96, 102)
-    };
-    let x_pen = CreatePen(
-        PS_SOLID,
-        (1.25 * scale).round().max(1.0) as i32,
-        COLORREF(x_color),
-    );
-    let old_p = SelectObject(mem, x_pen.into());
-    let cx = (close_rect.left + close_rect.right) / 2;
-    let cy = (close_rect.top + close_rect.bottom) / 2;
-    let arm = (4.0 * scale).round().max(3.0) as i32;
-    let _ = MoveToEx(mem, cx - arm, cy - arm, None);
-    let _ = LineTo(mem, cx + arm + 1, cy + arm + 1);
-    let _ = MoveToEx(mem, cx + arm, cy - arm, None);
-    let _ = LineTo(mem, cx - arm - 1, cy + arm + 1);
-    let _ = SelectObject(mem, old_p);
-    let _ = DeleteObject(x_pen.into());
 
     let _ = BitBlt(hdc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
     let _ = SelectObject(mem, old_bmp);
@@ -988,49 +1301,86 @@ pub async fn dock_preview_show(
     title: String,
     anchor_x: f64,
     anchor_y: f64,
-) -> Result<(), String> {
+    windows: Option<Vec<PreviewWindowInput>>,
+    force: Option<bool>,
+    toggle: Option<bool>,
+) -> Result<bool, String> {
     let prefs: DockPrefs = {
         let state = app.state::<AppState>();
         let dock = guard(&state.prefs).dock.clone();
         dock
     };
-    if !prefs.preview || !SHOWN.load(Ordering::SeqCst) || super::flyout::is_open() {
+    let allow = prefs.preview || force.unwrap_or(false);
+    if !allow || !SHOWN.load(Ordering::SeqCst) || super::flyout::is_open() {
         hide_now();
-        return Ok(());
+        return Ok(false);
     }
-    let Some(target) = parse_hwnd(&hwnd) else {
-        return Ok(());
-    };
-    if unsafe { !IsWindow(Some(target)).as_bool() } {
-        return Ok(());
+
+    let mut specs = Vec::new();
+    if let Some(list) = windows {
+        for item in list {
+            if specs.len() >= MAX_PREVIEW_CARDS {
+                break;
+            }
+            if let Some(target) = parse_hwnd(&item.hwnd) {
+                if unsafe { IsWindow(Some(target)).as_bool() } {
+                    let raw = target.0 as isize;
+                    if !specs.iter().any(|s: &PreviewTargetSpec| s.target_hwnd == raw) {
+                        specs.push(PreviewTargetSpec {
+                            target_hwnd: raw,
+                            title: item.title,
+                            active: item.active,
+                        });
+                    }
+                }
+            }
+        }
     }
+    if specs.is_empty() {
+        if let Some(target) = parse_hwnd(&hwnd) {
+            if unsafe { IsWindow(Some(target)).as_bool() } {
+                specs.push(PreviewTargetSpec {
+                    target_hwnd: target.0 as isize,
+                    title,
+                    active: true,
+                });
+            }
+        }
+    }
+    if specs.is_empty() {
+        hide_now();
+        return Ok(false);
+    }
+
+    let hwnds: Vec<isize> = specs.iter().map(|s| s.target_hwnd).collect();
+    if toggle.unwrap_or(false) && matches_tracked_preview(&hwnds) {
+        hide_now();
+        return Ok(false);
+    }
+
     let Some(slot) = placed_get(APPS_LABEL) else {
-        return Ok(());
+        return Ok(false);
     };
     let scale = if slot.scale.is_finite() {
         slot.scale.max(0.5)
     } else {
         1.0
     };
-    let rect = preview_rect(
-        (slot.rest_x, slot.rest_y, slot.rest_w, slot.rest_h),
-        (slot.mon_x, slot.mon_y, slot.mon_w, slot.mon_h),
-        scale,
-        edge_from(slot.edge),
-        anchor_x,
-        anchor_y,
-    );
     let palette = theme_palette(&prefs.theme, prefs.custom_theme.as_ref());
     if ensure_thread().is_some() {
+        set_tracked_preview(true, hwnds);
         send_cmd(PreviewCmd::Show {
-            target_hwnd: target.0 as isize,
-            title,
-            rect,
+            windows: specs,
+            slot_rect: (slot.rest_x, slot.rest_y, slot.rest_w, slot.rest_h),
+            mon_rect: (slot.mon_x, slot.mon_y, slot.mon_w, slot.mon_h),
+            edge: edge_from(slot.edge),
+            anchor: (anchor_x, anchor_y),
             scale,
             palette,
         });
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 #[tauri::command]
@@ -1113,5 +1463,36 @@ mod tests {
         assert!(!p.is_dark);
         assert_eq!(p.bg, rgb(0xFA, 0xFA, 0xFA));
         assert_eq!(p.ink, rgb(0x11, 0x11, 0x11));
+    }
+
+    #[test]
+    fn preview_strip_rect_grows_for_multiple_cards_and_clamps_to_monitor() {
+        let mon = (0, 0, 1920, 1080);
+        let (x3, y3, w3, h3) =
+            preview_strip_rect((400, 1020, 800, 52), mon, 1.0, DockEdge::Bottom, 400.0, 26.0, 3);
+        assert_eq!((w3, h3), (728, 178));
+        assert_eq!(x3, 800 - 728 / 2);
+        assert_eq!(y3, 1020 - 10 - 178);
+
+        let (x8, _, w8, _) =
+            preview_strip_rect((400, 1020, 800, 52), mon, 1.0, DockEdge::Bottom, 400.0, 26.0, 8);
+        assert_eq!(w8, 1904);
+        assert_eq!(x8, 8);
+    }
+
+    #[test]
+    fn layout_cards_produces_non_overlapping_card_box_and_close_rects() {
+        let rects = layout_cards(3, 728, 178, 1.0);
+        assert_eq!(rects.len(), 3);
+        for (i, &(card, box_rc, close)) in rects.iter().enumerate() {
+            assert!(card.right > card.left);
+            assert!(box_rc.left >= card.left && box_rc.right <= card.right);
+            assert!(box_rc.top >= card.top && box_rc.bottom <= card.bottom);
+            assert!(close.left >= card.left && close.right <= card.right);
+            assert!(close.top >= card.top && close.bottom <= box_rc.top);
+            if i > 0 {
+                assert!(card.left > rects[i - 1].0.right);
+            }
+        }
     }
 }

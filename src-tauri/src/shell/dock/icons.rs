@@ -89,7 +89,7 @@ unsafe extern "system" fn pick_hosted(hwnd: HWND, lparam: LPARAM) -> BOOL {
     BOOL(1)
 }
 
-fn hosted_exe(frame: HWND, host: u32) -> Option<String> {
+pub(crate) fn hosted_exe(frame: HWND, host: u32) -> Option<String> {
     let mut pick = HostPick { host, pid: 0 };
     unsafe {
         let _ = EnumChildWindows(
@@ -245,7 +245,7 @@ fn asset_candidates(logo: &str) -> Vec<String> {
     files
 }
 
-fn png_data_url(bytes: &[u8]) -> Option<String> {
+pub(crate) fn png_data_url(bytes: &[u8]) -> Option<String> {
     if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
         return None;
     }

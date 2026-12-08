@@ -267,6 +267,9 @@ pub struct DockPrefs {
     pub minimize_active: bool,
     #[serde(default = "default_true")]
     pub preview: bool,
+    /// Группировать окна одного приложения в одну кнопку (как по умолчанию в Windows).
+    #[serde(default = "default_true")]
+    pub group_apps: bool,
     pub over_fullscreen: bool,
     /// Прячется за нижний край и выезжает по наведению.
     #[serde(default)]
@@ -323,6 +326,7 @@ impl Default for DockPrefs {
             tray_hidden: false,
             minimize_active: true,
             preview: true,
+            group_apps: true,
             over_fullscreen: false,
             auto_hide: false,
             show_ms: default_slide_ms(),

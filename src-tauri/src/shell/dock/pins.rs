@@ -17,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::FindWindowExW;
 
 use super::icons::{cached_icon, expand_env_vars, file_icon_cached, icon_at, is_frame_host, shell_icon};
 use super::win32::parse_hwnd;
-use super::{AppTarget, DockApp};
+use super::{AppTarget, DockApp, DockAppWindow};
 use crate::core::models::DockCustomPin;
 
 pub struct OpenWindow {
@@ -26,6 +26,7 @@ pub struct OpenWindow {
     pub icon: String,
     pub active: bool,
     pub exe: String,
+    pub seen_order: u64,
 }
 
 pub(crate) fn pin_order_key(id: &str) -> String {
@@ -36,28 +37,90 @@ pub(crate) fn hwnd_order_key(hwnd: &str) -> String {
     format!("hwnd:{}", hwnd.trim().to_ascii_lowercase())
 }
 
-impl OpenWindow {
-    fn to_app(&self) -> DockApp {
-        DockApp {
-            hwnd: self.hwnd.clone(),
-            title: self.title.clone(),
-            icon: self.icon.clone(),
-            active: self.active,
-            launch: String::new(),
-            order_key: hwnd_order_key(&self.hwnd),
-        }
+pub(crate) fn app_group_key(win: &OpenWindow) -> String {
+    let exe = win.exe.trim().replace('/', "\\").to_ascii_lowercase();
+    if exe.is_empty() || is_frame_host(&exe) {
+        return format!("hwnd:{}", win.hwnd.trim().to_ascii_lowercase());
     }
+    if let Some(profile) = profile_token(&win.title) {
+        return format!("exe:{exe}#profile:{}", profile.to_lowercase());
+    }
+    format!("exe:{exe}")
+}
 
-    fn to_app_for_pin(&self, pin_id: &str) -> DockApp {
-        DockApp {
-            hwnd: self.hwnd.clone(),
-            title: self.title.clone(),
-            icon: self.icon.clone(),
-            active: self.active,
-            launch: String::new(),
-            order_key: pin_order_key(pin_id),
+pub(crate) fn group_order_key(group_key: &str) -> String {
+    if group_key.starts_with("hwnd:") {
+        group_key.to_string()
+    } else {
+        format!("group:{group_key}")
+    }
+}
+
+fn collect_same_group(seed: usize, open: &[OpenWindow], used: &mut [bool]) -> Vec<usize> {
+    used[seed] = true;
+    let mut group = vec![seed];
+    let key = app_group_key(&open[seed]);
+    for (idx, win) in open.iter().enumerate() {
+        if !used[idx] && app_group_key(win) == key {
+            used[idx] = true;
+            group.push(idx);
         }
     }
+    group
+}
+
+fn build_grouped_app(
+    group_indices: &[usize],
+    open: &[OpenWindow],
+    pin_id: Option<&str>,
+    group_apps: bool,
+) -> (DockApp, Vec<usize>, usize) {
+    let mut sorted = group_indices.to_vec();
+    sorted.sort_by(|&a, &b| {
+        open[a]
+            .seen_order
+            .cmp(&open[b].seen_order)
+            .then_with(|| open[a].hwnd.cmp(&open[b].hwnd))
+    });
+    let rep_idx = sorted
+        .iter()
+        .copied()
+        .find(|&idx| open[idx].active)
+        .unwrap_or(sorted[0]);
+    let rep = &open[rep_idx];
+    let active = sorted.iter().any(|&idx| open[idx].active);
+    let order_key = if let Some(pid) = pin_id {
+        pin_order_key(pid)
+    } else if group_apps {
+        group_order_key(&app_group_key(rep))
+    } else {
+        hwnd_order_key(&rep.hwnd)
+    };
+    let windows: Vec<DockAppWindow> = sorted
+        .iter()
+        .map(|&idx| DockAppWindow {
+            hwnd: open[idx].hwnd.clone(),
+            title: open[idx].title.clone(),
+            active: open[idx].active,
+        })
+        .collect();
+    let hwnds: Vec<usize> = sorted
+        .iter()
+        .filter_map(|&idx| parse_hwnd(&open[idx].hwnd).map(|h| h.0 as usize))
+        .collect();
+    (
+        DockApp {
+            hwnd: rep.hwnd.clone(),
+            title: rep.title.clone(),
+            icon: rep.icon.clone(),
+            active,
+            launch: String::new(),
+            order_key,
+            windows,
+        },
+        hwnds,
+        rep_idx,
+    )
 }
 
 pub struct TaskLabel {
@@ -160,6 +223,7 @@ fn arrange_with_pins(
     buttons: Option<Vec<TaskLabel>>,
     custom_pins: &[DockCustomPin],
     unpinned: &[String],
+    group_apps: bool,
 ) -> ArrangeResult {
     let open: Vec<OpenWindow> = open
         .into_iter()
@@ -216,8 +280,13 @@ fn arrange_with_pins(
             &mut used,
         );
         let (app, target) = if let Some(slot) = matched {
-            let win = &open[slot];
-            let app = win.to_app_for_pin(&pin.id);
+            let group = if group_apps {
+                collect_same_group(slot, &open, &mut used)
+            } else {
+                vec![slot]
+            };
+            let (app, hwnds, rep_idx) = build_grouped_app(&group, &open, Some(&pin.id), group_apps);
+            let win = &open[rep_idx];
             let hwnd_usize = parse_hwnd(&win.hwnd).map(|h| h.0 as usize);
             let exe_path = (!win.exe.is_empty() && !is_frame_host(&win.exe))
                 .then(|| win.exe.clone())
@@ -226,6 +295,7 @@ fn arrange_with_pins(
             let target = AppTarget {
                 order_key: app.order_key.clone(),
                 hwnd: hwnd_usize,
+                hwnds,
                 title: pin.title.clone(),
                 icon: app.icon.clone(),
                 exe_path,
@@ -240,6 +310,7 @@ fn arrange_with_pins(
             let target = AppTarget {
                 order_key: app.order_key.clone(),
                 hwnd: None,
+                hwnds: Vec::new(),
                 title: pin.title.clone(),
                 icon: app.icon.clone(),
                 exe_path: pin
@@ -268,12 +339,18 @@ fn arrange_with_pins(
             let Some(slot) = take_best(&[button.name.clone()], None, &[], &open, &mut used) else {
                 continue;
             };
-            let win = &open[slot];
+            let group = if group_apps {
+                collect_same_group(slot, &open, &mut used)
+            } else {
+                vec![slot]
+            };
+            let (app, hwnds, rep_idx) = build_grouped_app(&group, &open, None, group_apps);
+            let win = &open[rep_idx];
             let rank = pin_rank(blob, &button.name).unwrap_or(2_000_000 + index);
-            let app = win.to_app();
             let target = AppTarget {
                 order_key: app.order_key.clone(),
                 hwnd: parse_hwnd(&win.hwnd).map(|h| h.0 as usize),
+                hwnds,
                 title: friendly_app_title(&win.title, &win.exe),
                 icon: app.icon.clone(),
                 exe_path: (!win.exe.is_empty()).then(|| win.exe.clone()),
@@ -285,26 +362,33 @@ fn arrange_with_pins(
             targets.insert(target.order_key.clone(), target);
             rows.push((rank, 1_000 + index, app));
         }
-    } else {
-        for (index, win) in open.iter().enumerate() {
-            if used[index] {
-                continue;
-            }
-            let app = win.to_app();
-            let target = AppTarget {
-                order_key: app.order_key.clone(),
-                hwnd: parse_hwnd(&win.hwnd).map(|h| h.0 as usize),
-                title: friendly_app_title(&win.title, &win.exe),
-                icon: app.icon.clone(),
-                exe_path: (!win.exe.is_empty()).then(|| win.exe.clone()),
-                lnk_path: None,
-                pinned: false,
-                pin_id: None,
-                custom_pin: false,
-            };
-            targets.insert(target.order_key.clone(), target);
-            rows.push((3_000_000 + index, index, app));
+    }
+    for index in 0..open.len() {
+        if used[index] {
+            continue;
         }
+        let group = if group_apps {
+            collect_same_group(index, &open, &mut used)
+        } else {
+            used[index] = true;
+            vec![index]
+        };
+        let (app, hwnds, rep_idx) = build_grouped_app(&group, &open, None, group_apps);
+        let win = &open[rep_idx];
+        let target = AppTarget {
+            order_key: app.order_key.clone(),
+            hwnd: parse_hwnd(&win.hwnd).map(|h| h.0 as usize),
+            hwnds,
+            title: friendly_app_title(&win.title, &win.exe),
+            icon: app.icon.clone(),
+            exe_path: (!win.exe.is_empty()).then(|| win.exe.clone()),
+            lnk_path: None,
+            pinned: false,
+            pin_id: None,
+            custom_pin: false,
+        };
+        targets.insert(target.order_key.clone(), target);
+        rows.push((3_000_000 + index, index, app));
     }
     rows.sort_by_key(|row| (row.0, row.1));
     ArrangeResult {
@@ -317,11 +401,12 @@ pub(crate) fn arrange(
     open: Vec<OpenWindow>,
     custom_pins: &[DockCustomPin],
     unpinned: &[String],
+    group_apps: bool,
 ) -> ArrangeResult {
     let blob = taskband_favorites();
     let pins = pinned_ordered(&blob);
     let buttons = taskbar_buttons();
-    arrange_with_pins(open, pins, &blob, buttons, custom_pins, unpinned)
+    arrange_with_pins(open, pins, &blob, buttons, custom_pins, unpinned, group_apps)
 }
 
 fn take_best(
@@ -409,7 +494,8 @@ fn is_find_exe(path: &str) -> bool {
 
 pub fn parse_task_button(raw: &str) -> TaskLabel {
     let raw = raw.trim();
-    let running = raw.contains("запущен") || raw.to_lowercase().contains("running window");
+    let raw_lower = raw.to_lowercase();
+    let running = raw_lower.contains("запущ") || raw_lower.contains("running window");
     let mut name = raw.to_string();
     for prefix in ["Приложение ", "Application "] {
         if let Some(rest) = name.strip_prefix(prefix) {
@@ -455,6 +541,37 @@ pub fn profile_token(title: &str) -> Option<String> {
     }
 }
 
+fn compact_alnum(s: &str) -> String {
+    s.chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn strip_arch_suffix(stem: &str) -> &str {
+    for suffix in ["_x64", "-x64", "_x86", "-x86", "64", "32"] {
+        if let Some(prefix) = stem.strip_suffix(suffix) {
+            if prefix.chars().count() >= 2 {
+                return prefix;
+            }
+        }
+    }
+    stem
+}
+
+fn has_word(haystack: &str, needle: &str) -> bool {
+    !needle.is_empty()
+        && haystack
+            .split(|ch: char| !ch.is_alphanumeric())
+            .any(|word| word == needle)
+}
+
+fn word_overlap(a: &str, b: &str) -> bool {
+    a.split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| word.chars().count() >= 3)
+        .any(|word| has_word(b, word))
+}
+
 pub fn match_score(label: &str, title: &str, exe: &str) -> i32 {
     let label_l = label.to_lowercase();
     let title_l = title.to_lowercase();
@@ -464,9 +581,21 @@ pub fn match_score(label: &str, title: &str, exe: &str) -> i32 {
         .unwrap_or("")
         .to_lowercase();
     let stem = stem.trim_end_matches(".exe").to_string();
+    let stem_base = strip_arch_suffix(&stem);
+    let label_compact = compact_alnum(&label_l);
+    let stem_compact = compact_alnum(&stem);
     let mut score = 0;
-    if !stem.is_empty() && stem.len() >= 4 && label_l.contains(&stem) {
-        score += 50;
+    if !stem.is_empty()
+        && stem.len() >= 4
+        && (label_l.contains(&stem)
+            || (!stem_compact.is_empty() && label_compact.contains(&stem_compact)))
+    {
+        score += 60;
+    } else if stem_base.chars().count() >= 2 && has_word(&label_l, stem_base) {
+        score += 55;
+    }
+    if (label_l.contains("терминал") || label_l.contains("terminal")) && stem == "windowsterminal" {
+        score += 60;
     }
     if shell_name(&label_l) && stem == "explorer" {
         score += 80;
@@ -476,8 +605,15 @@ pub fn match_score(label: &str, title: &str, exe: &str) -> i32 {
             score += 100;
         }
     }
-    if !label_l.is_empty() && title_l.contains(&label_l) {
-        score += 40;
+    if !label_l.is_empty() && title_l == label_l {
+        score += 70;
+    } else if !label_l.is_empty() && title_l.contains(&label_l) {
+        score += 55;
+    } else if title_l.chars().count() >= 4 && label_l.contains(&title_l) {
+        score += 50;
+    }
+    if word_overlap(&label_l, &title_l) {
+        score += 35;
     }
     if label_l.contains("yandex") && exe.to_lowercase().contains("yandex") {
         score += 20;
@@ -533,6 +669,7 @@ impl Pin {
             active: false,
             launch: self.path.clone(),
             order_key: pin_order_key(&self.id),
+            windows: Vec::new(),
         }
     }
 }
@@ -787,8 +924,9 @@ fn taskbar_buttons() -> Option<Vec<TaskLabel>> {
         let tray = crate::shell::taskbar::find_real_shell_tray_wnd()?;
         let walker = uia.RawViewWalker().ok()?;
         let mut buttons = Vec::new();
+        let mut budget = 1500usize;
         if let Ok(root) = uia.ElementFromHandle(tray) {
-            collect_buttons(&walker, &root, 0, &mut buttons);
+            collect_buttons(&walker, &root, 0, &mut budget, &mut buttons);
         }
         if buttons.is_empty() {
             if let Ok(host) = FindWindowExW(
@@ -798,7 +936,7 @@ fn taskbar_buttons() -> Option<Vec<TaskLabel>> {
                 None,
             ) {
                 if let Ok(root) = uia.ElementFromHandle(host) {
-                    collect_buttons(&walker, &root, 0, &mut buttons);
+                    collect_buttons(&walker, &root, 0, &mut budget, &mut buttons);
                 }
             }
         }
@@ -810,17 +948,22 @@ fn collect_buttons(
     walker: &IUIAutomationTreeWalker,
     element: &IUIAutomationElement,
     depth: u32,
+    budget: &mut usize,
     buttons: &mut Vec<TaskLabel>,
 ) {
-    if depth > 8 || buttons.len() >= 32 {
+    if depth > 14 || buttons.len() >= 64 || *budget == 0 {
         return;
     }
     unsafe {
         let mut child = walker.GetFirstChildElement(element).ok();
         let mut seen = 0u32;
         while let Some(node) = child {
+            if buttons.len() >= 64 || *budget == 0 {
+                break;
+            }
+            *budget -= 1;
             seen += 1;
-            if seen > 80 {
+            if seen > 128 {
                 break;
             }
             let class = node
@@ -835,7 +978,7 @@ fn collect_buttons(
                     }
                 }
             } else {
-                collect_buttons(walker, &node, depth + 1, buttons);
+                collect_buttons(walker, &node, depth + 1, budget, buttons);
             }
             child = walker.GetNextSiblingElement(&node).ok();
         }
@@ -971,7 +1114,7 @@ mod tests {
         ];
 
         let unpinned = vec!["pin:hiddenwinpin".to_string()];
-        let res = super::arrange_with_pins(vec![], win_pins, &[], None, &custom_pins, &unpinned);
+        let res = super::arrange_with_pins(vec![], win_pins, &[], None, &custom_pins, &unpinned, true);
 
         let keys: Vec<&str> = res.apps.iter().map(|a| a.order_key.as_str()).collect();
         assert_eq!(keys, vec!["pin:browser", "pin:custom-mytool"]);
@@ -980,5 +1123,207 @@ mod tests {
         assert!(!res.targets["pin:browser"].custom_pin);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn match_score_handles_terminal_obs_and_sotavpn_names() {
+        assert!(
+            match_score(
+                "Терминал",
+                "PowerShell",
+                r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal\WindowsTerminal.exe"
+            ) >= 50
+        );
+        assert!(
+            match_score(
+                "Windows Terminal",
+                "Administrator: Command Prompt",
+                r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal\WindowsTerminal.exe"
+            ) >= 50
+        );
+        assert!(
+            match_score(
+                "OBS Studio",
+                "OBS 31.0.0 - Profile: Untitled",
+                r"C:\Program Files\obs-studio\bin\64bit\obs64.exe"
+            ) >= 50
+        );
+        assert!(
+            match_score(
+                "SotaConnect",
+                "SotaConnect",
+                r"C:\Program Files\SotaConnect\SotaVPN.exe"
+            ) >= 50
+        );
+        assert!(parse_task_button("Терминал —2 запущенных окна").running);
+        assert!(parse_task_button("OBS Studio — 1 running window").running);
+    }
+
+    #[test]
+    fn arrange_keeps_unmatched_open_windows_and_preserves_button_order_without_duplicates() {
+        let win_pins = vec![super::Pin {
+            id: "Browser".into(),
+            path: r"C:\Fake\Browser.lnk".into(),
+            icon: String::new(),
+            title: "Browser".into(),
+            names: vec!["browser".into()],
+            target: Some(r"C:\Fake\browser.exe".into()),
+            rank: Some(0),
+            custom: false,
+        }];
+        let open = vec![
+            super::OpenWindow {
+                hwnd: "100".into(),
+                title: "Main Page".into(),
+                icon: String::new(),
+                active: false,
+                exe: r"C:\Fake\browser.exe".into(),
+                seen_order: 1,
+            },
+            super::OpenWindow {
+                hwnd: "200".into(),
+                title: "SotaConnect".into(),
+                icon: String::new(),
+                active: false,
+                exe: r"C:\Program Files\SotaConnect\SotaVPN.exe".into(),
+                seen_order: 2,
+            },
+            super::OpenWindow {
+                hwnd: "300".into(),
+                title: "OBS 31.0.0".into(),
+                icon: String::new(),
+                active: false,
+                exe: r"C:\Program Files\obs-studio\bin\64bit\obs64.exe".into(),
+                seen_order: 3,
+            },
+            super::OpenWindow {
+                hwnd: "400".into(),
+                title: "PowerShell".into(),
+                icon: String::new(),
+                active: true,
+                exe: r"C:\Apps\WindowsTerminal.exe".into(),
+                seen_order: 4,
+            },
+            super::OpenWindow {
+                hwnd: "500".into(),
+                title: "Totally Custom App".into(),
+                icon: String::new(),
+                active: false,
+                exe: r"C:\Apps\WeirdBinaryName.exe".into(),
+                seen_order: 5,
+            },
+            super::OpenWindow {
+                hwnd: "600".into(),
+                title: "Search".into(),
+                icon: String::new(),
+                active: false,
+                exe: r"C:\Windows\SystemApps\SearchHost.exe".into(),
+                seen_order: 6,
+            },
+        ];
+        let buttons = Some(vec![
+            super::TaskLabel {
+                name: "Browser".into(),
+                running: true,
+            },
+            super::TaskLabel {
+                name: "Терминал".into(),
+                running: true,
+            },
+            super::TaskLabel {
+                name: "OBS Studio".into(),
+                running: true,
+            },
+            super::TaskLabel {
+                name: "SotaConnect".into(),
+                running: true,
+            },
+        ]);
+
+        let res = super::arrange_with_pins(open, win_pins, &[], buttons, &[], &[], false);
+        let hwnds: Vec<&str> = res.apps.iter().map(|a| a.hwnd.as_str()).collect();
+        assert_eq!(hwnds, vec!["100", "400", "300", "200", "500"]);
+    }
+
+    #[test]
+    fn arrange_groups_windows_by_app_and_profile_when_enabled_and_splits_when_disabled() {
+        let make_open = || {
+            vec![
+                super::OpenWindow {
+                    hwnd: "10".into(),
+                    title: "solidcraft".into(),
+                    icon: String::new(),
+                    active: false,
+                    exe: r"C:\Apps\WindowsTerminal.exe".into(),
+                    seen_order: 3,
+                },
+                super::OpenWindow {
+                    hwnd: "20".into(),
+                    title: "cargo".into(),
+                    icon: String::new(),
+                    active: true,
+                    exe: r"C:\Apps\WindowsTerminal.exe".into(),
+                    seen_order: 1,
+                },
+                super::OpenWindow {
+                    hwnd: "30".into(),
+                    title: "cmd".into(),
+                    icon: String::new(),
+                    active: false,
+                    exe: r"C:\Apps\WindowsTerminal.exe".into(),
+                    seen_order: 2,
+                },
+                super::OpenWindow {
+                    hwnd: "40".into(),
+                    title: "Work, профиль Пользователь — Яндекс Браузер".into(),
+                    icon: String::new(),
+                    active: false,
+                    exe: r"C:\Yandex\browser.exe".into(),
+                    seen_order: 4,
+                },
+                super::OpenWindow {
+                    hwnd: "50".into(),
+                    title: "Docs, профиль Пользователь — Яндекс Браузер".into(),
+                    icon: String::new(),
+                    active: false,
+                    exe: r"C:\Yandex\browser.exe".into(),
+                    seen_order: 5,
+                },
+                super::OpenWindow {
+                    hwnd: "60".into(),
+                    title: "Home, профиль МК — Яндекс Браузер".into(),
+                    icon: String::new(),
+                    active: false,
+                    exe: r"C:\Yandex\browser.exe".into(),
+                    seen_order: 6,
+                },
+            ]
+        };
+
+        let grouped = super::arrange_with_pins(make_open(), vec![], &[], None, &[], &[], true);
+        assert_eq!(grouped.apps.len(), 3);
+
+        let term = &grouped.apps[0];
+        assert_eq!(term.hwnd, "20");
+        assert!(term.active);
+        assert_eq!(term.order_key, r"group:exe:c:\apps\windowsterminal.exe");
+        let term_wins: Vec<&str> = term.windows.iter().map(|w| w.hwnd.as_str()).collect();
+        assert_eq!(term_wins, vec!["20", "30", "10"]);
+        assert_eq!(grouped.targets[&term.order_key].hwnds, vec![20, 30, 10]);
+
+        let yandex_user = &grouped.apps[1];
+        assert_eq!(yandex_user.windows.len(), 2);
+        assert_eq!(
+            yandex_user.windows.iter().map(|w| w.hwnd.as_str()).collect::<Vec<_>>(),
+            vec!["40", "50"]
+        );
+
+        let yandex_mk = &grouped.apps[2];
+        assert_eq!(yandex_mk.windows.len(), 1);
+        assert_eq!(yandex_mk.hwnd, "60");
+
+        let ungrouped = super::arrange_with_pins(make_open(), vec![], &[], None, &[], &[], false);
+        assert_eq!(ungrouped.apps.len(), 6);
+        assert!(ungrouped.apps.iter().all(|a| a.windows.len() == 1));
     }
 }

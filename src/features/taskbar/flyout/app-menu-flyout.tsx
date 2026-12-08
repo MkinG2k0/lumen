@@ -41,6 +41,7 @@ export function AppMenuFlyout({ seq }: { seq: number }) {
     info && (info.canLaunch || info.canRunAsAdmin || info.canOpenLocation),
   );
   const hasPinAction = Boolean(info && (info.pinned || info.canPin));
+  const winCount = info?.windowCount ?? 1;
 
   return (
     <div
@@ -126,14 +127,14 @@ export function AppMenuFlyout({ seq }: { seq: number }) {
                 {info.minimized ? (
                   <MenuItem
                     icon={<RestoreGlyph />}
-                    label="Восстановить"
+                    label={winCount > 1 ? "Восстановить все" : "Восстановить"}
                     onClick={() => run("restore")}
                   />
                 ) : (
                   <>
                     <MenuItem
                       icon={<MinimizeGlyph />}
-                      label="Свернуть"
+                      label={winCount > 1 ? "Свернуть все" : "Свернуть"}
                       onClick={() => run("minimize")}
                     />
                     {info.maximized ? (
@@ -153,7 +154,7 @@ export function AppMenuFlyout({ seq }: { seq: number }) {
                 )}
                 <MenuItem
                   icon={<CloseGlyph />}
-                  label="Закрыть окно"
+                  label={winCount > 1 ? `Закрыть все окна (${winCount})` : "Закрыть окно"}
                   danger
                   onClick={() => run("close")}
                 />

@@ -19,7 +19,10 @@ use super::pins::{
     find_matching_windows_pin_key, hwnd_order_key, make_custom_pin_id, pin_order_key,
     pinned_taskbar_dir,
 };
-use super::tray::{compute_tray_move_order, list_tray, sync_registry_promotion};
+use super::tray::{
+    compute_tray_move_order, invalidate_uia_cache, invoke_uia_tray_action, list_tray,
+    sync_registry_promotion,
+};
 use super::win32::{
     claim_place_seq, com_init, current_lang, focus_window, foreground_covers, hwnd_key,
     net_online, parse_hwnd, place_dock, remembered_logical, show_placed, slide_dock, system_accent,
@@ -120,7 +123,15 @@ pub async fn set_dock(app: AppHandle, value: DockPrefs) -> Result<WindowPrefs, S
     .await??;
     let handle = app.clone();
     let snap_for_sync = snapshot.clone();
-    crate::shell::run_on_main(&app, move || sync(&handle, &snap_for_sync)).await?;
+    crate::shell::run_on_main(&app, move || {
+        sync(&handle, &snap_for_sync);
+        for label in [APPS_LABEL, "main"] {
+            if let Some(win) = handle.get_webview_window(label) {
+                let _ = win.emit("dock-apps-changed", ());
+            }
+        }
+    })
+    .await?;
     Ok(snapshot)
 }
 
@@ -130,9 +141,10 @@ fn dock_snapshot_sync(
     app_order: Vec<String>,
     custom_pins: Vec<DockCustomPin>,
     unpinned: Vec<String>,
+    group_apps: bool,
 ) -> DockSnapshot {
     com_init();
-    let arranged = list_windows(&custom_pins, &unpinned);
+    let arranged = list_windows(&custom_pins, &unpinned, group_apps);
     {
         let mut slot = app_slot().lock().unwrap_or_else(|err| err.into_inner());
         *slot = arranged.targets;
@@ -161,7 +173,7 @@ fn dock_snapshot_sync(
 
 #[tauri::command]
 pub async fn dock_snapshot(state: State<'_, AppState>) -> Result<DockSnapshot, String> {
-    let (visibility, tray_order, app_order, custom_pins, unpinned) = {
+    let (visibility, tray_order, app_order, custom_pins, unpinned, group_apps) = {
         let prefs = guard(&state.prefs);
         (
             prefs.dock_tray_visibility.clone(),
@@ -169,10 +181,18 @@ pub async fn dock_snapshot(state: State<'_, AppState>) -> Result<DockSnapshot, S
             prefs.dock_app_order.clone(),
             prefs.dock_pinned_extra.clone(),
             prefs.dock_unpinned.clone(),
+            prefs.dock.group_apps,
         )
     };
     crate::shell::off_ui(move || {
-        dock_snapshot_sync(visibility, tray_order, app_order, custom_pins, unpinned)
+        dock_snapshot_sync(
+            visibility,
+            tray_order,
+            app_order,
+            custom_pins,
+            unpinned,
+            group_apps,
+        )
     })
     .await
 }
@@ -419,10 +439,16 @@ pub async fn dock_tray_action(app: AppHandle, id: String, action: String) -> Res
             return Ok(());
         };
         let hwnd = HWND(target.hwnd as *mut std::ffi::c_void);
-        unsafe {
-            if !IsWindow(Some(hwnd)).as_bool() || !(0x400..=0xFFFF).contains(&target.callback) {
-                return Ok(());
+        let has_hwnd = target.hwnd != 0
+            && (0x400..=0xFFFF).contains(&target.callback)
+            && unsafe { IsWindow(Some(hwnd)).as_bool() };
+        if !has_hwnd {
+            if let Some(uia_tip) = target.uia_tip.as_deref() {
+                let _ = invoke_uia_tray_action(uia_tip, target.uia_overflow, &action);
             }
+            return Ok(());
+        }
+        unsafe {
             let mut pid = 0u32;
             let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
             if pid != 0 {
@@ -516,6 +542,7 @@ pub async fn dock_tray_move(
             target.uid,
             !hidden,
         );
+        invalidate_uia_cache();
         for label in [TOOLS_LABEL, FLYOUT_LABEL, "main"] {
             if let Some(win) = handle.get_webview_window(label) {
                 let _ = win.emit("dock-tray-changed", ());
@@ -542,15 +569,16 @@ pub async fn dock_apps_reorder(
     crate::shell::off_ui(move || {
         com_init();
         let state = handle.state::<AppState>();
-        let (prev_saved, custom_pins, unpinned) = {
+        let (prev_saved, custom_pins, unpinned, group_apps) = {
             let prefs = guard(&state.prefs);
             (
                 prefs.dock_app_order.clone(),
                 prefs.dock_pinned_extra.clone(),
                 prefs.dock_unpinned.clone(),
+                prefs.dock.group_apps,
             )
         };
-        let arranged = list_windows(&custom_pins, &unpinned);
+        let arranged = list_windows(&custom_pins, &unpinned, group_apps);
         let current_keys: Vec<String> = arranged
             .apps
             .iter()
@@ -597,14 +625,40 @@ pub(crate) fn is_allowed_app_menu_action(action: &str) -> bool {
     )
 }
 
+fn live_target_hwnds(target: &AppTarget) -> Vec<HWND> {
+    let mut out = Vec::new();
+    for &raw in &target.hwnds {
+        if raw != 0 {
+            let hwnd = HWND(raw as *mut std::ffi::c_void);
+            if unsafe { IsWindow(Some(hwnd)).as_bool() } && !out.contains(&hwnd) {
+                out.push(hwnd);
+            }
+        }
+    }
+    if out.is_empty() {
+        if let Some(raw) = target.hwnd {
+            if raw != 0 {
+                let hwnd = HWND(raw as *mut std::ffi::c_void);
+                if unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                    out.push(hwnd);
+                }
+            }
+        }
+    }
+    out
+}
+
 fn build_app_menu_info(target: &AppTarget) -> DockAppMenuInfo {
-    let live_hwnd = target
+    let live_hwnds = live_target_hwnds(target);
+    let primary_hwnd = target
         .hwnd
         .map(|raw| HWND(raw as *mut std::ffi::c_void))
-        .filter(|hwnd| unsafe { IsWindow(Some(*hwnd)).as_bool() });
-    let running = live_hwnd.is_some();
-    let minimized = live_hwnd.is_some_and(|hwnd| unsafe { IsIconic(hwnd).as_bool() });
-    let maximized = live_hwnd.is_some_and(|hwnd| unsafe { IsZoomed(hwnd).as_bool() });
+        .filter(|hwnd| unsafe { IsWindow(Some(*hwnd)).as_bool() })
+        .or_else(|| live_hwnds.first().copied());
+    let running = !live_hwnds.is_empty();
+    let minimized =
+        running && live_hwnds.iter().all(|hwnd| unsafe { IsIconic(*hwnd).as_bool() });
+    let maximized = primary_hwnd.is_some_and(|hwnd| unsafe { IsZoomed(hwnd).as_bool() });
 
     let exe_ok = target
         .exe_path
@@ -627,17 +681,22 @@ fn build_app_menu_info(target: &AppTarget) -> DockAppMenuInfo {
         can_run_as_admin: lnk_ok || exe_ok,
         can_open_location: exe_ok || lnk_ok,
         can_pin: !target.pinned && exe_ok,
+        window_count: live_hwnds.len(),
     }
 }
 
 fn refresh_app_targets_for(app: &AppHandle) {
     com_init();
-    let (custom_pins, unpinned) = {
+    let (custom_pins, unpinned, group_apps) = {
         let state = app.state::<AppState>();
         let prefs = guard(&state.prefs);
-        (prefs.dock_pinned_extra.clone(), prefs.dock_unpinned.clone())
+        (
+            prefs.dock_pinned_extra.clone(),
+            prefs.dock_unpinned.clone(),
+            prefs.dock.group_apps,
+        )
     };
-    let arranged = list_windows(&custom_pins, &unpinned);
+    let arranged = list_windows(&custom_pins, &unpinned, group_apps);
     let mut slot = app_slot().lock().unwrap_or_else(|err| err.into_inner());
     *slot = arranged.targets;
 }
@@ -787,28 +846,38 @@ pub async fn dock_app_menu_action(
                     .map_err(|_| "Не удалось открыть Проводник".to_string())?;
             }
             "minimize" | "restore" | "maximize" | "close" => {
-                let Some(raw) = target.hwnd else {
+                let hwnds = live_target_hwnds(&target);
+                if hwnds.is_empty() {
                     return Ok(());
-                };
-                let hwnd = HWND(raw as *mut std::ffi::c_void);
+                }
+                let primary = target
+                    .hwnd
+                    .map(|raw| HWND(raw as *mut std::ffi::c_void))
+                    .filter(|hwnd| unsafe { IsWindow(Some(*hwnd)).as_bool() })
+                    .unwrap_or(hwnds[0]);
                 unsafe {
-                    if !IsWindow(Some(hwnd)).as_bool() {
-                        return Ok(());
-                    }
                     match action.as_str() {
                         "minimize" => {
-                            let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
+                            for hwnd in hwnds {
+                                let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
+                            }
                         }
                         "restore" => {
-                            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
-                            focus_window(hwnd);
+                            for &hwnd in &hwnds {
+                                if IsIconic(hwnd).as_bool() {
+                                    let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+                                }
+                            }
+                            focus_window(primary);
                         }
                         "maximize" => {
-                            let _ = ShowWindowAsync(hwnd, SW_MAXIMIZE);
-                            focus_window(hwnd);
+                            let _ = ShowWindowAsync(primary, SW_MAXIMIZE);
+                            focus_window(primary);
                         }
                         "close" => {
-                            let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                            for hwnd in hwnds {
+                                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                            }
                             emit_changed();
                         }
                         _ => {}

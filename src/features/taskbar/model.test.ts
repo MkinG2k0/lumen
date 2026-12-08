@@ -87,6 +87,7 @@ describe("dock prefs", () => {
       trayHidden: true,
       blur: false,
       minimizeActive: false,
+      groupApps: false,
       overFullscreen: true,
       accentSystem: false,
     });
@@ -102,6 +103,7 @@ describe("dock prefs", () => {
       trayHidden: true,
       blur: false,
       minimizeActive: false,
+      groupApps: false,
       overFullscreen: true,
       accentSystem: false,
     });
@@ -171,6 +173,7 @@ const LIVE_SETTINGS: [keyof DockPrefs, DockPrefs[keyof DockPrefs]][] = [
   ["trayHidden", true],
   ["minimizeActive", false],
   ["preview", false],
+  ["groupApps", false],
   ["overFullscreen", true],
   ["autoHide", true],
   ["showMs", 480],

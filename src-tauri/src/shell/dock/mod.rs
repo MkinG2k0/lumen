@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
 pub(crate) use icons::icon_at;
@@ -33,6 +33,14 @@ pub(crate) use win32::{parent_pid, process_path};
 use crate::core::models::{DockPrefs, WindowPrefs};
 use layout::dock_visible;
 use win32::{arm_hotzone, place_dock, remembered_size, settle, show_placed};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DockAppWindow {
+    pub hwnd: String,
+    pub title: String,
+    pub active: bool,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,9 +52,12 @@ pub struct DockApp {
     /// Ярлык закреплённой кнопки без открытого окна.
     #[serde(default)]
     pub launch: String,
-    /// Устойчивый ключ для порядка кнопок (`pin:<id>` или `hwnd:<id>`).
+    /// Устойчивый ключ для порядка кнопок (`pin:<id>`, `group:<key>` или `hwnd:<id>`).
     #[serde(default)]
     pub order_key: String,
+    /// Все окна в группе (в порядке открытия).
+    #[serde(default)]
+    pub windows: Vec<DockAppWindow>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -72,6 +83,8 @@ pub struct DockAppMenuInfo {
     pub can_run_as_admin: bool,
     pub can_open_location: bool,
     pub can_pin: bool,
+    #[serde(default)]
+    pub window_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -182,6 +195,8 @@ pub(crate) struct TrayTarget {
     pub(crate) pref_key: String,
     pub(crate) guid: Option<String>,
     pub(crate) exe_path: Option<String>,
+    pub(crate) uia_tip: Option<String>,
+    pub(crate) uia_overflow: bool,
 }
 
 pub(crate) fn tray_slot() -> &'static Mutex<HashMap<String, TrayTarget>> {
@@ -193,6 +208,7 @@ pub(crate) fn tray_slot() -> &'static Mutex<HashMap<String, TrayTarget>> {
 pub(crate) struct AppTarget {
     pub(crate) order_key: String,
     pub(crate) hwnd: Option<usize>,
+    pub(crate) hwnds: Vec<usize>,
     pub(crate) title: String,
     pub(crate) icon: String,
     pub(crate) exe_path: Option<String>,

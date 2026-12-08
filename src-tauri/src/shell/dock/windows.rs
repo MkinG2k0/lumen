@@ -1,19 +1,19 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 
 use windows::core::BOOL;
-use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetLastActivePopup, GetWindow,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, GA_ROOTOWNER, GWL_EXSTYLE, GW_OWNER, WINDOW_EX_STYLE, WS_EX_APPWINDOW,
-    WS_EX_TOOLWINDOW,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    GWL_EXSTYLE, GW_OWNER, WINDOW_EX_STYLE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
-use super::icons::{cached_icon, is_frame_host, window_icon};
+use super::icons::{cached_icon, hosted_exe, is_frame_host, window_icon};
 use super::pins::{arrange, ArrangeResult, OpenWindow};
 use super::profiles::with_profile_badge;
-use super::win32::{hwnd_key, process_path};
+use super::win32::{hwnd_key, process_path, window_rect};
 use super::DockApp;
 use crate::core::models::DockCustomPin;
 
@@ -95,7 +95,32 @@ pub(crate) fn reorder_app_order(
     next_saved
 }
 
-pub(crate) fn list_windows(custom_pins: &[DockCustomPin], unpinned: &[String]) -> ArrangeResult {
+fn window_seen_store() -> &'static Mutex<(u64, HashMap<String, u64>)> {
+    static STORE: OnceLock<Mutex<(u64, HashMap<String, u64>)>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new((0, HashMap::new())))
+}
+
+fn assign_seen_orders(open: &mut [OpenWindow]) {
+    let mut guard = window_seen_store()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let (seq, map) = &mut *guard;
+    let live: HashSet<String> = open.iter().map(|w| w.hwnd.clone()).collect();
+    map.retain(|k, _| live.contains(k));
+    for win in open.iter_mut() {
+        let order = *map.entry(win.hwnd.clone()).or_insert_with(|| {
+            *seq += 1;
+            *seq
+        });
+        win.seen_order = order;
+    }
+}
+
+pub(crate) fn list_windows(
+    custom_pins: &[DockCustomPin],
+    unpinned: &[String],
+    group_apps: bool,
+) -> ArrangeResult {
     let mut found: Vec<HWND> = Vec::new();
     unsafe {
         let _ = EnumWindows(
@@ -107,7 +132,7 @@ pub(crate) fn list_windows(custom_pins: &[DockCustomPin], unpinned: &[String]) -
     let mine = std::process::id();
     let mut open = Vec::new();
     for hwnd in found {
-        if open.len() >= 64 {
+        if open.len() >= 128 {
             break;
         }
         let mut pid = 0u32;
@@ -121,7 +146,12 @@ pub(crate) fn list_windows(custom_pins: &[DockCustomPin], unpinned: &[String]) -
         if title.trim().is_empty() {
             continue;
         }
-        let path = process_path(pid).unwrap_or_default();
+        let mut path = process_path(pid).unwrap_or_default();
+        if is_frame_host(&path) {
+            if let Some(hosted) = hosted_exe(hwnd, pid) {
+                path = hosted;
+            }
+        }
         let key = if path.is_empty() || is_frame_host(&path) {
             format!("{pid}:{}", hwnd_key(hwnd))
         } else {
@@ -135,14 +165,18 @@ pub(crate) fn list_windows(custom_pins: &[DockCustomPin], unpinned: &[String]) -
             icon,
             active: hwnd == foreground,
             exe: path,
+            seen_order: 0,
         });
     }
-    arrange(open, custom_pins, unpinned)
+    assign_seen_orders(&mut open);
+    arrange(open, custom_pins, unpinned, group_apps)
 }
 
 unsafe extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let found = unsafe { &mut *(lparam.0 as *mut Vec<HWND>) };
-    if found.len() < 512 {
+    if found.len() < 2048
+        && unsafe { IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() }
+    {
         found.push(hwnd);
     }
     BOOL(1)
@@ -153,16 +187,32 @@ pub(crate) fn task_window_flags(visible: bool, iconic: bool, tool: bool, appwind
     (visible || iconic) && (!tool || appwindow)
 }
 
+pub(crate) fn is_taskbar_style(
+    visible: bool,
+    iconic: bool,
+    tool: bool,
+    appwindow: bool,
+    noactivate: bool,
+    owned: bool,
+) -> bool {
+    task_window_flags(visible, iconic, tool, appwindow) && (appwindow || (!noactivate && !owned))
+}
+
 pub(crate) fn is_task_window(hwnd: HWND) -> bool {
     unsafe {
         let iconic = IsIconic(hwnd).as_bool();
         let visible = IsWindowVisible(hwnd).as_bool();
         let ex = WINDOW_EX_STYLE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32);
-        if !task_window_flags(
+        let owned = GetWindow(hwnd, GW_OWNER)
+            .ok()
+            .is_some_and(|owner| !owner.0.is_null());
+        if !is_taskbar_style(
             visible,
             iconic,
             ex.contains(WS_EX_TOOLWINDOW),
             ex.contains(WS_EX_APPWINDOW),
+            ex.contains(WS_EX_NOACTIVATE),
+            owned,
         ) {
             return false;
         }
@@ -180,15 +230,13 @@ pub(crate) fn is_task_window(hwnd: HWND) -> bool {
         {
             return false;
         }
-        // Панель задач не показывает чужое окно: у ClickMate есть владелец.
-        let owned = GetWindow(hwnd, GW_OWNER)
-            .ok()
-            .is_some_and(|owner| !owner.0.is_null());
-        if owned && !ex.contains(WS_EX_APPWINDOW) {
-            return false;
-        }
-        if !is_listed_root(hwnd) {
-            return false;
+        if !iconic {
+            let mut rect = RECT::default();
+            if window_rect(hwnd, &mut rect).is_ok()
+                && (rect.right <= rect.left || rect.bottom <= rect.top)
+            {
+                return false;
+            }
         }
         !is_shell_class(&class_name(hwnd))
     }
@@ -202,30 +250,14 @@ pub(crate) fn is_shell_class(class: &str) -> bool {
             | "Shell_TrayWnd"
             | "Shell_SecondaryTrayWnd"
             | "NotifyIconOverflowWindow"
+            | "TopLevelWindowForOverflowXamlIsland"
+            | "Shell_InputSwitchTopLevelWindow"
+            | "MultitaskingViewFrame"
+            | "ForegroundStaging"
+            | "TaskListThumbnailWnd"
             | "Dwm"
+            | "Windows.UI.Core.CoreWindow"
     )
-}
-
-/// Корень, который Alt+Tab и панель задач считают одним окном.
-pub(crate) fn is_listed_root(hwnd: HWND) -> bool {
-    unsafe {
-        let mut walk = GetAncestor(hwnd, GA_ROOTOWNER);
-        if walk.0.is_null() {
-            walk = hwnd;
-        }
-        for _ in 0..8 {
-            let popup = GetLastActivePopup(walk);
-            if popup.0.is_null() || popup == walk {
-                break;
-            }
-            if IsWindowVisible(popup).as_bool() {
-                walk = popup;
-                break;
-            }
-            walk = popup;
-        }
-        walk == hwnd
-    }
 }
 
 pub(crate) fn window_text(hwnd: HWND) -> String {
@@ -252,7 +284,7 @@ pub(crate) fn class_name(hwnd: HWND) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_order, reorder_app_order, task_window_flags};
+    use super::{apply_order, is_shell_class, is_taskbar_style, reorder_app_order, task_window_flags};
     use crate::shell::dock::DockApp;
 
     fn app(hwnd: &str) -> DockApp {
@@ -263,6 +295,7 @@ mod tests {
             active: false,
             launch: String::new(),
             order_key: format!("hwnd:{hwnd}"),
+            windows: Vec::new(),
         }
     }
 
@@ -278,6 +311,7 @@ mod tests {
                 String::new()
             },
             order_key: format!("pin:{}", pin_id.to_ascii_lowercase()),
+            windows: Vec::new(),
         }
     }
 
@@ -358,5 +392,39 @@ mod tests {
         assert!(task_window_flags(true, false, true, true));
         assert!(!task_window_flags(true, false, true, false));
         assert!(!task_window_flags(false, false, false, false));
+    }
+
+    #[test]
+    fn taskbar_style_filters_tool_noactivate_and_owned_unless_appwindow() {
+        assert!(is_taskbar_style(true, false, false, false, false, false));
+        assert!(is_taskbar_style(false, true, false, false, false, false));
+        assert!(!is_taskbar_style(false, false, false, false, false, false));
+        assert!(!is_taskbar_style(true, false, true, false, false, false));
+        assert!(!is_taskbar_style(true, false, false, false, true, false));
+        assert!(!is_taskbar_style(true, false, false, false, false, true));
+        assert!(is_taskbar_style(true, false, false, true, false, true));
+        assert!(is_taskbar_style(true, false, true, true, false, false));
+    }
+
+    #[test]
+    fn shell_class_filters_windows_11_system_overlays() {
+        for cls in [
+            "Progman",
+            "WorkerW",
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "NotifyIconOverflowWindow",
+            "TopLevelWindowForOverflowXamlIsland",
+            "Shell_InputSwitchTopLevelWindow",
+            "MultitaskingViewFrame",
+            "ForegroundStaging",
+            "TaskListThumbnailWnd",
+            "Dwm",
+            "Windows.UI.Core.CoreWindow",
+        ] {
+            assert!(is_shell_class(cls), "{cls} should be filtered");
+        }
+        assert!(!is_shell_class("CASCADIA_HOSTING_WINDOW_CLASS"));
+        assert!(!is_shell_class("Qt672QWindowIcon"));
     }
 }

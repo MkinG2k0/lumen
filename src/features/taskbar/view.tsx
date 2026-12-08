@@ -60,10 +60,14 @@ export function TaskbarView({
     const unlisten = listen("dock-tray-changed", () => {
       if (!stop) tick();
     });
+    const unlistenApps = listen("dock-apps-changed", () => {
+      if (!stop) tick();
+    });
     return () => {
       stop = true;
       window.clearInterval(id);
       void unlisten.then((drop) => drop());
+      void unlistenApps.then((drop) => drop());
     };
   }, []);
 
@@ -264,6 +268,11 @@ export function TaskbarView({
           label="Превью окон при наведении"
           on={dock.preview}
           onToggle={() => set({ preview: !dock.preview })}
+        />
+        <Flag
+          label="Группировать окна по приложениям"
+          on={dock.groupApps}
+          onToggle={() => set({ groupApps: !dock.groupApps })}
         />
         <Flag
           label="Поверх полноэкранных"

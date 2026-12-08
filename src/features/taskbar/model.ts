@@ -1,5 +1,6 @@
 import type {
   DockApp,
+  DockAppWindow,
   DockEdge,
   DockLive,
   DockPrefs,
@@ -12,6 +13,7 @@ import { isDockThemeId, sanitizeDockThemeColors } from "./themes";
 
 export type {
   DockApp,
+  DockAppWindow,
   DockEdge,
   DockLive,
   DockPrefs,
@@ -45,6 +47,7 @@ export function defaultDock(): DockPrefs {
     trayHidden: false,
     minimizeActive: true,
     preview: true,
+    groupApps: true,
     overFullscreen: false,
     autoHide: false,
     showMs: 200,
@@ -88,6 +91,7 @@ export function clampDock(value: Partial<DockPrefs>): DockPrefs {
   next.labelLen = clamp(Math.round(Number.isFinite(next.labelLen) ? next.labelLen : 18), 1, 200);
   next.autoHide = Boolean(next.autoHide);
   next.preview = Boolean(next.preview);
+  next.groupApps = Boolean(next.groupApps);
   next.showMs = clamp(Math.round(Number.isFinite(next.showMs) ? next.showMs : 200), 0, 10000);
   next.hideMs = clamp(Math.round(Number.isFinite(next.hideMs) ? next.hideMs : 200), 0, 10000);
   next.revealZone = clamp(Math.round(Number.isFinite(next.revealZone) ? next.revealZone : 32), 1, 1000);

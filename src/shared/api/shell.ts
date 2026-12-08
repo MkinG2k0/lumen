@@ -5,6 +5,7 @@ import type {
   ClipboardLayout,
   DockAppMenuAction,
   DockAppMenuInfo,
+  DockAppWindow,
   DockBtDevice,
   DockFlyoutKind,
   DockLangItem,
@@ -171,6 +172,7 @@ export const shellApi = {
           canRunAsAdmin: true,
           canOpenLocation: true,
           canPin: false,
+          windowCount: 1,
         }),
   dockAppMenuAction: (key: string, action: DockAppMenuAction) =>
     desktop() ? call<void>("dock_app_menu_action", { key, action }) : Promise.resolve(),
@@ -195,10 +197,25 @@ export const shellApi = {
     desktop() ? call<DockFlyoutKind | null>("dock_flyout_state") : Promise.resolve(null),
   dockOpenSettings: (uri: string) =>
     desktop() ? call<void>("dock_open_settings", { uri }) : Promise.resolve(),
-  dockPreviewShow: (hwnd: string, title: string, anchorX: number, anchorY: number) =>
+  dockPreviewShow: (
+    hwnd: string,
+    title: string,
+    anchorX: number,
+    anchorY: number,
+    windows?: DockAppWindow[],
+    options?: { force?: boolean; toggle?: boolean },
+  ) =>
     desktop()
-      ? call<void>("dock_preview_show", { hwnd, title, anchorX, anchorY })
-      : Promise.resolve(),
+      ? call<boolean>("dock_preview_show", {
+          hwnd,
+          title,
+          anchorX,
+          anchorY,
+          windows: windows ?? null,
+          force: options?.force ?? false,
+          toggle: options?.toggle ?? false,
+        })
+      : Promise.resolve(false),
   dockPreviewHide: (delayMs = 0) =>
     desktop() ? call<void>("dock_preview_hide", { delayMs }) : Promise.resolve(),
   dockLangList: () =>

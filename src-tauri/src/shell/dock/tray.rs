@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use windows::core::{w, BOOL, GUID, PCWSTR, PWSTR};
+use windows::core::{w, BOOL, GUID, Interface, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
 };
-use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -20,10 +20,15 @@ use windows::Win32::System::Memory::{
 };
 use windows::Win32::System::Registry::{
     RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ, REG_VALUE_TYPE,
+    HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_BINARY, REG_DWORD, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ,
+};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationElement3,
+    IUIAutomationInvokePattern, IUIAutomationTreeWalker, UIA_ButtonControlTypeId,
+    UIA_InvokePatternId,
 };
 use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -36,8 +41,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use super::icons::{bgra_png, disc_icon, sharp_tray_icon, tray_hicon_png};
-use super::win32::{hwnd_key, process_path, send_timeout};
+use super::icons::{
+    bgra_png, disc_icon, file_icon_cached, png_data_url, sharp_tray_icon, tray_hicon_png,
+};
+use super::win32::{com_init, hwnd_key, process_path, send_timeout};
 use super::windows::class_name;
 use super::{DockTray, TrayTarget};
 
@@ -88,10 +95,28 @@ pub(crate) struct TrayEntry {
     pub(crate) exe_path: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct RegistryTrayMeta {
+    pub(crate) subkey: String,
+    pub(crate) tip: String,
+    pub(crate) exe_path: Option<String>,
+    pub(crate) guid: Option<String>,
+    pub(crate) uid: Option<u32>,
+    pub(crate) promoted: bool,
+    pub(crate) snapshot_png: Option<String>,
+}
+
 #[derive(Default, Debug)]
 pub(crate) struct PromotionTable {
     by_guid: HashMap<String, bool>,
     by_exe_uid: HashMap<(String, u32), bool>,
+    entries: Vec<RegistryTrayMeta>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UiaTrayIcon {
+    pub(crate) tip: String,
+    pub(crate) in_overflow: bool,
 }
 
 impl PromotionTable {
@@ -108,6 +133,89 @@ impl PromotionTable {
         }
         false
     }
+
+    pub(crate) fn match_meta(&self, tip: &str, in_overflow: bool) -> Option<&RegistryTrayMeta> {
+        let norm_tip = normalize_tip(tip);
+        if norm_tip.is_empty() {
+            return None;
+        }
+        let tip_first_line = tip.lines().next().map(normalize_tip).unwrap_or_default();
+        let tip_compact = compact_alnum(&norm_tip);
+        let tip_first_word = norm_tip
+            .split(|c: char| !c.is_alphanumeric())
+            .find(|w| w.chars().count() >= 3)
+            .unwrap_or("");
+
+        let mut best: Option<(i32, &RegistryTrayMeta)> = None;
+        for meta in &self.entries {
+            let mut base = 0i32;
+            let meta_tip = normalize_tip(&meta.tip);
+            if !meta_tip.is_empty() {
+                if meta_tip == norm_tip {
+                    base = base.max(200);
+                } else if (!tip_first_line.is_empty()
+                    && (meta_tip == tip_first_line
+                        || meta_tip.starts_with(&tip_first_line)
+                        || tip_first_line.starts_with(&meta_tip)))
+                    || (meta_tip.chars().count() >= 4
+                        && (norm_tip.starts_with(&meta_tip) || meta_tip.starts_with(&norm_tip)))
+                {
+                    base = base.max(140);
+                }
+            }
+            if let Some(exe) = meta.exe_path.as_deref() {
+                let path = std::path::Path::new(exe);
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let parent = path
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let stem_compact = compact_alnum(&stem);
+                let parent_compact = compact_alnum(&parent);
+                if stem.len() >= 3
+                    && (norm_tip.contains(&stem)
+                        || (!stem_compact.is_empty() && tip_compact.contains(&stem_compact)))
+                {
+                    base = base.max(120);
+                } else if parent.len() >= 3
+                    && (norm_tip.contains(&parent)
+                        || (!parent_compact.is_empty() && tip_compact.contains(&parent_compact)))
+                {
+                    base = base.max(100);
+                } else if !tip_first_word.is_empty()
+                    && (stem.contains(tip_first_word) || parent.contains(tip_first_word))
+                {
+                    base = base.max(80);
+                }
+            }
+            if base == 0 {
+                continue;
+            }
+            if meta.snapshot_png.is_some() {
+                base += 15;
+            }
+            if meta.promoted == !in_overflow {
+                base += 10;
+            }
+            if meta
+                .exe_path
+                .as_deref()
+                .is_some_and(|p| std::path::Path::new(p).exists())
+            {
+                base += 20;
+            }
+            if best.is_none_or(|(score, _)| base > score) {
+                best = Some((base, meta));
+            }
+        }
+        best.map(|(_, meta)| meta)
+    }
 }
 
 static PROXY_GATE: Mutex<()> = Mutex::new(());
@@ -123,6 +231,35 @@ fn tray_store() -> &'static Mutex<Vec<TrayEntry>> {
 fn promotion_cache() -> &'static Mutex<Option<(Instant, PromotionTable)>> {
     static CACHE: OnceLock<Mutex<Option<(Instant, PromotionTable)>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn uia_tray_cache() -> &'static Mutex<Option<(Instant, Vec<UiaTrayIcon>)>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<UiaTrayIcon>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+pub(crate) fn invalidate_uia_cache() {
+    if let Ok(mut guard) = uia_tray_cache().lock() {
+        *guard = None;
+    }
+}
+
+fn last_broadcast_slot() -> &'static Mutex<Option<Instant>> {
+    static SLOT: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn record_broadcast() {
+    if let Ok(mut guard) = last_broadcast_slot().lock() {
+        *guard = Some(Instant::now());
+    }
+}
+
+fn can_rebroadcast() -> bool {
+    last_broadcast_slot()
+        .lock()
+        .ok()
+        .is_some_and(|guard| guard.is_none_or(|at| at.elapsed() >= Duration::from_secs(10)))
 }
 
 pub(crate) fn ensure_started() {
@@ -212,11 +349,21 @@ fn run_proxy_loop(ready_tx: mpsc::SyncSender<isize>) {
         }
 
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, None);
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
         PROXY_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
         let _ = SetTimer(Some(hwnd), 1, 2000, None);
         let _ = ready_tx.send(hwnd.0 as isize);
 
         if taskbar_created != 0 {
+            record_broadcast();
             let _ = SendNotifyMessageW(HWND_BROADCAST, taskbar_created, WPARAM(0), LPARAM(0));
         }
 
@@ -250,6 +397,11 @@ unsafe extern "system" fn proxy_wnd_proc(
                         0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                     );
+                    let tc = TASKBAR_CREATED_MSG.load(Ordering::SeqCst);
+                    if tc != 0 && can_rebroadcast() {
+                        record_broadcast();
+                        let _ = SendNotifyMessageW(HWND_BROADCAST, tc, WPARAM(0), LPARAM(0));
+                    }
                 }
                 let current_real = crate::shell::taskbar::find_real_shell_tray_wnd()
                     .map(|h| h.0 as isize)
@@ -259,6 +411,7 @@ unsafe extern "system" fn proxy_wnd_proc(
                     if prev != current_real {
                         let tc = TASKBAR_CREATED_MSG.load(Ordering::SeqCst);
                         if tc != 0 {
+                            record_broadcast();
                             let _ = SendNotifyMessageW(HWND_BROADCAST, tc, WPARAM(0), LPARAM(0));
                         }
                     }
@@ -543,6 +696,29 @@ fn normalize_path(path: &str) -> String {
     path.trim().replace('/', "\\").to_ascii_lowercase()
 }
 
+pub(crate) fn normalize_tip(raw: &str) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn compact_alnum(raw: &str) -> String {
+    raw.chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    hash
+}
+
 pub(crate) fn parse_braced_guid(raw: &str) -> Option<GUID> {
     let trimmed = raw.trim().trim_start_matches('{').trim_end_matches('}');
     let parts: Vec<&str> = trimmed.split('-').collect();
@@ -666,6 +842,43 @@ fn reg_read_dword(hkey: HKEY, name: &str) -> Option<u32> {
     Some(u32::from_le_bytes(buf))
 }
 
+fn reg_read_binary_png(hkey: HKEY, name: &str) -> Option<String> {
+    let value_name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut kind = REG_VALUE_TYPE(0);
+    let mut size = 0u32;
+    let probe = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(value_name.as_ptr()),
+            None,
+            Some(&mut kind),
+            None,
+            Some(&mut size),
+        )
+        .is_ok()
+    };
+    if !probe || kind != REG_BINARY || !(8..=131_072).contains(&size) {
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    let ok = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(value_name.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(buf.as_mut_ptr()),
+            Some(&mut size),
+        )
+        .is_ok()
+    };
+    if !ok || kind != REG_BINARY {
+        return None;
+    }
+    let len = (size as usize).min(buf.len());
+    png_data_url(&buf[..len])
+}
+
 fn load_promotion_table() -> PromotionTable {
     let mut table = PromotionTable::default();
     let root_name: Vec<u16> = "Control Panel\\NotifyIconSettings\0".encode_utf16().collect();
@@ -701,24 +914,34 @@ fn load_promotion_table() -> PromotionTable {
                 break;
             }
             let subkey_name = &name_buf[..(name_len as usize).min(name_buf.len() - 1)];
+            let subkey = String::from_utf16_lossy(subkey_name);
             let mut sub_z = Vec::with_capacity(subkey_name.len() + 1);
             sub_z.extend_from_slice(subkey_name);
             sub_z.push(0);
             let mut sub = HKEY::default();
             if RegOpenKeyExW(root, PCWSTR(sub_z.as_ptr()), Some(0), KEY_READ, &mut sub).is_ok() {
                 let promoted = reg_read_dword(sub, "IsPromoted").is_some_and(|v| v != 0);
-                if let Some(guid) = reg_read_string(sub, "IconGuid") {
-                    table
-                        .by_guid
-                        .insert(guid.to_ascii_lowercase(), promoted);
+                let guid = reg_read_string(sub, "IconGuid");
+                let exe_raw = reg_read_string(sub, "ExecutablePath");
+                let exe_path = exe_raw.as_deref().map(resolve_known_folder_path);
+                let uid = reg_read_dword(sub, "UID");
+                let tip = reg_read_string(sub, "InitialTooltip").unwrap_or_default();
+                let snapshot_png = reg_read_binary_png(sub, "IconSnapshot");
+                if let Some(ref g) = guid {
+                    table.by_guid.insert(g.to_ascii_lowercase(), promoted);
                 }
-                if let (Some(exe), Some(uid)) = (
-                    reg_read_string(sub, "ExecutablePath"),
-                    reg_read_dword(sub, "UID"),
-                ) {
-                    let resolved = resolve_known_folder_path(&exe);
-                    table.by_exe_uid.insert((resolved, uid), promoted);
+                if let (Some(resolved), Some(u)) = (exe_path.as_deref(), uid) {
+                    table.by_exe_uid.insert((resolved.to_string(), u), promoted);
                 }
+                table.entries.push(RegistryTrayMeta {
+                    subkey,
+                    tip,
+                    exe_path,
+                    guid,
+                    uid,
+                    promoted,
+                    snapshot_png,
+                });
                 let _ = RegCloseKey(sub);
             }
         }
@@ -937,6 +1160,580 @@ pub(crate) fn sync_registry_promotion(
     }
 }
 
+const MAX_TRAY_ITEMS: usize = 64;
+
+fn walk_uia_tray_container(
+    walker: &IUIAutomationTreeWalker,
+    element: &IUIAutomationElement,
+    in_overflow: bool,
+    depth: u32,
+    max_depth: u32,
+    budget: &mut usize,
+    out: &mut Vec<UiaTrayIcon>,
+) {
+    if depth > max_depth || *budget == 0 || out.len() >= MAX_TRAY_ITEMS {
+        return;
+    }
+    unsafe {
+        let mut child = walker.GetFirstChildElement(element).ok();
+        let mut seen = 0u32;
+        while let Some(node) = child {
+            if *budget == 0 || out.len() >= MAX_TRAY_ITEMS {
+                break;
+            }
+            *budget -= 1;
+            seen += 1;
+            if seen > 128 {
+                break;
+            }
+            let class = node
+                .CurrentClassName()
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            if !in_overflow && class == "Taskbar.TaskListButtonAutomationPeer" {
+                child = walker.GetNextSiblingElement(&node).ok();
+                continue;
+            }
+            let auto_id = node
+                .CurrentAutomationId()
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            let ctrl_type = node.CurrentControlType().map(|v| v.0).unwrap_or(0);
+            let is_notify = auto_id == "NotifyItemIcon"
+                || (in_overflow
+                    && ctrl_type == UIA_ButtonControlTypeId.0
+                    && matches!(class.as_str(), "SystemTray.NormalButton" | "Button"));
+            if is_notify {
+                if let Ok(name) = node.CurrentName() {
+                    let tip = name.to_string().trim().to_string();
+                    if !tip.is_empty() {
+                        out.push(UiaTrayIcon { tip, in_overflow });
+                    }
+                }
+            } else {
+                walk_uia_tray_container(
+                    walker,
+                    &node,
+                    in_overflow,
+                    depth + 1,
+                    max_depth,
+                    budget,
+                    out,
+                );
+            }
+            child = walker.GetNextSiblingElement(&node).ok();
+        }
+    }
+}
+
+fn collect_uia_from_hwnd(
+    uia: &IUIAutomation,
+    walker: &IUIAutomationTreeWalker,
+    root_hwnd: HWND,
+    in_overflow: bool,
+    max_depth: u32,
+    max_budget: usize,
+    out: &mut Vec<UiaTrayIcon>,
+) {
+    let start_len = out.len();
+    let mut budget = max_budget;
+    unsafe {
+        if let Ok(root) = uia.ElementFromHandle(root_hwnd) {
+            walk_uia_tray_container(walker, &root, in_overflow, 0, max_depth, &mut budget, out);
+        }
+        if out.len() == start_len {
+            if let Ok(bridge) = FindWindowExW(
+                Some(root_hwnd),
+                None,
+                w!("Windows.UI.Composition.DesktopWindowContentBridge"),
+                None,
+            ) {
+                if !bridge.0.is_null() {
+                    if let Ok(root) = uia.ElementFromHandle(bridge) {
+                        let mut bridge_budget = max_budget;
+                        walk_uia_tray_container(
+                            walker,
+                            &root,
+                            in_overflow,
+                            0,
+                            max_depth,
+                            &mut bridge_budget,
+                            out,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn collect_uia_tray_icons_live() -> Vec<UiaTrayIcon> {
+    com_init();
+    let mut raw = Vec::new();
+    unsafe {
+        let Ok(uia) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_ALL) else {
+            return raw;
+        };
+        let Ok(walker) = uia.RawViewWalker() else {
+            return raw;
+        };
+        if let Ok(overflow) = FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None) {
+            if !overflow.0.is_null() {
+                collect_uia_from_hwnd(&uia, &walker, overflow, true, 14, 1000, &mut raw);
+            }
+        }
+        if let Some(tray) = crate::shell::taskbar::find_real_shell_tray_wnd() {
+            collect_uia_from_hwnd(&uia, &walker, tray, false, 16, 1500, &mut raw);
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut deduped = Vec::with_capacity(raw.len());
+    for item in raw {
+        let key = normalize_tip(&item.tip);
+        if !key.is_empty() && seen.insert(key) {
+            deduped.push(item);
+        }
+    }
+    deduped
+}
+
+fn collect_uia_tray_icons_cached() -> Vec<UiaTrayIcon> {
+    {
+        let guard = uia_tray_cache()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if let Some((at, ref list)) = *guard {
+            if at.elapsed() < Duration::from_millis(1500) {
+                return list.clone();
+            }
+        }
+    }
+    let fresh = collect_uia_tray_icons_live();
+    let mut guard = uia_tray_cache()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    *guard = Some((Instant::now(), fresh.clone()));
+    fresh
+}
+
+fn find_uia_tray_element_in_hwnd(
+    uia: &IUIAutomation,
+    walker: &IUIAutomationTreeWalker,
+    root_hwnd: HWND,
+    in_overflow: bool,
+    target_tip: &str,
+) -> Option<IUIAutomationElement> {
+    let max_depth = if in_overflow { 14 } else { 16 };
+    let max_budget = if in_overflow { 1000 } else { 1500 };
+    unsafe {
+        if let Ok(root) = uia.ElementFromHandle(root_hwnd) {
+            let mut budget = max_budget;
+            if let Some(found) = search_uia_tray_element(
+                walker,
+                &root,
+                in_overflow,
+                0,
+                max_depth,
+                &mut budget,
+                target_tip,
+            ) {
+                return Some(found);
+            }
+        }
+        if let Ok(bridge) = FindWindowExW(
+            Some(root_hwnd),
+            None,
+            w!("Windows.UI.Composition.DesktopWindowContentBridge"),
+            None,
+        ) {
+            if !bridge.0.is_null() {
+                if let Ok(root) = uia.ElementFromHandle(bridge) {
+                    let mut budget = max_budget;
+                    return search_uia_tray_element(
+                        walker,
+                        &root,
+                        in_overflow,
+                        0,
+                        max_depth,
+                        &mut budget,
+                        target_tip,
+                    );
+                }
+            }
+        }
+    }
+    None
+}
+
+fn search_uia_tray_element(
+    walker: &IUIAutomationTreeWalker,
+    element: &IUIAutomationElement,
+    in_overflow: bool,
+    depth: u32,
+    max_depth: u32,
+    budget: &mut usize,
+    target_tip: &str,
+) -> Option<IUIAutomationElement> {
+    if depth > max_depth || *budget == 0 {
+        return None;
+    }
+    unsafe {
+        let mut child = walker.GetFirstChildElement(element).ok();
+        let mut seen = 0u32;
+        while let Some(node) = child {
+            if *budget == 0 {
+                break;
+            }
+            *budget -= 1;
+            seen += 1;
+            if seen > 128 {
+                break;
+            }
+            let class = node
+                .CurrentClassName()
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            if !in_overflow && class == "Taskbar.TaskListButtonAutomationPeer" {
+                child = walker.GetNextSiblingElement(&node).ok();
+                continue;
+            }
+            let auto_id = node
+                .CurrentAutomationId()
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            let ctrl_type = node.CurrentControlType().map(|v| v.0).unwrap_or(0);
+            let is_notify = auto_id == "NotifyItemIcon"
+                || (in_overflow
+                    && ctrl_type == UIA_ButtonControlTypeId.0
+                    && matches!(class.as_str(), "SystemTray.NormalButton" | "Button"));
+            if is_notify {
+                if let Ok(name) = node.CurrentName() {
+                    if normalize_tip(&name.to_string()) == target_tip {
+                        return Some(node);
+                    }
+                }
+            } else if let Some(found) = search_uia_tray_element(
+                walker,
+                &node,
+                in_overflow,
+                depth + 1,
+                max_depth,
+                budget,
+                target_tip,
+            ) {
+                return Some(found);
+            }
+            child = walker.GetNextSiblingElement(&node).ok();
+        }
+    }
+    None
+}
+
+pub(crate) fn invoke_uia_tray_action(tip: &str, prefer_overflow: bool, action: &str) -> bool {
+    let target_tip = normalize_tip(tip);
+    if target_tip.is_empty() {
+        return false;
+    }
+    com_init();
+    unsafe {
+        let Ok(uia) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_ALL) else {
+            return false;
+        };
+        let Ok(walker) = uia.RawViewWalker() else {
+            return false;
+        };
+        let order = if prefer_overflow {
+            [true, false]
+        } else {
+            [false, true]
+        };
+        let mut target = None;
+        for in_overflow in order {
+            let root_hwnd = if in_overflow {
+                FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None)
+                    .ok()
+                    .filter(|h| !h.0.is_null())
+            } else {
+                crate::shell::taskbar::find_real_shell_tray_wnd()
+            };
+            if let Some(hwnd) = root_hwnd {
+                if let Some(elem) =
+                    find_uia_tray_element_in_hwnd(&uia, &walker, hwnd, in_overflow, &target_tip)
+                {
+                    target = Some(elem);
+                    break;
+                }
+            }
+        }
+        let Some(elem) = target else {
+            return false;
+        };
+        let invoked = if action == "right" {
+            let shown = elem
+                .cast::<IUIAutomationElement3>()
+                .ok()
+                .is_some_and(|e3| e3.ShowContextMenu().is_ok());
+            if shown {
+                true
+            } else if let Ok(invoke) =
+                elem.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+            {
+                invoke.Invoke().is_ok()
+            } else {
+                false
+            }
+        } else if let Ok(invoke) =
+            elem.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+        {
+            invoke.Invoke().is_ok()
+        } else {
+            false
+        };
+        if invoked {
+            invalidate_uia_cache();
+        }
+        invoked
+    }
+}
+
+pub(crate) fn merge_tray_items(
+    proxy_entries: Vec<TrayEntry>,
+    legacy_raw: Vec<(DockTray, Option<TrayTarget>)>,
+    uia_icons: &[UiaTrayIcon],
+    promotions: &PromotionTable,
+    visibility: &HashMap<String, bool>,
+    order: &[String],
+) -> (Vec<DockTray>, HashMap<String, TrayTarget>) {
+    let mut pairs = Vec::new();
+    let mut targets = HashMap::new();
+    let mut seen_tips: HashSet<String> = HashSet::new();
+    let mut seen_guids: HashSet<String> = HashSet::new();
+    let mut seen_exe_uids: HashSet<(String, u32)> = HashSet::new();
+    let mut seen_hwnd_uids: HashSet<(usize, u32)> = HashSet::new();
+    let mut proxy_exe_counts: HashMap<String, usize> = HashMap::new();
+
+    for entry in proxy_entries {
+        if pairs.len() >= MAX_TRAY_ITEMS {
+            break;
+        }
+        if (entry.state & NIS_HIDDEN) != 0 {
+            continue;
+        }
+        if is_system_duplicate_tray_icon(entry.guid.as_deref()) {
+            continue;
+        }
+        let hwnd = HWND(entry.hwnd as *mut std::ffi::c_void);
+        let id = match entry.guid.as_deref() {
+            Some(g) => format!("guid:{g}"),
+            None => format!("hwnd:{:x}:{}", entry.hwnd, entry.uid),
+        };
+        let pref_key = tray_pref_key(
+            entry.guid.as_deref(),
+            entry.exe_path.as_deref(),
+            entry.uid,
+            &id,
+        );
+        let promoted = visibility
+            .get(&pref_key)
+            .copied()
+            .or_else(|| visibility.get(&id).copied())
+            .unwrap_or_else(|| {
+                promotions.is_promoted(
+                    entry.guid.as_deref(),
+                    entry.exe_path.as_deref(),
+                    entry.uid,
+                )
+            });
+        let icon = entry
+            .icon
+            .or_else(|| sharp_tray_icon(hwnd))
+            .unwrap_or_else(|| disc_icon(&format!("{}:{}", entry.tip, entry.uid)));
+
+        let norm_tip = normalize_tip(&entry.tip);
+        if !norm_tip.is_empty() {
+            seen_tips.insert(norm_tip);
+        }
+        if let Some(ref g) = entry.guid {
+            seen_guids.insert(g.to_ascii_lowercase());
+        }
+        if let Some(ref exe) = entry.exe_path {
+            let norm_exe = normalize_path(exe);
+            seen_exe_uids.insert((norm_exe.clone(), entry.uid));
+            *proxy_exe_counts.entry(norm_exe).or_insert(0) += 1;
+        }
+        if entry.hwnd != 0 {
+            seen_hwnd_uids.insert((entry.hwnd, entry.uid));
+        }
+
+        targets.insert(
+            id.clone(),
+            TrayTarget {
+                hwnd: entry.hwnd,
+                callback: entry.callback,
+                uid: entry.uid,
+                version: entry.version,
+                pref_key: pref_key.clone(),
+                guid: entry.guid,
+                exe_path: entry.exe_path,
+                uia_tip: None,
+                uia_overflow: false,
+            },
+        );
+        pairs.push((
+            DockTray {
+                id,
+                tip: entry.tip,
+                icon,
+                hidden: !promoted,
+            },
+            pref_key,
+        ));
+    }
+
+    for (mut icon, target_opt) in legacy_raw {
+        if pairs.len() >= MAX_TRAY_ITEMS {
+            break;
+        }
+        let norm_tip = normalize_tip(&icon.tip);
+        if !norm_tip.is_empty() && seen_tips.contains(&norm_tip) {
+            continue;
+        }
+        if let Some(ref target) = target_opt {
+            if target.hwnd != 0 && seen_hwnd_uids.contains(&(target.hwnd, target.uid)) {
+                continue;
+            }
+            if let Some(ref exe) = target.exe_path {
+                if seen_exe_uids.contains(&(normalize_path(exe), target.uid)) {
+                    continue;
+                }
+            }
+        }
+        let key = target_opt
+            .as_ref()
+            .map(|t| t.pref_key.clone())
+            .unwrap_or_else(|| icon.id.clone());
+        if let Some(&promoted) = visibility.get(&key).or_else(|| visibility.get(&icon.id)) {
+            icon.hidden = !promoted;
+        }
+        if !norm_tip.is_empty() {
+            seen_tips.insert(norm_tip);
+        }
+        if let Some(target) = target_opt {
+            if target.hwnd != 0 {
+                seen_hwnd_uids.insert((target.hwnd, target.uid));
+            }
+            if let Some(ref exe) = target.exe_path {
+                let norm_exe = normalize_path(exe);
+                seen_exe_uids.insert((norm_exe.clone(), target.uid));
+                *proxy_exe_counts.entry(norm_exe).or_insert(0) += 1;
+            }
+            targets.insert(icon.id.clone(), target);
+        }
+        pairs.push((icon, key));
+    }
+
+    let uia_matches: Vec<(&UiaTrayIcon, Option<&RegistryTrayMeta>)> = uia_icons
+        .iter()
+        .map(|item| (item, promotions.match_meta(&item.tip, item.in_overflow)))
+        .collect();
+    let mut uia_exe_counts: HashMap<String, usize> = HashMap::new();
+    for (_, meta) in &uia_matches {
+        if let Some(exe) = meta.and_then(|m| m.exe_path.as_deref()) {
+            *uia_exe_counts.entry(normalize_path(exe)).or_insert(0) += 1;
+        }
+    }
+
+    for (uia, meta) in uia_matches {
+        if pairs.len() >= MAX_TRAY_ITEMS {
+            break;
+        }
+        let norm_tip = normalize_tip(&uia.tip);
+        if norm_tip.is_empty() || seen_tips.contains(&norm_tip) {
+            continue;
+        }
+        if let Some(m) = meta {
+            if is_system_duplicate_tray_icon(m.guid.as_deref()) {
+                continue;
+            }
+            if let Some(ref g) = m.guid {
+                if seen_guids.contains(&g.to_ascii_lowercase()) {
+                    continue;
+                }
+            }
+            if let (Some(ref exe), Some(uid)) = (m.exe_path.as_ref(), m.uid) {
+                if seen_exe_uids.contains(&(normalize_path(exe), uid)) {
+                    continue;
+                }
+            }
+            if let Some(ref exe) = m.exe_path {
+                let norm_exe = normalize_path(exe);
+                if proxy_exe_counts.get(&norm_exe).copied().unwrap_or(0) == 1
+                    && uia_exe_counts.get(&norm_exe).copied().unwrap_or(0) == 1
+                {
+                    continue;
+                }
+            }
+        }
+
+        seen_tips.insert(norm_tip.clone());
+        if let Some(m) = meta {
+            if let Some(ref g) = m.guid {
+                seen_guids.insert(g.to_ascii_lowercase());
+            }
+            if let (Some(ref exe), Some(uid)) = (m.exe_path.as_ref(), m.uid) {
+                seen_exe_uids.insert((normalize_path(exe), uid));
+            }
+        }
+
+        let guid = meta.and_then(|m| m.guid.clone());
+        let exe_path = meta.and_then(|m| m.exe_path.clone());
+        let uid = meta.and_then(|m| m.uid);
+        let id = if let Some(ref g) = guid {
+            format!("guid:{g}")
+        } else if let Some(m) = meta {
+            format!("uia:{}", m.subkey)
+        } else {
+            format!("uia-tip:{:016x}", fnv1a_64(norm_tip.as_bytes()))
+        };
+        let pref_key = tray_pref_key(guid.as_deref(), exe_path.as_deref(), uid.unwrap_or(0), &id);
+        let promoted = visibility
+            .get(&pref_key)
+            .copied()
+            .or_else(|| visibility.get(&id).copied())
+            .unwrap_or(!uia.in_overflow);
+        let icon = meta
+            .and_then(|m| m.snapshot_png.clone())
+            .or_else(|| exe_path.as_deref().and_then(file_icon_cached))
+            .unwrap_or_else(|| disc_icon(&uia.tip));
+
+        targets.insert(
+            id.clone(),
+            TrayTarget {
+                hwnd: 0,
+                callback: 0,
+                uid: uid.unwrap_or(0),
+                version: 0,
+                pref_key: pref_key.clone(),
+                guid,
+                exe_path,
+                uia_tip: Some(uia.tip.clone()),
+                uia_overflow: uia.in_overflow,
+            },
+        );
+        pairs.push((
+            DockTray {
+                id,
+                tip: uia.tip.clone(),
+                icon,
+                hidden: !promoted,
+            },
+            pref_key,
+        ));
+    }
+
+    (apply_tray_order(pairs, order), targets)
+}
+
 pub(crate) fn list_tray(
     visibility: &HashMap<String, bool>,
     order: &[String],
@@ -954,86 +1751,19 @@ pub(crate) fn list_tray(
         store.clone()
     };
 
-    if !entries.is_empty() {
-        return with_promotions(|promotions| {
-            let mut pairs = Vec::new();
-            let mut targets = HashMap::new();
-            for entry in entries {
-                if pairs.len() >= 48 {
-                    break;
-                }
-                if (entry.state & NIS_HIDDEN) != 0 {
-                    continue;
-                }
-                if is_system_duplicate_tray_icon(entry.guid.as_deref()) {
-                    continue;
-                }
-                let hwnd = HWND(entry.hwnd as *mut std::ffi::c_void);
-                let id = match entry.guid.as_deref() {
-                    Some(g) => format!("guid:{g}"),
-                    None => format!("hwnd:{:x}:{}", entry.hwnd, entry.uid),
-                };
-                let pref_key = tray_pref_key(
-                    entry.guid.as_deref(),
-                    entry.exe_path.as_deref(),
-                    entry.uid,
-                    &id,
-                );
-                let promoted = visibility
-                    .get(&pref_key)
-                    .copied()
-                    .or_else(|| visibility.get(&id).copied())
-                    .unwrap_or_else(|| {
-                        promotions.is_promoted(
-                            entry.guid.as_deref(),
-                            entry.exe_path.as_deref(),
-                            entry.uid,
-                        )
-                    });
-                let icon = entry
-                    .icon
-                    .or_else(|| sharp_tray_icon(hwnd))
-                    .unwrap_or_else(|| disc_icon(&format!("{}:{}", entry.tip, entry.uid)));
-                targets.insert(
-                    id.clone(),
-                    TrayTarget {
-                        hwnd: entry.hwnd,
-                        callback: entry.callback,
-                        uid: entry.uid,
-                        version: entry.version,
-                        pref_key: pref_key.clone(),
-                        guid: entry.guid,
-                        exe_path: entry.exe_path,
-                    },
-                );
-                pairs.push((
-                    DockTray {
-                        id,
-                        tip: entry.tip,
-                        icon,
-                        hidden: !promoted,
-                    },
-                    pref_key,
-                ));
-            }
-            (apply_tray_order(pairs, order), targets)
-        });
-    }
-
-    list_legacy_tray(visibility, order)
+    let legacy_raw = collect_legacy_tray_raw();
+    let uia_icons = collect_uia_tray_icons_cached();
+    with_promotions(|promotions| {
+        merge_tray_items(entries, legacy_raw, &uia_icons, promotions, visibility, order)
+    })
 }
 
-fn list_legacy_tray(
-    visibility: &HashMap<String, bool>,
-    order: &[String],
-) -> (Vec<DockTray>, HashMap<String, TrayTarget>) {
+fn collect_legacy_tray_raw() -> Vec<(DockTray, Option<TrayTarget>)> {
     let mut icons = Vec::new();
     let mut targets = HashMap::new();
     unsafe {
         if let Some(tray) = crate::shell::taskbar::find_real_shell_tray_wnd() {
-            if let Ok(notify) =
-                FindWindowExW(Some(tray), None, w!("TrayNotifyWnd"), None)
-            {
+            if let Ok(notify) = FindWindowExW(Some(tray), None, w!("TrayNotifyWnd"), None) {
                 read_toolbars(notify, false, &mut icons, &mut targets);
             }
         }
@@ -1041,20 +1771,13 @@ fn list_legacy_tray(
             read_toolbars(overflow, true, &mut icons, &mut targets);
         }
     }
-    let pairs: Vec<(DockTray, String)> = icons
+    icons
         .into_iter()
-        .map(|mut icon| {
-            let key = targets
-                .get(&icon.id)
-                .map(|t| t.pref_key.clone())
-                .unwrap_or_else(|| icon.id.clone());
-            if let Some(&promoted) = visibility.get(&key).or_else(|| visibility.get(&icon.id)) {
-                icon.hidden = !promoted;
-            }
-            (icon, key)
+        .map(|icon| {
+            let target = targets.remove(&icon.id);
+            (icon, target)
         })
-        .collect();
-    (apply_tray_order(pairs, order), targets)
+        .collect()
 }
 
 #[repr(C)]
@@ -1174,6 +1897,8 @@ pub(crate) fn read_toolbar(
                     pref_key,
                     guid: None,
                     exe_path,
+                    uia_tip: None,
+                    uia_overflow: false,
                 },
             );
         }
@@ -1798,5 +2523,170 @@ mod tests {
         assert!(!is_system_duplicate_tray_icon(Some(
             "{11223344-5566-7788-99aa-bbccddeeff00}"
         )));
+    }
+
+    #[test]
+    fn match_meta_matches_nvidia_by_tooltip_and_sotavpn_by_exe_and_parent() {
+        let mut table = PromotionTable::default();
+        table.entries.push(RegistryTrayMeta {
+            subkey: "nv".into(),
+            tip: "Настройки NVIDIA".into(),
+            exe_path: Some(r"c:\windows\system32\driverstore\display.nvcontainer\nvdisplay.container.exe".into()),
+            guid: None,
+            uid: Some(1051),
+            promoted: false,
+            snapshot_png: Some("data:image/png;base64,nv".into()),
+        });
+        table.entries.push(RegistryTrayMeta {
+            subkey: "sota".into(),
+            tip: String::new(),
+            exe_path: Some(r"c:\program files\sotaconnect\sotavpn.exe".into()),
+            guid: None,
+            uid: Some(0),
+            promoted: false,
+            snapshot_png: Some("data:image/png;base64,sota".into()),
+        });
+
+        let nv = table.match_meta("Настройки NVIDIA", true).expect("nvidia");
+        assert_eq!(nv.subkey, "nv");
+        assert_eq!(nv.snapshot_png.as_deref(), Some("data:image/png;base64,nv"));
+
+        let sota = table.match_meta("SotaConnect", true).expect("sota");
+        assert_eq!(sota.subkey, "sota");
+        assert_eq!(
+            sota.snapshot_png.as_deref(),
+            Some("data:image/png;base64,sota")
+        );
+
+        let sota_vpn = table.match_meta("SotaVPN", false).expect("sota by stem");
+        assert_eq!(sota_vpn.subkey, "sota");
+    }
+
+    #[test]
+    fn merge_tray_items_adds_missing_uia_icons_and_deduplicates_proxy_entries() {
+        let mut table = PromotionTable::default();
+        table.by_exe_uid.insert((r"c:\apps\telegram.exe".into(), 1), true);
+        table.entries.push(RegistryTrayMeta {
+            subkey: "nv".into(),
+            tip: "Настройки NVIDIA".into(),
+            exe_path: Some(r"c:\windows\nvdisplay.container.exe".into()),
+            guid: None,
+            uid: Some(1051),
+            promoted: false,
+            snapshot_png: Some("data:image/png;base64,nv".into()),
+        });
+        table.entries.push(RegistryTrayMeta {
+            subkey: "sota".into(),
+            tip: String::new(),
+            exe_path: Some(r"c:\program files\sotaconnect\sotavpn.exe".into()),
+            guid: None,
+            uid: Some(0),
+            promoted: false,
+            snapshot_png: Some("data:image/png;base64,sota".into()),
+        });
+        table.entries.push(RegistryTrayMeta {
+            subkey: "obs".into(),
+            tip: "OBS".into(),
+            exe_path: Some(r"c:\program files\obs-studio\bin\64bit\obs64.exe".into()),
+            guid: None,
+            uid: Some(0),
+            promoted: false,
+            snapshot_png: Some("data:image/png;base64,obs".into()),
+        });
+        table.entries.push(RegistryTrayMeta {
+            subkey: "vol".into(),
+            tip: "Динамики".into(),
+            exe_path: Some(r"c:\windows\explorer.exe".into()),
+            guid: Some("{7820ae83-23e3-4229-82c1-e41cb67d5b9c}".into()),
+            uid: None,
+            promoted: true,
+            snapshot_png: Some("data:image/png;base64,vol".into()),
+        });
+
+        let proxy_entries = vec![
+            TrayEntry {
+                hwnd: 0x101,
+                uid: 1,
+                callback: 0x401,
+                tip: "Telegram   Desktop".into(),
+                icon: Some("data:image/png;base64,tg".into()),
+                state: 0,
+                version: 4,
+                guid: None,
+                exe_path: Some(r"C:\Apps\Telegram.exe".into()),
+            },
+            TrayEntry {
+                hwnd: 0x102,
+                uid: 0,
+                callback: 0x402,
+                tip: "OBS 31.0.0 - Recording".into(),
+                icon: Some("data:image/png;base64,obs-proxy".into()),
+                state: 0,
+                version: 4,
+                guid: None,
+                exe_path: Some(r"C:\Program Files\obs-studio\bin\64bit\obs64.exe".into()),
+            },
+        ];
+
+        let uia_icons = vec![
+            UiaTrayIcon {
+                tip: "Telegram Desktop".into(),
+                in_overflow: false,
+            },
+            UiaTrayIcon {
+                tip: "OBS".into(),
+                in_overflow: true,
+            },
+            UiaTrayIcon {
+                tip: "Настройки NVIDIA".into(),
+                in_overflow: true,
+            },
+            UiaTrayIcon {
+                tip: "SotaConnect".into(),
+                in_overflow: true,
+            },
+            UiaTrayIcon {
+                tip: "Динамики".into(),
+                in_overflow: false,
+            },
+        ];
+
+        let mut visibility = HashMap::new();
+        visibility.insert("uia:nv".into(), true);
+        let order = vec![
+            r"exe:c:\windows\nvdisplay.container.exe:1051".into(),
+            r"exe:c:\apps\telegram.exe:1".into(),
+        ];
+
+        let (items, targets) = merge_tray_items(
+            proxy_entries,
+            Vec::new(),
+            &uia_icons,
+            &table,
+            &visibility,
+            &order,
+        );
+
+        let tips: Vec<&str> = items.iter().map(|i| i.tip.as_str()).collect();
+        assert_eq!(
+            tips,
+            vec![
+                "Настройки NVIDIA",
+                "Telegram   Desktop",
+                "OBS 31.0.0 - Recording",
+                "SotaConnect"
+            ]
+        );
+        assert!(!items[0].hidden); // overridden by visibility
+        assert!(!items[1].hidden); // from PromotionTable by_exe_uid
+        assert!(items[3].hidden); // in_overflow = true
+        assert_eq!(items[0].icon, "data:image/png;base64,nv");
+        assert_eq!(items[3].icon, "data:image/png;base64,sota");
+        assert_eq!(
+            targets["uia:nv"].uia_tip.as_deref(),
+            Some("Настройки NVIDIA")
+        );
+        assert!(targets["uia:sota"].uia_overflow);
+        assert!(targets[&format!("hwnd:{:x}:1", 0x101)].uia_tip.is_none());
     }
 }

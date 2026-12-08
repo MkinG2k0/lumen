@@ -284,10 +284,11 @@ function LiveDock() {
     prefs.volume,
     prefs.tray,
     prefs.trayHidden,
+    prefs.groupApps,
     prefs.monitor,
     hidden,
     snap.lang,
-    [...snap.apps.map((app) => app.hwnd)].sort().join("|"),
+    [...snap.apps.map((app) => `${app.hwnd}:${app.windows?.length ?? 0}`)].sort().join("|"),
     snap.tray.map((icon) => `${icon.id}:${icon.hidden ? 1 : 0}`).join("|"),
   ].join("~");
 
@@ -439,6 +440,22 @@ function LiveDock() {
           dismissPreviewNow();
           void api.dockActivate(hwnd, prefs.minimizeActive && active);
         }}
+        onAppGroupClick={
+          role === "apps"
+            ? (app, anchorX, anchorY) => {
+                if (Date.now() < suppressAppClickUntilRef.current) return;
+                clearHoverTimers();
+                void api
+                  .dockPreviewShow(app.hwnd, app.title, anchorX, anchorY, app.windows, {
+                    force: true,
+                    toggle: true,
+                  })
+                  .then((shown) => {
+                    previewActiveRef.current = shown;
+                  });
+              }
+            : undefined
+        }
         onLaunch={(path) => {
           if (Date.now() < suppressAppClickUntilRef.current) return;
           dismissPreviewNow();
@@ -463,12 +480,12 @@ function LiveDock() {
           if (!prefs.preview || !visible) return;
           clearHoverTimers();
           if (previewActiveRef.current) {
-            void api.dockPreviewShow(app.hwnd, app.title, anchorX, anchorY);
+            void api.dockPreviewShow(app.hwnd, app.title, anchorX, anchorY, app.windows);
           } else {
             hoverOpenTimer.current = window.setTimeout(() => {
               hoverOpenTimer.current = null;
               previewActiveRef.current = true;
-              void api.dockPreviewShow(app.hwnd, app.title, anchorX, anchorY);
+              void api.dockPreviewShow(app.hwnd, app.title, anchorX, anchorY, app.windows);
             }, 220);
           }
         }}
