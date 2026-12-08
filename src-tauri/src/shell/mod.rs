@@ -21,6 +21,7 @@ pub fn effective_block_win_menu(prefs: &WindowPrefs) -> bool {
 
 /// Восстанавливает системные настройки Windows без AppHandle (безопасно для Ctrl+C и panic).
 pub fn restore_os_on_exit() {
+    crate::features::devices::shutdown();
     start_guard::restore_on_exit();
     winkey::restore_on_exit();
     crate::features::zones::win_snap::restore_on_exit();
@@ -30,6 +31,7 @@ pub fn restore_os_on_exit() {
 /// Полное отключение всех перехватов и возврат Windows в штатное состояние при выходе.
 pub fn shutdown_all(app: &tauri::AppHandle) {
     let _ = app.global_shortcut().unregister_all();
+    crate::features::devices::shutdown();
     start_guard::shutdown();
     winkey::shutdown();
     crate::features::zones::shutdown();

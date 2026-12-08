@@ -27,6 +27,14 @@ import type {
   PhoneStreamOptions,
 } from "@shared/model/types";
 import { call, desktop } from "./client";
+import type {
+  ConflictingApp,
+  DeviceConfig,
+  HeadsetState,
+  OnboardSummary,
+  PeripheralInfo,
+  PeripheralsConfig,
+} from "@shared/model/peripherals";
 import {
   browserDelete,
   browserNew,
@@ -38,6 +46,8 @@ import {
   sampleCursor,
   sampleDebug,
   sampleDevices,
+  sampleHeadsetState,
+  samplePeripherals,
   sampleUps,
   sampleKey,
   sampleNotes,
@@ -46,6 +56,59 @@ import {
 } from "./mocks";
 
 export const featuresApi = {
+  peripherals: () =>
+    desktop() ? call<PeripheralInfo[]>("peripherals_list") : Promise.resolve(samplePeripherals),
+  peripheralConflicts: () =>
+    desktop() ? call<ConflictingApp[]>("peripherals_conflicts") : Promise.resolve([] as ConflictingApp[]),
+  peripheralsConfig: () =>
+    desktop()
+      ? call<PeripheralsConfig>("peripherals_config_get")
+      : Promise.resolve({ version: 1, devices: {} } as PeripheralsConfig),
+  peripheralsSaveDevice: (device: DeviceConfig) =>
+    desktop()
+      ? call<PeripheralsConfig>("peripherals_config_save_device", { device })
+      : Promise.resolve({ version: 1, devices: { [device.deviceId]: device } }),
+  mouseSetDpi: (deviceId: string, dpi: number) =>
+    desktop() ? call<void>("peripherals_mouse_set_dpi", { deviceId, dpi }) : Promise.resolve(),
+  mouseSetReportRate: (deviceId: string, rateHz: number) =>
+    desktop() ? call<void>("peripherals_mouse_set_report_rate", { deviceId, rateHz }) : Promise.resolve(),
+  mouseTestHaptic: (deviceId: string, waveform: number) =>
+    desktop() ? call<void>("peripherals_mouse_test_haptic", { deviceId, waveform }) : Promise.resolve(),
+  mouseReadOnboard: (deviceId: string) =>
+    desktop()
+      ? call<OnboardSummary>("peripherals_mouse_read_onboard", { deviceId })
+      : Promise.resolve({
+          onboardMode: true,
+          currentProfile: 1,
+          profileCount: 1,
+          buttonCount: 6,
+          reportRateHz: 1000,
+          defaultDpiIndex: 1,
+          shiftDpiIndex: 0,
+          dpiStages: [400, 900, 1600, 3200],
+        }),
+  headsetState: (deviceId: string) =>
+    desktop() ? call<HeadsetState>("peripherals_headset_state", { deviceId }) : Promise.resolve(sampleHeadsetState),
+  headsetSetEq: (deviceId: string, bands: number[], presetId?: string) =>
+    desktop()
+      ? call<HeadsetState>("peripherals_headset_set_eq", { deviceId, bands, presetId: presetId ?? null })
+      : Promise.resolve({ ...sampleHeadsetState, eqBands: bands, eqPresetId: presetId ?? "custom" }),
+  headsetSetSidetone: (deviceId: string, level: number) =>
+    desktop()
+      ? call<HeadsetState>("peripherals_headset_set_sidetone", { deviceId, level })
+      : Promise.resolve({ ...sampleHeadsetState, sidetone: level }),
+  headsetSetAutoSleep: (deviceId: string, minutes: number) =>
+    desktop()
+      ? call<HeadsetState>("peripherals_headset_set_auto_sleep", { deviceId, minutes })
+      : Promise.resolve({ ...sampleHeadsetState, autoSleepMinutes: minutes }),
+  headsetSetMic: (deviceId: string, volume: number | null, muted: boolean | null) =>
+    desktop()
+      ? call<HeadsetState>("peripherals_headset_set_mic", { deviceId, volume, muted })
+      : Promise.resolve({
+          ...sampleHeadsetState,
+          ...(volume != null ? { micVolume: volume } : {}),
+          ...(muted != null ? { micMuted: muted } : {}),
+        }),
   clips: () => (desktop() ? call<Clip[]>("clipboard_list") : Promise.resolve(sampleClips)),
   copyClip: (id: string) => call<void>("clipboard_copy", { id }),
   pasteClip: (id: string) => call<void>("clipboard_paste", { id }),

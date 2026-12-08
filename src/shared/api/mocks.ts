@@ -24,6 +24,7 @@ import {
   type StartMenuPrefs,
   type WindowPrefs,
 } from "@shared/model/types";
+import type { HeadsetState, PeripheralInfo } from "@shared/model/peripherals";
 
 function mockDefaultFeatures(): Features {
   const features = {} as Features;
@@ -345,6 +346,95 @@ export const sampleDevices: DeviceBattery[] = [
     connected: false,
   },
 ];
+
+export const samplePeripherals: PeripheralInfo[] = [
+  {
+    id: "logi:b042:0:00",
+    legacyIds: [],
+    name: "Wireless Mouse",
+    vendorId: 0x046d,
+    productId: 0xc548,
+    firmware: "RBM27.03_B0019",
+    kind: "mouse",
+    transport: "hidppBolt",
+    protocolVersion: "4.5",
+    features: [],
+    capabilities: {
+      battery: true,
+      dpi: { extended: false, minDpi: 200, maxDpi: 8000, stepDpi: 50, discreteLevels: [], currentDpi: 1000 },
+      buttons: { count: 9, supportsDivert: true, supportsRawXy: true, supportsGestures: true, supportsGshift: true },
+      haptics: { featureId: 0x19b0, version: 0 },
+      thumbWheel: { divert: true, invert: true },
+      smartShift: { featureId: 0x2111, tunableTorque: true },
+      hiResWheel: true,
+      easySwitch: 3,
+      sidetone: false,
+      autoSleep: false,
+      micMuteStatus: false,
+      readOnly: false,
+    },
+    telemetry: { percent: 15, charging: false, connected: true, wirelessActive: true },
+  },
+  {
+    id: "centurion:0af7",
+    legacyIds: [],
+    name: "Wireless Headset",
+    vendorId: 0x046d,
+    productId: 0x0af7,
+    kind: "headset",
+    transport: "centurion",
+    protocolVersion: "Centurion",
+    features: [],
+    capabilities: {
+      battery: true,
+      hiResWheel: false,
+      headsetEq: { bands: 5, minDb: -12, maxDb: 12 },
+      sidetone: true,
+      autoSleep: true,
+      micMuteStatus: true,
+      readOnly: false,
+    },
+    telemetry: { percent: 76, charging: false, connected: true, wirelessActive: true },
+  },
+  {
+    id: "bt:001122334455",
+    legacyIds: [],
+    name: "AirPods Pro",
+    kind: "earbuds",
+    transport: "airpodsBle",
+    features: [],
+    capabilities: {
+      battery: true,
+      hiResWheel: false,
+      sidetone: false,
+      autoSleep: false,
+      micMuteStatus: false,
+      readOnly: true,
+    },
+    telemetry: { percent: 95, charging: false, connected: true, wirelessActive: true, leftPercent: 95, rightPercent: 95 },
+  },
+];
+
+export const sampleHeadsetState: HeadsetState = {
+  deviceId: "centurion:0af7",
+  name: "PRO X 2 LIGHTSPEED",
+  online: true,
+  batteryPercent: 76,
+  charging: false,
+  eqEnabled: true,
+  eqPresetId: "gaming_music",
+  eqBands: [7, 4, -10, -12, -2],
+  presets: [
+    { id: "flat", name: "Плоский", bands: [0, 0, 0, 0, 0] },
+    { id: "gaming_music", name: "Игры и музыка", bands: [7, 4, -10, -12, -2] },
+    { id: "fps", name: "FPS / Шаги", bands: [-2, 0, 3, 5, 2] },
+  ],
+  sidetone: 35,
+  autoSleepMinutes: 30,
+  micVolume: 50,
+  micMuted: false,
+  hwMicMuted: false,
+};
 
 export const sampleCursor: CursorStatus = {
   running: true,

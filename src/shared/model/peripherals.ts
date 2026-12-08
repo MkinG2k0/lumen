@@ -1,0 +1,143 @@
+export type PeripheralKind = "mouse" | "keyboard" | "headset" | "earbuds" | "gamepad" | "ups" | "other";
+
+export type FeatureRecord = { index: number; id: number; version: number; flags: number; name: string };
+
+export type DeviceCapabilities = {
+  battery: boolean;
+  dpi?: {
+    extended: boolean;
+    minDpi?: number | null;
+    maxDpi?: number | null;
+    stepDpi?: number | null;
+    discreteLevels: number[];
+    currentDpi?: number | null;
+  } | null;
+  reportRate?: number[] | null;
+  buttons?: { count: number; supportsDivert: boolean; supportsRawXy: boolean; supportsGestures: boolean; supportsGshift: boolean } | null;
+  haptics?: { featureId: number; version: number } | null;
+  thumbWheel?: { divert: boolean; invert: boolean } | null;
+  smartShift?: { featureId: number; tunableTorque: boolean } | null;
+  hiResWheel: boolean;
+  easySwitch?: number | null;
+  onboardProfiles?: { profileCount: number } | null;
+  headsetEq?: { bands: number; minDb: number; maxDb: number } | null;
+  sidetone: boolean;
+  autoSleep: boolean;
+  micMuteStatus: boolean;
+  readOnly: boolean;
+};
+
+export type PeripheralInfo = {
+  id: string;
+  legacyIds: string[];
+  name: string;
+  vendorId?: number | null;
+  productId?: number | null;
+  modelId?: string | null;
+  unitId?: string | null;
+  firmware?: string | null;
+  kind: PeripheralKind;
+  transport: string;
+  protocolVersion?: string | null;
+  features: FeatureRecord[];
+  capabilities: DeviceCapabilities;
+  telemetry: {
+    percent?: number | null;
+    charging: boolean;
+    connected: boolean;
+    wirelessActive: boolean;
+    leftPercent?: number | null;
+    rightPercent?: number | null;
+    casePercent?: number | null;
+  };
+};
+
+export type ConflictingApp = { id: string; name: string; processes: string[] };
+
+export type ActionSpec =
+  | { kind: "none" }
+  | { kind: "default" }
+  | { kind: "hotkey"; keys: string }
+  | { kind: "media"; command: "playPause" | "nextTrack" | "prevTrack" | "stop" | "volumeUp" | "volumeDown" | "mute" }
+  | { kind: "mouseButton"; button: "left" | "right" | "middle" | "back" | "forward" }
+  | { kind: "system"; command: "showDesktop" | "taskView" | "lockScreen" | "switchDesktopLeft" | "switchDesktopRight" }
+  | { kind: "lumen"; action: string }
+  | { kind: "dpiCycle" }
+  | { kind: "dpiUp" }
+  | { kind: "dpiDown" }
+  | { kind: "dpiShift"; dpi: number }
+  | { kind: "gShift" }
+  | {
+      kind: "gesture";
+      click: ActionSpec;
+      up: ActionSpec;
+      down: ActionSpec;
+      left: ActionSpec;
+      right: ActionSpec;
+      threshold: number;
+      continuous: boolean;
+      haptic: boolean;
+    };
+
+export type ThumbWheelMode =
+  | { kind: "native" }
+  | { kind: "volume"; stepUnits: number; invert: boolean }
+  | { kind: "tabs"; stepUnits: number; invert: boolean }
+  | { kind: "horizontalScroll"; invert: boolean }
+  | { kind: "custom"; up: ActionSpec; down: ActionSpec; stepUnits: number; invert: boolean };
+
+export type MouseProfile = {
+  id: string;
+  name: string;
+  appExe?: string | null;
+  dpi?: { activeDpi: number; stages: number[]; shiftDpi?: number | null } | null;
+  reportRate?: number | null;
+  smartShift?: { enabled: boolean; mode: "ratchet" | "freespin"; threshold: number; torque: number } | null;
+  hiResWheel?: { hires: boolean; invert: boolean } | null;
+  haptics?: { enabled: boolean; level: number; powerSave: boolean; onGesture: boolean; gestureWaveform: number } | null;
+  thumbWheel?: ThumbWheelMode | null;
+  buttons: { cid: number; normal: ActionSpec; gshift?: ActionSpec | null }[];
+  onboardMode?: boolean | null;
+};
+
+export type DeviceConfig = {
+  deviceId: string;
+  name: string;
+  enabled: boolean;
+  activeProfileId: string;
+  profiles: MouseProfile[];
+  headset?: unknown;
+};
+
+export type PeripheralsConfig = { version: number; devices: Record<string, DeviceConfig> };
+
+export type EqPreset = { id: string; name: string; bands: number[] };
+
+export type HeadsetState = {
+  deviceId: string;
+  name: string;
+  online: boolean;
+  batteryPercent?: number | null;
+  charging: boolean;
+  eqEnabled: boolean;
+  eqPresetId: string;
+  eqBands: number[];
+  presets: EqPreset[];
+  sidetone: number;
+  autoSleepMinutes: number;
+  micVolume?: number | null;
+  micMuted?: boolean | null;
+  micEndpointName?: string | null;
+  hwMicMuted?: boolean | null;
+};
+
+export type OnboardSummary = {
+  onboardMode: boolean;
+  currentProfile: number;
+  profileCount: number;
+  buttonCount: number;
+  reportRateHz: number;
+  defaultDpiIndex: number;
+  shiftDpiIndex: number;
+  dpiStages: number[];
+};

@@ -8,7 +8,7 @@ use windows::core::{Interface, IUnknown, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    eCommunications, eConsole, eMultimedia, eRender, AudioSessionStateActive,
+    eCapture, eCommunications, eConsole, eMultimedia, eRender, AudioSessionStateActive,
     AudioSessionStateExpired, IAudioSessionControl2, IAudioSessionManager2, IMMDevice,
     IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
 };
@@ -521,4 +521,67 @@ pub(super) fn write_muted(id: &str, muted: bool) -> Result<(), String> {
                 .map_err(|err| err.to_string())
         }
     })
+}
+
+fn find_capture_endpoint(hint: Option<&str>) -> Result<(String, IMMDevice), String> {
+    let enumerator = enumerator()?;
+    let hint_lower = hint
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    if let Some(ref needle) = hint_lower {
+        if let Ok(collection) = unsafe { enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) } {
+            let count = unsafe { collection.GetCount() }.unwrap_or(0);
+            for index in 0..count {
+                let Ok(dev) = (unsafe { collection.Item(index) }) else {
+                    continue;
+                };
+                let name = device_name(&dev);
+                let lower = name.to_ascii_lowercase();
+                if lower.contains(needle)
+                    || (needle.contains("pro x 2") && lower.contains("pro x 2"))
+                    || (needle.contains("logitech") && lower.contains("logitech"))
+                {
+                    return Ok((name, dev));
+                }
+            }
+        }
+    }
+
+    let dev = unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications) }
+        .or_else(|_| unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) })
+        .map_err(|err| err.to_string())?;
+    let name = device_name(&dev);
+    Ok((name, dev))
+}
+
+pub(super) fn read_mic_state(hint: Option<&str>) -> Result<(String, u8, bool), String> {
+    let (name, device) = find_capture_endpoint(hint)?;
+    let (level, muted) = master_level(&device);
+    Ok((name, level, muted))
+}
+
+pub(super) fn write_mic_level(hint: Option<&str>, level: u8) -> Result<(), String> {
+    let (_name, device) = find_capture_endpoint(hint)?;
+    let volume = endpoint_volume(&device)?;
+    let gain = scalar(level);
+    unsafe {
+        volume
+            .SetMasterVolumeLevelScalar(gain, std::ptr::null())
+            .map_err(|err| err.to_string())?;
+        if level > 0 {
+            let _ = volume.SetMute(false, std::ptr::null());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn write_mic_muted(hint: Option<&str>, muted: bool) -> Result<(), String> {
+    let (_name, device) = find_capture_endpoint(hint)?;
+    let volume = endpoint_volume(&device)?;
+    unsafe {
+        volume
+            .SetMute(muted, std::ptr::null())
+            .map_err(|err| err.to_string())
+    }
 }

@@ -1,8 +1,20 @@
 //! Battery levels for Logitech HID++ gear, Centurion headsets (PRO X 2), and Bluetooth audio.
 
+pub mod actions;
 pub mod airpods;
 pub(crate) mod bluetooth;
-mod hid;
+pub mod centurion;
+pub mod config;
+pub mod conflicts;
+pub mod gestures;
+pub mod headset;
+pub mod hidpp;
+pub mod inspector;
+pub mod keyboard;
+pub mod mouse;
+pub mod mouse_runtime;
+pub mod session;
+pub mod types;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -10,7 +22,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use hidapi::HidApi;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -52,6 +63,11 @@ struct LiveCache {
 fn live_cache() -> &'static Mutex<Option<LiveCache>> {
     static CACHE: OnceLock<Mutex<Option<LiveCache>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn peripherals_cache() -> &'static Mutex<Vec<types::PeripheralInfo>> {
+    static CACHE: OnceLock<Mutex<Vec<types::PeripheralInfo>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 fn scanning() -> &'static AtomicBool {
@@ -171,8 +187,266 @@ pub fn devices_remove(
     Ok(devices)
 }
 
+#[tauri::command]
+pub fn peripherals_list(state: State<'_, AppState>) -> Result<Vec<types::PeripheralInfo>, String> {
+    crate::core::catalog::require(&state, "devices")?;
+    let mut out = peripherals_cache()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    if out.is_empty() {
+        out = session::manager().cached_peripherals();
+    }
+    let known: HashSet<String> = out
+        .iter()
+        .flat_map(|p| std::iter::once(p.id.clone()).chain(p.legacy_ids.iter().cloned()))
+        .collect();
+    for dev in read_cached(&state.root) {
+        if !known.contains(&dev.id) {
+            out.push(battery_to_peripheral(&dev));
+        }
+    }
+    Ok(session::dedupe_peripherals(out))
+}
+
+#[tauri::command]
+pub fn peripherals_conflicts(
+    state: State<'_, AppState>,
+) -> Result<Vec<types::ConflictingApp>, String> {
+    crate::core::catalog::require(&state, "devices")?;
+    Ok(conflicts::detect())
+}
+
+#[tauri::command]
+pub async fn peripherals_inspect(app: AppHandle) -> Result<types::InspectorReport, String> {
+    if !crate::core::catalog::enabled(&app, "devices") {
+        return Err("Фича выключена".into());
+    }
+    crate::shell::off_ui(inspector::run_inspection).await
+}
+
+#[tauri::command]
+pub fn peripherals_config_get(
+    state: State<'_, AppState>,
+) -> Result<config::PeripheralsConfig, String> {
+    crate::core::catalog::require(&state, "devices")?;
+    Ok(config::load(&state.root))
+}
+
+#[tauri::command]
+pub fn peripherals_config_save_device(
+    state: State<'_, AppState>,
+    device: config::DeviceConfig,
+) -> Result<config::PeripheralsConfig, String> {
+    crate::core::catalog::require(&state, "devices")?;
+    let mut cfg = config::load(&state.root);
+    let device_id = device.device_id.clone();
+    cfg.devices.insert(device_id.clone(), device);
+    config::save(&state.root, &cfg)?;
+    mouse_runtime::reload_config(cfg.clone());
+    mouse_runtime::apply_device(&device_id);
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub async fn peripherals_mouse_set_dpi(
+    app: AppHandle,
+    device_id: String,
+    dpi: u16,
+) -> Result<(), String> {
+    if !crate::core::catalog::enabled(&app, "devices") {
+        return Err("Фича выключена".into());
+    }
+    crate::shell::off_ui(move || {
+        let (session, dev_idx, table, _) = session::manager()
+            .lookup_hidpp(&device_id)
+            .ok_or_else(|| "Устройство не подключено".to_string())?;
+        mouse::set_dpi(&*session, dev_idx, &table, dpi).map_err(|e| e.to_string())
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn peripherals_mouse_set_report_rate(
+    app: AppHandle,
+    device_id: String,
+    rate_hz: u16,
+) -> Result<(), String> {
+    if !crate::core::catalog::enabled(&app, "devices") {
+        return Err("Фича выключена".into());
+    }
+    crate::shell::off_ui(move || {
+        let (session, dev_idx, table, _) = session::manager()
+            .lookup_hidpp(&device_id)
+            .ok_or_else(|| "Устройство не подключено".to_string())?;
+        mouse::set_report_rate(&*session, dev_idx, &table, rate_hz).map_err(|e| e.to_string())
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn peripherals_mouse_test_haptic(
+    app: AppHandle,
+    device_id: String,
+    waveform: u8,
+) -> Result<(), String> {
+    if !crate::core::catalog::enabled(&app, "devices") {
+        return Err("Фича выключена".into());
+    }
+    crate::shell::off_ui(move || {
+        let (session, dev_idx, table, _) = session::manager()
+            .lookup_hidpp(&device_id)
+            .ok_or_else(|| "Устройство не подключено".to_string())?;
+        mouse::play_haptic_waveform(&*session, dev_idx, &table, waveform).map_err(|e| e.to_string())
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn peripherals_mouse_switch_host(
+    app: AppHandle,
+    device_id: String,
+    host: u8,
+) -> Result<(), String> {
+    if !crate::core::catalog::enabled(&app, "devices") {
+        return Err("Фича выключена".into());
+    }
+    crate::shell::off_ui(move || {
+        let (session, dev_idx, table, _) = session::manager()
+            .lookup_hidpp(&device_id)
+            .ok_or_else(|| "Устройство не подключено".to_string())?;
+        mouse::switch_host(&*session, dev_idx, &table, host).map_err(|e| e.to_string())
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn peripherals_mouse_read_onboard(
+    app: AppHandle,
+    device_id: String,
+) -> Result<mouse::OnboardProfileSummary, String> {
+    if !crate::core::catalog::enabled(&app, "devices") {
+        return Err("Фича выключена".into());
+    }
+    crate::shell::off_ui(move || {
+        let (session, dev_idx, table, _) = session::manager()
+            .lookup_hidpp(&device_id)
+            .ok_or_else(|| "Устройство не подключено".to_string())?;
+        mouse::read_onboard_summary(&*session, dev_idx, &table).map_err(|e| e.to_string())
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn peripherals_mouse_write_onboard(
+    app: AppHandle,
+    device_id: String,
+    report_rate_hz: u16,
+    dpi_stages: Vec<u16>,
+    default_dpi_index: u8,
+    shift_dpi_index: u8,
+) -> Result<mouse::OnboardProfileSummary, String> {
+    if !crate::core::catalog::enabled(&app, "devices") {
+        return Err("Фича выключена".into());
+    }
+    crate::shell::off_ui(move || {
+        let (session, dev_idx, table, _) = session::manager()
+            .lookup_hidpp(&device_id)
+            .ok_or_else(|| "Устройство не подключено".to_string())?;
+        mouse::write_onboard_summary(
+            &*session,
+            dev_idx,
+            &table,
+            report_rate_hz,
+            &dpi_stages,
+            default_dpi_index,
+            shift_dpi_index,
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn peripherals_headset_state(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    device_id: String,
+) -> Result<headset::HeadsetState, String> {
+    if !crate::core::catalog::enabled(&app, "devices") {
+        return Err("Фича выключена".into());
+    }
+    let root = state.root.clone();
+    crate::shell::off_ui(move || headset::read_headset_state(&root, &device_id)).await?
+}
+
+#[tauri::command]
+pub async fn peripherals_headset_set_eq(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    device_id: String,
+    bands: [i8; 5],
+    preset_id: Option<String>,
+) -> Result<headset::HeadsetState, String> {
+    if !crate::core::catalog::enabled(&app, "devices") {
+        return Err("Фича выключена".into());
+    }
+    let root = state.root.clone();
+    crate::shell::off_ui(move || headset::update_eq(&root, &device_id, bands, preset_id)).await?
+}
+
+#[tauri::command]
+pub async fn peripherals_headset_set_sidetone(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    device_id: String,
+    level: u8,
+) -> Result<headset::HeadsetState, String> {
+    if !crate::core::catalog::enabled(&app, "devices") {
+        return Err("Фича выключена".into());
+    }
+    let root = state.root.clone();
+    crate::shell::off_ui(move || headset::update_sidetone(&root, &device_id, level)).await?
+}
+
+#[tauri::command]
+pub async fn peripherals_headset_set_auto_sleep(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    device_id: String,
+    minutes: u16,
+) -> Result<headset::HeadsetState, String> {
+    if !crate::core::catalog::enabled(&app, "devices") {
+        return Err("Фича выключена".into());
+    }
+    let root = state.root.clone();
+    crate::shell::off_ui(move || headset::update_auto_sleep(&root, &device_id, minutes)).await?
+}
+
+#[tauri::command]
+pub async fn peripherals_headset_set_mic(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    device_id: String,
+    volume: Option<u8>,
+    muted: Option<bool>,
+) -> Result<headset::HeadsetState, String> {
+    if !crate::core::catalog::enabled(&app, "devices") {
+        return Err("Фича выключена".into());
+    }
+    let root = state.root.clone();
+    crate::shell::off_ui(move || headset::update_mic(&root, &device_id, volume, muted)).await?
+}
+
+pub fn shutdown() {
+    mouse_runtime::restore_all_on_exit();
+    session::manager().shutdown();
+}
+
 /// Background battery poll for every source + continuous AirPods BLE listener.
 pub fn spawn(app: AppHandle, root: PathBuf) {
+    mouse_runtime::start(app.clone(), root.clone());
+
     airpods::on_update({
         let app = app.clone();
         let root = root.clone();
@@ -183,6 +457,8 @@ pub fn spawn(app: AppHandle, root: PathBuf) {
 
     std::thread::spawn(move || {
         let mut listening = false;
+        let mut applied_initial = false;
+        let mut applied_headsets: HashSet<String> = HashSet::new();
         loop {
             if !crate::core::catalog::enabled(&app, "devices") {
                 std::thread::sleep(POLL_EVERY);
@@ -193,9 +469,42 @@ pub fn spawn(app: AppHandle, root: PathBuf) {
                 listening = true;
             }
             run_scan(&app, &root, false);
+            if !applied_initial {
+                mouse_runtime::apply_all();
+                applied_initial = true;
+            }
+            sync_connected_headsets(&root, &mut applied_headsets);
             std::thread::sleep(POLL_EVERY);
         }
     });
+}
+
+fn sync_connected_headsets(root: &Path, applied: &mut HashSet<String>) {
+    let list = peripherals_cache()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let mut active_ids = HashSet::new();
+    for p in &list {
+        if p.transport == types::TransportKind::Centurion && p.telemetry.wireless_active {
+            active_ids.insert(p.id.clone());
+            if !applied.contains(&p.id) {
+                if let Some(dev_cfg) = config::load(root).devices.get(&p.id) {
+                    if dev_cfg.enabled {
+                        if let Some(ref hs) = dev_cfg.headset {
+                            if let Some((session, bridge_idx, features, _)) =
+                                session::manager().lookup_centurion(&p.id)
+                            {
+                                headset::apply_headset_config(&*session, bridge_idx, &features, hs);
+                            }
+                        }
+                    }
+                }
+                applied.insert(p.id.clone());
+            }
+        }
+    }
+    applied.retain(|id| active_ids.contains(id));
 }
 
 fn apply_airpods_reading(root: &Path, reading: &airpods::AirPodsReading, app: &AppHandle) {
@@ -254,7 +563,8 @@ fn run_scan(app: &AppHandle, root: &Path, announce: bool) {
         .lock()
         .ok()
         .and_then(|guard| guard.as_ref().map(|entry| snapshot_sig(&entry.devices)));
-    let devices = merge_and_store(root, scan());
+    let (live, legacy_map) = scan_with_legacy();
+    let devices = merge_and_store(root, live, &legacy_map);
     let after = snapshot_sig(&devices);
     let changed = before.as_ref() != Some(&after);
     write_live_cache(&devices);
@@ -291,16 +601,89 @@ fn battery_log(prefix: &str, devices: &[DeviceBattery]) -> String {
     format!("{prefix} {}: {}", devices.len(), parts.join(", "))
 }
 
+#[cfg(test)]
 fn scan() -> Vec<DeviceBattery> {
-    let mut out = Vec::new();
-    if let Ok(api) = HidApi::new() {
-        out.extend(hid::scan_logitech(&api));
-        out.extend(hid::scan_centurion(&api));
+    scan_with_legacy().0
+}
+
+fn scan_with_legacy() -> (Vec<DeviceBattery>, HashMap<String, Vec<String>>) {
+    let (mut out, mut all_peripherals) = session::manager().refresh_and_scan();
+    let mut legacy_map = HashMap::new();
+    for p in &all_peripherals {
+        if !p.legacy_ids.is_empty() {
+            legacy_map.insert(p.id.clone(), p.legacy_ids.clone());
+        }
     }
+
+    if let Ok(api) = hidapi::HidApi::new() {
+        let (nuphy_bat, nuphy_periph) = keyboard::scan_nuphy(&api);
+        out.extend(nuphy_bat);
+        all_peripherals.extend(nuphy_periph);
+    }
+
     let nodes = bluetooth::bluetooth_nodes();
+    let (bt_kb_bat, bt_kb_periph) = keyboard::scan_bluetooth_keyboards(&nodes);
+    out.extend(bt_kb_bat);
+    all_peripherals.extend(bt_kb_periph);
+
     out.extend(scan_bluetooth_audio(&nodes));
     enrich_airpods_ble(&mut out, &nodes);
-    dedupe_by_id(out)
+    let deduped = dedupe_by_id(out);
+
+    let known_ids: HashSet<String> = all_peripherals.iter().map(|p| p.id.clone()).collect();
+    for dev in &deduped {
+        if !known_ids.contains(&dev.id) {
+            all_peripherals.push(battery_to_peripheral(dev));
+        }
+    }
+    if let Ok(mut guard) = peripherals_cache().lock() {
+        *guard = session::dedupe_peripherals(all_peripherals);
+    }
+
+    (deduped, legacy_map)
+}
+
+fn battery_to_peripheral(dev: &DeviceBattery) -> types::PeripheralInfo {
+    let transport = if dev.source == "airpods" {
+        types::TransportKind::AirpodsBle
+    } else if dev.source == "vendor_hid" {
+        types::TransportKind::VendorHid
+    } else {
+        types::TransportKind::BluetoothClassic
+    };
+    let kind = types::PeripheralKind::from_str_kind(&dev.kind);
+    types::PeripheralInfo {
+        id: dev.id.clone(),
+        legacy_ids: Vec::new(),
+        name: dev.name.clone(),
+        vendor_id: None,
+        product_id: None,
+        model_id: None,
+        unit_id: None,
+        firmware: None,
+        kind,
+        transport,
+        device_index: None,
+        endpoint_key: None,
+        protocol_version: None,
+        features: Vec::new(),
+        capabilities: types::DeviceCapabilities {
+            battery: dev.percent.is_some() || dev.left_percent.is_some(),
+            read_only: matches!(kind, types::PeripheralKind::Keyboard),
+            ..types::DeviceCapabilities::default()
+        },
+        telemetry: types::PeripheralTelemetry {
+            percent: dev.percent,
+            charging: dev.charging,
+            charging_status: None,
+            voltage_mv: None,
+            connected: dev.connected,
+            wireless_active: dev.connected,
+            left_percent: dev.left_percent,
+            right_percent: dev.right_percent,
+            case_percent: dev.case_percent,
+        },
+    }
 }
 
 fn enrich_airpods_ble(devices: &mut Vec<DeviceBattery>, nodes: &[bluetooth::BtNode]) {
@@ -341,7 +724,11 @@ fn enrich_airpods_ble(devices: &mut Vec<DeviceBattery>, nodes: &[bluetooth::BtNo
     retain_one_airpods(devices, &id);
 }
 
-fn merge_and_store(root: &Path, live: Vec<DeviceBattery>) -> Vec<DeviceBattery> {
+fn merge_and_store(
+    root: &Path,
+    live: Vec<DeviceBattery>,
+    legacy_map: &HashMap<String, Vec<String>>,
+) -> Vec<DeviceBattery> {
     let mut by_id: HashMap<String, DeviceBattery> = load_store(root)
         .into_iter()
         .map(|item| (item.id.clone(), item))
@@ -350,7 +737,16 @@ fn merge_and_store(root: &Path, live: Vec<DeviceBattery>) -> Vec<DeviceBattery> 
     let mut live_ids: HashSet<String> = live.iter().map(|item| item.id.clone()).collect();
 
     for device in live {
-        let prev = by_id.get(&device.id).cloned();
+        let mut prev = by_id.get(&device.id).cloned();
+        if let Some(legacy_ids) = legacy_map.get(&device.id) {
+            for old_id in legacy_ids {
+                if let Some(old_entry) = by_id.remove(old_id) {
+                    if prev.is_none() {
+                        prev = Some(old_entry);
+                    }
+                }
+            }
+        }
         let percent = device
             .percent
             .or_else(|| prev.as_ref().and_then(|item| item.percent));
@@ -457,10 +853,17 @@ pub(super) fn kind_from_name(name: &str) -> &'static str {
     {
         return "headset";
     }
-    if lower.contains("mouse") || lower.contains("mx master") || lower.contains("мышь") {
+    if lower.contains("mouse")
+        || lower.contains("mx master")
+        || lower.contains("g304")
+        || lower.contains("g305")
+        || lower.contains("g502")
+        || lower.contains("superlight")
+        || lower.contains("мышь")
+    {
         return "mouse";
     }
-    if lower.contains("keyboard") || lower.contains("клавиат") {
+    if keyboard::is_keyboard_name(name) {
         return "keyboard";
     }
     "device"

@@ -231,6 +231,18 @@ pub(crate) fn dock_set_output_device(id: &str) -> Result<(), String> {
     with_audio(|| wasapi::set_default(id))
 }
 
+pub(crate) fn mic_state(hint: Option<&str>) -> Result<(String, u8, bool), String> {
+    with_audio(|| wasapi::read_mic_state(hint))
+}
+
+pub(crate) fn set_mic_level(hint: Option<&str>, level: u8) -> Result<(), String> {
+    with_audio(|| wasapi::write_mic_level(hint, level))
+}
+
+pub(crate) fn set_mic_muted(hint: Option<&str>, muted: bool) -> Result<(), String> {
+    with_audio(|| wasapi::write_mic_muted(hint, muted))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{device_form, next_plug, wasapi, AudioDevice};

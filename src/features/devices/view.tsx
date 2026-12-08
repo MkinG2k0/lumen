@@ -8,10 +8,12 @@ export function DevicesView({
   devices,
   busy,
   onRemove,
+  onSelect,
 }: {
   devices: DeviceBattery[];
   busy: boolean;
   onRemove: (id: string) => void;
+  onSelect?: (id: string) => void;
 }) {
   const samples = useBatterySamples();
   if (busy && devices.length === 0) {
@@ -39,6 +41,7 @@ export function DevicesView({
           device={device}
           samples={samples}
           onRemove={onRemove}
+          onSelect={onSelect}
           style={{ animationDelay: `${index * 40}ms` }}
         />
       ))}
@@ -50,11 +53,13 @@ function DeviceRow({
   device,
   samples,
   onRemove,
+  onSelect,
   style,
 }: {
   device: DeviceBattery;
   samples: BatterySample[];
   onRemove: (id: string) => void;
+  onSelect?: (id: string) => void;
   style?: CSSProperties;
 }) {
   const percent = device.percent;
@@ -68,6 +73,7 @@ function DeviceRow({
     <section
       className={["animate-[device-in_280ms_cubic-bezier(0.16,1,0.3,1)_both] rounded-[14px] border px-3 pt-3 pb-[11px]", offline ? "bg-[color-mix(in_srgb,var(--color-void)_70%,var(--color-surface))]" : "bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)]", low ? "border-[color-mix(in_srgb,var(--color-warn)_28%,transparent)]" : "border-line"].join(" ")}
       style={style}
+      onClick={() => onSelect?.(device.id)}
     >
       <div className="flex items-start gap-2.5">
         <div className={["inline-flex size-[34px] shrink-0 items-center justify-center rounded-[10px] border bg-gradient-to-b from-soft-btn to-glyph shadow-[inset_0_1px_0_var(--color-sheen)]", tone === "low" ? "border-[color-mix(in_srgb,var(--color-warn)_35%,transparent)] text-warn-soft" : tone === "mid" ? "border-glyph-edge text-mid" : tone === "offline" ? "border-glyph-edge text-faint opacity-[0.85]" : "border-glyph-edge text-muted"].join(" ")} aria-hidden="true">
@@ -103,7 +109,10 @@ function DeviceRow({
                 className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
                 title="Удалить"
                 aria-label="Удалить"
-                onClick={() => onRemove(device.id)}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onRemove(device.id);
+                }}
               >
                 <TrashIcon />
               </button>
