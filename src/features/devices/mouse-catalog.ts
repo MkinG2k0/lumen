@@ -2,14 +2,64 @@ import { formatHotkey } from "@shared/lib/hotkeys";
 import type {
   ActionSpec,
   ButtonBinding,
+  HapticAlertsConfig,
+  HapticEdgesConfig,
+  HapticsConfig,
   MouseProfile,
   PeripheralInfo,
+  RadialSlot,
   ThumbWheelMode,
 } from "@shared/model/peripherals";
 
 export type MouseVisualKind = "mx-master-4" | "g304" | "generic";
 
 export type GestureSpec = Extract<ActionSpec, { kind: "gesture" }>;
+export type RadialMenuSpec = Extract<ActionSpec, { kind: "radialMenu" }>;
+
+export const HAPTIC_WAVEFORMS = [
+  { id: 0, name: "Sharp State Change" },
+  { id: 1, name: "Damp State Change" },
+  { id: 2, name: "Sharp Collision" },
+  { id: 3, name: "Damp Collision" },
+  { id: 4, name: "Subtle Collision" },
+  { id: 5, name: "Happy Alert" },
+  { id: 6, name: "Angry Alert" },
+  { id: 7, name: "Completed" },
+  { id: 8, name: "Square" },
+  { id: 9, name: "Wave" },
+  { id: 10, name: "Firework" },
+  { id: 11, name: "Mad" },
+  { id: 12, name: "Knock" },
+  { id: 13, name: "Jingle" },
+  { id: 14, name: "Ringing" },
+] as const;
+
+export const DEFAULT_ALERTS_CONFIG: HapticAlertsConfig = {
+  onUpsBattery: false,
+  upsWaveform: 12,
+  onLowMouseBattery: false,
+  lowMouseBatteryPercent: 15,
+  lowBatteryWaveform: 6,
+};
+
+export const DEFAULT_EDGES_CONFIG: HapticEdgesConfig = {
+  volumeBounds: false,
+  volumeBoundsWaveform: 2,
+  screenZonesBounds: false,
+  screenZonesWaveform: 3,
+};
+
+export function normalizeHapticsConfig(h?: HapticsConfig | null): HapticsConfig {
+  return {
+    enabled: h?.enabled ?? true,
+    level: h?.level ?? 45,
+    powerSave: h?.powerSave ?? true,
+    onGesture: h?.onGesture ?? true,
+    gestureWaveform: h?.gestureWaveform ?? 4,
+    alerts: { ...DEFAULT_ALERTS_CONFIG, ...(h?.alerts ?? {}) },
+    edges: { ...DEFAULT_EDGES_CONFIG, ...(h?.edges ?? {}) },
+  };
+}
 
 export type MouseButtonDescriptor = {
   cid: number;
@@ -32,8 +82,86 @@ export type ActionOption = {
 export const DEFAULT_GESTURE_THRESHOLD = 180;
 export const MIN_GESTURE_THRESHOLD = 40;
 export const MAX_GESTURE_THRESHOLD = 600;
+export const DEFAULT_RADIAL_DEADZONE = 90;
+export const MIN_RADIAL_DEADZONE = 30;
+export const MAX_RADIAL_DEADZONE = 220;
+export const DEFAULT_RADIAL_RADIUS = 140;
+export const MIN_RADIAL_RADIUS = 100;
+export const MAX_RADIAL_RADIUS = 220;
 
 const hk = (keys: string): ActionSpec => ({ kind: "hotkey", keys });
+
+const DEFAULT_RADIAL_PRESET_SLOTS: RadialSlot[] = [
+  { label: "OCR", action: { kind: "lumen", action: "translate.copy" } },
+  { label: "Перевод", action: { kind: "lumen", action: "translate.overlay" } },
+  { label: "AI чат", action: { kind: "lumen", action: "chat.open" } },
+  { label: "Буфер", action: { kind: "lumen", action: "clipboard.open" } },
+  { label: "Пуск", action: { kind: "lumen", action: "startMenu.toggle" } },
+  { label: "Скрин", action: { kind: "lumen", action: "capture.region" } },
+  { label: "Зона ←", action: { kind: "lumen", action: "zones.prev" } },
+  { label: "Зона →", action: { kind: "lumen", action: "zones.next" } },
+];
+
+export function defaultRadialMenuSpec(count: 4 | 6 | 8 = 6): RadialMenuSpec {
+  return {
+    kind: "radialMenu",
+    slots: DEFAULT_RADIAL_PRESET_SLOTS.slice(0, count).map((s) => ({ ...s })),
+    centerAction: { kind: "none" },
+    deadzone: DEFAULT_RADIAL_DEADZONE,
+    radius: DEFAULT_RADIAL_RADIUS,
+    haptic: true,
+    sectorWaveform: 0,
+  };
+}
+
+export function resizeRadialSlots(current: RadialSlot[], count: 4 | 6 | 8): RadialSlot[] {
+  const out: RadialSlot[] = [];
+  for (let i = 0; i < count; i++) {
+    if (i < current.length) {
+      out.push(current[i]);
+    } else {
+      const fallback = DEFAULT_RADIAL_PRESET_SLOTS[i] ?? { label: "", action: { kind: "none" } };
+      out.push({ label: fallback.label, action: fallback.action });
+    }
+  }
+  return out;
+}
+
+export function radialDirectionLabels(count: number): string[] {
+  if (count === 4) {
+    return ["↑ Верх", "→ Право", "↓ Низ", "← Лево"];
+  }
+  if (count === 6) {
+    return ["↑ Верх", "↗ Право-верх", "↘ Право-низ", "↓ Низ", "↙ Лево-низ", "↖ Лево-верх"];
+  }
+  if (count === 8) {
+    return [
+      "↑ Верх",
+      "↗ Право-верх",
+      "→ Право",
+      "↘ Право-низ",
+      "↓ Низ",
+      "↙ Лево-низ",
+      "← Лево",
+      "↖ Лево-верх",
+    ];
+  }
+  return Array.from({ length: count }, (_, i) => `Сектор ${i + 1}`);
+}
+
+export function radialSectorForVector(
+  accX: number,
+  accY: number,
+  deadzone: number,
+  slotCount: number,
+): number | null {
+  if (slotCount <= 0) return null;
+  if (Math.hypot(accX, accY) < deadzone) return null;
+  const tau = Math.PI * 2;
+  const theta = ((Math.atan2(accX, -accY) % tau) + tau) % tau;
+  const step = tau / slotCount;
+  return Math.floor((theta + step * 0.5) / step) % slotCount;
+}
 
 export function defaultGestureSpec(): GestureSpec {
   return {
@@ -119,10 +247,19 @@ export const ACTION_OPTIONS: ActionOption[] = [
   { id: "hotkey:ctrl+z", label: "Отменить (Ctrl+Z)", shortLabel: "Отменить", group: "Правка", build: () => hk("ctrl+z") },
 
   { id: "lumen:panel.toggle", label: "Lumen: показать / скрыть", shortLabel: "Lumen", group: "Lumen", build: () => ({ kind: "lumen", action: "panel.toggle" }) },
+  { id: "lumen:startMenu.toggle", label: "Lumen: Старт-меню", shortLabel: "Пуск", group: "Lumen", build: () => ({ kind: "lumen", action: "startMenu.toggle" }) },
   { id: "lumen:clipboard.open", label: "Lumen: буфер обмена", shortLabel: "Буфер", group: "Lumen", build: () => ({ kind: "lumen", action: "clipboard.open" }) },
   { id: "lumen:audio.open", label: "Lumen: аудио", shortLabel: "Аудио", group: "Lumen", build: () => ({ kind: "lumen", action: "audio.open" }) },
   { id: "lumen:capture.region", label: "Lumen: скриншот области", shortLabel: "Скриншот", group: "Lumen", build: () => ({ kind: "lumen", action: "capture.region" }) },
-  { id: "lumen:translate.overlay", label: "Lumen: перевод области", shortLabel: "Перевод", group: "Lumen", build: () => ({ kind: "lumen", action: "translate.overlay" }) },
+  { id: "lumen:translate.overlay", label: "Lumen: перевод экрана", shortLabel: "Перевод", group: "Lumen", build: () => ({ kind: "lumen", action: "translate.overlay" }) },
+  { id: "lumen:translate.copy", label: "Lumen: OCR (копия текста)", shortLabel: "OCR", group: "Lumen", build: () => ({ kind: "lumen", action: "translate.copy" }) },
+  { id: "lumen:chat.open", label: "Lumen: AI чат", shortLabel: "AI чат", group: "Lumen", build: () => ({ kind: "lumen", action: "chat.open" }) },
+  { id: "lumen:zones.prev", label: "Lumen: зона влево", shortLabel: "Зона ←", group: "Lumen", build: () => ({ kind: "lumen", action: "zones.prev" }) },
+  { id: "lumen:zones.next", label: "Lumen: зона вправо", shortLabel: "Зона →", group: "Lumen", build: () => ({ kind: "lumen", action: "zones.next" }) },
+
+  { id: "switchHost:0", label: "Switch Host: ПК 1", shortLabel: "ПК 1", group: "Switch Host", build: () => ({ kind: "switchHost", host: 0 }) },
+  { id: "switchHost:1", label: "Switch Host: ПК 2", shortLabel: "ПК 2", group: "Switch Host", build: () => ({ kind: "switchHost", host: 1 }) },
+  { id: "switchHost:2", label: "Switch Host: ПК 3", shortLabel: "ПК 3", group: "Switch Host", build: () => ({ kind: "switchHost", host: 2 }) },
 
   { id: "dpiCycle", label: "Смена DPI по кругу", shortLabel: "Смена DPI", group: "DPI", build: () => ({ kind: "dpiCycle" }) },
   { id: "dpiUp", label: "DPI выше", shortLabel: "DPI +", group: "DPI", build: () => ({ kind: "dpiUp" }) },
@@ -139,6 +276,10 @@ export function actionToOptionId(spec: ActionSpec): string {
       return "none";
     case "gesture":
       return "gesture";
+    case "radialMenu":
+      return "radialMenu";
+    case "switchHost":
+      return `switchHost:${spec.host}`;
     case "dpiCycle":
       return "dpiCycle";
     case "dpiUp":
@@ -166,6 +307,9 @@ export function optionIdToAction(id: string, prev?: ActionSpec): ActionSpec {
   if (id === "gesture") {
     return prev?.kind === "gesture" ? prev : defaultGestureSpec();
   }
+  if (id === "radialMenu") {
+    return prev?.kind === "radialMenu" ? prev : defaultRadialMenuSpec();
+  }
   if (id === "hotkey:custom") {
     return prev?.kind === "hotkey" ? prev : { kind: "hotkey", keys: "" };
   }
@@ -175,6 +319,8 @@ export function optionIdToAction(id: string, prev?: ActionSpec): ActionSpec {
 export function actionShortLabel(spec: ActionSpec | undefined, defaultLabel = "Штатно"): string {
   if (!spec || spec.kind === "default") return defaultLabel;
   if (spec.kind === "gesture") return "Жесты";
+  if (spec.kind === "radialMenu") return "Actions Ring";
+  if (spec.kind === "switchHost") return `ПК ${spec.host + 1}`;
   if (spec.kind === "hotkey") {
     const preset = OPTION_BY_ID.get(`hotkey:${spec.keys.trim().toLowerCase()}`);
     if (preset) return preset.shortLabel;
@@ -258,8 +404,8 @@ export function mxMaster4Buttons(): MouseButtonDescriptor[] {
 export function g304Buttons(info: PeripheralInfo): MouseButtonDescriptor[] {
   const controls = info.capabilities.buttons?.controls ?? [];
   const hasReprog = controls.some((c) => c.cid === 0x0053 || c.cid === 0x0056 || c.cid === 0x00fd);
-  const backCid = hasReprog ? 0x0053 : 0x0104;
-  const fwdCid = hasReprog ? 0x0056 : 0x0105;
+  const fwdCid = hasReprog ? 0x0056 : 0x0104;
+  const backCid = hasReprog ? 0x0053 : 0x0105;
   const dpiCid = hasReprog ? (controls.find((c) => c.cid === 0x00fd || c.cid === 0x00c4)?.cid ?? 0x00fd) : 0x0106;
   const midCid = hasReprog ? 0x0052 : 0x0103;
   const supportsGesture = !!info.capabilities.buttons?.supportsGestures;
@@ -300,12 +446,27 @@ export function g304Buttons(info: PeripheralInfo): MouseButtonDescriptor[] {
   ];
 }
 
+export function profileHasHostOnlyActions(profile: MouseProfile): boolean {
+  return profile.buttons.some(
+    (b) =>
+      b.normal.kind === "lumen" ||
+      b.normal.kind === "gesture" ||
+      b.normal.kind === "radialMenu" ||
+      b.normal.kind === "switchHost" ||
+      b.gshift?.kind === "lumen" ||
+      b.gshift?.kind === "gesture" ||
+      b.gshift?.kind === "radialMenu" ||
+      b.gshift?.kind === "switchHost",
+  );
+}
+
 const KNOWN_CID_LABELS: Record<number, { label: string; shortLabel: string; defaultLabel: string }> = {
   0x0052: { label: "Средняя кнопка", shortLabel: "Средняя", defaultLabel: "Средняя кнопка" },
   0x0053: { label: "Боковая Назад", shortLabel: "Назад", defaultLabel: "Назад" },
   0x0056: { label: "Боковая Вперёд", shortLabel: "Вперёд", defaultLabel: "Вперёд" },
   0x00c3: { label: "Кнопка жестов", shortLabel: "Жесты", defaultLabel: "Жесты" },
   0x00c4: { label: "Верхняя кнопка у скролла", shortLabel: "У скролла", defaultLabel: "Режим колеса" },
+  0x00d7: { label: "Easy-Switch (переключение ПК)", shortLabel: "Easy-Switch", defaultLabel: "Easy-Switch" },
   0x00fd: { label: "Верхняя кнопка (DPI)", shortLabel: "DPI", defaultLabel: "Смена DPI" },
   0x01a0: { label: "Вибро-кнопка", shortLabel: "Вибро-кнопка", defaultLabel: "Actions Ring" },
   0x0103: { label: "Средняя кнопка", shortLabel: "Средняя", defaultLabel: "Средняя кнопка" },
@@ -355,6 +516,9 @@ export function defaultProfileForMouse(info: PeripheralInfo): MouseProfile {
       smartShift: { enabled: true, mode: "ratchet", threshold: 83, torque: 75 },
       hiResWheel: { hires: true, invert: false },
       haptics: { enabled: true, level: 45, powerSave: true, onGesture: true, gestureWaveform: 4 },
+      forceThreshold: info.capabilities.forceSensing?.changeable
+        ? (info.capabilities.forceSensing.currentForce || info.capabilities.forceSensing.minForce)
+        : null,
       thumbWheel: { kind: "volume", stepUnits: 15, invert: false },
       buttons: [
         { cid: 0x00c3, normal: defaultGestureSpec() },
@@ -417,8 +581,9 @@ export function thumbWheelSpeedToStepUnits(speedPct: number): number {
   return Math.max(6, Math.min(24, Math.round(24 - (clamped / 100) * 18)));
 }
 
-export function stepUnitsToThumbWheelSpeed(stepUnits: number): number {
-  const clamped = Math.max(6, Math.min(24, stepUnits));
+export function stepUnitsToThumbWheelSpeed(stepUnits: number | undefined | null): number {
+  const safe = typeof stepUnits === "number" && Number.isFinite(stepUnits) ? stepUnits : 15;
+  const clamped = Math.max(6, Math.min(24, safe));
   return Math.max(10, Math.min(100, Math.round(((24 - clamped) / 18) * 100)));
 }
 
@@ -441,4 +606,30 @@ export function gestureDistanceMm(threshold: number, dpi: number): string {
   const safeDpi = Math.max(200, dpi || 800);
   const mm = (threshold / safeDpi) * 25.4;
   return `${mm.toFixed(1)} мм`;
+}
+
+export type ForceSensingCap = NonNullable<PeripheralInfo["capabilities"]["forceSensing"]>;
+
+export function forceThresholdPreset(
+  value: number | null | undefined,
+  cap: ForceSensingCap,
+): "light" | "medium" | "heavy" {
+  const lo = Math.min(cap.minForce, cap.maxForce);
+  const hi = Math.max(cap.minForce, cap.maxForce);
+  const def = Math.max(lo, Math.min(hi, cap.defaultForce || Math.round((lo + hi) / 2)));
+  const cur = value ?? cap.currentForce ?? lo;
+  if (cur <= Math.round(lo + (def - lo) * 0.45)) return "light";
+  if (cur <= Math.round(def + (hi - def) * 0.45)) return "medium";
+  return "heavy";
+}
+
+export function forceThresholdLabel(value: number | null | undefined, cap: ForceSensingCap): string {
+  switch (forceThresholdPreset(value, cap)) {
+    case "light":
+      return "Лёгкий";
+    case "medium":
+      return "Средний";
+    case "heavy":
+      return "Тяжёлый";
+  }
 }

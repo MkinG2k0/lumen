@@ -576,10 +576,14 @@ export type ChatTurn = {
 };
 
 export const UI_THEMES = [
-  { id: "graphite", label: "Графит", hint: "как сейчас" },
+  { id: "graphite", label: "Графит", hint: "белый акцент" },
   { id: "midnight", label: "Полночь", hint: "холодный синий" },
   { id: "ember", label: "Уголь", hint: "тёплый акцент" },
+  { id: "moss", label: "Хвоя", hint: "лесной зелёный" },
+  { id: "plum", label: "Сумерки", hint: "мягкий фиолет" },
   { id: "chalk", label: "Мел", hint: "светлая" },
+  { id: "liquid-glass", label: "Liquid Glass", hint: "стекло Apple" },
+  { id: "windows", label: "Windows 11", hint: "Fluent тёмная" },
 ] as const;
 
 export type UiTheme = (typeof UI_THEMES)[number]["id"];
@@ -720,6 +724,7 @@ export type ZonesPrefs = {
   wrap: boolean;
   dragShift: boolean;
   snapNewWindows: boolean;
+  seamless: boolean;
   customName: string;
   customZones: NormZone[];
 };
@@ -739,6 +744,7 @@ export const DEFAULT_ZONES_PREFS: ZonesPrefs = {
   wrap: true,
   dragShift: true,
   snapNewWindows: true,
+  seamless: true,
   customName: "",
   customZones: [],
 };
@@ -806,8 +812,8 @@ export function clampZonesPrefs(value?: Partial<ZonesPrefs> | null): ZonesPrefs 
     fadeMs: num(value?.fadeMs, DEFAULT_ZONES_PREFS.fadeMs, 0, 200),
     blurInMs: num(value?.blurInMs, DEFAULT_ZONES_PREFS.blurInMs, 0, 500),
     unblurMs: num(value?.unblurMs, DEFAULT_ZONES_PREFS.unblurMs, 0, 600),
-    gap: num(value?.gap, DEFAULT_ZONES_PREFS.gap, 0, 48),
-    outerGap: num(value?.outerGap, DEFAULT_ZONES_PREFS.outerGap, 0, 48),
+    gap: num(value?.gap, DEFAULT_ZONES_PREFS.gap, -16, 48),
+    outerGap: num(value?.outerGap, DEFAULT_ZONES_PREFS.outerGap, -16, 48),
     easing,
     wrap: value?.wrap !== false,
     dragShift: typeof value?.dragShift === "boolean" ? value.dragShift : DEFAULT_ZONES_PREFS.dragShift,
@@ -815,8 +821,90 @@ export function clampZonesPrefs(value?: Partial<ZonesPrefs> | null): ZonesPrefs 
       typeof value?.snapNewWindows === "boolean"
         ? value.snapNewWindows
         : DEFAULT_ZONES_PREFS.snapNewWindows,
+    seamless:
+      typeof value?.seamless === "boolean" ? value.seamless : DEFAULT_ZONES_PREFS.seamless,
     customName,
     customZones,
+  };
+}
+
+export const NOTIFICATION_POSITIONS = [
+  { id: "top-left", label: "Сверху слева" },
+  { id: "top-center", label: "Сверху по центру" },
+  { id: "top-right", label: "Сверху справа" },
+  { id: "bottom-left", label: "Снизу слева" },
+  { id: "bottom-center", label: "Снизу по центру" },
+  { id: "bottom-right", label: "Снизу справа" },
+] as const;
+
+export type NotificationPosition = (typeof NOTIFICATION_POSITIONS)[number]["id"];
+
+export type NotificationPrefs = {
+  enabled: boolean;
+  position: NotificationPosition;
+  monitor: WindowMonitor;
+  margin: number;
+  durationMs: number;
+  showProgress: boolean;
+  compact: boolean;
+  sound: boolean;
+  replaceSystem: boolean;
+};
+
+export const MIN_NOTIFICATION_MARGIN = 0;
+export const MAX_NOTIFICATION_MARGIN = 120;
+export const MIN_NOTIFICATION_DURATION_MS = 1000;
+export const MAX_NOTIFICATION_DURATION_MS = 15000;
+
+export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
+  enabled: true,
+  position: "bottom-right",
+  monitor: "cursor",
+  margin: 16,
+  durationMs: 3200,
+  showProgress: true,
+  compact: false,
+  sound: false,
+  replaceSystem: false,
+};
+
+export function isNotificationPosition(value: string): value is NotificationPosition {
+  return NOTIFICATION_POSITIONS.some((item) => item.id === value);
+}
+
+export function clampNotificationPrefs(
+  value?: Partial<NotificationPrefs> | null,
+): NotificationPrefs {
+  const position: NotificationPosition =
+    typeof value?.position === "string" && isNotificationPosition(value.position)
+      ? value.position
+      : DEFAULT_NOTIFICATION_PREFS.position;
+  const monitor: WindowMonitor =
+    value?.monitor === "primary" ? "primary" : DEFAULT_NOTIFICATION_PREFS.monitor;
+  const num = (raw: number | undefined, fallback: number, min: number, max: number) =>
+    typeof raw === "number" && Number.isFinite(raw)
+      ? Math.round(Math.min(max, Math.max(min, raw)))
+      : fallback;
+  return {
+    enabled: value?.enabled !== false,
+    position,
+    monitor,
+    margin: num(
+      value?.margin,
+      DEFAULT_NOTIFICATION_PREFS.margin,
+      MIN_NOTIFICATION_MARGIN,
+      MAX_NOTIFICATION_MARGIN,
+    ),
+    durationMs: num(
+      value?.durationMs,
+      DEFAULT_NOTIFICATION_PREFS.durationMs,
+      MIN_NOTIFICATION_DURATION_MS,
+      MAX_NOTIFICATION_DURATION_MS,
+    ),
+    showProgress: value?.showProgress !== false,
+    compact: value?.compact === true,
+    sound: value?.sound === true,
+    replaceSystem: value?.replaceSystem === true,
   };
 }
 
@@ -854,6 +942,8 @@ export type WindowPrefs = {
   clipboardCloseOnPaste?: boolean;
   /** Новое устройство сразу становится выходом. Нет поля = вкл. */
   audioFollowPlug?: boolean;
+  /** Заменять системную полоску громкости Windows на оверлей Lumen. Нет поля = выкл. */
+  audioVolumeOsd?: boolean;
   /** actionId → "ctrl+shift+t" или "" (выкл). Отсутствует = дефолт. */
   hotkeys?: Record<string, string>;
   /** false — показать приветствие. Нет поля у старых prefs = уже видели. */
@@ -868,6 +958,8 @@ export type WindowPrefs = {
   zones?: ZonesPrefs;
   /** Папка сохранения скриншотов. Пустая строка — дефолтная папка. */
   screenshotDir?: string;
+  /** Настройки всплывающих уведомлений. */
+  notifications?: NotificationPrefs;
 };
 
 export type UpsLink = {

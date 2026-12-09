@@ -43,6 +43,7 @@
     "tier": "default",
     "runtime": "builtin",
     "default": true,
+    "startupPriority": 1,
     "mode": "devices",
     "background": "poll",
     "hotkeys": [{ "id": "devices.open", "kind": "mode" }],

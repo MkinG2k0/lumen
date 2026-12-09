@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { api } from "@shared/api";
+import { notify } from "@shared/notifications";
 import type {
   ActionSpec,
   DeviceConfig,
@@ -17,22 +18,28 @@ import {
   primaryButtonClass,
   settingsCardClass,
 } from "@pages/settings/controls";
-import { ActionPicker, GestureConstructor } from "./action-editor";
+import { ActionPicker, GestureConstructor, RadialMenuConstructor, WaveformSelect } from "./action-editor";
 import {
+  DEFAULT_ALERTS_CONFIG,
+  DEFAULT_EDGES_CONFIG,
   actionShortLabel,
   buttonsForMouse,
   defaultProfileForMouse,
   detectMouseVisual,
   findButtonBinding,
+  forceThresholdPreset,
+  normalizeHapticsConfig,
+  profileHasHostOnlyActions,
   stepUnitsToThumbWheelSpeed,
   thumbWheelSpeedToStepUnits,
   upsertButtonBinding,
+  type ForceSensingCap,
 } from "./mouse-catalog";
 import { MouseStage, type StageTab, type StageTarget } from "./mouse-stage";
 
 function Section({ title, right, children }: { title: string; right?: ReactNode; children: ReactNode }) {
   return (
-    <section className={`${settingsCardClass} flex flex-col gap-2.5`}>
+    <section className={`${settingsCardClass} flex shrink-0 flex-col gap-2.5`}>
       <div className="flex items-center justify-between gap-2">
         <h3 className="m-0 text-[12px] font-medium tracking-tight text-ink">{title}</h3>
         {right}
@@ -121,9 +128,11 @@ const THUMB_OPTIONS: { id: ThumbWheelMode["kind"]; label: string }[] = [
   { id: "native", label: "Как есть" },
 ];
 
-function MouseDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text: string) => void }) {
+function MouseDetail({ info }: { info: PeripheralInfo }) {
   const [cfg, setCfg] = useState<PeripheralsConfig | null>(null);
   const [onboard, setOnboard] = useState<OnboardSummary | null>(null);
+  const [flashingOnboard, setFlashingOnboard] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
   const caps = info.capabilities;
   const visual = detectMouseVisual(info);
   const mouseButtons = useMemo(() => buttonsForMouse(info), [info]);
@@ -132,11 +141,22 @@ function MouseDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text: 
   const [selected, setSelected] = useState<StageTarget>(() =>
     mouseButtons.length > 0 ? { kind: "button", cid: mouseButtons[0].cid } : { kind: "dpi" },
   );
+  const lastDeviceId = useRef(info.id);
+  const stripRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    if (lastDeviceId.current === info.id) return;
+    lastDeviceId.current = info.id;
     setTab("buttons");
     setSelected(mouseButtons.length > 0 ? { kind: "button", cid: mouseButtons[0].cid } : { kind: "dpi" });
   }, [info.id, mouseButtons]);
+
+  useEffect(() => {
+    if (tab !== "buttons") return;
+    const key = selected.kind === "button" ? `btn:${selected.cid}` : selected.kind;
+    const el = stripRef.current?.querySelector<HTMLElement>(`[data-strip-key="${key}"]`);
+    el?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+  }, [selected, tab]);
 
   useEffect(() => {
     void api.peripheralsConfig().then(setCfg).catch(() => undefined);
@@ -157,20 +177,24 @@ function MouseDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text: 
   const savedProfile = device.profiles.find((p) => p.id === device.activeProfileId) ?? device.profiles[0];
   const profile: MouseProfile = savedProfile ?? defaultProfile;
 
-  const save = useCallback(
-    (next: DeviceConfig) => {
-      void api
-        .peripheralsSaveDevice(next)
-        .then(setCfg)
-        .catch((reason: unknown) => onToast(reason instanceof Error ? reason.message : "Не сохранилось"));
-    },
-    [onToast],
-  );
+  const save = useCallback((next: DeviceConfig) => {
+    void api
+      .peripheralsSaveDevice(next)
+      .then(setCfg)
+      .catch((reason: unknown) =>
+        notify.fromError(reason, "Не сохранилось", { source: "Устройства" }),
+      );
+  }, []);
 
   const patch = useCallback(
     (change: Partial<MouseProfile>) => {
       const base = savedProfile ?? defaultProfile;
       const merged: MouseProfile = { ...base, ...change };
+      // Если пользователь правит настройки после записи в память, переводим профиль в активный режим ПК
+      // (пока он снова не нажмёт «Записать в память»).
+      if (change.onboardMode === undefined && merged.onboardMode === true) {
+        merged.onboardMode = false;
+      }
       save({
         ...device,
         enabled: true,
@@ -181,10 +205,60 @@ function MouseDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text: 
     [savedProfile, defaultProfile, save, device],
   );
 
+  const writeOnboard = useCallback(() => {
+    if (flashingOnboard) return;
+    if (profileHasHostOnlyActions(profile)) {
+      notify.warn(
+        "Только в режиме ПК",
+        "Действия Lumen и жесты работают только в режиме ПК — выбери системные/медиа/хоткей",
+        { source: "Устройства" },
+      );
+      return;
+    }
+    setFlashingOnboard(true);
+    void api
+      .mouseWriteOnboard(info.id, profile)
+      .then((summary) => {
+        setOnboard(summary);
+        const merged: MouseProfile = {
+          ...(savedProfile ?? defaultProfile),
+          reportRate: summary.reportRateHz,
+          dpi: {
+            activeDpi: summary.dpiStages[summary.defaultDpiIndex] ?? profile.dpi?.activeDpi ?? 800,
+            stages: summary.dpiStages,
+            shiftDpi: summary.dpiStages[summary.shiftDpiIndex] ?? profile.dpi?.shiftDpi ?? null,
+          },
+          onboardMode: true,
+        };
+        save({
+          ...device,
+          enabled: true,
+          activeProfileId: merged.id,
+          profiles: [merged, ...device.profiles.filter((p) => p.id !== merged.id)],
+        });
+        notify.success("Профиль записан в память мыши", undefined, { source: "Устройства" });
+      })
+      .catch((reason: unknown) => {
+        notify.fromError(reason, "Не удалось записать в память", { source: "Устройства" });
+      })
+      .finally(() => setFlashingOnboard(false));
+  }, [flashingOnboard, profile, info.id, savedProfile, defaultProfile, save, device]);
+
   const activeDpi = profile.dpi?.activeDpi ?? caps.dpi?.currentDpi ?? 800;
   const smartShift = profile.smartShift ?? { enabled: true, mode: "ratchet" as const, threshold: 83, torque: 75 };
   const hiResWheel = profile.hiResWheel ?? { hires: true, invert: false };
   const thumbWheel = profile.thumbWheel ?? { kind: "volume" as const, stepUnits: 15, invert: false };
+  const haptics = normalizeHapticsConfig(profile.haptics);
+  const alerts = haptics.alerts ?? DEFAULT_ALERTS_CONFIG;
+  const edges = haptics.edges ?? DEFAULT_EDGES_CONFIG;
+  const testHaptic = useCallback(
+    (wave: number) => {
+      void api
+        .mouseTestHaptic(info.id, wave)
+        .catch(() => notify.warn("Вибро недоступно", undefined, { source: "Устройства" }));
+    },
+    [info.id],
+  );
   const thumbSpeed =
     thumbWheel.kind === "volume" || thumbWheel.kind === "tabs" || thumbWheel.kind === "custom"
       ? stepUnitsToThumbWheelSpeed(thumbWheel.stepUnits)
@@ -217,10 +291,31 @@ function MouseDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text: 
   };
 
   const showScrollTab = Boolean(caps.smartShift || caps.hiResWheel || caps.thumbWheel || caps.dpi || caps.haptics);
+  useEffect(() => {
+    if (!confirmReset) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setConfirmReset(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmReset]);
+
+  const activeScrollKind: "wheel" | "thumbWheel" | "dpi" | "haptics" = (() => {
+    if (selected.kind === "wheel" && (caps.smartShift || caps.hiResWheel)) return "wheel";
+    if (selected.kind === "thumbWheel" && caps.thumbWheel) return "thumbWheel";
+    if (selected.kind === "dpi" && caps.dpi) return "dpi";
+    if (selected.kind === "haptics" && caps.haptics) return "haptics";
+    if (caps.smartShift || caps.hiResWheel) return "wheel";
+    if (caps.dpi) return "dpi";
+    if (caps.thumbWheel) return "thumbWheel";
+    return "haptics";
+  })();
 
   return (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-line bg-surface px-2.5 py-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[12px] border border-line bg-surface px-2.5 py-2">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -240,8 +335,17 @@ function MouseDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text: 
               className={tab === "scroll" ? primaryButtonClass : ghostButtonClass}
               onClick={() => {
                 setTab("scroll");
-                if (caps.smartShift || caps.hiResWheel) setSelected({ kind: "wheel" });
-                else setSelected({ kind: "dpi" });
+                if (
+                  selected.kind !== "wheel" &&
+                  selected.kind !== "thumbWheel" &&
+                  selected.kind !== "dpi" &&
+                  selected.kind !== "haptics"
+                ) {
+                  if (caps.smartShift || caps.hiResWheel) setSelected({ kind: "wheel" });
+                  else if (caps.dpi) setSelected({ kind: "dpi" });
+                  else if (caps.thumbWheel) setSelected({ kind: "thumbWheel" });
+                  else setSelected({ kind: "haptics" });
+                }
               }}
             >
               {caps.smartShift ? "Скролл и DPI" : "Сенсор и DPI"}
@@ -249,17 +353,31 @@ function MouseDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text: 
           )}
         </div>
         <div className="flex items-center gap-1.5">
+          {caps.onboardProfiles && (onboard?.writable ?? true) && (
+            <button
+              type="button"
+              disabled={flashingOnboard}
+              className={`${profile.onboardMode ? primaryButtonClass : ghostButtonClass} !px-2.5 !py-1 !text-[11px]`}
+              onClick={writeOnboard}
+            >
+              {flashingOnboard ? "Записываю…" : "Записать в память"}
+            </button>
+          )}
           <button
             type="button"
             className={`${device.enabled ? ghostButtonClass : primaryButtonClass} !px-2.5 !py-1 !text-[11px]`}
-            onClick={() =>
+            onClick={() => {
+              if (device.enabled) {
+                setConfirmReset(true);
+                return;
+              }
               save({
                 ...device,
                 enabled: true,
                 activeProfileId: "default",
                 profiles: [defaultProfile],
-              })
-            }
+              });
+            }}
           >
             {device.enabled ? "Сбросить дефолт" : "Применить дефолт"}
           </button>
@@ -287,7 +405,16 @@ function MouseDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text: 
       {tab === "buttons" && (
         <>
           {mouseButtons.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
+            <div
+              ref={stripRef}
+              onWheel={(event) => {
+                if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && event.currentTarget.scrollWidth > event.currentTarget.clientWidth) {
+                  event.currentTarget.scrollLeft += event.deltaY;
+                  event.preventDefault();
+                }
+              }}
+              className="flex shrink-0 items-center gap-1.5 overflow-x-auto pb-1.5 [&::-webkit-scrollbar]:h-1"
+            >
               {mouseButtons.map((btn) => {
                 const isSelected = selected.kind === "button" && selected.cid === btn.cid;
                 const bound = findButtonBinding(profile, btn.cid);
@@ -295,8 +422,9 @@ function MouseDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text: 
                 return (
                   <button
                     key={btn.cid}
+                    data-strip-key={`btn:${btn.cid}`}
                     type="button"
-                    className={`${isSelected ? primaryButtonClass : ghostButtonClass} !px-2.5 !py-1 !text-[11px]`}
+                    className={`${isSelected ? primaryButtonClass : ghostButtonClass} shrink-0 whitespace-nowrap !px-2.5 !py-1 !text-[11px]`}
                     onClick={() => setSelected({ kind: "button", cid: btn.cid })}
                   >
                     <span>{btn.shortLabel}</span>
@@ -306,8 +434,9 @@ function MouseDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text: 
               })}
               {caps.thumbWheel && (
                 <button
+                  data-strip-key="thumbWheel"
                   type="button"
-                  className={`${selected.kind === "thumbWheel" ? primaryButtonClass : ghostButtonClass} !px-2.5 !py-1 !text-[11px]`}
+                  className={`${selected.kind === "thumbWheel" ? primaryButtonClass : ghostButtonClass} shrink-0 whitespace-nowrap !px-2.5 !py-1 !text-[11px]`}
                   onClick={() => setSelected({ kind: "thumbWheel" })}
                 >
                   Бок. колесо
@@ -333,7 +462,7 @@ function MouseDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text: 
                 onChange={(nextAction) => updateButtonAction(selectedButton.cid, nextAction)}
               />
 
-              {selectedButton.isHapticPad && caps.haptics && selectedAction.kind !== "gesture" && (
+              {selectedButton.isHapticPad && caps.haptics && selectedAction.kind !== "gesture" && selectedAction.kind !== "radialMenu" && (
                 <SettingToggle
                   label="Виброотклик при нажатии"
                   hint="Короткий тактильный импульс при срабатывании вибро-кнопки."
@@ -342,12 +471,32 @@ function MouseDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text: 
                 />
               )}
 
+              {selectedButton.isHapticPad && caps.forceSensing && (
+                <ForceSensitivityControl
+                  cap={caps.forceSensing}
+                  value={profile.forceThreshold}
+                  onChange={(forceThreshold) => patch({ forceThreshold })}
+                />
+              )}
+
               {selectedAction.kind === "gesture" && (
                 <GestureConstructor
                   value={selectedAction}
                   dpi={activeDpi}
                   hasHaptics={Boolean(caps.haptics)}
+                  gestureWaveform={haptics.gestureWaveform}
+                  onWaveformChange={(gestureWaveform) => patch({ haptics: { ...haptics, gestureWaveform } })}
+                  onTestWaveform={testHaptic}
                   onChange={(nextGesture) => updateButtonAction(selectedButton.cid, nextGesture)}
+                />
+              )}
+
+              {selectedAction.kind === "radialMenu" && (
+                <RadialMenuConstructor
+                  value={selectedAction}
+                  hasHaptics={Boolean(caps.haptics)}
+                  onTestWaveform={testHaptic}
+                  onChange={(nextRadial) => updateButtonAction(selectedButton.cid, nextRadial)}
                 />
               )}
             </Section>
@@ -374,7 +523,48 @@ function MouseDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text: 
 
       {tab === "scroll" && (
         <>
-          {(caps.smartShift || caps.hiResWheel) && (
+          {visual === "generic" && (
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              {(caps.smartShift || caps.hiResWheel) && (
+                <button
+                  type="button"
+                  className={`${activeScrollKind === "wheel" ? primaryButtonClass : ghostButtonClass} !px-2.5 !py-1 !text-[11px]`}
+                  onClick={() => setSelected({ kind: "wheel" })}
+                >
+                  Колёсико
+                </button>
+              )}
+              {caps.thumbWheel && (
+                <button
+                  type="button"
+                  className={`${activeScrollKind === "thumbWheel" ? primaryButtonClass : ghostButtonClass} !px-2.5 !py-1 !text-[11px]`}
+                  onClick={() => setSelected({ kind: "thumbWheel" })}
+                >
+                  Бок. колесо
+                </button>
+              )}
+              {caps.dpi && (
+                <button
+                  type="button"
+                  className={`${activeScrollKind === "dpi" ? primaryButtonClass : ghostButtonClass} !px-2.5 !py-1 !text-[11px]`}
+                  onClick={() => setSelected({ kind: "dpi" })}
+                >
+                  Указатель
+                </button>
+              )}
+              {caps.haptics && (
+                <button
+                  type="button"
+                  className={`${activeScrollKind === "haptics" ? primaryButtonClass : ghostButtonClass} !px-2.5 !py-1 !text-[11px]`}
+                  onClick={() => setSelected({ kind: "haptics" })}
+                >
+                  Виброотклик
+                </button>
+              )}
+            </div>
+          )}
+
+          {activeScrollKind === "wheel" && (caps.smartShift || caps.hiResWheel) && (
             <Section title="Колёсико прокрутки (MagSpeed)">
               {caps.hiResWheel && (
                 <div className="flex flex-col gap-1.5">
@@ -391,20 +581,25 @@ function MouseDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text: 
               )}
 
               {caps.smartShift?.tunableTorque && (
-                <SliderRow
-                  label="Усилие прокрутки"
-                  value={smartShift.torque}
-                  min={1}
-                  max={100}
-                  suffix="%"
-                  onCommit={(torque) => patch({ smartShift: { ...smartShift, torque } })}
-                />
+                <div className="flex flex-col gap-1">
+                  <SliderRow
+                    label="Усилие трещотки"
+                    value={smartShift.torque}
+                    min={1}
+                    max={100}
+                    suffix="%"
+                    onCommit={(torque) => patch({ smartShift: { ...smartShift, torque } })}
+                  />
+                  <span className="text-[10.5px] text-faint">
+                    Жёсткость магнитных щелчков колеса (на скорость прокрутки не влияет).
+                  </span>
+                </div>
               )}
 
               {caps.hiResWheel && (
                 <SettingToggle
                   label="Плавная прокрутка"
-                  hint="Равномерное перемещение страниц высокого разрешения (Hi-Res)."
+                  hint="Разбивает каждый шаг колеса на микрошаги высокого разрешения (Hi-Res) с сохранением обычной скорости."
                   on={hiResWheel.hires}
                   onToggle={() => patch({ hiResWheel: { ...hiResWheel, hires: !hiResWheel.hires } })}
                 />
@@ -454,7 +649,7 @@ function MouseDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text: 
             </Section>
           )}
 
-          {caps.thumbWheel && (
+          {activeScrollKind === "thumbWheel" && caps.thumbWheel && (
             <ThumbWheelSection
               thumbWheel={thumbWheel}
               thumbSpeed={thumbSpeed}
@@ -463,7 +658,7 @@ function MouseDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text: 
             />
           )}
 
-          {caps.dpi && (
+          {activeScrollKind === "dpi" && caps.dpi && (
             <Section title="Скорость указателя (DPI)">
               <SliderRow
                 label="DPI"
@@ -472,7 +667,11 @@ function MouseDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text: 
                 max={caps.dpi.maxDpi ?? 8000}
                 step={caps.dpi.stepDpi ?? 50}
                 onCommit={(dpi) => {
-                  void api.mouseSetDpi(info.id, dpi).catch((r: unknown) => onToast(r instanceof Error ? r.message : "DPI не применился"));
+                  void api
+                    .mouseSetDpi(info.id, dpi)
+                    .catch((r: unknown) =>
+                      notify.fromError(r, "DPI не применился", { source: "Устройства" }),
+                    );
                   patch({ dpi: { activeDpi: dpi, stages: profile.dpi?.stages ?? [400, 800, 1600, 3200], shiftDpi: profile.dpi?.shiftDpi ?? null } });
                 }}
               />
@@ -492,22 +691,20 @@ function MouseDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text: 
             </Section>
           )}
 
-          {caps.haptics && (
+          {activeScrollKind === "haptics" && caps.haptics && (
             <Section title="Виброотклик">
               <SliderRow
                 label="Сила"
-                value={profile.haptics?.level ?? 45}
+                value={haptics.level}
                 min={0}
                 max={100}
                 suffix="%"
                 onCommit={(level) =>
                   patch({
                     haptics: {
+                      ...haptics,
                       enabled: level > 0,
                       level,
-                      powerSave: profile.haptics?.powerSave ?? true,
-                      onGesture: profile.haptics?.onGesture ?? true,
-                      gestureWaveform: profile.haptics?.gestureWaveform ?? 4,
                     },
                   })
                 }
@@ -518,26 +715,305 @@ function MouseDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text: 
                     key={wave}
                     type="button"
                     className={ghostButtonClass}
-                    onClick={() => void api.mouseTestHaptic(info.id, wave).catch(() => onToast("Вибро недоступно"))}
+                    onClick={() => testHaptic(wave)}
                   >
                     Тест {wave}
                   </button>
                 ))}
               </div>
+
+              <div className="flex flex-col gap-2 border-t border-line pt-2.5">
+                <span className="text-[11.5px] font-medium text-ink">Уведомления о железе</span>
+                <SettingToggle
+                  label="ИБП перешёл на батарею"
+                  hint="Тактильный сигнал на мышке при переходе ИБП на питание от батареи."
+                  on={alerts.onUpsBattery}
+                  onToggle={() =>
+                    patch({
+                      haptics: {
+                        ...haptics,
+                        alerts: { ...alerts, onUpsBattery: !alerts.onUpsBattery },
+                      },
+                    })
+                  }
+                />
+                {alerts.onUpsBattery && (
+                  <div className="grid grid-cols-[110px_minmax(0,1fr)] items-center gap-2 px-1">
+                    <span className="text-[11.5px] text-muted">Волна ИБП</span>
+                    <WaveformSelect
+                      compact
+                      value={alerts.upsWaveform}
+                      onChange={(upsWaveform) =>
+                        patch({ haptics: { ...haptics, alerts: { ...alerts, upsWaveform } } })
+                      }
+                      onTest={testHaptic}
+                    />
+                  </div>
+                )}
+
+                <SettingToggle
+                  label="Низкий заряд мыши"
+                  hint="Однократный сигнал при падении заряда мыши ниже заданного порога."
+                  on={alerts.onLowMouseBattery}
+                  onToggle={() =>
+                    patch({
+                      haptics: {
+                        ...haptics,
+                        alerts: { ...alerts, onLowMouseBattery: !alerts.onLowMouseBattery },
+                      },
+                    })
+                  }
+                />
+                {alerts.onLowMouseBattery && (
+                  <div className="flex flex-col gap-2 px-1">
+                    <SliderRow
+                      label="Порог заряда"
+                      value={alerts.lowMouseBatteryPercent}
+                      min={5}
+                      max={50}
+                      step={1}
+                      suffix="%"
+                      onCommit={(lowMouseBatteryPercent) =>
+                        patch({
+                          haptics: {
+                            ...haptics,
+                            alerts: { ...alerts, lowMouseBatteryPercent },
+                          },
+                        })
+                      }
+                    />
+                    <div className="grid grid-cols-[110px_minmax(0,1fr)] items-center gap-2">
+                      <span className="text-[11.5px] text-muted">Волна заряда</span>
+                      <WaveformSelect
+                        compact
+                        value={alerts.lowBatteryWaveform}
+                        onChange={(lowBatteryWaveform) =>
+                          patch({
+                            haptics: { ...haptics, alerts: { ...alerts, lowBatteryWaveform } },
+                          })
+                        }
+                        onTest={testHaptic}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-col gap-2 border-t border-line pt-2.5">
+                <span className="text-[11.5px] font-medium text-ink">Тактильные края</span>
+                <SettingToggle
+                  label="Упор громкости (0% / 100%)"
+                  hint="Щелчок при достижении 0%, Mute или 100% боковым колесом."
+                  on={edges.volumeBounds}
+                  onToggle={() =>
+                    patch({
+                      haptics: {
+                        ...haptics,
+                        edges: { ...edges, volumeBounds: !edges.volumeBounds },
+                      },
+                    })
+                  }
+                />
+                {edges.volumeBounds && (
+                  <div className="grid grid-cols-[110px_minmax(0,1fr)] items-center gap-2 px-1">
+                    <span className="text-[11.5px] text-muted">Волна громкости</span>
+                    <WaveformSelect
+                      compact
+                      value={edges.volumeBoundsWaveform}
+                      onChange={(volumeBoundsWaveform) =>
+                        patch({
+                          haptics: { ...haptics, edges: { ...edges, volumeBoundsWaveform } },
+                        })
+                      }
+                      onTest={testHaptic}
+                    />
+                  </div>
+                )}
+
+                <SettingToggle
+                  label="Края экрана и зон Lumen"
+                  hint="Мягкий упор при достижении крайней зоны или перетаскивании окна в новую зону."
+                  on={edges.screenZonesBounds}
+                  onToggle={() =>
+                    patch({
+                      haptics: {
+                        ...haptics,
+                        edges: { ...edges, screenZonesBounds: !edges.screenZonesBounds },
+                      },
+                    })
+                  }
+                />
+                {edges.screenZonesBounds && (
+                  <div className="grid grid-cols-[110px_minmax(0,1fr)] items-center gap-2 px-1">
+                    <span className="text-[11.5px] text-muted">Волна зон</span>
+                    <WaveformSelect
+                      compact
+                      value={edges.screenZonesWaveform}
+                      onChange={(screenZonesWaveform) =>
+                        patch({
+                          haptics: { ...haptics, edges: { ...edges, screenZonesWaveform } },
+                        })
+                      }
+                      onTest={testHaptic}
+                    />
+                  </div>
+                )}
+              </div>
+
+              {caps.forceSensing && (
+                <ForceSensitivityControl
+                  cap={caps.forceSensing}
+                  value={profile.forceThreshold}
+                  onChange={(forceThreshold) => patch({ forceThreshold })}
+                />
+              )}
             </Section>
           )}
         </>
       )}
 
-      {onboard && (
-        <Section title="Встроенный профиль мыши">
-          <p className="m-0 font-mono text-[11px] leading-relaxed text-muted">
-            {onboard.reportRateHz} Гц · DPI {onboard.dpiStages.join(" / ")} · кнопок {onboard.buttonCount} ·{" "}
-            {onboard.onboardMode ? "onboard" : "host"}
+      {(caps.onboardProfiles || onboard) && (
+        <Section
+          title="Встроенная память мыши"
+          right={
+            <span className="font-mono text-[10px] text-signal">
+              {profile.onboardMode || onboard?.onboardMode ? "в памяти" : "режим ПК"}
+            </span>
+          }
+        >
+          {onboard ? (
+            <p className="m-0 font-mono text-[11px] leading-relaxed text-muted">
+              {onboard.reportRateHz} Гц · DPI {onboard.dpiStages.join(" / ")} · кнопок {onboard.buttonCount} ·{" "}
+              {onboard.onboardMode ? "onboard" : "host"}
+            </p>
+          ) : (
+            <p className="m-0 text-[11.5px] text-faint">Читаю профиль памяти мыши…</p>
+          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(onboard?.writable ?? true) ? (
+              <button
+                type="button"
+                disabled={flashingOnboard}
+                className={primaryButtonClass}
+                onClick={writeOnboard}
+              >
+                {flashingOnboard ? "Записываю…" : "Записать текущий профиль в память"}
+              </button>
+            ) : (
+              <span className="text-[11px] text-faint">
+                Формат памяти v{onboard?.profileFormat ?? "?"} только для чтения.
+              </span>
+            )}
+            {(profile.onboardMode || onboard?.onboardMode) && (
+              <button
+                type="button"
+                className={ghostButtonClass}
+                onClick={() => {
+                  patch({ onboardMode: false });
+                  setOnboard((prev) => (prev ? { ...prev, onboardMode: false } : prev));
+                }}
+              >
+                Переключить в режим ПК
+              </button>
+            )}
+          </div>
+          <p className="m-0 text-[11px] leading-relaxed text-faint">
+            Записанные DPI, частота опроса, медиа-кнопки и хоткеи сохраняются внутри мыши и работают даже без
+            запущенного Lumen.
           </p>
         </Section>
       )}
+
+      {confirmReset && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="mouse-reset-modal-title"
+        >
+          <button
+            type="button"
+            aria-label="Закрыть окно подтверждения"
+            onClick={() => setConfirmReset(false)}
+            className="modal-backdrop-enter absolute inset-0 cursor-default border-0 bg-void/80 backdrop-blur-sm"
+          />
+          <div className="modal-enter relative z-[1] flex w-full max-w-[330px] flex-col gap-3 rounded-2xl border border-line bg-panel p-4 shadow-[0_20px_54px_rgba(0,0,0,0.55)]">
+            <div className="flex flex-col gap-1">
+              <h3 id="mouse-reset-modal-title" className="m-0 text-[13.5px] font-medium text-ink">
+                Сбросить настройки по умолчанию?
+              </h3>
+              <p className="m-0 text-[12px] leading-relaxed text-muted">
+                Все назначенные кнопки, жесты, параметры колеса и DPI для «{info.name}» вернутся к стандартным
+                настройкам Lumen.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button type="button" className={ghostButtonClass} onClick={() => setConfirmReset(false)}>
+                Отмена
+              </button>
+              <button
+                type="button"
+                className={primaryButtonClass}
+                onClick={() => {
+                  save({
+                    ...device,
+                    enabled: true,
+                    activeProfileId: "default",
+                    profiles: [defaultProfile],
+                  });
+                  setConfirmReset(false);
+                  notify.info("Настройки сброшены по умолчанию", undefined, {
+                    source: "Устройства",
+                  });
+                }}
+              >
+                Сбросить
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
+  );
+}
+
+function ForceSensitivityControl({
+  cap,
+  value,
+  onChange,
+}: {
+  cap: ForceSensingCap;
+  value: number | null | undefined;
+  onChange: (force: number) => void;
+}) {
+  const lo = Math.min(cap.minForce, cap.maxForce);
+  const hi = Math.max(cap.minForce, cap.maxForce);
+  const def = Math.max(lo, Math.min(hi, cap.defaultForce || Math.round((lo + hi) / 2)));
+  const current = Math.max(lo, Math.min(hi, value ?? cap.currentForce ?? lo));
+  const preset = forceThresholdPreset(current, cap);
+
+  return (
+    <div className="flex flex-col gap-2 border-t border-line pt-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11.5px] font-medium text-ink">Чувствительность нажатия кнопки</span>
+        <span className="font-mono text-[10.5px] text-faint">{current}</span>
+      </div>
+      <Chips
+        options={[
+          { id: "light" as const, label: "Лёгкий" },
+          { id: "medium" as const, label: "Средний" },
+          { id: "heavy" as const, label: "Тяжёлый" },
+        ]}
+        value={preset}
+        onPick={(next) => {
+          if (!cap.changeable) return;
+          onChange(next === "light" ? lo : next === "medium" ? def : hi);
+        }}
+      />
+      {cap.changeable && hi > lo && (
+        <SliderRow label="Порог силы" value={current} min={lo} max={hi} step={10} onCommit={onChange} />
+      )}
+    </div>
   );
 }
 
@@ -601,10 +1077,12 @@ function ThumbWheelSection({
 const SLEEP_OPTIONS = [5, 15, 30, 60].map((m) => ({ id: m, label: `${m} мин` }));
 const EQ_LABELS = ["80 Гц", "240 Гц", "750 Гц", "2.2 кГц", "6.6 кГц"];
 
-function HeadsetDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text: string) => void }) {
+function HeadsetDetail({ info }: { info: PeripheralInfo }) {
   const [state, setState] = useState<HeadsetState | null>(null);
   const run = (task: Promise<HeadsetState>) =>
-    void task.then(setState).catch((r: unknown) => onToast(r instanceof Error ? r.message : "Не применилось"));
+    void task
+      .then(setState)
+      .catch((r: unknown) => notify.fromError(r, "Не применилось", { source: "Устройства" }));
 
   useEffect(() => {
     run(api.headsetState(info.id));
@@ -650,14 +1128,19 @@ function HeadsetDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text
       )}
       {caps.sidetone && (
         <Section title="Микрофон и слышимость">
-          <SliderRow
-            label="Sidetone"
-            value={state.sidetone}
-            min={0}
-            max={100}
-            suffix="%"
-            onCommit={(level) => run(api.headsetSetSidetone(info.id, level))}
-          />
+          <div className="flex flex-col gap-1">
+            <SliderRow
+              label="Слышать себя"
+              value={state.sidetone}
+              min={0}
+              max={100}
+              suffix="%"
+              onCommit={(level) => run(api.headsetSetSidetone(info.id, level))}
+            />
+            <span className="text-[10.5px] text-faint">
+              Мониторинг своего голоса с микрофона в наушниках (sidetone).
+            </span>
+          </div>
           {state.micVolume != null && (
             <SliderRow
               label="Громк. микр."
@@ -699,16 +1182,14 @@ function HeadsetDetail({ info, onToast }: { info: PeripheralInfo; onToast: (text
 export function DeviceDetail({
   info,
   onBack,
-  onToast,
 }: {
   info: PeripheralInfo;
   onBack: () => void;
-  onToast: (text: string) => void;
 }) {
   const t = info.telemetry;
   return (
-    <div className="flex h-full flex-col gap-2.5 overflow-auto pr-0.5">
-      <div className="flex items-center gap-2">
+    <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
+      <div className="flex shrink-0 items-center gap-2">
         <button type="button" className={ghostButtonClass} onClick={onBack}>
           ← Назад
         </button>
@@ -727,8 +1208,8 @@ export function DeviceDetail({
         </span>
       </div>
 
-      {info.kind === "mouse" && <MouseDetail info={info} onToast={onToast} />}
-      {info.kind === "headset" && <HeadsetDetail info={info} onToast={onToast} />}
+      {info.kind === "mouse" && <MouseDetail info={info} />}
+      {info.kind === "headset" && <HeadsetDetail info={info} />}
       {info.kind === "keyboard" && (
         <Section title="Телеметрия">
           <p className="m-0 text-[12px] leading-relaxed text-muted">

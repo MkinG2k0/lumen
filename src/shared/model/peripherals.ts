@@ -33,6 +33,13 @@ export type DeviceCapabilities = {
     controls?: ButtonControlInfo[];
   } | null;
   haptics?: { featureId: number; version: number } | null;
+  forceSensing?: {
+    changeable: boolean;
+    defaultForce: number;
+    minForce: number;
+    maxForce: number;
+    currentForce: number;
+  } | null;
   thumbWheel?: { divert: boolean; invert: boolean } | null;
   smartShift?: {
     featureId: number;
@@ -78,6 +85,11 @@ export type PeripheralInfo = {
 
 export type ConflictingApp = { id: string; name: string; processes: string[] };
 
+export type RadialSlot = {
+  label: string;
+  action: ActionSpec;
+};
+
 export type ActionSpec =
   | { kind: "none" }
   | { kind: "default" }
@@ -86,6 +98,7 @@ export type ActionSpec =
   | { kind: "mouseButton"; button: "left" | "right" | "middle" | "back" | "forward" }
   | { kind: "system"; command: "showDesktop" | "taskView" | "lockScreen" | "switchDesktopLeft" | "switchDesktopRight" }
   | { kind: "lumen"; action: string }
+  | { kind: "switchHost"; host: number }
   | { kind: "dpiCycle" }
   | { kind: "dpiUp" }
   | { kind: "dpiDown" }
@@ -101,7 +114,41 @@ export type ActionSpec =
       threshold: number;
       continuous: boolean;
       haptic: boolean;
+    }
+  | {
+      kind: "radialMenu";
+      slots: RadialSlot[];
+      centerAction: ActionSpec;
+      deadzone: number;
+      radius: number;
+      haptic: boolean;
+      sectorWaveform: number;
     };
+
+export type HapticAlertsConfig = {
+  onUpsBattery: boolean;
+  upsWaveform: number;
+  onLowMouseBattery: boolean;
+  lowMouseBatteryPercent: number;
+  lowBatteryWaveform: number;
+};
+
+export type HapticEdgesConfig = {
+  volumeBounds: boolean;
+  volumeBoundsWaveform: number;
+  screenZonesBounds: boolean;
+  screenZonesWaveform: number;
+};
+
+export type HapticsConfig = {
+  enabled: boolean;
+  level: number;
+  powerSave: boolean;
+  onGesture: boolean;
+  gestureWaveform: number;
+  alerts?: HapticAlertsConfig | null;
+  edges?: HapticEdgesConfig | null;
+};
 
 export type ThumbWheelMode =
   | { kind: "native" }
@@ -125,7 +172,8 @@ export type MouseProfile = {
   reportRate?: number | null;
   smartShift?: { enabled: boolean; mode: "ratchet" | "freespin"; threshold: number; torque: number } | null;
   hiResWheel?: { hires: boolean; invert: boolean } | null;
-  haptics?: { enabled: boolean; level: number; powerSave: boolean; onGesture: boolean; gestureWaveform: number } | null;
+  haptics?: HapticsConfig | null;
+  forceThreshold?: number | null;
   thumbWheel?: ThumbWheelMode | null;
   buttons: ButtonBinding[];
   onboardMode?: boolean | null;
@@ -171,4 +219,6 @@ export type OnboardSummary = {
   defaultDpiIndex: number;
   shiftDpiIndex: number;
   dpiStages: number[];
+  profileFormat?: number;
+  writable?: boolean;
 };

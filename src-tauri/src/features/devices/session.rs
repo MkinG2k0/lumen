@@ -871,6 +871,11 @@ impl SessionManager {
     }
 
     pub fn refresh_sessions(&self, api: &HidApi) {
+        self.refresh_hidpp_sessions(api);
+        self.refresh_centurion_sessions(api);
+    }
+
+    pub fn refresh_hidpp_sessions(&self, api: &HidApi) {
         let hidpp_eps = enumerate_hidpp_endpoints(api);
         let live_hidpp_keys: HashSet<String> = hidpp_eps.iter().map(|e| e.key.clone()).collect();
 
@@ -898,7 +903,9 @@ impl SessionManager {
                 }
             }
         }
+    }
 
+    pub fn refresh_centurion_sessions(&self, api: &HidApi) {
         let cent_eps = enumerate_centurion_endpoints(api);
         let live_cent_keys: HashSet<String> = cent_eps.iter().map(|e| e.key.clone()).collect();
 
@@ -925,6 +932,16 @@ impl SessionManager {
                     sessions.insert(ep.key, Arc::new(session));
                 }
             }
+        }
+    }
+
+    /// Быстрое первичное сканирование только HID++ устройств (мышей) для раннего применения биндов.
+    pub fn scan_hidpp_fast(&self) {
+        if let Ok(api) = HidApi::new() {
+            self.refresh_hidpp_sessions(&api);
+        }
+        for session in self.active_hidpp_sessions() {
+            let _ = self.poll_hidpp_endpoint(&session);
         }
     }
 

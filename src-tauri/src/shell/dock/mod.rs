@@ -216,7 +216,6 @@ pub(crate) struct AppTarget {
     pub(crate) exe_path: Option<String>,
     pub(crate) lnk_path: Option<String>,
     pub(crate) pinned: bool,
-    pub(crate) pin_id: Option<String>,
     pub(crate) custom_pin: bool,
 }
 

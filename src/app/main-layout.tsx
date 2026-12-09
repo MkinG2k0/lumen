@@ -76,8 +76,6 @@ export function MainLayout() {
       features={state.features}
       hotkeyHints={state.hotkeyHints}
       hotkeys={state.hotkeys}
-      toast={state.toast}
-      shortcutError={state.shortcutError}
       onHide={state.onHide}
       onPin={state.onPin}
       onDrag={state.onDrag}

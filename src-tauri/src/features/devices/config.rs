@@ -38,6 +38,15 @@ pub enum SystemCommand {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RadialSlot {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default = "default_action_none")]
+    pub action: ActionSpec,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ActionSpec {
     None,
@@ -56,6 +65,9 @@ pub enum ActionSpec {
     },
     Lumen {
         action: String,
+    },
+    SwitchHost {
+        host: u8,
     },
     DpiCycle,
     DpiUp,
@@ -77,6 +89,40 @@ pub enum ActionSpec {
         #[serde(default = "default_true")]
         haptic: bool,
     },
+    RadialMenu {
+        #[serde(default)]
+        slots: Vec<RadialSlot>,
+        #[serde(default = "default_radial_center")]
+        center_action: Box<ActionSpec>,
+        #[serde(default = "default_radial_deadzone")]
+        deadzone: u16,
+        #[serde(default = "default_radial_radius")]
+        radius: u16,
+        #[serde(default = "default_true")]
+        haptic: bool,
+        #[serde(default = "default_radial_sector_waveform")]
+        sector_waveform: u8,
+    },
+}
+
+fn default_action_none() -> ActionSpec {
+    ActionSpec::None
+}
+
+fn default_radial_center() -> Box<ActionSpec> {
+    Box::new(ActionSpec::None)
+}
+
+fn default_radial_deadzone() -> u16 {
+    90
+}
+
+fn default_radial_radius() -> u16 {
+    140
+}
+
+fn default_radial_sector_waveform() -> u8 {
+    0
 }
 
 fn default_gesture_threshold() -> u16 {
@@ -92,13 +138,13 @@ fn default_true() -> bool {
 pub enum ThumbWheelMode {
     Native,
     Volume {
-        #[serde(default = "default_thumb_step")]
+        #[serde(rename = "stepUnits", alias = "step_units", default = "default_thumb_step")]
         step_units: u16,
         #[serde(default)]
         invert: bool,
     },
     Tabs {
-        #[serde(default = "default_thumb_step")]
+        #[serde(rename = "stepUnits", alias = "step_units", default = "default_thumb_step")]
         step_units: u16,
         #[serde(default)]
         invert: bool,
@@ -110,7 +156,7 @@ pub enum ThumbWheelMode {
     Custom {
         up: ActionSpec,
         down: ActionSpec,
-        #[serde(default = "default_thumb_step")]
+        #[serde(rename = "stepUnits", alias = "step_units", default = "default_thumb_step")]
         step_units: u16,
         #[serde(default)]
         invert: bool,
@@ -146,6 +192,77 @@ pub struct HiResWheelConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct HapticAlertsConfig {
+    #[serde(default)]
+    pub on_ups_battery: bool,
+    #[serde(default = "default_ups_waveform")]
+    pub ups_waveform: u8,
+    #[serde(default)]
+    pub on_low_mouse_battery: bool,
+    #[serde(default = "default_low_mouse_battery_percent")]
+    pub low_mouse_battery_percent: u8,
+    #[serde(default = "default_low_battery_waveform")]
+    pub low_battery_waveform: u8,
+}
+
+impl Default for HapticAlertsConfig {
+    fn default() -> Self {
+        Self {
+            on_ups_battery: false,
+            ups_waveform: default_ups_waveform(),
+            on_low_mouse_battery: false,
+            low_mouse_battery_percent: default_low_mouse_battery_percent(),
+            low_battery_waveform: default_low_battery_waveform(),
+        }
+    }
+}
+
+fn default_ups_waveform() -> u8 {
+    12
+}
+
+fn default_low_mouse_battery_percent() -> u8 {
+    15
+}
+
+fn default_low_battery_waveform() -> u8 {
+    6
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HapticEdgesConfig {
+    #[serde(default)]
+    pub volume_bounds: bool,
+    #[serde(default = "default_volume_bounds_waveform")]
+    pub volume_bounds_waveform: u8,
+    #[serde(default)]
+    pub screen_zones_bounds: bool,
+    #[serde(default = "default_screen_zones_waveform")]
+    pub screen_zones_waveform: u8,
+}
+
+impl Default for HapticEdgesConfig {
+    fn default() -> Self {
+        Self {
+            volume_bounds: false,
+            volume_bounds_waveform: default_volume_bounds_waveform(),
+            screen_zones_bounds: false,
+            screen_zones_waveform: default_screen_zones_waveform(),
+        }
+    }
+}
+
+fn default_volume_bounds_waveform() -> u8 {
+    2
+}
+
+fn default_screen_zones_waveform() -> u8 {
+    3
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HapticsConfig {
     pub enabled: bool,
     pub level: u8,
@@ -153,6 +270,10 @@ pub struct HapticsConfig {
     pub on_gesture: bool,
     #[serde(default = "default_gesture_waveform")]
     pub gesture_waveform: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alerts: Option<HapticAlertsConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edges: Option<HapticEdgesConfig>,
 }
 
 fn default_gesture_waveform() -> u8 {
@@ -197,6 +318,8 @@ pub struct MouseProfile {
     pub hi_res_wheel: Option<HiResWheelConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub haptics: Option<HapticsConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force_threshold: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumb_wheel: Option<ThumbWheelMode>,
     #[serde(default)]
@@ -403,7 +526,10 @@ mod tests {
                         power_save: true,
                         on_gesture: true,
                         gesture_waveform: 4,
+                        alerts: None,
+                        edges: None,
                     }),
+                    force_threshold: None,
                     thumb_wheel: Some(ThumbWheelMode::Volume {
                         step_units: 15,
                         invert: false,
@@ -464,6 +590,7 @@ mod tests {
                     smart_shift: None,
                     hi_res_wheel: None,
                     haptics: None,
+                    force_threshold: None,
                     thumb_wheel: None,
                     buttons: vec![],
                     onboard_mode: None,
@@ -477,6 +604,7 @@ mod tests {
                     smart_shift: None,
                     hi_res_wheel: None,
                     haptics: None,
+                    force_threshold: None,
                     thumb_wheel: None,
                     buttons: vec![],
                     onboard_mode: None,
@@ -495,5 +623,137 @@ mod tests {
             "default"
         );
         assert_eq!(resolve_profile(&dev, None).unwrap().id, "default");
+    }
+
+    #[test]
+    fn deserializes_legacy_config_without_alerts_edges_or_radial_menu() {
+        let legacy_json = r#"{
+          "version": 1,
+          "devices": {
+            "logi:uid:c9e9d679": {
+              "deviceId": "logi:uid:c9e9d679",
+              "name": "MX Master 4",
+              "enabled": true,
+              "activeProfileId": "default",
+              "profiles": [
+                {
+                  "id": "default",
+                  "name": "Как в Options+",
+                  "haptics": {
+                    "enabled": true,
+                    "level": 45,
+                    "powerSave": true,
+                    "onGesture": true
+                  },
+                  "buttons": [
+                    {
+                      "cid": 416,
+                      "normal": { "kind": "default" },
+                      "haptic": true
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }"#;
+
+        let parsed: PeripheralsConfig =
+            serde_json::from_str(legacy_json).expect("legacy config should deserialize");
+        let dev = parsed.devices.get("logi:uid:c9e9d679").unwrap();
+        let haptics = dev.profiles[0].haptics.as_ref().unwrap();
+        assert_eq!(haptics.gesture_waveform, 4);
+        assert!(haptics.alerts.is_none());
+        assert!(haptics.edges.is_none());
+    }
+
+    #[test]
+    fn roundtrips_alerts_edges_switch_host_and_radial_menu() {
+        let mut devices = HashMap::new();
+        devices.insert(
+            "mx4".into(),
+            DeviceConfig {
+                device_id: "mx4".into(),
+                name: "MX Master 4".into(),
+                enabled: true,
+                active_profile_id: "default".into(),
+                profiles: vec![MouseProfile {
+                    id: "default".into(),
+                    name: "Default".into(),
+                    app_exe: None,
+                    dpi: None,
+                    report_rate: None,
+                    smart_shift: None,
+                    hi_res_wheel: None,
+                    haptics: Some(HapticsConfig {
+                        enabled: true,
+                        level: 55,
+                        power_save: true,
+                        on_gesture: true,
+                        gesture_waveform: 4,
+                        alerts: Some(HapticAlertsConfig {
+                            on_ups_battery: true,
+                            ups_waveform: 12,
+                            on_low_mouse_battery: true,
+                            low_mouse_battery_percent: 20,
+                            low_battery_waveform: 6,
+                        }),
+                        edges: Some(HapticEdgesConfig {
+                            volume_bounds: true,
+                            volume_bounds_waveform: 2,
+                            screen_zones_bounds: true,
+                            screen_zones_waveform: 3,
+                        }),
+                    }),
+                    force_threshold: None,
+                    thumb_wheel: None,
+                    buttons: vec![ButtonBinding {
+                        cid: 0x01a0,
+                        normal: ActionSpec::RadialMenu {
+                            slots: vec![
+                                RadialSlot {
+                                    label: "OCR".into(),
+                                    action: ActionSpec::Lumen {
+                                        action: "translate.copy".into(),
+                                    },
+                                },
+                                RadialSlot {
+                                    label: "ПК 2".into(),
+                                    action: ActionSpec::SwitchHost { host: 1 },
+                                },
+                                RadialSlot {
+                                    label: "Пуск".into(),
+                                    action: ActionSpec::Lumen {
+                                        action: "startMenu.toggle".into(),
+                                    },
+                                },
+                                RadialSlot {
+                                    label: "Пауза".into(),
+                                    action: ActionSpec::Media {
+                                        command: MediaCommand::PlayPause,
+                                    },
+                                },
+                            ],
+                            center_action: Box::new(ActionSpec::None),
+                            deadzone: 90,
+                            radius: 140,
+                            haptic: true,
+                            sector_waveform: 0,
+                        },
+                        gshift: None,
+                        haptic: Some(true),
+                    }],
+                    onboard_mode: None,
+                }],
+                headset: None,
+            },
+        );
+        let cfg = PeripheralsConfig {
+            version: 1,
+            devices,
+        };
+        let json = serde_json::to_string_pretty(&cfg).expect("serialize");
+        let parsed: PeripheralsConfig = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(parsed, cfg);
     }
 }

@@ -339,7 +339,14 @@ pub fn apply(app: &AppHandle) {
             continue;
         }
         if let Some(binding) = parse_hook_chord(&value, action) {
+            let uipi_fallback = !binding.win;
             win_chords.push(binding);
+            if uipi_fallback {
+                // WH_KEYBOARD_LL не получает события при фокусе на elevated/системных модалках (UIPI);
+                // тихий RegisterHotKey перекрывает этот случай, если PrintScreen не занят системой.
+                let parsed = to_shortcut_str(&value);
+                let _ = app.global_shortcut().register(parsed.as_str());
+            }
             continue;
         }
         let parsed = to_shortcut_str(&value);
@@ -416,6 +423,14 @@ pub fn dispatch(app: &AppHandle, action: &str) {
     }
     match action {
         "panel.toggle" => window::toggle(app),
+        "startMenu.toggle" => {
+            if features.on("taskbar") {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let _ = crate::shell::dock::start_menu::toggle(&handle);
+                });
+            }
+        }
         "clipboard.open" => {
             if features.on("clipboard") {
                 window::toggle_clipboard(app);

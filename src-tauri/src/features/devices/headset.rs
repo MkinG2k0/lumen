@@ -139,6 +139,7 @@ pub fn write_eq_bands(
     }
 }
 
+#[allow(dead_code)]
 pub fn read_sidetone(
     t: &dyn CenturionTransport,
     bridge_idx: u8,
@@ -253,9 +254,6 @@ pub fn read_headset_state(root: &Path, device_id: &str) -> Result<HeadsetState, 
             if online {
                 if let Ok(live_eq) = read_eq_bands(&*session, bridge_idx, &features) {
                     saved.eq_bands = live_eq;
-                }
-                if let Ok(live_side) = read_sidetone(&*session, bridge_idx, &features) {
-                    saved.sidetone = live_side;
                 }
                 if let Ok(live_sleep) = read_auto_sleep_minutes(&*session, bridge_idx, &features) {
                     saved.auto_sleep_minutes = live_sleep;

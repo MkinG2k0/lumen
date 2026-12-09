@@ -54,7 +54,8 @@ pub fn fnv(bytes: &[u8]) -> u64 {
 mod tests {
     use super::{
         clamp_window_margin, normalize_window_monitor, normalize_window_position, DockPrefs,
-        DockThemeColors, Features, NormZone, StartMenuPrefs, WindowPrefs, ZonesPrefs,
+        DockThemeColors, Features, NormZone, NotificationPrefs, StartMenuPrefs, WindowPrefs,
+        ZonesPrefs,
     };
 
     #[test]
@@ -107,6 +108,7 @@ mod tests {
         assert!(defaults.wrap);
         assert!(defaults.drag_shift);
         assert!(defaults.snap_new_windows);
+        assert!(defaults.seamless);
 
         let clamped = ZonesPrefs {
             enabled: false,
@@ -123,6 +125,7 @@ mod tests {
             wrap: false,
             drag_shift: true,
             snap_new_windows: true,
+            seamless: false,
             custom_name: "  My Layout  ".into(),
             custom_zones: vec![NormZone {
                 x: 0.0,
@@ -143,8 +146,18 @@ mod tests {
         assert_eq!(clamped.outer_gap, 48);
         assert_eq!(clamped.easing, "quint");
         assert!(!clamped.wrap);
+        assert!(!clamped.seamless);
         assert_eq!(clamped.custom_name, "My Layout");
         assert!(clamped.custom_zones.is_empty());
+
+        let neg = ZonesPrefs {
+            gap: -2,
+            outer_gap: -99,
+            ..ZonesPrefs::default()
+        }
+        .clamped();
+        assert_eq!(neg.gap, -2);
+        assert_eq!(neg.outer_gap, -16);
     }
 
     #[test]
@@ -303,5 +316,41 @@ mod tests {
         assert_eq!(clamp_window_margin(0), 0);
         assert_eq!(clamp_window_margin(24), 24);
         assert_eq!(clamp_window_margin(500), 200);
+    }
+
+    #[test]
+    fn notification_prefs_defaults_and_clamps() {
+        let defaults = NotificationPrefs::default();
+        assert!(defaults.enabled);
+        assert_eq!(defaults.position, "bottom-right");
+        assert_eq!(defaults.monitor, "cursor");
+        assert_eq!(defaults.margin, 16);
+        assert_eq!(defaults.duration_ms, 3200);
+        assert!(defaults.show_progress);
+        assert!(!defaults.compact);
+        assert!(!defaults.sound);
+        assert!(!defaults.replace_system);
+
+        let clamped = NotificationPrefs {
+            enabled: false,
+            position: "center".into(),
+            monitor: "bogus".into(),
+            margin: 500,
+            duration_ms: 100,
+            show_progress: false,
+            compact: true,
+            sound: true,
+            replace_system: true,
+        }
+        .clamped();
+        assert!(!clamped.enabled);
+        assert_eq!(clamped.position, "bottom-right");
+        assert_eq!(clamped.monitor, "cursor");
+        assert_eq!(clamped.margin, 120);
+        assert_eq!(clamped.duration_ms, 1000);
+        assert!(!clamped.show_progress);
+        assert!(clamped.compact);
+        assert!(clamped.sound);
+        assert!(clamped.replace_system);
     }
 }

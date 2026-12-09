@@ -13,7 +13,9 @@ import { devLog } from "@shared/lib/dev-log";
 import type { HotkeyActionId } from "@shared/lib/hotkeys";
 import { applyTheme, writeStoredTheme } from "@shared/lib/theme";
 import { setUpsPollMs } from "@shared/lib/ups-history";
+import { notify } from "@shared/notifications";
 import {
+  clampNotificationPrefs,
   clampWindowMargin,
   clampZonesPrefs,
   DEFAULT_AI_ENDPOINT,
@@ -25,6 +27,7 @@ import {
   type ClipboardLayout,
   type FeatureId,
   type Mode,
+  type NotificationPrefs,
   type UiTheme,
   type UpsLink,
   type WindowMonitor,
@@ -151,6 +154,15 @@ export async function applyAudioFollowPlug(state: MainState, value: boolean) {
   state.setAudioFollowPlug(next.audioFollowPlug !== false);
 }
 
+export async function applyAudioVolumeOsd(state: MainState, value: boolean) {
+  if (!desktop()) {
+    state.setAudioVolumeOsd(value);
+    return;
+  }
+  const next = await api.setAudioVolumeOsd(value);
+  state.setAudioVolumeOsd(next.audioVolumeOsd === true);
+}
+
 export async function applyLoadColorApps(state: MainState, value: boolean) {
   if (!desktop()) {
     state.setLoadColorApps(value);
@@ -187,6 +199,22 @@ export async function applyScreenshotDir(state: MainState, path: string | null) 
   }
   const next = await api.screenshotSetDir(normalized || null);
   state.setScreenshotDir(typeof next.screenshotDir === "string" ? next.screenshotDir : normalized);
+}
+
+export async function applyNotifications(
+  state: MainState,
+  patch: Partial<NotificationPrefs>,
+) {
+  const nextValue = clampNotificationPrefs({ ...state.notifications, ...patch });
+  state.setNotifications(nextValue);
+  notify.setBrowserPrefs(nextValue);
+  if (!desktop()) return;
+  const saved = await api.setNotificationsPrefs(nextValue);
+  if (saved.notifications) {
+    const clamped = clampNotificationPrefs(saved.notifications);
+    state.setNotifications(clamped);
+    notify.setBrowserPrefs(clamped);
+  }
 }
 
 function syncPrefsFeatures(

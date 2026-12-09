@@ -235,7 +235,7 @@ export function ZonesSettingsFields({
               <MiniLayoutPreview
                 rects={zones.customZones}
                 active={zones.layout === "custom"}
-                zeroSpacing={zones.gap === 0 && zones.outerGap === 0}
+                zeroSpacing={zones.gap <= 0 && zones.outerGap <= 0}
               />
               <div className="min-w-0">
                 <div className="truncate text-[12px] text-ink">
@@ -405,9 +405,9 @@ export function ZonesSettingsFields({
         <ZoneRangeField
           label="Отступ по бокам"
           value={zones.outerGap}
-          min={0}
+          min={-8}
           max={40}
-          step={2}
+          step={1}
           unit="px"
           onChange={(value) => update({ outerGap: value })}
         />
@@ -415,14 +415,31 @@ export function ZonesSettingsFields({
         <ZoneRangeField
           label="Отступ между зонами"
           value={zones.gap}
-          min={0}
+          min={-16}
           max={40}
-          step={2}
+          step={1}
           unit="px"
           onChange={(value) => update({ gap: value })}
         />
 
         <div className="-mx-1.5 flex flex-col gap-0.5">
+          <button
+            type="button"
+            className={rowButtonClass}
+            aria-pressed={zones.seamless}
+            onClick={() => update({ seamless: !zones.seamless })}
+          >
+            <span className="min-w-0">
+              <span className="block text-[13px] text-ink">Без скруглений и рамок на стыках</span>
+              <span className="mt-1 block text-[12px] leading-relaxed text-faint">
+                Убирает скруглённые углы и тонкую рамку Windows 11 у привязанных окон, чтобы на стыках не было просветов и линий.
+              </span>
+            </span>
+            <span className={statusBadgeClass(zones.seamless)}>
+              {zones.seamless ? "вкл" : "выкл"}
+            </span>
+          </button>
+
           <button
             type="button"
             className={rowButtonClass}

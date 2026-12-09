@@ -20,8 +20,8 @@ import { ClipboardScreen } from "@features/clipboard";
 import { PanelStudio } from "@features/panel";
 import { WelcomeView, isWelcomeEnabled, useWelcome } from "@pages/welcome";
 import { api, desktop } from "@shared/api";
-import { isString } from "@shared/lib/guards";
 import { resolveHotkey } from "@shared/lib/hotkeys";
+import { notify } from "@shared/notifications";
 import type {
   AiConfigStatus,
   FeatureId,
@@ -59,20 +59,15 @@ export default function App() {
   const [captureBusy, setCaptureBusy] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [screenPurpose, setScreenPurpose] = useState<"overlay" | "copy" | null>(null);
-  const [toast, setToast] = useState("");
 
-  const say = useCallback((text: string, ms = 1400) => {
-    setToast(text);
-    window.setTimeout(() => setToast((current) => (current === text ? "" : current)), ms);
+  const say = useCallback((text: string, ms?: number) => {
+    notify.info(text, undefined, ms ? { durationMs: ms } : undefined);
   }, []);
 
-  const copyText = useCallback(
-    async (text: string) => {
-      await api.writeText(text);
-      say("Скопировано");
-    },
-    [say],
-  );
+  const copyText = useCallback(async (text: string) => {
+    await api.writeText(text);
+    notify.success("Скопировано", undefined, { source: "Буфер" });
+  }, []);
 
   const refreshGrok = useCallback(
     (saved: boolean, force = false) => {
@@ -82,8 +77,8 @@ export default function App() {
     [prefs.features.chat],
   );
 
-  const { timer, setTimer } = useTimer(prefs.features.timer, say);
-  const updater = useUpdater(desktop() && !studio && !clipboardWin && !audioWin, say);
+  const { timer, setTimer } = useTimer(prefs.features.timer);
+  const updater = useUpdater(desktop() && !studio && !clipboardWin && !audioWin);
 
   const extensionSnapshot = useMemo<ExtensionSettingsSnapshot>(
     () => ({
@@ -118,21 +113,16 @@ export default function App() {
 
   useEffect(() => {
     if (!desktop() || studio || clipboardWin || audioWin) return;
-    const subs = [
-      listen<string>("screen-select-start", (event) => {
-        const purpose = event.payload === "copy" ? "copy" : "overlay";
-        setScreenPurpose(purpose);
-        setSelecting(true);
-        setCaptureError("");
-      }),
-      listen<string>("screen-toast", (event) => {
-        if (isString(event.payload) && event.payload) say(event.payload, 4200);
-      }),
-    ];
+    const sub = listen<string>("screen-select-start", (event) => {
+      const purpose = event.payload === "copy" ? "copy" : "overlay";
+      setScreenPurpose(purpose);
+      setSelecting(true);
+      setCaptureError("");
+    });
     return () => {
-      void Promise.all(subs).then((stops) => stops.forEach((stop) => stop()));
+      void sub.then((stop) => stop());
     };
-  }, [say, studio, clipboardWin, audioWin]);
+  }, [studio, clipboardWin, audioWin]);
 
   useEffect(() => {
     if (studio || selecting) return;
@@ -185,14 +175,12 @@ export default function App() {
           popup
           layout={prefs.clipboardLayout}
           onHide={() => void api.hide()}
-          onToast={say}
         />
       </ExtensionHostProvider>
     );
   }
 
   const mainState: MainState = {
-    toast,
     ...prefs,
     featureSettings,
     setFeatureSettings,
@@ -231,7 +219,7 @@ export default function App() {
         .setPinned(next)
         .then((nextPrefs) => prefs.setPinned(nextPrefs.pinned))
         .catch((reason: unknown) => {
-          say(reason instanceof Error ? reason.message : "Не закрепилось");
+          notify.fromError(reason, "Не закрепилось", { source: "Окно" });
         });
     },
     onDrag: () => {
@@ -276,7 +264,7 @@ export default function App() {
                   welcome.dismiss();
                 })
                 .catch((reason: unknown) => {
-                  say(reason instanceof Error ? reason.message : "Не сохранилось");
+                  notify.fromError(reason, "Не сохранилось");
                 });
             }}
             onToggle={welcome.toggle}
@@ -296,7 +284,9 @@ export default function App() {
                   void api
                     .screenTranslateRegion(rect)
                     .catch((reason: unknown) => {
-                      say(reason instanceof Error ? reason.message : "Перевод области не получился");
+                      notify.fromError(reason, "Перевод области не получился", {
+                        source: "Перевод",
+                      });
                     })
                     .finally(() => setCaptureBusy(false));
                   return;

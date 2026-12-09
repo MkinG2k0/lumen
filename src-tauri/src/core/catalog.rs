@@ -20,6 +20,10 @@ fn default_runtime() -> String {
     "builtin".into()
 }
 
+fn default_startup_priority() -> u32 {
+    100
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeatureEntry {
@@ -39,6 +43,8 @@ pub struct FeatureEntry {
     pub runtime: String,
     #[serde(default)]
     pub default: bool,
+    #[serde(default = "default_startup_priority")]
+    pub startup_priority: u32,
     pub mode: String,
     #[allow(dead_code)]
     pub background: String,
@@ -96,6 +102,11 @@ pub fn default_installed(id: &str) -> bool {
 
 pub fn can_uninstall(id: &str) -> bool {
     entry(id).is_some_and(|entry| entry.tier == "store")
+}
+
+/// Чем меньше число, тем раньше фича запускается при старте.
+pub fn startup_priority(id: &str) -> u32 {
+    entry(id).map_or_else(default_startup_priority, |entry| entry.startup_priority)
 }
 
 #[allow(dead_code)]
@@ -175,6 +186,7 @@ pub fn require(state: &AppState, id: &str) -> Result<(), String> {
 mod tests {
     use super::{
         can_uninstall, default_installed, entries, hotkey, is_public_setting, known, mode_allowed,
+        startup_priority,
     };
     use crate::core::models::Features;
 
@@ -223,5 +235,12 @@ mod tests {
         assert!(can_uninstall("obsidian"));
         assert!(is_public_setting("obsidian", "appendLast"));
         assert!(!is_public_setting("obsidian", "vaultPath"));
+    }
+
+    #[test]
+    fn devices_has_highest_startup_priority() {
+        assert_eq!(startup_priority("devices"), 1);
+        assert!(startup_priority("devices") < startup_priority("clipboard"));
+        assert!(startup_priority("devices") < startup_priority("unknown"));
     }
 }

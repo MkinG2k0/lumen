@@ -99,8 +99,8 @@ pub fn compute_zone_rects(
     gap: i32,
     outer_gap: i32,
 ) -> Vec<RectI> {
-    let outer = outer_gap.clamp(0, 48);
-    let gap = gap.clamp(0, 48);
+    let outer = outer_gap.clamp(-16, 48);
+    let gap = gap.clamp(-16, 48);
     let half = gap / 2;
     let rest = gap - half;
     let area_x = work.x + outer;
@@ -654,6 +654,26 @@ mod tests {
         assert_eq!(zones[2].y - zones[0].bottom(), 11);
         assert_eq!(work.right() - zones[3].right(), 11);
         assert_eq!(work.bottom() - zones[3].bottom(), 11);
+    }
+
+    #[test]
+    fn negative_gaps_overlap_adjacent_zones_and_outer_edges() {
+        let work = RectI {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1040,
+        };
+        let zones = compute_zone_rects(work, "columns-2", &[], -2, -1);
+        assert_eq!(zones.len(), 2);
+        assert_eq!(zones[0].x, -1);
+        assert_eq!(zones[0].y, -1);
+        assert_eq!(zones[0].bottom(), 1041);
+        assert_eq!(zones[0].right() - zones[1].x, 2);
+        assert_eq!(zones[1].right(), 1921);
+
+        let odd = compute_zone_rects(work, "columns-2", &[], -1, 0);
+        assert_eq!(odd[0].right() - odd[1].x, 1);
     }
 
     #[test]

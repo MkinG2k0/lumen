@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { formatBytes } from "@shared/lib/format";
+import { notify } from "@shared/notifications";
 import type { KillResult, MachineStats } from "@shared/model/types";
 import { memItems, TopRows } from "@shared/ui";
 
@@ -9,10 +10,9 @@ type Props = {
   onKillNode: () => Promise<KillResult>;
   onKillPort: (port: number) => Promise<KillResult>;
   onKillProgram: (name: string) => Promise<KillResult>;
-  onToast: (text: string) => void;
 };
 
-export function DispatcherView({ stats, onKillNode, onKillPort, onKillProgram, onToast }: Props) {
+export function DispatcherView({ stats, onKillNode, onKillPort, onKillProgram }: Props) {
   const [port, setPort] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [status, setStatus] = useState("");
@@ -25,7 +25,7 @@ export function DispatcherView({ stats, onKillNode, onKillPort, onKillProgram, o
     void action()
       .then((result) => {
         setStatus(result.message);
-        onToast(result.message);
+        notify.info(result.message, undefined, { source: "Диспетчер" });
       })
       .catch((reason: unknown) => {
         setError(reason instanceof Error ? reason.message : "Не закрылось");

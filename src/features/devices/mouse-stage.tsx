@@ -5,6 +5,7 @@ import {
   actionShortLabel,
   detectMouseVisual,
   findButtonBinding,
+  forceThresholdLabel,
   g304Buttons,
   stepUnitsToThumbWheelSpeed,
   thumbWheelShortLabel,
@@ -44,12 +45,15 @@ function mx4Hotspots(tab: StageTab, profile: MouseProfile, info: PeripheralInfo)
         : 50;
     const dpi = profile.dpi?.activeDpi ?? info.capabilities.dpi?.currentDpi ?? 800;
     const hapLevel = profile.haptics?.enabled ? profile.haptics.level : 0;
+    const forceLabel = info.capabilities.forceSensing
+      ? forceThresholdLabel(profile.forceThreshold, info.capabilities.forceSensing)
+      : null;
 
     return [
       {
         target: { kind: "haptics" },
         title: "Виброотклик",
-        subtitle: hapLevel > 0 ? `${hapLevel}% · включён` : "Выкл",
+        subtitle: hapLevel > 0 ? `${hapLevel}% · ${forceLabel ?? "включён"}` : forceLabel ?? "Выкл",
         x: 31,
         y: 48.5,
         side: "left",
@@ -119,7 +123,7 @@ function mx4Hotspots(tab: StageTab, profile: MouseProfile, info: PeripheralInfo)
     {
       target: { kind: "button", cid: 0x00c4 },
       title: "У скролла",
-      subtitle: labelFor(0x00c4, "Старт / пауза"),
+      subtitle: labelFor(0x00c4, "Режим колеса"),
       x: 79,
       y: 42,
       side: "right",
@@ -152,7 +156,7 @@ function g304Hotspots(profile: MouseProfile, info: PeripheralInfo): HotspotItem[
     {
       target: { kind: "button", cid: dpiBtn.cid },
       title: "Верхняя (DPI)",
-      subtitle: labelFor(dpiBtn.cid, "Старт / пауза"),
+      subtitle: labelFor(dpiBtn.cid, dpiBtn.defaultLabel),
       x: 45,
       y: 32,
       side: "left",
@@ -160,7 +164,7 @@ function g304Hotspots(profile: MouseProfile, info: PeripheralInfo): HotspotItem[
     {
       target: { kind: "button", cid: midBtn.cid },
       title: "Колесо",
-      subtitle: labelFor(midBtn.cid, "Средняя"),
+      subtitle: labelFor(midBtn.cid, midBtn.defaultLabel),
       x: 32,
       y: 54,
       side: "left",
@@ -168,7 +172,7 @@ function g304Hotspots(profile: MouseProfile, info: PeripheralInfo): HotspotItem[
     {
       target: { kind: "button", cid: fwdBtn.cid },
       title: "Боковая Вперёд",
-      subtitle: labelFor(fwdBtn.cid, "Вперёд"),
+      subtitle: labelFor(fwdBtn.cid, fwdBtn.defaultLabel),
       x: 73,
       y: 62,
       side: "right",
@@ -176,7 +180,7 @@ function g304Hotspots(profile: MouseProfile, info: PeripheralInfo): HotspotItem[
     {
       target: { kind: "button", cid: backBtn.cid },
       title: "Боковая Назад",
-      subtitle: labelFor(backBtn.cid, "Назад"),
+      subtitle: labelFor(backBtn.cid, backBtn.defaultLabel),
       x: 84,
       y: 49,
       side: "right",
@@ -268,7 +272,7 @@ export function MouseStage({
     const rightItems = items.filter((i) => i.side === "right");
 
     return (
-      <section className="relative overflow-hidden rounded-[14px] border border-line bg-[radial-gradient(circle_at_50%_48%,color-mix(in_srgb,var(--color-ink)_7%,transparent),transparent_68%),color-mix(in_srgb,var(--color-void)_82%,var(--color-surface))] px-2.5 py-3">
+      <section className="relative shrink-0 overflow-hidden rounded-[14px] border border-line bg-[radial-gradient(circle_at_50%_48%,color-mix(in_srgb,var(--color-ink)_7%,transparent),transparent_68%),color-mix(in_srgb,var(--color-void)_82%,var(--color-surface))] px-2.5 py-3">
         <div className="grid grid-cols-[minmax(0,1fr)_148px_minmax(0,1fr)] items-center gap-2">
           <div className="flex flex-col gap-1.5">
             {leftItems.map((item) => (
@@ -318,7 +322,7 @@ export function MouseStage({
   // Logitech G304 / G305 Lightspeed
   const items = g304Hotspots(profile, info);
   return (
-    <section className="relative flex flex-col gap-2.5 overflow-hidden rounded-[14px] border border-line bg-[radial-gradient(circle_at_50%_38%,color-mix(in_srgb,var(--color-ink)_8%,transparent),transparent_66%),color-mix(in_srgb,var(--color-void)_82%,var(--color-surface))] px-3 py-3">
+    <section className="relative flex shrink-0 flex-col gap-2.5 overflow-hidden rounded-[14px] border border-line bg-[radial-gradient(circle_at_50%_38%,color-mix(in_srgb,var(--color-ink)_8%,transparent),transparent_66%),color-mix(in_srgb,var(--color-void)_82%,var(--color-surface))] px-3 py-3">
       <div className="relative mx-auto h-[156px] w-[232px] shrink-0">
         <img
           src={g304Img}

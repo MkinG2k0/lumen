@@ -8,6 +8,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import App from "@app/App";
 import { ErrorBoundary } from "@app/error-boundary";
 import "@app/styles.css";
+import { VolumeOsdWindow } from "@features/audio";
 import { ScreenshotOverlay } from "@features/capture";
 import { StartMenuScreen } from "@features/start-menu";
 import { DockFlyoutScreen, DockScreen } from "@features/taskbar";
@@ -16,7 +17,7 @@ import { startBatterySampler } from "@shared/lib/battery-forecast";
 import { startUpsSampler } from "@shared/lib/ups-history";
 import { bindCaret } from "@shared/lib/caret";
 import { restoreThemeOnStartup } from "@shared/lib/theme";
-import { CopyToast } from "@shared/ui";
+import { BrowserToastHost, NoticeWindow } from "@shared/notifications";
 
 restoreThemeOnStartup();
 
@@ -25,13 +26,24 @@ const browserStudio = !desktop() && params.get("studio") === "1";
 const browserClipboard = !desktop() && params.get("clipboard") === "1";
 const browserAudio = !desktop() && params.get("audio") === "1";
 const dockLabel = desktop() ? getCurrentWindow().label : "";
-const screenshotWin = params.get("screenshot") === "1" || dockLabel === "screenshot";
-const startMenuWin = !screenshotWin && (params.get("start-menu") === "1" || dockLabel === "start-menu");
+const noticeWin = params.get("notice") === "1" || dockLabel === "notice";
+const volumeOsdWin = !noticeWin && (params.get("volume-osd") === "1" || dockLabel === "volume-osd");
+const screenshotWin =
+  !noticeWin && !volumeOsdWin && (params.get("screenshot") === "1" || dockLabel === "screenshot");
+const startMenuWin =
+  !noticeWin &&
+  !volumeOsdWin &&
+  !screenshotWin &&
+  (params.get("start-menu") === "1" || dockLabel === "start-menu");
 const dockFlyoutWin =
+  !noticeWin &&
+  !volumeOsdWin &&
   !screenshotWin &&
   !startMenuWin &&
   (params.get("dock-flyout") === "1" || dockLabel === "dock-flyout");
 const dockWin =
+  !noticeWin &&
+  !volumeOsdWin &&
   !screenshotWin &&
   !startMenuWin &&
   !dockFlyoutWin &&
@@ -44,7 +56,9 @@ if (
   !dockWin &&
   !dockFlyoutWin &&
   !startMenuWin &&
-  !screenshotWin
+  !screenshotWin &&
+  !noticeWin &&
+  !volumeOsdWin
 ) {
   document.documentElement.classList.add("preview");
 }
@@ -64,14 +78,15 @@ if (screenshotWin) document.documentElement.classList.add("screenshot-win");
 if (dockWin) document.documentElement.classList.add("dock-win");
 if (dockFlyoutWin) document.documentElement.classList.add("dock-flyout-win");
 if (startMenuWin) document.documentElement.classList.add("start-menu-win");
-const copiedWin = desktop() && getCurrentWindow().label === "copied";
-if (copiedWin) document.documentElement.classList.add("copied-win");
+if (noticeWin) document.documentElement.classList.add("notice-win");
+if (volumeOsdWin) document.documentElement.classList.add("volume-osd-win");
 const sideSurface =
   document.documentElement.classList.contains("studio") ||
   document.documentElement.classList.contains("clipboard-win") ||
   document.documentElement.classList.contains("audio-win") ||
   document.documentElement.classList.contains("screenshot-win") ||
-  document.documentElement.classList.contains("copied-win") ||
+  document.documentElement.classList.contains("notice-win") ||
+  document.documentElement.classList.contains("volume-osd-win") ||
   document.documentElement.classList.contains("dock-win") ||
   document.documentElement.classList.contains("dock-flyout-win") ||
   document.documentElement.classList.contains("start-menu-win");
@@ -83,8 +98,10 @@ if (!sideSurface) {
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <ErrorBoundary>
-      {copiedWin ? (
-        <CopyToast />
+      {noticeWin ? (
+        <NoticeWindow />
+      ) : volumeOsdWin ? (
+        <VolumeOsdWindow />
       ) : screenshotWin ? (
         <ScreenshotOverlay />
       ) : startMenuWin ? (
@@ -94,7 +111,10 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
       ) : dockWin ? (
         <DockScreen />
       ) : (
-        <App />
+        <>
+          <App />
+          {!desktop() ? <BrowserToastHost /> : null}
+        </>
       )}
     </ErrorBoundary>
   </React.StrictMode>,

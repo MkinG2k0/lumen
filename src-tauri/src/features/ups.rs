@@ -43,6 +43,8 @@ fn poll_loop(app: AppHandle) {
     let mut last_emitted: Option<UpsStatus> = None;
     let mut last_emit_at = Instant::now();
     let mut fail_streak: u8 = 0;
+    let mut battery_edge = crate::features::devices::gestures::UpsEdgeDetector::default();
+    let edge_epoch = Instant::now();
 
     loop {
         let current_seq = app
@@ -85,8 +87,11 @@ fn poll_loop(app: AppHandle) {
             fetched
         };
 
-        if next.is_some() {
+        if let Some(ref status) = next {
             fail_streak = 0;
+            if battery_edge.update(status.on_battery, edge_epoch.elapsed().as_millis() as u64) {
+                crate::features::devices::mouse_runtime::trigger_ups_battery_haptic();
+            }
             if let Some(state) = app.try_state::<UpsState>() {
                 *guard(&state.latest) = next.clone();
             }

@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 
+import { notify } from "@shared/notifications";
 import type { Clip, ClipboardLayout } from "@shared/model/types";
 import { HideIcon, ReloadButton, TrashIcon } from "@shared/ui";
 import { ClipCard } from "./clip-card";
@@ -25,7 +26,7 @@ export function ClipboardView({
   onRemove,
   onClear,
   onHide,
-  onToast = () => undefined,
+  onToast = (text) => notify.info(text, undefined, { source: "Буфер" }),
 }: Props) {
   const [query, setQuery] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);

@@ -24,9 +24,31 @@ pub fn maybe_run_guardian() -> bool {
     shell::guardian::maybe_run_guardian()
 }
 
+fn spawn_remaining_features(app: &tauri::AppHandle) {
+    let mut spawners: Vec<(&'static str, fn(tauri::AppHandle))> = vec![
+        ("clipboard", clipboard::spawn),
+        ("audio", audio::spawn),
+        ("load", stats::spawn),
+        ("ups", ups::spawn),
+        ("panel", |handle| {
+            panel::spawn(handle.clone());
+            bambu::spawn(handle.clone());
+            panel_stream::start(handle);
+        }),
+        ("phone", phone_companion::spawn),
+    ];
+    spawners.sort_by_key(|(id, _)| core::catalog::startup_priority(id));
+    for (_, spawn_fn) in spawners {
+        spawn_fn(app.clone());
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol("lumenshot", |ctx, request, responder| {
+            screenshot::serve_protocol(ctx.app_handle().clone(), request, responder);
+        })
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if !autostart::from_args(&args) {
                 window::open_menu(app);
@@ -62,6 +84,9 @@ pub fn run() {
                 open_mode: Mutex::new(String::from("home")),
             });
             let _ = autostart::apply(autostart);
+            // Приоритет №1: устройства (и их бинды) стартуют сразу после AppState,
+            // не дожидаясь загрузки остальных фич, окон и трея.
+            devices::spawn(app.handle().clone(), root.clone());
             let clips = clipboard::load(&root);
             let notes = vault::load(&root);
             let chats = chat::load(&root);
@@ -126,15 +151,34 @@ pub fn run() {
                 });
             }
 
-            if let Some(copied) = app.get_webview_window("copied") {
+            if let Some(notice) = app.get_webview_window(shell::notify::NOTICE_WINDOW_LABEL) {
                 let handle = app.handle().clone();
-                window::fit_shape(&copied, true);
-                copied.on_window_event(move |event| {
+                let _ = notice.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+                notice.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
-                        window::hide_copied(&handle);
+                        shell::notify::hide_immediate(&handle);
                     }
                 });
+            }
+
+            if let Some(vol_osd) =
+                app.get_webview_window(audio::volume_osd::VOLUME_OSD_WINDOW_LABEL)
+            {
+                let handle = app.handle().clone();
+                let _ = vol_osd.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+                vol_osd.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        audio::volume_osd::hide_immediate(&handle);
+                    }
+                });
+            }
+            if let Some(state) = app.try_state::<AppState>() {
+                let vol_osd_enabled = core::state::guard(&state.prefs).audio_volume_osd;
+                if vol_osd_enabled {
+                    audio::volume_osd::set_enabled(app.handle(), true);
+                }
             }
 
             if let Some(audio_win) = app.get_webview_window("audio") {
@@ -184,6 +228,7 @@ pub fn run() {
 
             {
                 shell::start_guard::init(app.handle().clone());
+                shell::system_notify::init(app.handle().clone());
                 let tap_handle = app.handle().clone();
                 winkey::set_on_tap(move || {
                     let handle = tap_handle.clone();
@@ -223,17 +268,7 @@ pub fn run() {
                 debug::note("error", format!("tray: {err}"));
             }
             debug::note("info", format!("старт Lumen {}", env!("CARGO_PKG_VERSION")));
-            clipboard::spawn(app.handle().clone());
-            audio::spawn(app.handle().clone());
-            stats::spawn(app.handle().clone());
-            ups::spawn(app.handle().clone());
-            panel::spawn(app.handle().clone());
-            bambu::spawn(app.handle().clone());
-            panel_stream::start(app.handle().clone());
-            phone_companion::spawn(app.handle().clone());
-            if let Some(state) = app.try_state::<AppState>() {
-                devices::spawn(app.handle().clone(), state.root.clone());
-            }
+            spawn_remaining_features(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -265,7 +300,9 @@ pub fn run() {
             screenshot::screenshot_reveal,
             screenshot::screenshot_cancel,
             screenshot::screenshot_save,
+            screenshot::screenshot_save_region,
             screenshot::screenshot_copy_only,
+            screenshot::screenshot_copy_region,
             screenshot::screenshot_ocr_png,
             screenshot::screenshot_list,
             screenshot::screenshot_read,
@@ -390,6 +427,10 @@ pub fn run() {
             audio::audio_set_level,
             audio::audio_set_muted,
             shell::window::commands::set_audio_follow_plug,
+            shell::window::commands::set_audio_volume_osd,
+            audio::volume_osd::volume_osd_hover,
+            audio::volume_osd::volume_osd_set_level,
+            audio::volume_osd::volume_osd_toggle_mute,
             shell::window::commands::open_panel_studio,
             shell::window::commands::close_panel_studio,
             shell::window::commands::window_prefs,
@@ -403,6 +444,10 @@ pub fn run() {
             shell::window::commands::set_clipboard_close_on_paste,
             shell::window::commands::set_window_size,
             shell::window::commands::set_window_placement,
+            shell::notify::notify_show,
+            shell::notify::notify_dismiss,
+            shell::notify::notify_hover,
+            shell::notify::set_notifications_prefs,
             shell::window::commands::set_autostart,
             shell::window::commands::set_pinned,
             shell::window::commands::set_feature,
@@ -477,6 +522,7 @@ pub fn run() {
             shell::window::commands::set_ups_show_temperature,
             shell::window::commands::set_panel_ignored_ports,
             shell::window::commands::app_status,
+            shell::window::commands::reset_all_data,
             zones::set_zones,
             zones::zones_move,
             zones::zones_cycle,
@@ -494,6 +540,10 @@ pub fn run() {
                     taskbar::boot(&root, show);
                     zones::boot(app, &root, zones::is_active(&prefs));
                     shell::start_guard::boot(&root, block_menu);
+                    shell::system_notify::sync(
+                        app,
+                        prefs.notifications.enabled && prefs.notifications.replace_system,
+                    );
                     dock::sync(app, &prefs);
                     if block_menu {
                         if let Err(err) = winkey::set_blocked(true) {

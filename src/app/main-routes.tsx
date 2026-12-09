@@ -132,7 +132,7 @@ function HomeTab() {
 
 function ClipboardTab() {
   const state = useMainState();
-  return <ClipboardScreen layout={state.clipboardLayout} onToast={state.say} />;
+  return <ClipboardScreen layout={state.clipboardLayout} />;
 }
 
 function AudioTab() {
@@ -142,17 +142,15 @@ function AudioTab() {
 
 function LoadTab() {
   const state = useMainState();
-  return <LoadScreen colorApps={state.loadColorApps} onToast={state.say} />;
+  return <LoadScreen colorApps={state.loadColorApps} />;
 }
 
 function DevicesTab() {
-  const state = useMainState();
-  return <DevicesScreen onToast={state.say} />;
+  return <DevicesScreen />;
 }
 
 function DispatcherTab() {
-  const state = useMainState();
-  return <DispatcherScreen onToast={state.say} />;
+  return <DispatcherScreen />;
 }
 
 function TranslateTab() {
@@ -215,7 +213,6 @@ function CaptureTab() {
         void state.copyText(text);
       }}
       onOpenSettings={() => state.setFeatureSettings("capture")}
-      onToast={state.say}
     />
   );
 }
@@ -260,6 +257,5 @@ function CursorTab() {
 }
 
 function DebugTab() {
-  const state = useMainState();
-  return <DebugView onToast={state.say} />;
+  return <DebugView />;
 }

@@ -13,6 +13,7 @@ pub mod inspector;
 pub mod keyboard;
 pub mod mouse;
 pub mod mouse_runtime;
+pub mod radial_overlay;
 pub mod session;
 pub mod types;
 
@@ -341,10 +342,7 @@ pub async fn peripherals_mouse_read_onboard(
 pub async fn peripherals_mouse_write_onboard(
     app: AppHandle,
     device_id: String,
-    report_rate_hz: u16,
-    dpi_stages: Vec<u16>,
-    default_dpi_index: u8,
-    shift_dpi_index: u8,
+    profile: config::MouseProfile,
 ) -> Result<mouse::OnboardProfileSummary, String> {
     if !crate::core::catalog::enabled(&app, "devices") {
         return Err("Фича выключена".into());
@@ -353,16 +351,7 @@ pub async fn peripherals_mouse_write_onboard(
         let (session, dev_idx, table, _) = session::manager()
             .lookup_hidpp(&device_id)
             .ok_or_else(|| "Устройство не подключено".to_string())?;
-        mouse::write_onboard_summary(
-            &*session,
-            dev_idx,
-            &table,
-            report_rate_hz,
-            &dpi_stages,
-            default_dpi_index,
-            shift_dpi_index,
-        )
-        .map_err(|e| e.to_string())
+        mouse::write_onboard_profile(&*session, dev_idx, &table, &profile)
     })
     .await?
 }
@@ -440,6 +429,7 @@ pub async fn peripherals_headset_set_mic(
 
 pub fn shutdown() {
     mouse_runtime::restore_all_on_exit();
+    radial_overlay::shutdown();
     session::manager().shutdown();
 }
 
@@ -455,28 +445,32 @@ pub fn spawn(app: AppHandle, root: PathBuf) {
         }
     });
 
-    std::thread::spawn(move || {
-        let mut listening = false;
-        let mut applied_initial = false;
-        let mut applied_headsets: HashSet<String> = HashSet::new();
-        loop {
-            if !crate::core::catalog::enabled(&app, "devices") {
+    std::thread::Builder::new()
+        .name("lumen-devices".into())
+        .spawn(move || {
+            let mut listening = false;
+            let mut applied_initial = false;
+            let mut applied_headsets: HashSet<String> = HashSet::new();
+            loop {
+                if !crate::core::catalog::enabled(&app, "devices") {
+                    std::thread::sleep(POLL_EVERY);
+                    continue;
+                }
+                if !applied_initial {
+                    session::manager().scan_hidpp_fast();
+                    mouse_runtime::apply_all();
+                    applied_initial = true;
+                }
+                if !listening {
+                    airpods::ensure_listening();
+                    listening = true;
+                }
+                run_scan(&app, &root, false);
+                sync_connected_headsets(&root, &mut applied_headsets);
                 std::thread::sleep(POLL_EVERY);
-                continue;
             }
-            if !listening {
-                airpods::ensure_listening();
-                listening = true;
-            }
-            run_scan(&app, &root, false);
-            if !applied_initial {
-                mouse_runtime::apply_all();
-                applied_initial = true;
-            }
-            sync_connected_headsets(&root, &mut applied_headsets);
-            std::thread::sleep(POLL_EVERY);
-        }
-    });
+        })
+        .ok();
 }
 
 fn sync_connected_headsets(root: &Path, applied: &mut HashSet<String>) {
@@ -612,6 +606,11 @@ fn scan_with_legacy() -> (Vec<DeviceBattery>, HashMap<String, Vec<String>>) {
     for p in &all_peripherals {
         if !p.legacy_ids.is_empty() {
             legacy_map.insert(p.id.clone(), p.legacy_ids.clone());
+        }
+        if p.telemetry.connected && p.kind == types::PeripheralKind::Mouse {
+            if let Some(pct) = p.telemetry.percent {
+                mouse_runtime::notify_battery_telemetry(&p.id, pct, p.telemetry.charging);
+            }
         }
     }
 

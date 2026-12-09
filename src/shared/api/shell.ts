@@ -18,6 +18,7 @@ import type {
   FancyZonesLayout,
   FeatureId,
   Features,
+  NotificationPrefs,
   StartMenuBoot,
   StartMenuCatalogSnapshot,
   StartMenuPin,
@@ -52,6 +53,13 @@ export const shellApi = {
     desktop() ? call<void>("open_clipboard_popup") : Promise.resolve(),
   openAudioPopup: () => (desktop() ? call<void>("open_audio_popup") : Promise.resolve()),
   setAudioFollowPlug: (value: boolean) => call<WindowPrefs>("set_audio_follow_plug", { value }),
+  setAudioVolumeOsd: (value: boolean) => call<WindowPrefs>("set_audio_volume_osd", { value }),
+  volumeOsdHover: (hovered: boolean) =>
+    desktop() ? call<void>("volume_osd_hover", { hovered }) : Promise.resolve(),
+  volumeOsdSetLevel: (level: number) =>
+    desktop() ? call<void>("volume_osd_set_level", { level }) : Promise.resolve(),
+  volumeOsdToggleMute: () =>
+    desktop() ? call<void>("volume_osd_toggle_mute") : Promise.resolve(),
   holdDismiss: (hold: boolean) =>
     desktop() ? call<void>("hold_dismiss", { hold }) : Promise.resolve(),
   dragWindow: () => (desktop() ? getCurrentWindow().startDragging() : Promise.resolve()),
@@ -82,6 +90,21 @@ export const shellApi = {
             windowMargin: margin,
           }),
         ),
+  notifyShow: (request: {
+    title: string;
+    body?: string;
+    tone?: "info" | "success" | "warning" | "error";
+    source?: string;
+    durationMs?: number;
+  }) => (desktop() ? call<void>("notify_show", { request }) : Promise.resolve()),
+  notifyDismiss: (id?: number) =>
+    desktop() ? call<void>("notify_dismiss", { id: id ?? null }) : Promise.resolve(),
+  notifyHover: (hovered: boolean) =>
+    desktop() ? call<void>("notify_hover", { hovered }) : Promise.resolve(),
+  setNotificationsPrefs: (value: NotificationPrefs) =>
+    desktop()
+      ? call<WindowPrefs>("set_notifications_prefs", { value })
+      : Promise.resolve(patchSampleWindowPrefs({ notifications: value })),
   setAutostart: (value: boolean) => call<WindowPrefs>("set_autostart", { value }),
   setPinned: (value: boolean) => call<WindowPrefs>("set_pinned", { value }),
   setFeature: (id: FeatureId, value: boolean) => call<WindowPrefs>("set_feature", { id, value }),
@@ -469,4 +492,10 @@ export const shellApi = {
     desktop()
       ? call<{ shortcutError: string | null }>("app_status")
       : Promise.resolve({ shortcutError: null }),
+  resetAllData: () =>
+    desktop()
+      ? call<void>("reset_all_data")
+      : Promise.resolve().then(() => {
+          window.location.reload();
+        }),
 };

@@ -263,7 +263,10 @@ impl Drop for Busy {
 
 fn fail(app: &AppHandle, err: String) {
     crate::core::debug::note("error", format!("область: {err}"));
-    let _ = app.emit("screen-toast", err);
+    crate::shell::notify::show(
+        app,
+        crate::shell::notify::NoticeRequest::error("Перевод области", err).with_source("Перевод"),
+    );
     window::open(app, "translate");
 }
 
@@ -273,13 +276,26 @@ fn spawn_process(app: AppHandle, area: RectI, copy_only: bool, watch_scan: bool)
             process_area(area, copy_only, watch_scan)
         }));
         match outcome {
-            Ok(Ok(Some(text))) => window::show_copied(&app, &text),
+            Ok(Ok(Some(text))) => crate::shell::notify::show(
+                &app,
+                crate::shell::notify::NoticeRequest::success("Скопировано", text)
+                    .with_source("Перевод"),
+            ),
             Ok(Ok(None)) => {}
-            Ok(Err(err)) if copy_only => window::show_copied_error(&app, &err),
+            Ok(Err(err)) if copy_only => crate::shell::notify::show(
+                &app,
+                crate::shell::notify::NoticeRequest::error("Не скопировалось", err)
+                    .with_source("Перевод"),
+            ),
             Ok(Err(err)) => fail(&app, err),
-            Err(_) if copy_only => {
-                window::show_copied_error(&app, "Копирование области прервалось")
-            }
+            Err(_) if copy_only => crate::shell::notify::show(
+                &app,
+                crate::shell::notify::NoticeRequest::error(
+                    "Не скопировалось",
+                    "Копирование области прервалось",
+                )
+                .with_source("Перевод"),
+            ),
             Err(_) => fail(&app, "Перевод области прервался".into()),
         }
     });
@@ -403,7 +419,14 @@ fn logical_to_screen(capture_state: &CaptureState, region: &RegionArgs) -> Resul
 pub fn begin_select(app: &AppHandle, intent: CaptureIntent) {
     if let Ok(mut runtime) = RUNTIME.lock() {
         if runtime.working {
-            let _ = app.emit("screen-toast", "Ещё перевожу предыдущую область…");
+            crate::shell::notify::show(
+                app,
+                crate::shell::notify::NoticeRequest::warn(
+                    "Перевод занят",
+                    "Ещё перевожу предыдущую область…",
+                )
+                .with_source("Перевод"),
+            );
             return;
         }
         runtime.intent = Some(intent);
@@ -420,9 +443,10 @@ pub fn begin_select(app: &AppHandle, intent: CaptureIntent) {
             if let Ok(mut runtime) = RUNTIME.lock() {
                 runtime.intent = None;
             }
-            let _ = app.emit(
-                "screen-toast",
-                format!("Не удалось начать выделение: {err}"),
+            crate::shell::notify::show(
+                app,
+                crate::shell::notify::NoticeRequest::error("Не удалось начать выделение", err)
+                    .with_source("Перевод"),
             );
         }
     }
@@ -443,9 +467,13 @@ pub fn repeat_last(app: &AppHandle) {
                 }
             })
             .unwrap_or_else(|| "Ctrl+Shift+T".into());
-        let _ = app.emit(
-            "screen-toast",
-            format!("Сначала выделите область с помощью {hint}"),
+        crate::shell::notify::show(
+            app,
+            crate::shell::notify::NoticeRequest::info(
+                "Нет выбранной области",
+                format!("Сначала выделите область с помощью {hint}"),
+            )
+            .with_source("Перевод"),
         );
         return;
     };
@@ -472,10 +500,18 @@ pub fn toggle_watch(app: &AppHandle) {
     };
     if !start {
         overlay_win::hide();
-        let _ = app.emit("screen-toast", "Наблюдение выключено");
+        crate::shell::notify::show(
+            app,
+            crate::shell::notify::NoticeRequest::info("Наблюдение выключено", "")
+                .with_source("Перевод"),
+        );
         return;
     }
-    let _ = app.emit("screen-toast", "Наблюдение за областью");
+    crate::shell::notify::show(
+        app,
+        crate::shell::notify::NoticeRequest::info("Наблюдение за областью", "Автоперевод включён")
+            .with_source("Перевод"),
+    );
     let handle = app.clone();
     thread::spawn(move || loop {
         thread::sleep(Duration::from_millis(WATCH_INTERVAL_MS));

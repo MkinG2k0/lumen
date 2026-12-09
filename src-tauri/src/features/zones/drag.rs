@@ -60,6 +60,8 @@ struct DragSession {
     lbutton_up_since: Option<Instant>,
     last_render: Option<RenderKey>,
     active_target: Option<(usize, RectI)>,
+    prev_hovered: Option<usize>,
+    was_at_screen_edge: bool,
     overlay_shown: bool,
 }
 
@@ -74,6 +76,8 @@ impl DragSession {
             lbutton_up_since: None,
             last_render: None,
             active_target: None,
+            prev_hovered: None,
+            was_at_screen_edge: false,
             overlay_shown: false,
         }
     }
@@ -96,6 +100,8 @@ impl DragSession {
 
     fn clear_target(&mut self) {
         self.active_target = None;
+        self.prev_hovered = None;
+        self.was_at_screen_edge = false;
         self.last_render = None;
     }
 
@@ -449,24 +455,37 @@ fn on_movesize_start(hwnd: HWND) {
 }
 
 fn on_movesize_end(hwnd: HWND) {
-    let completion = ENGINE.with(|cell| {
+    let (app_opt, target) = ENGINE.with(|cell| {
         let mut borrow = cell.borrow_mut();
-        let engine = borrow.as_mut()?;
-        let session = engine.session.as_ref()?;
+        let Some(engine) = borrow.as_mut() else {
+            return (None, None);
+        };
+        let app = engine.app.clone();
+        let Some(session) = engine.session.as_ref() else {
+            return (Some(app), None);
+        };
         if session.hwnd != hwnd.0 as isize {
-            return None;
+            return (Some(app), None);
         }
         unsafe {
             let _ = KillTimer(Some(engine.overlay_hwnd), TIMER_ID);
             let _ = ShowWindow(engine.overlay_hwnd, SW_HIDE);
         }
-        let session = engine.session.take()?;
+        let session = engine.session.take().expect("session checked");
         let target = (!session.is_resize).then_some(session.active_target).flatten();
-        Some((engine.app.clone(), target))
+        (Some(app), target)
     });
 
-    if let Some((app, Some((target_idx, target_rect)))) = completion {
-        let _ = super::snap_window_to_zone(&app, hwnd, target_idx, target_rect);
+    if let (Some(app), Some((target_idx, target_rect))) = (&app_opt, target) {
+        let _ = super::snap_window_to_zone(app, hwnd, target_idx, target_rect);
+    } else if super::seamless::is_tracked(hwnd) {
+        let keep = unsafe { IsZoomed(hwnd).as_bool() }
+            || app_opt
+                .as_ref()
+                .is_some_and(|app| super::is_window_in_any_zone(app, hwnd));
+        if !keep {
+            super::seamless::restore_window(hwnd);
+        }
     }
 }
 
@@ -560,14 +579,18 @@ fn on_timer_tick() {
             work,
             &prefs.layout,
             &prefs.custom_zones,
-            prefs.gap as i32,
-            prefs.outer_gap as i32,
+            prefs.gap,
+            prefs.outer_gap,
         );
         if zones.is_empty() {
             hide_overlay_for(engine);
             return;
         }
-        let hovered = zone_at_point(&zones, pt.x, pt.y, (prefs.gap as i32).max(8));
+        let hovered = zone_at_point(&zones, pt.x, pt.y, prefs.gap.max(8));
+        let at_edge = pt.x <= work.x + 2
+            || pt.x >= work.right() - 3
+            || pt.y <= work.y + 2
+            || pt.y >= work.bottom() - 3;
         let key = RenderKey {
             work,
             zones: zones.clone(),
@@ -575,18 +598,29 @@ fn on_timer_tick() {
             theme: theme.clone(),
         };
 
-        let (need_redraw, was_shown, prev_work) = {
+        let (need_redraw, was_shown, prev_work, entered_zone_or_edge) = {
             let session = engine.session.as_mut().expect("session checked");
+            let prev_hovered = session.prev_hovered;
+            let was_at_edge = session.was_at_screen_edge;
+            session.prev_hovered = hovered;
+            session.was_at_screen_edge = at_edge;
+            let entered = (hovered.is_some() && hovered != prev_hovered)
+                || (at_edge && !was_at_edge);
+
             session.active_target = hovered.map(|idx| (idx, zones[idx]));
             let prev_work = session.last_render.as_ref().map(|r| r.work);
             let same = session.last_render.as_ref() == Some(&key);
             if !same || !session.overlay_shown {
                 session.last_render = Some(key);
-                (true, session.overlay_shown, prev_work)
+                (true, session.overlay_shown, prev_work, entered)
             } else {
-                (false, session.overlay_shown, prev_work)
+                (false, session.overlay_shown, prev_work, entered)
             }
         };
+
+        if entered_zone_or_edge {
+            crate::features::devices::mouse_runtime::trigger_screen_zone_bound_haptic();
+        }
 
         if !need_redraw {
             return;
@@ -705,8 +739,12 @@ fn theme_accent(theme: &str) -> (u8, u8, u8) {
     match theme {
         "midnight" => (168, 192, 255),
         "ember" => (232, 196, 160),
+        "moss" => (134, 217, 168),
+        "plum" => (196, 181, 253),
+        "liquid-glass" => (125, 211, 252),
+        "windows" => (96, 205, 255),
         "chalk" => (109, 138, 104),
-        _ => (213, 221, 208),
+        _ => (255, 255, 255),
     }
 }
 

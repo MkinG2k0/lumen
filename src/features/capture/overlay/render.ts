@@ -12,12 +12,21 @@ export type OverlayRenderState = {
 
 function drawAnnotation(
   ctx: CanvasRenderingContext2D,
-  baseCanvas: HTMLCanvasElement,
+  baseCanvas: HTMLCanvasElement | null,
   item: Annotation,
+  screenW: number,
+  screenH: number,
 ) {
   if (item.kind === "blur") {
-    const r = clampRect(item.rect, baseCanvas.width, baseCanvas.height);
+    const r = clampRect(item.rect, screenW, screenH);
     if (r.width < 2 || r.height < 2) return;
+    if (!baseCanvas) {
+      ctx.save();
+      ctx.fillStyle = "rgba(24, 24, 27, 0.55)";
+      ctx.fillRect(r.x, r.y, r.width, r.height);
+      ctx.restore();
+      return;
+    }
     ctx.save();
     ctx.beginPath();
     ctx.rect(r.x, r.y, r.width, r.height);
@@ -116,15 +125,17 @@ function drawAnnotation(
 
 export function renderAnnotations(
   ctx: CanvasRenderingContext2D,
-  baseCanvas: HTMLCanvasElement,
+  baseCanvas: HTMLCanvasElement | null,
   annotations: Annotation[],
   draft: Annotation | null,
+  screenW = baseCanvas?.width ?? 0,
+  screenH = baseCanvas?.height ?? 0,
 ) {
   for (const item of annotations) {
-    drawAnnotation(ctx, baseCanvas, item);
+    drawAnnotation(ctx, baseCanvas, item, screenW, screenH);
   }
   if (draft) {
-    drawAnnotation(ctx, baseCanvas, draft);
+    drawAnnotation(ctx, baseCanvas, draft, screenW, screenH);
   }
 }
 
@@ -165,16 +176,25 @@ function drawBadge(
 
 export function renderOverlay(
   ctx: CanvasRenderingContext2D,
-  baseCanvas: HTMLCanvasElement,
+  width: number,
+  height: number,
+  baseCanvas: HTMLCanvasElement | null,
   state: OverlayRenderState,
+  drawBase = false,
 ) {
-  const w = baseCanvas.width;
-  const h = baseCanvas.height;
+  const w = width;
+  const h = height;
   const s = Math.max(1, state.scale);
 
   ctx.clearRect(0, 0, w, h);
-  ctx.drawImage(baseCanvas, 0, 0);
-  renderAnnotations(ctx, baseCanvas, state.annotations, state.draft);
+  if (drawBase && baseCanvas) {
+    ctx.drawImage(baseCanvas, 0, 0);
+  } else {
+    // Keep alpha >= 1/255 everywhere so WebView2 never treats cutout pixels as click-through.
+    ctx.fillStyle = "rgba(0, 0, 0, 0.004)";
+    ctx.fillRect(0, 0, w, h);
+  }
+  renderAnnotations(ctx, baseCanvas, state.annotations, state.draft, w, h);
 
   const cutout = state.selection ?? state.hoveredTarget;
   if (cutout) {
@@ -248,11 +268,18 @@ export function renderOverlay(
   }
 }
 
+export type ExportTiming = {
+  drawMs: number;
+  encodeMs: number;
+};
+
 export function exportCroppedPngBase64(
   baseCanvas: HTMLCanvasElement,
   annotations: Annotation[],
   bounds: Rect,
+  timing?: ExportTiming,
 ): string {
+  const t0 = performance.now();
   const safe = clampRect(bounds, baseCanvas.width, baseCanvas.height);
   const out = document.createElement("canvas");
   out.width = safe.width;
@@ -274,5 +301,12 @@ export function exportCroppedPngBase64(
   ctx.translate(-safe.x, -safe.y);
   renderAnnotations(ctx, baseCanvas, annotations, null);
   ctx.restore();
-  return out.toDataURL("image/png").replace(/^data:image\/png;base64,/, "");
+  const t1 = performance.now();
+  const base64 = out.toDataURL("image/png").replace(/^data:image\/png;base64,/, "");
+  const t2 = performance.now();
+  if (timing) {
+    timing.drawMs = t1 - t0;
+    timing.encodeMs = t2 - t1;
+  }
+  return base64;
 }

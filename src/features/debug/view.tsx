@@ -2,9 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 
 import { api } from "@shared/api";
 import { formatBytes } from "@shared/lib/format";
+import { notify } from "@shared/notifications";
 import type { DebugSnapshot } from "@shared/model/types";
 
-export function DebugView({ onToast }: { onToast: (text: string) => void }) {
+export function DebugView() {
   const [snap, setSnap] = useState<DebugSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -32,10 +33,10 @@ export function DebugView({ onToast }: { onToast: (text: string) => void }) {
       .debugReport()
       .then(async (text) => {
         await api.writeText(text);
-        onToast("Отчёт скопирован");
+        notify.success("Отчёт скопирован", undefined, { source: "Отладка" });
       })
       .catch((reason: unknown) => {
-        onToast(reason instanceof Error ? reason.message : "Не скопировалось");
+        notify.fromError(reason, "Не скопировалось", { source: "Отладка" });
       });
   };
 
@@ -44,7 +45,7 @@ export function DebugView({ onToast }: { onToast: (text: string) => void }) {
       .debugClearLogs()
       .then(refresh)
       .catch((reason: unknown) => {
-        onToast(reason instanceof Error ? reason.message : "Не очистилось");
+        notify.fromError(reason, "Не очистилось", { source: "Отладка" });
       });
   };
 

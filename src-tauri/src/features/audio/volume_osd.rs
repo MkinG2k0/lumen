@@ -1,0 +1,436 @@
+//! Замена системной полоски громкости Windows 11 на оверлей в стиле Lumen.
+//!
+//! Активна только при включённой настройке `audio_volume_osd` (по умолчанию выкл).
+//! Перехватывает VK_VOLUME_UP / VK_VOLUME_DOWN / VK_VOLUME_MUTE через WH_KEYBOARD_LL
+//! (и WM_APPCOMMAND на главном окне Lumen), меняет громкость напрямую через WASAPI
+//! и показывает интерактивное окно `volume-osd` внизу по центру основного монитора.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, LogicalSize, Manager};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, VK_VOLUME_DOWN, VK_VOLUME_MUTE,
+    VK_VOLUME_UP,
+};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetWindowPos,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, HWND_TOPMOST,
+    KBDLLHOOKSTRUCT, LLKHF_UP, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WH_KEYBOARD_LL,
+    WM_APPCOMMAND, WM_HOTKEY, WM_KEYUP, WM_QUIT, WM_SYSKEYUP,
+};
+
+use super::{wasapi, with_audio};
+use crate::shell::window::{hide_popup_window, place_overlay, show_overlay_window};
+
+pub const VOLUME_OSD_WINDOW_LABEL: &str = "volume-osd";
+pub const VOLUME_OSD_EVENT: &str = "volume-osd-show";
+pub const VOLUME_OSD_W: f64 = 256.0;
+pub const VOLUME_OSD_H: f64 = 56.0;
+
+const VOLUME_STEP: i8 = 2;
+const HIDE_DELAY_MS: u32 = 1800;
+const BOTTOM_MARGIN: u32 = 14;
+const MAIN_APPCOMMAND_SUBCLASS: usize = 0x4C55_4D56;
+
+const APPCOMMAND_VOLUME_MUTE: u16 = 8;
+const APPCOMMAND_VOLUME_DOWN: u16 = 9;
+const APPCOMMAND_VOLUME_UP: u16 = 10;
+
+const HOTKEY_VOL_UP: i32 = 0x5601;
+const HOTKEY_VOL_DOWN: i32 = 0x5602;
+const HOTKEY_VOL_MUTE: i32 = 0x5603;
+
+#[derive(Debug, Clone, Copy)]
+enum VolumeAction {
+    Up,
+    Down,
+    ToggleMute,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VolumeOsdPayload {
+    id: u64,
+    volume: u8,
+    muted: bool,
+    fresh: bool,
+}
+
+static ENABLED: AtomicBool = AtomicBool::new(false);
+static HOOK_TID: AtomicU32 = AtomicU32::new(0);
+static OSD_GEN: AtomicU64 = AtomicU64::new(0);
+static OSD_HOVERED: AtomicBool = AtomicBool::new(false);
+static MAIN_SUBCLASSED: AtomicBool = AtomicBool::new(false);
+static LIFECYCLE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static ACTION_TX: OnceLock<Mutex<Option<Sender<VolumeAction>>>> = OnceLock::new();
+
+fn lifecycle_lock() -> &'static Mutex<()> {
+    LIFECYCLE_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn action_slot() -> &'static Mutex<Option<Sender<VolumeAction>>> {
+    ACTION_TX.get_or_init(|| Mutex::new(None))
+}
+
+pub fn is_enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn trigger_up() {
+    send_action(VolumeAction::Up);
+}
+
+pub fn trigger_down() {
+    send_action(VolumeAction::Down);
+}
+
+pub fn trigger_mute() {
+    send_action(VolumeAction::ToggleMute);
+}
+
+fn send_action(action: VolumeAction) {
+    if let Ok(slot) = action_slot().try_lock() {
+        if let Some(ref tx) = *slot {
+            let _ = tx.send(action);
+        }
+    }
+}
+
+pub fn set_enabled(app: &AppHandle, enabled: bool) {
+    let _guard = lifecycle_lock().lock().unwrap_or_else(|e| e.into_inner());
+    ENABLED.store(enabled, Ordering::SeqCst);
+
+    if enabled {
+        ensure_main_appcommand_subclass(app);
+        if HOOK_TID.load(Ordering::SeqCst) == 0 {
+            start_hook_and_worker(app.clone());
+        }
+    } else {
+        let tid = HOOK_TID.swap(0, Ordering::SeqCst);
+        if tid != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+        }
+        if let Ok(mut slot) = action_slot().lock() {
+            *slot = None;
+        }
+        hide_immediate(app);
+    }
+}
+
+pub fn hide_immediate(app: &AppHandle) {
+    OSD_GEN.fetch_add(1, Ordering::SeqCst);
+    OSD_HOVERED.store(false, Ordering::SeqCst);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        hide_popup_window(&handle, VOLUME_OSD_WINDOW_LABEL);
+    });
+}
+
+fn ensure_main_appcommand_subclass(app: &AppHandle) {
+    if MAIN_SUBCLASSED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(main_win) = handle.get_webview_window("main") else {
+            MAIN_SUBCLASSED.store(false, Ordering::SeqCst);
+            return;
+        };
+        let Ok(foreign) = main_win.hwnd() else {
+            MAIN_SUBCLASSED.store(false, Ordering::SeqCst);
+            return;
+        };
+        unsafe {
+            let _ = SetWindowSubclass(
+                HWND(foreign.0),
+                Some(main_appcommand_proc),
+                MAIN_APPCOMMAND_SUBCLASS,
+                0,
+            );
+        }
+    });
+}
+
+unsafe extern "system" fn main_appcommand_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    if msg == WM_APPCOMMAND && ENABLED.load(Ordering::Relaxed) {
+        let cmd = (((lparam.0 as usize) >> 16) & 0x0FFF) as u16;
+        let action = match cmd {
+            APPCOMMAND_VOLUME_UP => Some(VolumeAction::Up),
+            APPCOMMAND_VOLUME_DOWN => Some(VolumeAction::Down),
+            APPCOMMAND_VOLUME_MUTE => Some(VolumeAction::ToggleMute),
+            _ => None,
+        };
+        if let Some(action) = action {
+            send_action(action);
+            return LRESULT(1);
+        }
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+fn start_hook_and_worker(app: AppHandle) {
+    let (tx, rx) = mpsc::channel::<VolumeAction>();
+    if let Ok(mut slot) = action_slot().lock() {
+        *slot = Some(tx);
+    }
+
+    let worker_app = app.clone();
+    std::thread::spawn(move || {
+        while let Ok(action) = rx.recv() {
+            if !ENABLED.load(Ordering::Relaxed) {
+                break;
+            }
+            let result = with_audio(|| match action {
+                VolumeAction::Up => wasapi::step_master(VOLUME_STEP),
+                VolumeAction::Down => wasapi::step_master(-VOLUME_STEP),
+                VolumeAction::ToggleMute => wasapi::toggle_master_mute(),
+            });
+            if let Ok((volume, muted)) = result {
+                present(&worker_app, volume, muted);
+                let _ = worker_app.emit("audio-changed", ());
+            }
+        }
+    });
+
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+            let tid = GetCurrentThreadId();
+            HOOK_TID.store(tid, Ordering::SeqCst);
+
+            let hmod = GetModuleHandleW(None).ok().map(Into::into);
+            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), hmod, 0).ok();
+            let hk_up = RegisterHotKey(
+                None,
+                HOTKEY_VOL_UP,
+                HOT_KEY_MODIFIERS(0),
+                VK_VOLUME_UP.0 as u32,
+            )
+            .is_ok();
+            let hk_down = RegisterHotKey(
+                None,
+                HOTKEY_VOL_DOWN,
+                HOT_KEY_MODIFIERS(0),
+                VK_VOLUME_DOWN.0 as u32,
+            )
+            .is_ok();
+            let hk_mute = RegisterHotKey(
+                None,
+                HOTKEY_VOL_MUTE,
+                HOT_KEY_MODIFIERS(0),
+                VK_VOLUME_MUTE.0 as u32,
+            )
+            .is_ok();
+
+            if hook.is_none() && !hk_up && !hk_down && !hk_mute {
+                HOOK_TID
+                    .compare_exchange(tid, 0, Ordering::SeqCst, Ordering::SeqCst)
+                    .ok();
+                return;
+            }
+
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                if msg.message == WM_HOTKEY && ENABLED.load(Ordering::Relaxed) {
+                    match msg.wParam.0 as i32 {
+                        HOTKEY_VOL_UP => send_action(VolumeAction::Up),
+                        HOTKEY_VOL_DOWN => send_action(VolumeAction::Down),
+                        HOTKEY_VOL_MUTE => send_action(VolumeAction::ToggleMute),
+                        _ => {}
+                    }
+                    continue;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+
+            if hk_up {
+                let _ = UnregisterHotKey(None, HOTKEY_VOL_UP);
+            }
+            if hk_down {
+                let _ = UnregisterHotKey(None, HOTKEY_VOL_DOWN);
+            }
+            if hk_mute {
+                let _ = UnregisterHotKey(None, HOTKEY_VOL_MUTE);
+            }
+            if let Some(h) = hook {
+                let _ = UnhookWindowsHookEx(h);
+            }
+            HOOK_TID
+                .compare_exchange(tid, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .ok();
+        }
+    });
+}
+
+unsafe extern "system" fn hook_proc(code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
+    if code == 0 && ENABLED.load(Ordering::Relaxed) {
+        let info = &*(l_param.0 as *const KBDLLHOOKSTRUCT);
+        let vk = info.vkCode;
+        let is_volume_key = vk == VK_VOLUME_UP.0 as u32
+            || vk == VK_VOLUME_DOWN.0 as u32
+            || vk == VK_VOLUME_MUTE.0 as u32;
+
+        if is_volume_key {
+            let msg = w_param.0 as u32;
+            let is_up = (info.flags.0 & LLKHF_UP.0) != 0 || msg == WM_KEYUP || msg == WM_SYSKEYUP;
+            if !is_up {
+                let action = if vk == VK_VOLUME_UP.0 as u32 {
+                    VolumeAction::Up
+                } else if vk == VK_VOLUME_DOWN.0 as u32 {
+                    VolumeAction::Down
+                } else {
+                    VolumeAction::ToggleMute
+                };
+                send_action(action);
+            }
+            return LRESULT(1);
+        }
+    }
+    CallNextHookEx(Some(HHOOK::default()), code, w_param, l_param)
+}
+
+fn present(app: &AppHandle, volume: u8, muted: bool) {
+    let gen = OSD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window(VOLUME_OSD_WINDOW_LABEL) else {
+            return;
+        };
+        let already_visible = window.is_visible().unwrap_or(false);
+        let payload = VolumeOsdPayload {
+            id: gen,
+            volume,
+            muted,
+            fresh: !already_visible,
+        };
+        let _ = handle.emit_to(VOLUME_OSD_WINDOW_LABEL, VOLUME_OSD_EVENT, &payload);
+        if !already_visible {
+            OSD_HOVERED.store(false, Ordering::SeqCst);
+            let _ = window.set_size(LogicalSize::new(VOLUME_OSD_W, VOLUME_OSD_H));
+            place_overlay(
+                &window,
+                VOLUME_OSD_W,
+                VOLUME_OSD_H,
+                "bottom-center",
+                "primary",
+                BOTTOM_MARGIN,
+            );
+            show_overlay_window(&window);
+            place_overlay(
+                &window,
+                VOLUME_OSD_W,
+                VOLUME_OSD_H,
+                "bottom-center",
+                "primary",
+                BOTTOM_MARGIN,
+            );
+        } else if let Ok(foreign) = window.hwnd() {
+            unsafe {
+                let _ = SetWindowPos(
+                    HWND(foreign.0),
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    });
+
+    schedule_hide(app.clone(), gen);
+}
+
+fn schedule_hide(handle: AppHandle, gen: u64) {
+    std::thread::spawn(move || {
+        let tick = Duration::from_millis(50);
+        let mut elapsed = 0u32;
+        while elapsed < HIDE_DELAY_MS {
+            std::thread::sleep(tick);
+            if OSD_GEN.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            if !OSD_HOVERED.load(Ordering::SeqCst) {
+                elapsed = elapsed.saturating_add(50);
+            }
+        }
+        if OSD_GEN.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        let target = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            if OSD_GEN.load(Ordering::SeqCst) == gen && !OSD_HOVERED.load(Ordering::SeqCst) {
+                hide_popup_window(&target, VOLUME_OSD_WINDOW_LABEL);
+            }
+        });
+    });
+}
+
+#[tauri::command]
+pub fn volume_osd_hover(hovered: bool) {
+    OSD_HOVERED.store(hovered, Ordering::SeqCst);
+}
+
+#[tauri::command]
+pub async fn volume_osd_set_level(app: AppHandle, level: u8) -> Result<(), String> {
+    let clamped = level.min(100);
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        with_audio(|| wasapi::write_level("master", clamped))?;
+        let gen = OSD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let payload = VolumeOsdPayload {
+            id: gen,
+            volume: clamped,
+            muted: false,
+            fresh: false,
+        };
+        let _ = handle.emit_to(VOLUME_OSD_WINDOW_LABEL, VOLUME_OSD_EVENT, &payload);
+        let _ = handle.emit("audio-changed", ());
+        schedule_hide(handle, gen);
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub async fn volume_osd_toggle_mute(app: AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (volume, muted) = with_audio(wasapi::toggle_master_mute)?;
+        let gen = OSD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let payload = VolumeOsdPayload {
+            id: gen,
+            volume,
+            muted,
+            fresh: false,
+        };
+        let _ = handle.emit_to(VOLUME_OSD_WINDOW_LABEL, VOLUME_OSD_EVENT, &payload);
+        let _ = handle.emit("audio-changed", ());
+        schedule_hide(handle, gen);
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}

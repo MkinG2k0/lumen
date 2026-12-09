@@ -3,12 +3,16 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::config::{HapticsConfig, HiResWheelConfig, SmartShiftConfig, SmartShiftMode};
+use super::config::{
+    ActionSpec, ButtonBinding, HapticsConfig, HiResWheelConfig, MediaCommand, MouseBtn,
+    MouseProfile, SmartShiftConfig, SmartShiftMode, SystemCommand,
+};
 use super::hidpp::{
     FeatureTable, HidppError, HidppTransport, FEAT_ADJUSTABLE_DPI, FEAT_CHANGE_HOST,
-    FEAT_EXTENDED_ADJUSTABLE_DPI, FEAT_EXTENDED_REPORT_RATE, FEAT_HAPTICS, FEAT_HIRES_WHEEL,
-    FEAT_MOUSE_BUTTON_SPY, FEAT_ONBOARD_PROFILES, FEAT_REPORT_RATE, FEAT_REPROG_CONTROLS_V4,
-    FEAT_SMART_SHIFT, FEAT_SMART_SHIFT_ENHANCED, FEAT_THUMB_WHEEL,
+    FEAT_EXTENDED_ADJUSTABLE_DPI, FEAT_EXTENDED_REPORT_RATE, FEAT_FORCE_SENSING_BUTTON,
+    FEAT_HAPTICS, FEAT_HIRES_WHEEL, FEAT_MOUSE_BUTTON_SPY, FEAT_ONBOARD_PROFILES,
+    FEAT_REPORT_RATE, FEAT_REPROG_CONTROLS_V4, FEAT_SMART_SHIFT, FEAT_SMART_SHIFT_ENHANCED,
+    FEAT_THUMB_WHEEL,
 };
 
 #[allow(dead_code)]
@@ -190,6 +194,21 @@ pub fn set_smart_shift(
     Ok(())
 }
 
+pub fn get_hires_wheel_multiplier(
+    t: &dyn HidppTransport,
+    dev_idx: u8,
+    table: &FeatureTable,
+) -> u8 {
+    let Some(feat) = table.index_of(FEAT_HIRES_WHEEL) else {
+        return 8;
+    };
+    t.request(dev_idx, feat, 0x00, &[])
+        .ok()
+        .map(|r| r[0])
+        .filter(|&m| m > 0)
+        .unwrap_or(8)
+}
+
 pub fn set_hires_wheel(
     t: &dyn HidppTransport,
     dev_idx: u8,
@@ -199,9 +218,17 @@ pub fn set_hires_wheel(
     let feat = table
         .index_of(FEAT_HIRES_WHEEL)
         .ok_or(HidppError::Unsupported)?;
-    let flags = (u8::from(cfg.hires) << 1) | (u8::from(cfg.invert) << 2);
+    // При включённой плавной прокрутке перехватываем колесо в HID++ (bit 0 = target),
+    // иначе Windows принимает каждый микротик high-res как целый щелчок (8x-15x ускорение).
+    let flags = u8::from(cfg.hires) | (u8::from(cfg.hires) << 1) | (u8::from(cfg.invert) << 2);
     t.request(dev_idx, feat, 0x02, &[flags])?;
     Ok(())
+}
+
+pub fn parse_hires_wheel_event(payload: &[u8; 16]) -> (bool, i16) {
+    let hires = (payload[0] & 0x10) != 0;
+    let delta_v = i16::from_be_bytes([payload[1], payload[2]]);
+    (hires, delta_v)
 }
 
 pub fn set_haptics(
@@ -224,6 +251,34 @@ pub fn play_haptic_waveform(
 ) -> Result<(), HidppError> {
     let feat = table.index_of(FEAT_HAPTICS).ok_or(HidppError::Unsupported)?;
     t.request(dev_idx, feat, 0x04, &[waveform_id.min(14)])?;
+    Ok(())
+}
+
+pub fn get_button_force(
+    t: &dyn HidppTransport,
+    dev_idx: u8,
+    table: &FeatureTable,
+    button_idx: u8,
+) -> Result<u16, HidppError> {
+    let feat = table
+        .index_of(FEAT_FORCE_SENSING_BUTTON)
+        .ok_or(HidppError::Unsupported)?;
+    let r = t.request(dev_idx, feat, 0x02, &[button_idx])?;
+    Ok(u16::from_be_bytes([r[0], r[1]]))
+}
+
+pub fn set_button_force(
+    t: &dyn HidppTransport,
+    dev_idx: u8,
+    table: &FeatureTable,
+    button_idx: u8,
+    force: u16,
+) -> Result<(), HidppError> {
+    let feat = table
+        .index_of(FEAT_FORCE_SENSING_BUTTON)
+        .ok_or(HidppError::Unsupported)?;
+    let [hi, lo] = force.to_be_bytes();
+    t.request(dev_idx, feat, 0x03, &[button_idx, hi, lo])?;
     Ok(())
 }
 
@@ -355,6 +410,10 @@ pub struct OnboardProfileSummary {
     pub default_dpi_index: u8,
     pub shift_dpi_index: u8,
     pub dpi_stages: Vec<u16>,
+    #[serde(default)]
+    pub profile_format: u8,
+    #[serde(default)]
+    pub writable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -495,12 +554,204 @@ pub fn parse_g304_sector(sector: &[u8]) -> Option<G304SectorInfo> {
     })
 }
 
-pub fn patch_g304_sector(
+fn hid_keyboard_usage(raw: &str) -> Option<u8> {
+    let token = raw.strip_prefix("key").unwrap_or(raw);
+    match token {
+        "a" => Some(0x04),
+        "b" => Some(0x05),
+        "c" => Some(0x06),
+        "d" => Some(0x07),
+        "e" => Some(0x08),
+        "f" => Some(0x09),
+        "g" => Some(0x0a),
+        "h" => Some(0x0b),
+        "i" => Some(0x0c),
+        "j" => Some(0x0d),
+        "k" => Some(0x0e),
+        "l" => Some(0x0f),
+        "m" => Some(0x10),
+        "n" => Some(0x11),
+        "o" => Some(0x12),
+        "p" => Some(0x13),
+        "q" => Some(0x14),
+        "r" => Some(0x15),
+        "s" => Some(0x16),
+        "t" => Some(0x17),
+        "u" => Some(0x18),
+        "v" => Some(0x19),
+        "w" => Some(0x1a),
+        "x" => Some(0x1b),
+        "y" => Some(0x1c),
+        "z" => Some(0x1d),
+        "1" | "digit1" => Some(0x1e),
+        "2" | "digit2" => Some(0x1f),
+        "3" | "digit3" => Some(0x20),
+        "4" | "digit4" => Some(0x21),
+        "5" | "digit5" => Some(0x22),
+        "6" | "digit6" => Some(0x23),
+        "7" | "digit7" => Some(0x24),
+        "8" | "digit8" => Some(0x25),
+        "9" | "digit9" => Some(0x26),
+        "0" | "digit0" => Some(0x27),
+        "enter" | "return" => Some(0x28),
+        "escape" | "esc" => Some(0x29),
+        "backspace" => Some(0x2a),
+        "tab" => Some(0x2b),
+        "space" => Some(0x2c),
+        "-" | "minus" => Some(0x2d),
+        "=" | "equal" => Some(0x2e),
+        "[" | "bracketleft" => Some(0x2f),
+        "]" | "bracketright" => Some(0x30),
+        "\\" | "backslash" => Some(0x31),
+        ";" | "semicolon" => Some(0x33),
+        "'" | "quote" => Some(0x34),
+        "`" | "backquote" => Some(0x35),
+        "," | "comma" => Some(0x36),
+        "." | "period" => Some(0x37),
+        "/" | "slash" => Some(0x38),
+        "capslock" => Some(0x39),
+        "printscreen" | "prtsc" => Some(0x46),
+        "insert" | "ins" => Some(0x49),
+        "home" => Some(0x4a),
+        "pageup" | "pgup" => Some(0x4b),
+        "delete" | "del" => Some(0x4c),
+        "end" => Some(0x4d),
+        "pagedown" | "pgdn" => Some(0x4e),
+        "arrowright" | "right" => Some(0x4f),
+        "arrowleft" | "left" => Some(0x50),
+        "arrowdown" | "down" => Some(0x51),
+        "arrowup" | "up" => Some(0x52),
+        other if other.starts_with('f') => {
+            let n: u8 = other[1..].parse().ok()?;
+            match n {
+                1..=12 => Some(0x3a + (n - 1)),
+                13..=24 => Some(0x68 + (n - 13)),
+                _ => None,
+            }
+        }
+        other if other.starts_with("numpad") => {
+            let n: u8 = other.strip_prefix("numpad")?.parse().ok()?;
+            match n {
+                1..=9 => Some(0x59 + (n - 1)),
+                0 => Some(0x62),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn encode_hotkey_onboard(raw: &str) -> Result<[u8; 4], String> {
+    let mut mods = 0u8;
+    let mut usage = None;
+    for part in raw.split('+').map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = part.to_ascii_lowercase();
+        match lower.as_str() {
+            "ctrl" | "control" => mods |= 0x01,
+            "shift" => mods |= 0x02,
+            "alt" | "option" => mods |= 0x04,
+            "super" | "win" | "meta" | "cmd" | "command" => mods |= 0x08,
+            other => {
+                if usage.is_none() {
+                    usage = Some(
+                        hid_keyboard_usage(other)
+                            .ok_or_else(|| format!("Клавиша «{part}» не поддерживается памятью мыши"))?,
+                    );
+                }
+            }
+        }
+    }
+    let key = usage.ok_or_else(|| "Укажите клавишу для хоткея перед записью в память".to_string())?;
+    Ok([0x80, 0x02, mods, key])
+}
+
+pub fn encode_onboard_button(spec: &ActionSpec, button_idx: usize) -> Result<[u8; 4], String> {
+    match spec {
+        ActionSpec::Default => Ok(match button_idx {
+            0 => [0x80, 0x01, 0x00, 0x01],
+            1 => [0x80, 0x01, 0x00, 0x02],
+            2 => [0x80, 0x01, 0x00, 0x04],
+            3 => [0x80, 0x01, 0x00, 0x10],
+            4 => [0x80, 0x01, 0x00, 0x08],
+            _ => [0x90, 0x05, 0x00, 0x00],
+        }),
+        ActionSpec::None => Ok([0x80, 0x00, 0x00, 0x00]),
+        ActionSpec::MouseButton { button } => {
+            let mask = match button {
+                MouseBtn::Left => 0x01,
+                MouseBtn::Right => 0x02,
+                MouseBtn::Middle => 0x04,
+                MouseBtn::Back => 0x08,
+                MouseBtn::Forward => 0x10,
+            };
+            Ok([0x80, 0x01, 0x00, mask])
+        }
+        ActionSpec::Media { command } => {
+            let usage: u16 = match command {
+                MediaCommand::PlayPause => 0x00cd,
+                MediaCommand::NextTrack => 0x00b5,
+                MediaCommand::PrevTrack => 0x00b6,
+                MediaCommand::Stop => 0x00b7,
+                MediaCommand::Mute => 0x00e2,
+                MediaCommand::VolumeUp => 0x00e9,
+                MediaCommand::VolumeDown => 0x00ea,
+            };
+            let [hi, lo] = usage.to_be_bytes();
+            Ok([0x80, 0x03, hi, lo])
+        }
+        ActionSpec::Hotkey { keys } => encode_hotkey_onboard(keys),
+        ActionSpec::System { command } => {
+            let keys = match command {
+                SystemCommand::ShowDesktop => "super+d",
+                SystemCommand::TaskView => "super+tab",
+                SystemCommand::LockScreen => "super+l",
+                SystemCommand::SwitchDesktopLeft => "ctrl+super+arrowleft",
+                SystemCommand::SwitchDesktopRight => "ctrl+super+arrowright",
+            };
+            encode_hotkey_onboard(keys)
+        }
+        ActionSpec::DpiUp => Ok([0x90, 0x03, 0x00, 0x00]),
+        ActionSpec::DpiDown => Ok([0x90, 0x04, 0x00, 0x00]),
+        ActionSpec::DpiCycle => Ok([0x90, 0x05, 0x00, 0x00]),
+        ActionSpec::DpiShift { .. } => Ok([0x90, 0x07, 0x00, 0x00]),
+        ActionSpec::GShift => Ok([0x90, 0x0b, 0x00, 0x00]),
+        ActionSpec::Lumen { .. } => {
+            Err("Действия Lumen работают только в режиме ПК (при запущенном приложении)".into())
+        }
+        ActionSpec::SwitchHost { .. } => {
+            Err("Переключение ПК через Lumen работает только в режиме ПК (при запущенном приложении)".into())
+        }
+        ActionSpec::Gesture { .. } => {
+            Err("Жесты работают только в режиме ПК (при запущенном приложении)".into())
+        }
+        ActionSpec::RadialMenu { .. } => {
+            Err("Actions Ring работает только в режиме ПК (при запущенном приложении)".into())
+        }
+    }
+}
+
+fn onboard_slot_index_for_cid(cid: u16) -> Option<usize> {
+    match cid {
+        0x0101..=0x0110 => Some(usize::from(cid - 0x0101)),
+        1..=16 => Some(usize::from(cid - 1)),
+        0x0050 => Some(0),
+        0x0051 => Some(1),
+        0x0052 => Some(2),
+        0x0056 => Some(3),
+        0x0053 => Some(4),
+        0x00fd | 0x00c4 => Some(5),
+        _ => None,
+    }
+}
+
+pub fn patch_onboard_sector(
     sector: &mut [u8],
     report_rate_hz: u16,
     dpi_stages: &[u16],
     default_idx: u8,
     shift_idx: u8,
+    buttons: &[ButtonBinding],
+    button_count: u8,
 ) -> Result<(), String> {
     if sector.len() < 256 {
         return Err("Размер сектора меньше 256 байт".into());
@@ -527,11 +778,40 @@ pub fn patch_g304_sector(
         sector[off + 1] = hi;
     }
 
+    let max_buttons = usize::from(button_count.min(16));
+    for binding in buttons {
+        let Some(slot) = onboard_slot_index_for_cid(binding.cid) else {
+            continue;
+        };
+        if slot >= max_buttons {
+            continue;
+        }
+        let encoded = encode_onboard_button(&binding.normal, slot)?;
+        let off = 32 + slot * 4;
+        sector[off..off + 4].copy_from_slice(&encoded);
+        if let Some(gshift) = &binding.gshift {
+            let encoded_gs = encode_onboard_button(gshift, slot)?;
+            let goff = 96 + slot * 4;
+            sector[goff..goff + 4].copy_from_slice(&encoded_gs);
+        }
+    }
+
     let new_crc = crc_ccitt(&sector[..254]);
     let [crc_hi, crc_lo] = new_crc.to_be_bytes();
     sector[254] = crc_hi;
     sector[255] = crc_lo;
     Ok(())
+}
+
+#[allow(dead_code)]
+pub fn patch_g304_sector(
+    sector: &mut [u8],
+    report_rate_hz: u16,
+    dpi_stages: &[u16],
+    default_idx: u8,
+    shift_idx: u8,
+) -> Result<(), String> {
+    patch_onboard_sector(sector, report_rate_hz, dpi_stages, default_idx, shift_idx, &[], 6)
 }
 
 pub fn read_onboard_summary(
@@ -543,6 +823,7 @@ pub fn read_onboard_summary(
         .index_of(FEAT_ONBOARD_PROFILES)
         .ok_or(HidppError::Unsupported)?;
     let desc = t.request(dev_idx, feat, 0x00, &[])?;
+    let profile_format = desc[1];
     let profile_count = desc[3];
     let button_count = desc[5];
     let raw_sector_size = usize::from(u16::from_be_bytes([desc[7], desc[8]]));
@@ -557,6 +838,7 @@ pub fn read_onboard_summary(
     let current_profile = u16::from_be_bytes([cur[0], cur[1]]).max(1);
     let sector = read_sector(t, dev_idx, table, current_profile, sector_size)?;
     let parsed = parse_g304_sector(&sector).ok_or(HidppError::Unsupported)?;
+    let writable = (1..=4).contains(&profile_format);
 
     Ok(OnboardProfileSummary {
         onboard_mode,
@@ -567,43 +849,102 @@ pub fn read_onboard_summary(
         default_dpi_index: parsed.default_dpi_index,
         shift_dpi_index: parsed.shift_dpi_index,
         dpi_stages: parsed.dpi_stages,
+        profile_format,
+        writable,
     })
 }
 
-pub fn write_onboard_summary(
+pub fn write_onboard_profile(
     t: &dyn HidppTransport,
     dev_idx: u8,
     table: &FeatureTable,
-    report_rate_hz: u16,
-    dpi_stages: &[u16],
-    default_dpi_index: u8,
-    shift_dpi_index: u8,
-) -> Result<OnboardProfileSummary, HidppError> {
+    profile: &MouseProfile,
+) -> Result<OnboardProfileSummary, String> {
     let feat = table
         .index_of(FEAT_ONBOARD_PROFILES)
-        .ok_or(HidppError::Unsupported)?;
-    let desc = t.request(dev_idx, feat, 0x00, &[])?;
+        .ok_or_else(|| "Мышь не поддерживает встроенную память".to_string())?;
+    let desc = t
+        .request(dev_idx, feat, 0x00, &[])
+        .map_err(|e| e.to_string())?;
+    let profile_format = desc[1];
+    if !(1..=4).contains(&profile_format) {
+        return Err(format!(
+            "Формат встроенного профиля v{profile_format} пока не поддерживается для записи"
+        ));
+    }
+    let button_count = desc[5];
     let raw_sector_size = usize::from(u16::from_be_bytes([desc[7], desc[8]]));
     let sector_size = if raw_sector_size == 0x00ff {
         256
     } else {
         raw_sector_size.max(256)
     };
-    let cur = t.request(dev_idx, feat, 0x04, &[])?;
+    let cur = t
+        .request(dev_idx, feat, 0x04, &[])
+        .map_err(|e| e.to_string())?;
     let current_profile = u16::from_be_bytes([cur[0], cur[1]]).max(1);
 
-    let mut sector = read_sector(t, dev_idx, table, current_profile, sector_size)?;
-    patch_g304_sector(
+    let mut sector =
+        read_sector(t, dev_idx, table, current_profile, sector_size).map_err(|e| e.to_string())?;
+    let parsed = parse_g304_sector(&sector)
+        .ok_or_else(|| "Не удалось прочитать текущий профиль памяти мыши".to_string())?;
+
+    let report_rate_hz = profile.report_rate.unwrap_or(parsed.report_rate_hz);
+    let mut dpi_stages = profile
+        .dpi
+        .as_ref()
+        .map(|d| d.stages.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| parsed.dpi_stages.clone());
+    if dpi_stages.is_empty() {
+        dpi_stages.push(800);
+    }
+
+    let active_dpi = profile
+        .dpi
+        .as_ref()
+        .map(|d| d.active_dpi)
+        .filter(|&d| d > 0);
+    let default_idx = if let Some(active) = active_dpi {
+        if let Some(pos) = dpi_stages.iter().position(|&s| s == active) {
+            pos as u8
+        } else {
+            let pos = dpi_stages
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, s)| s.abs_diff(active))
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            dpi_stages[pos] = active;
+            pos as u8
+        }
+    } else {
+        parsed
+            .default_dpi_index
+            .min(dpi_stages.len().saturating_sub(1) as u8)
+    };
+    let shift_idx = profile
+        .dpi
+        .as_ref()
+        .and_then(|d| d.shift_dpi)
+        .and_then(|sd| dpi_stages.iter().position(|&s| s == sd).map(|i| i as u8))
+        .unwrap_or(parsed.shift_dpi_index)
+        .min(dpi_stages.len().saturating_sub(1) as u8);
+
+    patch_onboard_sector(
         &mut sector,
         report_rate_hz,
-        dpi_stages,
-        default_dpi_index,
-        shift_dpi_index,
-    )
-    .map_err(|_| HidppError::Unsupported)?;
-    write_sector(t, dev_idx, table, current_profile, &sector)?;
-    let _ = set_current_profile(t, dev_idx, table, current_profile);
-    read_onboard_summary(t, dev_idx, table)
+        &dpi_stages,
+        default_idx,
+        shift_idx,
+        &profile.buttons,
+        button_count,
+    )?;
+
+    write_sector(t, dev_idx, table, current_profile, &sector).map_err(|e| e.to_string())?;
+    set_current_profile(t, dev_idx, table, current_profile).map_err(|e| e.to_string())?;
+    set_onboard_mode(t, dev_idx, table, true).map_err(|e| e.to_string())?;
+    read_onboard_summary(t, dev_idx, table).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -702,6 +1043,8 @@ mod tests {
                 power_save: true,
                 on_gesture: true,
                 gesture_waveform: 4,
+                alerts: None,
+                edges: None,
             },
         )
         .unwrap();
@@ -714,7 +1057,7 @@ mod tests {
         assert_eq!(calls[0], (2, 1, 0x03, vec![0x00, 0x06, 0x40]));
         assert_eq!(calls[1], (2, 2, 0x02, vec![2]));
         assert_eq!(calls[2], (2, 3, 0x02, vec![2, 15, 75]));
-        assert_eq!(calls[3], (2, 4, 0x02, vec![0x02]));
+        assert_eq!(calls[3], (2, 4, 0x02, vec![0x03]));
         assert_eq!(calls[4], (2, 5, 0x02, vec![0x03, 45]));
         assert_eq!(calls[5], (2, 5, 0x04, vec![4]));
         assert_eq!(calls[6], (2, 6, 0x02, vec![1, 0]));
@@ -735,6 +1078,10 @@ mod tests {
         let mut tw_payload = [0u8; 16];
         tw_payload[0..4].copy_from_slice(&[0xff, 0xf1, 0x00, 0x02]); // -15, active
         assert_eq!(parse_thumb_wheel_event(&tw_payload), (-15, 2));
+
+        let mut hr_payload = [0u8; 16];
+        hr_payload[0..3].copy_from_slice(&[0x11, 0xff, 0xf8]); // hires=true, delta=-8
+        assert_eq!(parse_hires_wheel_event(&hr_payload), (true, -8));
     }
 
     #[test]
@@ -768,5 +1115,136 @@ mod tests {
 
         sector[10] ^= 0xff;
         assert!(parse_g304_sector(&sector).is_none());
+    }
+
+    #[test]
+    fn encodes_and_patches_onboard_buttons_matching_g304_layout() {
+        assert_eq!(
+            encode_onboard_button(
+                &ActionSpec::Media {
+                    command: MediaCommand::PlayPause,
+                },
+                5
+            )
+            .unwrap(),
+            [0x80, 0x03, 0x00, 0xcd]
+        );
+        assert_eq!(
+            encode_onboard_button(
+                &ActionSpec::Hotkey {
+                    keys: "ctrl+shift+tab".into(),
+                },
+                3
+            )
+            .unwrap(),
+            [0x80, 0x02, 0x03, 0x2b]
+        );
+        assert_eq!(
+            encode_onboard_button(&ActionSpec::DpiCycle, 5).unwrap(),
+            [0x90, 0x05, 0x00, 0x00]
+        );
+        assert_eq!(
+            encode_onboard_button(&ActionSpec::Default, 3).unwrap(),
+            [0x80, 0x01, 0x00, 0x10]
+        );
+        assert_eq!(
+            encode_onboard_button(&ActionSpec::Default, 4).unwrap(),
+            [0x80, 0x01, 0x00, 0x08]
+        );
+        assert!(encode_onboard_button(
+            &ActionSpec::Lumen {
+                action: "panel.toggle".into(),
+            },
+            3
+        )
+        .is_err());
+
+        let mut sector = vec![0xffu8; 256];
+        sector[0] = 1;
+        sector[1] = 0;
+        sector[2] = 0;
+        sector[3..5].copy_from_slice(&800u16.to_le_bytes());
+        let crc = crc_ccitt(&sector[..254]);
+        sector[254..256].copy_from_slice(&crc.to_be_bytes());
+
+        let bindings = vec![
+            ButtonBinding {
+                cid: 0x0104,
+                normal: ActionSpec::Hotkey {
+                    keys: "ctrl+tab".into(),
+                },
+                gshift: None,
+                haptic: None,
+            },
+            ButtonBinding {
+                cid: 0x0105,
+                normal: ActionSpec::Default,
+                gshift: None,
+                haptic: None,
+            },
+            ButtonBinding {
+                cid: 0x0106,
+                normal: ActionSpec::Media {
+                    command: MediaCommand::PlayPause,
+                },
+                gshift: None,
+                haptic: None,
+            },
+        ];
+
+        patch_onboard_sector(&mut sector, 1000, &[400, 800, 1600], 1, 0, &bindings, 6).unwrap();
+        assert!(parse_g304_sector(&sector).is_some());
+        // Slot 3 (0x0104) at offset 32 + 3*4 = 44
+        assert_eq!(&sector[44..48], &[0x80, 0x02, 0x01, 0x2b]);
+        // Slot 4 (0x0105) at offset 32 + 4*4 = 48 -> Back (0x08)
+        assert_eq!(&sector[48..52], &[0x80, 0x01, 0x00, 0x08]);
+        // Slot 5 (0x0106) at offset 32 + 5*4 = 52 -> Play/Pause (0x00CD)
+        assert_eq!(&sector[52..56], &[0x80, 0x03, 0x00, 0xcd]);
+    }
+
+    #[test]
+    fn reads_and_sets_force_sensing_button_threshold() {
+        struct ForceMockTransport {
+            calls: RefCell<Vec<(u8, u8, u8, Vec<u8>)>>,
+        }
+
+        impl HidppTransport for ForceMockTransport {
+            fn request(
+                &self,
+                dev_idx: u8,
+                feat_idx: u8,
+                func: u8,
+                params: &[u8],
+            ) -> Result<[u8; 16], HidppError> {
+                self.calls
+                    .borrow_mut()
+                    .push((dev_idx, feat_idx, func, params.to_vec()));
+                let mut reply = [0u8; 16];
+                if func == 0x02 {
+                    reply[0] = 0x0f;
+                    reply[1] = 0x96; // 3990
+                }
+                Ok(reply)
+            }
+        }
+
+        let t = ForceMockTransport {
+            calls: RefCell::new(Vec::new()),
+        };
+        let table = FeatureTable::from_records(vec![FeatureRecord {
+            index: 12,
+            id: FEAT_FORCE_SENSING_BUTTON,
+            version: 0,
+            flags: 0,
+            name: "ForceSensingButton".into(),
+        }]);
+
+        let cur = get_button_force(&t, 2, &table, 0).unwrap();
+        assert_eq!(cur, 3990);
+
+        set_button_force(&t, 2, &table, 0, 4988).unwrap();
+        let calls = t.calls.borrow();
+        assert_eq!(calls[0], (2, 12, 0x02, vec![0]));
+        assert_eq!(calls[1], (2, 12, 0x03, vec![0, 0x13, 0x7c]));
     }
 }

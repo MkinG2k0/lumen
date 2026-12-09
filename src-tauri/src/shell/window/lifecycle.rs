@@ -4,17 +4,17 @@ use std::time::{Duration, Instant};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, LogicalSize, Manager, WebviewWindow,
+    AppHandle, Emitter, Manager, WebviewWindow,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, ShowWindow, SW_HIDE};
 
-use super::geometry::{dismiss_armed, OpenPlace, COPIED_H, COPIED_W};
+use super::geometry::{dismiss_armed, OpenPlace};
 use super::prefs::{apply_geometry, read_geometry, write_prefs};
 use super::win32::{
     apply_fixed_size, capture_open, covers_monitor, cursor_in_clip, defer_boot_place, fit_shape,
-    place, place_audio_at_cursor, place_clipboard, place_copied, restore, show_clip_window,
+    place, place_audio_at_cursor, place_clipboard, restore, show_clip_window,
 };
 use crate::core::catalog;
 use crate::core::debug;
@@ -22,7 +22,6 @@ use crate::core::models::Features;
 use crate::core::state::{guard, AppState};
 use crate::features::clipboard::paste::{input_anchor, remember_paste_target};
 
-static COPIED_GEN: AtomicU64 = AtomicU64::new(0);
 /// После первого show WebView2/DPI на Windows могут сбросить позицию — добиваем отложенно.
 static MAIN_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
 static CLIP_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
@@ -144,7 +143,7 @@ fn clipboard_blocked(app: &AppHandle, mode: &str) -> bool {
             .is_some_and(|state| !guard(&state.prefs).features.on("clipboard"))
 }
 
-fn hide_popup_window(app: &AppHandle, label: &str) {
+pub(crate) fn hide_popup_window(app: &AppHandle, label: &str) {
     if let Some(window) = app.get_webview_window(label) {
         if let Ok(foreign) = window.hwnd() {
             unsafe {
@@ -157,65 +156,6 @@ fn hide_popup_window(app: &AppHandle, label: &str) {
 
 pub fn hide_clipboard(app: &AppHandle) {
     hide_popup_window(app, "clipboard");
-}
-
-pub fn show_copied(app: &AppHandle, text: &str) {
-    present_notice(app, "Скопировано", text, true);
-}
-
-pub fn show_copied_error(app: &AppHandle, text: &str) {
-    present_notice(app, "Не скопировалось", text, false);
-}
-
-pub fn show_notice(app: &AppHandle, title: &str, text: &str, ok: bool) {
-    let handle = app.clone();
-    let title = title.to_string();
-    let text = text.to_string();
-    let _ = app.run_on_main_thread(move || {
-        present_notice(&handle, &title, &text, ok);
-    });
-}
-
-fn present_notice(app: &AppHandle, title: &str, text: &str, ok: bool) {
-    let Some(window) = app.get_webview_window("copied") else {
-        return;
-    };
-    let gen = COPIED_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    let _ = window.set_size(LogicalSize::new(COPIED_W, COPIED_H));
-    place_copied(&window);
-    fit_shape(&window, true);
-    let _ = app.emit(
-        "copied-show",
-        serde_json::json!({
-            "title": title,
-            "text": preview_copied(text),
-            "ok": ok,
-        }),
-    );
-    show_clip_window(&window);
-    place_copied(&window);
-    let handle = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(3));
-        if COPIED_GEN.load(Ordering::SeqCst) != gen {
-            return;
-        }
-        let target = handle.clone();
-        let _ = handle.run_on_main_thread(move || hide_copied(&target));
-    });
-}
-
-fn preview_copied(text: &str) -> String {
-    let trimmed = text.trim();
-    let mut out: String = trimmed.chars().take(280).collect();
-    if trimmed.chars().count() > 280 {
-        out.push('…');
-    }
-    out
-}
-
-pub fn hide_copied(app: &AppHandle) {
-    hide_popup_window(app, "copied");
 }
 
 fn watch_popup_dismiss(

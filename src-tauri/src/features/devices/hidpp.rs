@@ -2,8 +2,8 @@
 
 use super::types::{
     ButtonControlInfo, ButtonsCapability, CidDump, DeviceCapabilities, DpiCapability,
-    FeatureRecord, HapticsCapability, OnboardProfilesCapability, PeripheralKind,
-    SmartShiftCapability, ThumbWheelCapability,
+    FeatureRecord, ForceSensingCapability, HapticsCapability, OnboardProfilesCapability,
+    PeripheralKind, SmartShiftCapability, ThumbWheelCapability,
 };
 
 pub const LOGITECH_VID: u16 = 0x046d;
@@ -17,12 +17,15 @@ pub const FEAT_IFEATURE_SET: u16 = 0x0001;
 pub const FEAT_DEVICE_FW_VERSION: u16 = 0x0003;
 pub const FEAT_DEVICE_NAME: u16 = 0x0005;
 pub const FEAT_DEVICE_FRIENDLY_NAME: u16 = 0x0007;
+pub const FEAT_PROPERTY_ACCESS: u16 = 0x0011;
+pub const FEAT_DFU_RESUMABLE: u16 = 0x00d1;
 pub const FEAT_BATTERY_STATUS: u16 = 0x1000;
 pub const FEAT_BATTERY_VOLTAGE: u16 = 0x1001;
 pub const FEAT_UNIFIED_BATTERY: u16 = 0x1004;
 pub const FEAT_CHANGE_HOST: u16 = 0x1814;
 pub const FEAT_HOSTS_INFO: u16 = 0x1815;
 pub const FEAT_HAPTICS: u16 = 0x19b0;
+pub const FEAT_FORCE_SENSING_BUTTON: u16 = 0x19c0;
 pub const FEAT_REPROG_CONTROLS_V4: u16 = 0x1b04;
 pub const FEAT_WIRELESS_DEVICE_STATUS: u16 = 0x1d4b;
 pub const FEAT_ADC_MEASUREMENT: u16 = 0x1f20;
@@ -32,6 +35,7 @@ pub const FEAT_HIRES_WHEEL: u16 = 0x2121;
 pub const FEAT_THUMB_WHEEL: u16 = 0x2150;
 pub const FEAT_ADJUSTABLE_DPI: u16 = 0x2201;
 pub const FEAT_EXTENDED_ADJUSTABLE_DPI: u16 = 0x2202;
+pub const FEAT_WHEEL_STATS: u16 = 0x2251;
 pub const FEAT_FN_INVERSION: u16 = 0x40a3;
 pub const FEAT_DISABLE_KEYS: u16 = 0x4521;
 pub const FEAT_DISABLE_KEYS_BY_USAGE: u16 = 0x4522;
@@ -59,27 +63,34 @@ pub fn feature_name(id: u16) -> &'static str {
         FEAT_DEVICE_FW_VERSION => "DeviceFwVersion",
         FEAT_DEVICE_NAME => "DeviceName",
         FEAT_DEVICE_FRIENDLY_NAME => "DeviceFriendlyName",
+        FEAT_PROPERTY_ACCESS => "PropertyAccess",
         0x0020 => "ConfigChange",
         0x0021 => "UniqueIdentifier",
+        0x00d0 => "DfuControl",
+        FEAT_DFU_RESUMABLE => "DfuResumable",
         FEAT_BATTERY_STATUS => "BatteryStatus",
         FEAT_BATTERY_VOLTAGE => "BatteryVoltage",
         FEAT_UNIFIED_BATTERY => "UnifiedBattery",
         0x1802 => "DeviceReset",
+        0x1803 => "GpioAccess",
         0x1805 => "OobState",
         0x1806 => "ConfigurableDeviceProperties",
         FEAT_CHANGE_HOST => "ChangeHost",
         FEAT_HOSTS_INFO => "HostsInfo",
+        0x1816 => "BleProPrePairing",
         0x1830 => "PowerModes",
         0x1861 => "BatteryLevelsCalibration",
         0x1890 => "RfTest",
         0x18b0 => "MonitorMode",
         FEAT_HAPTICS => "Haptics",
+        FEAT_FORCE_SENSING_BUTTON => "ForceSensingButton",
         0x1b00 => "ReprogControls",
         0x1b01 => "ReprogControlsV2",
         0x1b02 => "ReprogControlsV2_2",
         0x1b03 => "ReprogControlsV3",
         FEAT_REPROG_CONTROLS_V4 => "ReprogControlsV4",
         FEAT_WIRELESS_DEVICE_STATUS => "WirelessDeviceStatus",
+        0x1e00 => "EnableHiddenFeatures",
         FEAT_ADC_MEASUREMENT => "AdcMeasurement",
         0x2100 => "VerticalScrolling",
         FEAT_SMART_SHIFT => "SmartShift",
@@ -95,6 +106,7 @@ pub fn feature_name(id: u16) -> &'static str {
         0x2230 => "AngleSnapping",
         0x2240 => "SurfaceTuning",
         0x2250 => "AnalysisMode",
+        FEAT_WHEEL_STATS => "WheelStats",
         0x40a0 => "FnInversion",
         0x40a2 => "NewFnInversion",
         FEAT_FN_INVERSION => "K375sFnInversion",
@@ -639,6 +651,7 @@ pub fn derive_capabilities(kind: PeripheralKind, table: &FeatureTable) -> Device
         report_rate,
         buttons,
         haptics,
+        force_sensing: None,
         thumb_wheel,
         smart_shift,
         hi_res_wheel,
@@ -815,6 +828,31 @@ pub fn enrich_capabilities(
         }
     }
 
+    if let Some(feat) = table.index_of(FEAT_FORCE_SENSING_BUTTON) {
+        if let Ok(caps_r) = t.request(dev_idx, feat, 0x00, &[]) {
+            if caps_r[0] > 0 {
+                if let Ok(btn_r) = t.request(dev_idx, feat, 0x01, &[0]) {
+                    let flags = u16::from_be_bytes([btn_r[0], btn_r[1]]);
+                    let default_force = u16::from_be_bytes([btn_r[2], btn_r[3]]);
+                    let max_force = u16::from_be_bytes([btn_r[4], btn_r[5]]);
+                    let min_force = u16::from_be_bytes([btn_r[6], btn_r[7]]);
+                    let current_force = t
+                        .request(dev_idx, feat, 0x02, &[0])
+                        .ok()
+                        .map(|r| u16::from_be_bytes([r[0], r[1]]))
+                        .unwrap_or(default_force);
+                    caps.force_sensing = Some(ForceSensingCapability {
+                        changeable: (flags & 0x01) != 0,
+                        default_force,
+                        min_force,
+                        max_force,
+                        current_force,
+                    });
+                }
+            }
+        }
+    }
+
     if let Some(feat) = table.index_of(FEAT_ONBOARD_PROFILES) {
         if let Some(ob) = caps.onboard_profiles.as_mut() {
             if let Ok(r) = t.request(dev_idx, feat, 0x00, &[]) {
@@ -931,6 +969,19 @@ pub fn inspect_device_extras(
         (FEAT_ONBOARD_PROFILES, 0x04, &[], "0x8100.getCurrentProfile"),
         (FEAT_CHANGE_HOST, 0x00, &[], "0x1814.getHostInfo"),
         (FEAT_HOSTS_INFO, 0x00, &[], "0x1815.getFeatureInfo"),
+        (FEAT_HOSTS_INFO, 0x01, &[0], "0x1815.getHost0Info"),
+        (FEAT_HOSTS_INFO, 0x03, &[0, 0], "0x1815.getHost0Name"),
+        (FEAT_PROPERTY_ACCESS, 0x00, &[], "0x0011.fn00"),
+        (0x0021, 0x00, &[], "0x0021.getUniqueId"),
+        (FEAT_UNIFIED_BATTERY, 0x00, &[], "0x1004.getCapabilities"),
+        (FEAT_UNIFIED_BATTERY, 0x01, &[], "0x1004.getStatus"),
+        (0x1701, 0x00, &[], "0x1701.fn00"),
+        (FEAT_FORCE_SENSING_BUTTON, 0x00, &[], "0x19C0.getCapabilities"),
+        (FEAT_FORCE_SENSING_BUTTON, 0x01, &[0], "0x19C0.getButtonCapabilities0"),
+        (FEAT_FORCE_SENSING_BUTTON, 0x02, &[0], "0x19C0.getForce0"),
+        (0x2250, 0x00, &[], "0x2250.fn00"),
+        (FEAT_WHEEL_STATS, 0x00, &[], "0x2251.fn00"),
+        (FEAT_DFU_RESUMABLE, 0x00, &[], "0x00D1.fn00"),
     ];
 
     for (feat_id, func, params, label) in extra_queries {

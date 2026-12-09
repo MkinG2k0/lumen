@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api, desktop } from "@shared/api";
 import { ago, formatBytes } from "@shared/lib/format";
 import { formatHotkey, resolveHotkey, type Hotkeys } from "@shared/lib/hotkeys";
+import { notify } from "@shared/notifications";
 import type { OcrResult, ScreenshotHistory, ScreenshotItem } from "@shared/model/types";
 
 type Props = {
@@ -13,7 +14,6 @@ type Props = {
   onTranslate: (text: string) => void;
   onCopyText: (text: string) => void;
   onOpenSettings: () => void;
-  onToast: (message: string) => void;
 };
 
 export function CaptureView({
@@ -23,7 +23,6 @@ export function CaptureView({
   onTranslate,
   onCopyText,
   onOpenSettings,
-  onToast,
 }: Props) {
   const [history, setHistory] = useState<ScreenshotHistory | null>(null);
   const [loading, setLoading] = useState(true);
@@ -132,9 +131,9 @@ export function CaptureView({
     setBusyPath(item.path);
     void api
       .screenshotCopyFile(item.path)
-      .then(() => onToast("Скриншот скопирован"))
+      .then(() => notify.success("Скриншот скопирован", item.name, { source: "Скриншот" }))
       .catch((reason: unknown) => {
-        onToast(reason instanceof Error ? reason.message : "Не удалось скопировать");
+        notify.fromError(reason, "Не удалось скопировать", { source: "Скриншот" });
       })
       .finally(() => setBusyPath(null));
   };
@@ -145,17 +144,19 @@ export function CaptureView({
       .screenshotOcrFile(item.path)
       .then((result) => {
         setOcr(result);
-        if (result.error && !result.text) onToast(result.error);
+        if (result.error && !result.text) {
+          notify.error("OCR не удался", result.error, { source: "Скриншот" });
+        }
       })
       .catch((reason: unknown) => {
-        onToast(reason instanceof Error ? reason.message : "OCR не удался");
+        notify.fromError(reason, "OCR не удался", { source: "Скриншот" });
       })
       .finally(() => setBusyPath(null));
   };
 
   const handleRevealFile = (item: ScreenshotItem) => {
     void api.screenshotOpenFile(item.path, true).catch((reason: unknown) => {
-      onToast(reason instanceof Error ? reason.message : "Не удалось открыть файл");
+      notify.fromError(reason, "Не удалось открыть файл", { source: "Скриншот" });
     });
   };
 
@@ -168,7 +169,7 @@ export function CaptureView({
         void refresh();
       })
       .catch((reason: unknown) => {
-        onToast(reason instanceof Error ? reason.message : "Не удалось удалить");
+        notify.fromError(reason, "Не удалось удалить", { source: "Скриншот" });
       })
       .finally(() => setBusyPath(null));
   };
@@ -196,7 +197,7 @@ export function CaptureView({
               type="button"
               onClick={() =>
                 void api.screenshotOpenDir().catch((reason: unknown) => {
-                  onToast(reason instanceof Error ? reason.message : "Не удалось открыть папку");
+                  notify.fromError(reason, "Не удалось открыть папку", { source: "Скриншот" });
                 })
               }
               className="inline-flex items-center justify-center rounded-[10px] border border-transparent bg-transparent px-2.5 py-[6px] text-[12px] text-muted transition-[background-color,color] duration-150 hover:bg-[var(--color-hover)] hover:text-ink"
@@ -386,9 +387,9 @@ export function CaptureView({
             type="button"
             aria-label="Закрыть просмотр"
             onClick={() => setLightboxIndex(null)}
-            className="absolute inset-0 cursor-default border-0 bg-void/80 backdrop-blur-sm"
+            className="modal-backdrop-enter absolute inset-0 cursor-default border-0 bg-void/80 backdrop-blur-sm"
           />
-          <div className="relative z-[1] flex max-h-[88vh] w-full max-w-[420px] flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-[0_20px_54px_rgba(0,0,0,0.55)]">
+          <div className="modal-enter relative z-[1] flex max-h-[88vh] w-full max-w-[420px] flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-[0_20px_54px_rgba(0,0,0,0.55)]">
             <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2.5">
               <div className="min-w-0">
                 <p className="m-0 truncate font-mono text-[11.5px] text-ink">{activeItem.name}</p>

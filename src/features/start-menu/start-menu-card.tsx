@@ -18,6 +18,7 @@ import type {
   StartMenuPrefs,
   StartMenuQuickAction,
 } from "@shared/model/types";
+import { notify, type NoticeTone } from "@shared/notifications";
 import {
   combineIntoFolder,
   createFolderWithApp,
@@ -110,7 +111,6 @@ export function StartMenuCard({
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
-  const toastTimerRef = useRef<number | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
   const searchRowRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const pinTileRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -136,7 +136,6 @@ export function StartMenuCard({
   const [search, setSearch] = useState("");
   const [searchMode, setSearchMode] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState(0);
-  const [toast, setToast] = useState("");
 
   useEffect(() => {
     setViewMode(prefs.allView);
@@ -149,7 +148,6 @@ export function StartMenuCard({
 
   useEffect(() => {
     return () => {
-      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
       if (confirmTimerRef.current !== null) window.clearTimeout(confirmTimerRef.current);
     };
   }, []);
@@ -159,14 +157,9 @@ export function StartMenuCard({
   }, [footerMenu]);
 
   const showToast = useCallback(
-    (message: string) => {
+    (message: string, tone: NoticeTone = "info") => {
       if (!interactive) return;
-      setToast(message);
-      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = window.setTimeout(() => {
-        toastTimerRef.current = null;
-        setToast("");
-      }, 2000);
+      notify.show({ title: message, tone, source: "Пуск" });
     },
     [interactive],
   );
@@ -303,7 +296,7 @@ export function StartMenuCard({
           if (toastMsg) showToast(toastMsg);
         })
         .catch((reason: unknown) => {
-          showToast(errorText(reason, "Не удалось сохранить закрепления"));
+          showToast(errorText(reason, "Не удалось сохранить закрепления"), "error");
         });
     },
     [interactive, catalog, onChangePins, showToast],
@@ -321,7 +314,7 @@ export function StartMenuCard({
         return;
       }
       Promise.resolve(onLaunch(id, asAdmin)).catch((reason: unknown) => {
-        showToast(errorText(reason, "Не удалось запустить приложение"));
+        showToast(errorText(reason, "Не удалось запустить приложение"), "error");
       });
     },
     [interactive, onLaunch, appsById, showToast],
@@ -338,7 +331,7 @@ export function StartMenuCard({
         return;
       }
       Promise.resolve(onOpenLocation(id)).catch((reason: unknown) => {
-        showToast(errorText(reason, "Не удалось открыть расположение"));
+        showToast(errorText(reason, "Не удалось открыть расположение"), "error");
       });
     },
     [interactive, onOpenLocation, showToast],
@@ -355,7 +348,7 @@ export function StartMenuCard({
         return;
       }
       Promise.resolve(onQuickAction(action)).catch((reason: unknown) => {
-        showToast(errorText(reason, "Не удалось выполнить действие"));
+        showToast(errorText(reason, "Не удалось выполнить действие"), "error");
       });
     },
     [interactive, onQuickAction, showToast],
@@ -1567,8 +1560,6 @@ export function StartMenuCard({
             <span className="truncate">{dragState.label}</span>
           </div>
         ) : null}
-
-        {toast ? <div className="sm-toast">{toast}</div> : null}
       </div>
 
       <footer className="sm-footer">

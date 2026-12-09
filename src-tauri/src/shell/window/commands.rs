@@ -6,8 +6,8 @@ use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, We
 
 use super::geometry::{clamp_size, prefs_size};
 use super::lifecycle::{
-    arm_dismiss, hide_audio, hide_clipboard, hide_copied, hide_main, hide_studio, is_known_mode,
-    open, open_audio, open_clipboard, reload_labeled,
+    arm_dismiss, hide_audio, hide_clipboard, hide_main, hide_studio, is_known_mode, open,
+    open_audio, open_clipboard, reload_labeled,
 };
 use super::prefs::{apply_geometry, read_geometry, write_prefs};
 use super::win32::{capture_open, clamp_on_screen, fit_shape, place, place_on_current_monitor};
@@ -75,7 +75,7 @@ pub async fn hide_window(app: AppHandle, label: Option<String>) -> Result<(), St
     crate::shell::run_on_main(&app, move || match label.as_deref() {
         Some("clipboard") => hide_clipboard(&handle),
         Some("audio") => hide_audio(&handle),
-        Some("copied") => hide_copied(&handle),
+        Some("notice") => crate::shell::notify::hide_immediate(&handle),
         _ => hide_main(&handle),
     })
     .await
@@ -112,6 +112,22 @@ pub fn set_audio_follow_plug(
     write_prefs(&state.root, &snapshot)?;
     drop(prefs);
     let _ = app.emit("audio-follow", value);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_audio_volume_osd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    value: bool,
+) -> Result<WindowPrefs, String> {
+    let mut prefs = guard(&state.prefs);
+    prefs.audio_volume_osd = value;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    drop(prefs);
+    crate::features::audio::volume_osd::set_enabled(&app, value);
+    let _ = app.emit("audio-volume-osd", value);
     Ok(snapshot)
 }
 
@@ -249,11 +265,17 @@ pub async fn set_hotkey(
 }
 
 #[tauri::command]
-pub fn set_theme(state: State<'_, AppState>, value: String) -> Result<WindowPrefs, String> {
+pub fn set_theme(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    value: String,
+) -> Result<WindowPrefs, String> {
     let mut prefs = guard(&state.prefs);
     prefs.theme = normalize_theme(&value);
     let snapshot = prefs.clone();
     write_prefs(&state.root, &snapshot)?;
+    drop(prefs);
+    let _ = app.emit("theme-changed", &snapshot.theme);
     Ok(snapshot)
 }
 
@@ -752,9 +774,76 @@ pub fn app_status(state: State<'_, AppState>) -> AppStatus {
     }
 }
 
+pub(crate) fn clear_data_dir(root: &std::path::Path) -> Result<(), String> {
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(format!("Не удалось открыть папку данных: {err}")),
+    };
+    let mut first_error: Option<String> = None;
+    for entry in entries {
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        let res = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if let Err(err) = res {
+            if err.kind() != std::io::ErrorKind::NotFound && first_error.is_none() {
+                first_error = Some(format!("Не удалось удалить {}: {err}", path.display()));
+            }
+        }
+    }
+    if let Some(err) = first_error {
+        return Err(err);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reset_all_data(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let _ = autostart::apply(false);
+    crate::shell::shutdown_all(&app);
+    clear_data_dir(&state.root)?;
+    *guard(&state.prefs) = WindowPrefs::default();
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(80));
+        handle.restart();
+    });
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::normalize_ignored_ports;
+    use super::{clear_data_dir, normalize_ignored_ports};
+
+    #[test]
+    fn clear_data_dir_removes_files_and_nested_dirs() {
+        let dir = std::env::temp_dir().join(format!(
+            "lumen-clear-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("images")).unwrap();
+        std::fs::write(dir.join("window.json"), b"{}").unwrap();
+        std::fs::write(dir.join("images").join("clip.png"), b"png").unwrap();
+
+        clear_data_dir(&dir).unwrap();
+
+        assert!(dir.exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_data_dir_ignores_missing_dir() {
+        let dir = std::env::temp_dir().join("lumen-clear-nonexistent-dir-999999");
+        clear_data_dir(&dir).unwrap();
+    }
 
     #[test]
     fn panel_ignored_ports_are_trimmed_uppercased_deduped_and_capped() {

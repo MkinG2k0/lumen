@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import { api, desktop } from "@shared/api";
@@ -11,7 +12,7 @@ import {
   normalizeRect,
   snapArrowEnd,
 } from "./geometry";
-import { exportCroppedPngBase64, renderOverlay } from "./render";
+import { exportCroppedPngBase64, renderOverlay, type ExportTiming } from "./render";
 import { OverlayToolbar } from "./toolbar";
 import {
   COLOR_PALETTE,
@@ -27,14 +28,32 @@ type DragState =
   | { kind: "new-select"; startPt: Point; moved: boolean }
   | { kind: "draw"; tool: Exclude<ToolKind, "select">; startPt: Point };
 
+type ScreenshotTargetsUpdate = {
+  seq: number;
+  targets: DetectTarget[];
+};
+
+async function loadBmpImage(seq: number): Promise<HTMLImageElement> {
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  img.decoding = "sync";
+  img.src = convertFileSrc(String(seq), "lumenshot");
+  await img.decode();
+  return img;
+}
+
 export function ScreenshotOverlay() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const baseSeqRef = useRef<number>(0);
+  const basePromiseRef = useRef<{ seq: number; promise: Promise<HTMLCanvasElement> } | null>(null);
   const metaRef = useRef<ScreenshotSessionMeta | null>(null);
   const loadedSeqRef = useRef<number>(0);
 
   const selectionRef = useRef<Rect | null>(null);
   const hoveredRef = useRef<DetectTarget | null>(null);
+  const pointerPtRef = useRef<Point | null>(null);
+  const toolRef = useRef<ToolKind>("select");
   const depthOffsetRef = useRef(0);
   const lastWheelPtRef = useRef<Point | null>(null);
   const annotationsRef = useRef<Annotation[]>([]);
@@ -54,18 +73,25 @@ export function ScreenshotOverlay() {
 
   const paintNow = useCallback(() => {
     const canvas = canvasRef.current;
-    const base = baseCanvasRef.current;
     const meta = metaRef.current;
-    if (!canvas || !base || !meta) return;
+    if (!canvas || !meta) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    renderOverlay(ctx, base, {
-      scale: meta.scale,
-      selection: selectionRef.current,
-      hoveredTarget: hoveredRef.current,
-      annotations: annotationsRef.current,
-      draft: draftRef.current,
-    });
+    const base = baseSeqRef.current === meta.seq ? baseCanvasRef.current : null;
+    renderOverlay(
+      ctx,
+      meta.width,
+      meta.height,
+      base,
+      {
+        scale: meta.scale,
+        selection: selectionRef.current,
+        hoveredTarget: hoveredRef.current,
+        annotations: annotationsRef.current,
+        draft: draftRef.current,
+      },
+      false,
+    );
   }, []);
 
   const schedulePaint = useCallback(() => {
@@ -76,6 +102,15 @@ export function ScreenshotOverlay() {
     });
   }, [paintNow]);
 
+  const clearOverlayCanvas = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+  }, []);
+
   const syncUndoCounts = useCallback(() => {
     setUndoCount(annotationsRef.current.length);
     setRedoCount(redoRef.current.length);
@@ -83,6 +118,7 @@ export function ScreenshotOverlay() {
 
   const switchTool = useCallback(
     (next: ToolKind) => {
+      toolRef.current = next;
       setTool(next);
       if (next !== "select") {
         hoveredRef.current = null;
@@ -93,28 +129,64 @@ export function ScreenshotOverlay() {
     [schedulePaint],
   );
 
+  const ensureBaseCanvas = useCallback(
+    async (meta: ScreenshotSessionMeta): Promise<HTMLCanvasElement> => {
+      if (baseSeqRef.current === meta.seq && baseCanvasRef.current) {
+        return baseCanvasRef.current;
+      }
+      if (basePromiseRef.current?.seq === meta.seq) {
+        return basePromiseRef.current.promise;
+      }
+      const promise = (async () => {
+        let base = baseCanvasRef.current;
+        if (!base) {
+          base = document.createElement("canvas");
+          baseCanvasRef.current = base;
+        }
+        if (base.width !== meta.width) base.width = meta.width;
+        if (base.height !== meta.height) base.height = meta.height;
+        const baseCtx = base.getContext("2d");
+        if (!baseCtx) throw new Error("Не удалось создать холст");
+
+        try {
+          const img = await loadBmpImage(meta.seq);
+          baseCtx.drawImage(img, 0, 0);
+        } catch (protoErr) {
+          if (loadedSeqRef.current !== meta.seq) {
+            throw protoErr;
+          }
+          const raw = await api.screenshotFrame(meta.seq);
+          const bytes = new Uint8ClampedArray(raw);
+          if (bytes.length !== meta.width * meta.height * 4) {
+            throw new Error("Неверный размер кадра");
+          }
+          baseCtx.putImageData(new ImageData(bytes, meta.width, meta.height), 0, 0);
+        }
+
+        if (loadedSeqRef.current === meta.seq) {
+          baseSeqRef.current = meta.seq;
+        }
+        return base;
+      })();
+      basePromiseRef.current = { seq: meta.seq, promise };
+      return promise;
+    },
+    [],
+  );
+
   const loadSession = useCallback(
     async (meta: ScreenshotSessionMeta) => {
       if (loadedSeqRef.current === meta.seq) return;
       loadedSeqRef.current = meta.seq;
+      baseSeqRef.current = 0;
+      basePromiseRef.current = null;
       setError("");
       setBusy(false);
+      const tLoad = performance.now();
       try {
-        const raw = await api.screenshotFrame(meta.seq);
-        const bytes = new Uint8ClampedArray(raw);
-        if (bytes.length !== meta.width * meta.height * 4) {
-          throw new Error("Неверный размер кадра");
-        }
-        const base = document.createElement("canvas");
-        base.width = meta.width;
-        base.height = meta.height;
-        const baseCtx = base.getContext("2d");
-        if (!baseCtx) throw new Error("Не удалось создать холст");
-        baseCtx.putImageData(new ImageData(bytes, meta.width, meta.height), 0, 0);
-
-        baseCanvasRef.current = base;
         metaRef.current = meta;
         selectionRef.current = null;
+        pointerPtRef.current = null;
         hoveredRef.current = findTargetAt(
           meta.targets,
           meta.width / 2,
@@ -130,6 +202,7 @@ export function ScreenshotOverlay() {
         draftRef.current = null;
         dragRef.current = null;
 
+        toolRef.current = "select";
         setTool("select");
         setUndoCount(0);
         setRedoCount(0);
@@ -137,37 +210,84 @@ export function ScreenshotOverlay() {
 
         const canvas = canvasRef.current;
         if (canvas) {
-          canvas.width = meta.width;
-          canvas.height = meta.height;
+          if (canvas.width !== meta.width) canvas.width = meta.width;
+          if (canvas.height !== meta.height) canvas.height = meta.height;
         }
+        const tPaint0 = performance.now();
         paintNow();
+        const tPaint1 = performance.now();
+        const tReveal0 = performance.now();
         await api.screenshotReveal(meta.seq);
-        schedulePaint();
+        const tReveal1 = performance.now();
+        void api
+          .debugLog(
+            "info",
+            `[perf:shot:ui] seq=${meta.seq} load_total=${(tReveal1 - tLoad).toFixed(1)}ms mode=backdrop (paint=${(tPaint1 - tPaint0).toFixed(1)} reveal_ipc=${(tReveal1 - tReveal0).toFixed(1)}) ${meta.width}x${meta.height}`,
+          )
+          .catch(() => undefined);
+
+        // Догружаем пиксели в фоне только для blur-аннотаций и экспорта с пометками.
+        void ensureBaseCanvas(meta)
+          .then(() => {
+            if (
+              loadedSeqRef.current === meta.seq &&
+              (annotationsRef.current.some((item) => item.kind === "blur") ||
+                draftRef.current?.kind === "blur")
+            ) {
+              schedulePaint();
+            }
+          })
+          .catch(() => undefined);
       } catch (reason) {
         loadedSeqRef.current = 0;
+        baseSeqRef.current = 0;
+        basePromiseRef.current = null;
         const msg = reason instanceof Error ? reason.message : "Не удалось загрузить экран";
         setError(msg);
         void api.debugLog("error", `screenshot overlay: ${msg}`);
         void api.screenshotCancel();
       }
     },
-    [paintNow, schedulePaint],
+    [ensureBaseCanvas, paintNow, schedulePaint],
   );
 
   useEffect(() => {
     if (!desktop()) return;
     let active = true;
-    const sub = listen<ScreenshotSessionMeta>("screenshot-session", (event) => {
+    const subSession = listen<ScreenshotSessionMeta>("screenshot-session", (event) => {
       if (active && event.payload) void loadSession(event.payload);
+    });
+    const subTargets = listen<ScreenshotTargetsUpdate>("screenshot-targets", (event) => {
+      if (!active || !event.payload) return;
+      const current = metaRef.current;
+      if (!current || current.seq !== event.payload.seq) return;
+      const nextMeta: ScreenshotSessionMeta = {
+        ...current,
+        targets: event.payload.targets,
+      };
+      metaRef.current = nextMeta;
+      if (toolRef.current === "select" && !selectionRef.current && !dragRef.current) {
+        const pt = pointerPtRef.current ?? { x: nextMeta.width / 2, y: nextMeta.height / 2 };
+        hoveredRef.current = findTargetAt(
+          nextMeta.targets,
+          pt.x,
+          pt.y,
+          nextMeta.width,
+          nextMeta.height,
+          depthOffsetRef.current,
+        );
+        schedulePaint();
+      }
     });
     void api.screenshotPending().then((pending) => {
       if (active && pending) void loadSession(pending);
     });
     return () => {
       active = false;
-      void sub.then((stop) => stop());
+      void subSession.then((stop) => stop());
+      void subTargets.then((stop) => stop());
     };
-  }, [loadSession]);
+  }, [loadSession, schedulePaint]);
 
   const toImagePoint = useCallback((clientX: number, clientY: number): Point => {
     const canvas = canvasRef.current;
@@ -182,54 +302,128 @@ export function ScreenshotOverlay() {
     };
   }, []);
 
-  const exportSelectionPng = useCallback((overrideRect?: Rect | null): string => {
-    const base = baseCanvasRef.current;
+  const resolveRegion = useCallback((overrideRect?: Rect | null): { seq: number; bounds: Rect } => {
     const meta = metaRef.current;
-    if (!base || !meta) throw new Error("Кадр не готов");
+    if (!meta) throw new Error("Кадр не готов");
     const target = overrideRect !== undefined ? overrideRect : selectionRef.current;
-    const bounds = exportBounds(target, meta.width, meta.height);
-    return exportCroppedPngBase64(base, annotationsRef.current, bounds);
+    const bounds = clampRect(exportBounds(target, meta.width, meta.height), meta.width, meta.height);
+    return { seq: meta.seq, bounds };
   }, []);
+
+  const exportSelectionPng = useCallback(
+    async (overrideRect?: Rect | null, timing?: ExportTiming): Promise<string> => {
+      const meta = metaRef.current;
+      if (!meta) throw new Error("Кадр не готов");
+      const base = await ensureBaseCanvas(meta);
+      const target = overrideRect !== undefined ? overrideRect : selectionRef.current;
+      const bounds = exportBounds(target, meta.width, meta.height);
+      return exportCroppedPngBase64(base, annotationsRef.current, bounds, timing);
+    },
+    [ensureBaseCanvas],
+  );
 
   const handleSave = useCallback(
     async (copyToClipboard: boolean, overrideRect?: Rect | null) => {
       if (busy) return;
       setBusy(true);
       setError("");
+      const t0 = performance.now();
+      const timing: ExportTiming = { drawMs: 0, encodeMs: 0 };
       try {
-        const png = exportSelectionPng(overrideRect);
+        if (annotationsRef.current.length === 0) {
+          const { seq, bounds } = resolveRegion(overrideRect);
+          clearOverlayCanvas();
+          const tIpc0 = performance.now();
+          await api.screenshotSaveRegion(seq, bounds, copyToClipboard);
+          const tIpc1 = performance.now();
+          loadedSeqRef.current = 0;
+          baseSeqRef.current = 0;
+          basePromiseRef.current = null;
+          setReady(false);
+          void api
+            .debugLog(
+              "info",
+              `[perf:shot:ui] save_region total=${(tIpc1 - t0).toFixed(1)}ms (ipc=${(tIpc1 - tIpc0).toFixed(1)}) ${bounds.width}x${bounds.height}`,
+            )
+            .catch(() => undefined);
+          return;
+        }
+        const png = await exportSelectionPng(overrideRect, timing);
+        const tIpc0 = performance.now();
         await api.screenshotSave(png, copyToClipboard);
+        const tIpc1 = performance.now();
         loadedSeqRef.current = 0;
+        baseSeqRef.current = 0;
+        basePromiseRef.current = null;
         setReady(false);
+        void api
+          .debugLog(
+            "info",
+            `[perf:shot:ui] save total=${(tIpc1 - t0).toFixed(1)}ms (crop_draw=${timing.drawMs.toFixed(1)} to_data_url=${timing.encodeMs.toFixed(1)} ipc=${(tIpc1 - tIpc0).toFixed(1)}) b64_kb=${(png.length / 1024).toFixed(1)} ann=${annotationsRef.current.length}`,
+          )
+          .catch(() => undefined);
       } catch (reason) {
         setError(reason instanceof Error ? reason.message : "Не удалось сохранить скриншот");
         setBusy(false);
       }
     },
-    [busy, exportSelectionPng],
+    [busy, exportSelectionPng, resolveRegion],
   );
 
   const handleCopyOnly = useCallback(async () => {
     if (busy) return;
     setBusy(true);
     setError("");
+    const t0 = performance.now();
+    const timing: ExportTiming = { drawMs: 0, encodeMs: 0 };
     try {
-      const png = exportSelectionPng();
+      if (annotationsRef.current.length === 0) {
+        const { seq, bounds } = resolveRegion();
+        clearOverlayCanvas();
+        const tIpc0 = performance.now();
+        await api.screenshotCopyRegion(seq, bounds);
+        const tIpc1 = performance.now();
+        loadedSeqRef.current = 0;
+        baseSeqRef.current = 0;
+        basePromiseRef.current = null;
+        setReady(false);
+        void api
+          .debugLog(
+            "info",
+            `[perf:shot:ui] copy_region total=${(tIpc1 - t0).toFixed(1)}ms (ipc=${(tIpc1 - tIpc0).toFixed(1)}) ${bounds.width}x${bounds.height}`,
+          )
+          .catch(() => undefined);
+        return;
+      }
+      const png = await exportSelectionPng(undefined, timing);
+      const tIpc0 = performance.now();
       await api.screenshotCopyOnly(png);
+      const tIpc1 = performance.now();
       loadedSeqRef.current = 0;
+      baseSeqRef.current = 0;
+      basePromiseRef.current = null;
       setReady(false);
+      void api
+        .debugLog(
+          "info",
+          `[perf:shot:ui] copy total=${(tIpc1 - t0).toFixed(1)}ms (crop_draw=${timing.drawMs.toFixed(1)} to_data_url=${timing.encodeMs.toFixed(1)} ipc=${(tIpc1 - tIpc0).toFixed(1)}) b64_kb=${(png.length / 1024).toFixed(1)} ann=${annotationsRef.current.length}`,
+        )
+        .catch(() => undefined);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Не удалось скопировать скриншот");
       setBusy(false);
     }
-  }, [busy, exportSelectionPng]);
+  }, [busy, exportSelectionPng, resolveRegion]);
 
   const handleCancel = useCallback(() => {
     if (busy) return;
     loadedSeqRef.current = 0;
+    baseSeqRef.current = 0;
+    basePromiseRef.current = null;
+    clearOverlayCanvas();
     setReady(false);
     void api.screenshotCancel();
-  }, [busy]);
+  }, [busy, clearOverlayCanvas]);
 
   const handleUndo = useCallback(() => {
     if (annotationsRef.current.length === 0) return;
@@ -336,6 +530,7 @@ export function ScreenshotOverlay() {
     const meta = metaRef.current;
     if (!meta) return;
     const pt = toImagePoint(event.clientX, event.clientY);
+    pointerPtRef.current = pt;
     const drag = dragRef.current;
 
     if (!drag) {

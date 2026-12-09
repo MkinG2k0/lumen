@@ -168,6 +168,7 @@ pub fn maybe_run_guardian() -> bool {
     match mode {
         GuardianMode::System { pid, root } => {
             crate::shell::taskbar::restore_for_dead_owner(&root, pid);
+            crate::features::zones::seamless::restore_for_dead_owner(&root, pid);
             crate::features::zones::win_snap::restore_for_dead_owner(&root, pid);
             crate::shell::start_guard::restore_for_dead_owner(&root, pid);
         }

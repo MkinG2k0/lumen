@@ -19,6 +19,7 @@ export type FeatureEntry = {
   tier: FeatureTier;
   runtime: FeatureRuntime;
   default: boolean;
+  startupPriority?: number;
   mode: string;
   background: "none" | "poll";
   hotkeys: { id: string; kind: HotkeyKind }[];

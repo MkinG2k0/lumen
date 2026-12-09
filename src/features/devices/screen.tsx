@@ -3,35 +3,18 @@ import { useEffect, useMemo, useState } from "react";
 
 import { api, desktop } from "@shared/api";
 import { readUpsLive, subscribeUps } from "@shared/lib/ups-history";
+import { notify } from "@shared/notifications";
 import type { DeviceBattery, UpsStatus } from "@shared/model/types";
 import type { ConflictingApp, PeripheralInfo } from "@shared/model/peripherals";
 import { DeviceDetail } from "./detail";
 import { DevicesView } from "./view";
 
-type Tab = "all" | "mouse" | "keyboard" | "headset" | "other";
-
-const TABS: { id: Tab; label: string }[] = [
-  { id: "all", label: "Все" },
-  { id: "mouse", label: "Мыши" },
-  { id: "keyboard", label: "Клавиатуры" },
-  { id: "headset", label: "Гарнитуры" },
-  { id: "other", label: "Другое" },
-];
-
-function tabOf(kind: string): Tab {
-  if (kind === "mouse") return "mouse";
-  if (kind === "keyboard") return "keyboard";
-  if (kind === "headset" || kind === "earbuds") return "headset";
-  return "other";
-}
-
-export function DevicesScreen({ onToast }: { onToast: (text: string) => void }) {
+export function DevicesScreen() {
   const [devices, setDevices] = useState<DeviceBattery[]>([]);
   const [peripherals, setPeripherals] = useState<PeripheralInfo[]>([]);
   const [conflicts, setConflicts] = useState<ConflictingApp[]>([]);
   const [ups, setUps] = useState<DeviceBattery | null>(null);
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState<Tab>("all");
   const [selected, setSelected] = useState<string | null>(null);
 
   useEffect(() => {
@@ -86,10 +69,10 @@ export function DevicesScreen({ onToast }: { onToast: (text: string) => void }) 
     return subscribeUps(apply);
   }, []);
 
-  const shown = useMemo(() => {
-    const all = ups ? [ups, ...devices.filter((device) => device.id !== ups.id)] : devices;
-    return tab === "all" ? all : all.filter((device) => tabOf(device.kind) === tab);
-  }, [devices, ups, tab]);
+  const shown = useMemo(
+    () => (ups ? [ups, ...devices.filter((device) => device.id !== ups.id)] : devices),
+    [devices, ups],
+  );
 
   const detail = selected
     ? peripherals.find((p) => p.id === selected || p.legacyIds.includes(selected)) ??
@@ -97,7 +80,7 @@ export function DevicesScreen({ onToast }: { onToast: (text: string) => void }) 
     : undefined;
 
   if (detail) {
-    return <DeviceDetail info={detail} onBack={() => setSelected(null)} onToast={onToast} />;
+    return <DeviceDetail info={detail} onBack={() => setSelected(null)} />;
   }
 
   return (
@@ -108,29 +91,12 @@ export function DevicesScreen({ onToast }: { onToast: (text: string) => void }) 
           (Quit в трее), иначе жесты и настройки Lumen могут не работать.
         </p>
       )}
-      <div className="flex flex-wrap gap-1.5 px-0.5">
-        {TABS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            aria-pressed={tab === item.id}
-            className={`rounded-full border px-3 py-1 text-[12px] transition-colors ${
-              tab === item.id
-                ? "border-glyph-edge bg-[var(--color-hover-strong)] text-ink"
-                : "border-transparent text-muted hover:bg-[var(--color-hover)] hover:text-ink"
-            }`}
-            onClick={() => setTab(item.id)}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
       <DevicesView
         devices={shown}
         busy={busy}
         onSelect={(id) => {
           if (id === "ups-exegate") {
-            onToast("ИБП настраивается на вкладке ИБП");
+            notify.info("ИБП настраивается на вкладке ИБП", undefined, { source: "Устройства" });
             return;
           }
           setSelected(id);
@@ -140,7 +106,7 @@ export function DevicesScreen({ onToast }: { onToast: (text: string) => void }) 
             .removeDevice(id)
             .then(setDevices)
             .catch((reason: unknown) => {
-              onToast(reason instanceof Error ? reason.message : "Не удалилось");
+              notify.fromError(reason, "Не удалилось", { source: "Устройства" });
             });
         }}
       />

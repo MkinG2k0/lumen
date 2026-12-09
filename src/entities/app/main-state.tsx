@@ -17,6 +17,7 @@ import type {
   Features,
   KeyStatus,
   Mode,
+  NotificationPrefs,
   OcrResult,
   StartMenuPrefs,
   TimerState,
@@ -28,7 +29,6 @@ import type {
 } from "@shared/model/types";
 
 export type MainState = {
-  toast: string;
   shortcutError: string | null;
   setShortcutError: Dispatch<SetStateAction<string | null>>;
   pinned: boolean;
@@ -66,6 +66,8 @@ export type MainState = {
   setClipboardCloseOnPaste: Dispatch<SetStateAction<boolean>>;
   audioFollowPlug: boolean;
   setAudioFollowPlug: Dispatch<SetStateAction<boolean>>;
+  audioVolumeOsd: boolean;
+  setAudioVolumeOsd: Dispatch<SetStateAction<boolean>>;
   obsidianPath: string;
   setObsidianPath: Dispatch<SetStateAction<string>>;
   obsidianAppendLast: boolean;
@@ -96,6 +98,8 @@ export type MainState = {
   setZones: Dispatch<SetStateAction<ZonesPrefs>>;
   screenshotDir: string;
   setScreenshotDir: Dispatch<SetStateAction<string>>;
+  notifications: NotificationPrefs;
+  setNotifications: Dispatch<SetStateAction<NotificationPrefs>>;
   theme: UiTheme;
   setTheme: Dispatch<SetStateAction<UiTheme>>;
   closeOutside: boolean;

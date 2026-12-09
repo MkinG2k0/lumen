@@ -1,5 +1,5 @@
 export * from "./icons";
-export { CopyToast } from "./copy-toast";
+export { NoticeWindow } from "@shared/notifications";
 export { RegionSelect } from "./region";
 export { ReloadButton, reloadWindow } from "./reload";
 export { appColor, cpuItems, gpuItems, memItems, shareSlices, TopRows } from "./top-load";

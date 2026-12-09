@@ -523,6 +523,33 @@ pub(super) fn write_muted(id: &str, muted: bool) -> Result<(), String> {
     })
 }
 
+pub(super) fn step_master(delta: i8) -> Result<(u8, bool), String> {
+    let device = default_render()?;
+    let volume = endpoint_volume(&device)?;
+    let (cur, _muted) = master_level(&device);
+    let next = (cur as i16 + delta as i16).clamp(0, 100) as u8;
+    unsafe {
+        volume
+            .SetMasterVolumeLevelScalar(scalar(next), std::ptr::null())
+            .map_err(|err| err.to_string())?;
+        let _ = volume.SetMute(false, std::ptr::null());
+    }
+    Ok((next, false))
+}
+
+pub(super) fn toggle_master_mute() -> Result<(u8, bool), String> {
+    let device = default_render()?;
+    let volume = endpoint_volume(&device)?;
+    let (cur, muted) = master_level(&device);
+    let next_muted = !muted;
+    unsafe {
+        volume
+            .SetMute(next_muted, std::ptr::null())
+            .map_err(|err| err.to_string())?;
+    }
+    Ok((cur, next_muted))
+}
+
 fn find_capture_endpoint(hint: Option<&str>) -> Result<(String, IMMDevice), String> {
     let enumerator = enumerator()?;
     let hint_lower = hint

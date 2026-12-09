@@ -2,7 +2,9 @@ pub mod autostart;
 pub mod dock;
 pub mod guardian;
 pub mod hotkeys;
+pub mod notify;
 pub mod start_guard;
+pub mod system_notify;
 pub mod taskbar;
 pub mod window;
 pub mod winkey;
@@ -24,6 +26,7 @@ pub fn restore_os_on_exit() {
     crate::features::devices::shutdown();
     start_guard::restore_on_exit();
     winkey::restore_on_exit();
+    crate::features::zones::seamless::restore_on_exit();
     crate::features::zones::win_snap::restore_on_exit();
     taskbar::restore_on_exit();
 }
@@ -40,6 +43,8 @@ pub fn shutdown_all(app: &tauri::AppHandle) {
     crate::features::phone_stream::shutdown(app);
     crate::features::translate::overlay_win::hide();
     crate::features::screenshot::cancel_overlay(app);
+    system_notify::shutdown();
+    notify::hide_immediate(app);
     dock::start_menu::hide_immediate(app);
     dock::flyout::close_immediate(app);
     dock::preview_win::shutdown();

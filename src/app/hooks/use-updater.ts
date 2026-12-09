@@ -8,6 +8,7 @@ import {
   type UpdatePhase,
   type UpdateProgress,
 } from "@shared/lib/updater";
+import { notify } from "@shared/notifications";
 
 export type UpdaterState = {
   supported: boolean;
@@ -23,10 +24,7 @@ export type UpdaterState = {
 
 const STARTUP_CHECK_DELAY_MS = 2500;
 
-export function useUpdater(
-  enabled: boolean,
-  say: (text: string, ms?: number) => void,
-): UpdaterState {
+export function useUpdater(enabled: boolean): UpdaterState {
   const [currentVersion, setCurrentVersion] = useState<string | null>(null);
   const [phase, setPhase] = useState<UpdatePhase>("idle");
   const [availableVersion, setAvailableVersion] = useState<string | null>(null);
@@ -92,7 +90,10 @@ export function useUpdater(
           setNotes(update.body ?? null);
           setError(null);
           setPhaseSync("available");
-          say(`Доступно обновление v${update.version}`, 5000);
+          notify.info(`Доступно обновление v${update.version}`, "Открой настройки для установки", {
+            source: "Обновления",
+            durationMs: 5000,
+          });
         })
         .catch((reason: unknown) => {
           devLog(`updater: тихая проверка пропущена (${formatUpdaterError(reason)})`);
@@ -102,7 +103,7 @@ export function useUpdater(
       active = false;
       window.clearTimeout(timer);
     };
-  }, [enabled, replaceHandle, say, setPhaseSync]);
+  }, [enabled, replaceHandle, setPhaseSync]);
 
   const checkForUpdate = useCallback(async () => {
     if (!enabled) return;

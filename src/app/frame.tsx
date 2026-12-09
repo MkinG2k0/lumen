@@ -13,8 +13,6 @@ type Props = {
   features: Features;
   hotkeyHints: boolean;
   hotkeys?: Hotkeys;
-  toast: string;
-  shortcutError: string | null;
   onHide: () => void;
   onPin: () => void;
   onDrag: () => void;
@@ -31,8 +29,6 @@ export function Shell({
   features,
   hotkeyHints,
   hotkeys = {},
-  toast,
-  shortcutError,
   onHide,
   onPin,
   onDrag,
@@ -44,7 +40,6 @@ export function Shell({
 }: Props) {
   const [time, setTime] = useState(() => formatTime(new Date()));
   const [toolMenu, setToolMenu] = useState(false);
-  const status = toast || shortcutError || "";
   const gear = gearTarget(mode, features);
 
   useEffect(() => {
@@ -57,9 +52,9 @@ export function Shell({
   }, [mode]);
 
   return (
-    <section className="fixed inset-0 overflow-hidden rounded-[18px] border-0 bg-panel motion-safe:animate-[rise_180ms_ease-out]">
-      <div className="absolute inset-0 flex min-h-0 flex-col overflow-hidden rounded-[inherit] bg-panel">
-        <header className="flex items-center gap-3 px-4 pt-3.5 pb-2">
+    <section className="lumen-shell fixed inset-0 overflow-hidden rounded-[18px] border-0 bg-panel motion-safe:animate-[rise_180ms_ease-out]">
+      <div className="lumen-shell-inner absolute inset-0 flex min-h-0 flex-col overflow-hidden rounded-[inherit]">
+        <header className="lumen-header flex items-center gap-3 px-4 pt-3.5 pb-2">
           <NavLink
             to={tabPath("home")}
             className="text-[13px] font-medium tracking-tight text-ink no-underline"
@@ -101,7 +96,7 @@ export function Shell({
               </button>
             ) : null}
             {toolMenu && gear && gear.length > 1 ? (
-              <div className="absolute top-8 right-0 z-20 flex min-w-36 flex-col gap-0.5 rounded-xl border border-line bg-panel p-1 shadow-[0_12px_32px_rgba(0,0,0,0.35)]">
+              <div className="lumen-menu absolute top-8 right-0 z-20 flex min-w-36 flex-col gap-0.5 rounded-xl border border-line bg-panel p-1 shadow-[0_12px_32px_rgba(0,0,0,0.35)]">
                 {gear.map((id) => (
                   <button
                     key={id}
@@ -155,7 +150,7 @@ export function Shell({
         >
           {children}
         </div>
-        <nav className={`flex w-full items-stretch px-1.5${hotkeyHints ? " pb-1" : " pb-2.5"}`}>
+        <nav className={`lumen-nav flex w-full items-stretch px-1.5${hotkeyHints ? " pb-1" : " pb-2.5"}`}>
           {visibleNav(features, navOrder, navHidden).map((item) => (
             <NavButton
               key={item.id}
@@ -166,7 +161,7 @@ export function Shell({
           ))}
         </nav>
         {hotkeyHints && (
-          <footer className="flex items-center gap-2 border-t border-line px-4 py-2.5 text-[11px] text-faint">
+          <footer className="lumen-footer flex items-center gap-2 border-t border-line px-4 py-2.5 text-[11px] text-faint">
             <HotkeyHint value={resolveHotkey(hotkeys, "panel.toggle")} label="скрыть" />
             {features.clipboard ? (
               <HotkeyHint
@@ -182,12 +177,8 @@ export function Shell({
                 prefix="/"
               />
             ) : null}
-            {status ? <span className="ml-auto truncate text-muted">{status}</span> : null}
           </footer>
         )}
-        {!hotkeyHints && status ? (
-          <p className="px-4 pb-2.5 text-right text-[11px] text-muted">{status}</p>
-        ) : null}
       </div>
     </section>
   );
@@ -198,7 +189,7 @@ function NavButton({ id, label, dot = false }: { id: Mode; label: string; dot?: 
     <NavLink
       to={tabPath(id)}
       end
-      className="relative inline-flex h-9 min-w-10 flex-1 cursor-pointer items-center justify-center rounded-[10px] border-0 bg-transparent p-0 text-muted no-underline [&_svg]:size-5 aria-[current=page]:bg-[color-mix(in_srgb,var(--color-signal)_34%,transparent)] aria-[current=page]:text-signal"
+      className="lumen-nav-btn relative inline-flex h-9 min-w-10 flex-1 cursor-pointer items-center justify-center rounded-[10px] border-0 bg-transparent p-0 text-muted no-underline [&_svg]:size-5 aria-[current=page]:bg-[color-mix(in_srgb,var(--color-signal)_34%,transparent)] aria-[current=page]:text-signal"
       title={label}
       aria-label={label}
     >

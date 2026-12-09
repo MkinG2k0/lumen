@@ -14,8 +14,6 @@ pub(crate) const CLIP_W: f64 = 360.0;
 pub(crate) const CLIP_H: f64 = 480.0;
 pub(crate) const AUDIO_W: f64 = 380.0;
 pub(crate) const AUDIO_H: f64 = 480.0;
-pub(crate) const COPIED_W: f64 = 280.0;
-pub(crate) const COPIED_H: f64 = 112.0;
 pub(crate) const INPUT_GAP: f64 = 10.0;
 
 pub fn clamp_size(width: f64, height: f64) -> (f64, f64) {
@@ -130,26 +128,6 @@ pub fn place_in_bounds(
     )
 }
 
-pub fn center_top(
-    mon_left: f64,
-    mon_top: f64,
-    mon_width: f64,
-    mon_height: f64,
-    width: f64,
-    height: f64,
-) -> (f64, f64) {
-    place_in_bounds(
-        mon_left,
-        mon_top,
-        mon_width,
-        mon_height,
-        width,
-        height,
-        "top-center",
-        16.0,
-    )
-}
-
 /// Окно у левого края поля: снизу, иначе сверху.
 #[allow(clippy::too_many_arguments)]
 pub fn near_field(
@@ -251,7 +229,7 @@ pub fn window_fixed_size(window: &WebviewWindow) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::{
-        center_on_cursor, center_top, clamp_in_monitor, clamp_size, decide_clipboard_place,
+        center_on_cursor, clamp_in_monitor, clamp_size, decide_clipboard_place,
         decide_open_place, dismiss_armed, near_cursor, near_field, place_in_bounds, prefs_size,
         ClipPlace, OpenPlace, CLIP_H, CLIP_W, DEFAULT_H, DEFAULT_W, INPUT_GAP, MAX_H, MAX_W,
         MIN_H, MIN_W,
@@ -383,14 +361,14 @@ mod tests {
 
     #[test]
     fn center_top_is_monitor_middle() {
-        let (x, y) = center_top(0.0, 0.0, 1920.0, 1080.0, 460.0, 640.0);
+        let (x, y) = place_in_bounds(0.0, 0.0, 1920.0, 1080.0, 460.0, 640.0, "top-center", 16.0);
         assert!((x - (1920.0 - 460.0) / 2.0).abs() < 0.01);
         assert!((y - 16.0).abs() < 0.01);
     }
 
     #[test]
     fn center_top_clamps_on_small_monitor() {
-        let (x, y) = center_top(100.0, 50.0, 400.0, 500.0, 460.0, 640.0);
+        let (x, y) = place_in_bounds(100.0, 50.0, 400.0, 500.0, 460.0, 640.0, "top-center", 16.0);
         assert!((x - 100.0).abs() < 0.01);
         assert!((y - 50.0).abs() < 0.01);
     }

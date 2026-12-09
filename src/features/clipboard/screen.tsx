@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 
 import { api, desktop } from "@shared/api";
+import { notify } from "@shared/notifications";
 import type { Clip, ClipboardLayout } from "@shared/model/types";
 import { ClipboardView } from "./view";
 
@@ -9,15 +10,9 @@ type Props = {
   popup?: boolean;
   layout: ClipboardLayout;
   onHide?: () => void;
-  onToast: (text: string) => void;
 };
 
-export function ClipboardScreen({
-  popup = false,
-  layout,
-  onHide,
-  onToast,
-}: Props) {
+export function ClipboardScreen({ popup = false, layout, onHide }: Props) {
   const [clips, setClips] = useState<Clip[]>([]);
 
   useEffect(() => {
@@ -55,17 +50,12 @@ export function ClipboardScreen({
       layout={layout}
       clips={clips}
       onHide={onHide}
-      onToast={onToast}
       onCopy={(id) => {
         const action = popup ? api.pasteClip(id) : api.copyClip(id);
         void action.catch((reason: unknown) => {
-          onToast(
-            reason instanceof Error
-              ? reason.message
-              : popup
-                ? "Не вставилось"
-                : "Не скопировалось",
-          );
+          notify.fromError(reason, popup ? "Не вставилось" : "Не скопировалось", {
+            source: "Буфер",
+          });
           if (popup) void api.openClipboardPopup();
         });
       }}

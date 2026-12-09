@@ -17,12 +17,15 @@ import { isBoolean } from "@shared/lib/guards";
 import type { Hotkeys } from "@shared/lib/hotkeys";
 import { applyTheme, readStoredTheme, writeStoredTheme } from "@shared/lib/theme";
 import { setUpsPollMs } from "@shared/lib/ups-history";
+import { notify } from "@shared/notifications";
 import {
+  clampNotificationPrefs,
   clampWindowMargin,
   clampZonesPrefs,
   defaultClipboardLayout,
   defaultWindowMonitor,
   defaultWindowPosition,
+  DEFAULT_NOTIFICATION_PREFS,
   DEFAULT_UPS_LINK,
   DEFAULT_WINDOW_MARGIN,
   DEFAULT_ZONES_PREFS,
@@ -36,6 +39,7 @@ import {
   type ExtensionSettingsMap,
   type Features,
   type Mode,
+  type NotificationPrefs,
   type StartMenuPrefs,
   type UiTheme,
   type UpsLink,
@@ -96,6 +100,7 @@ export function useAppPrefs(
   const [clipboardLayout, setClipboardLayout] = useState<ClipboardLayout>(defaultClipboardLayout);
   const [clipboardCloseOnPaste, setClipboardCloseOnPaste] = useState(true);
   const [audioFollowPlug, setAudioFollowPlug] = useState(true);
+  const [audioVolumeOsd, setAudioVolumeOsd] = useState(false);
   const [autostart, setAutostart] = useState(false);
   const [windowWidth, setWindowWidth] = useState(460);
   const [windowHeight, setWindowHeight] = useState(640);
@@ -116,6 +121,9 @@ export function useAppPrefs(
   const [startMenu, setStartMenu] = useState<StartMenuPrefs>(defaultStartMenu);
   const [zones, setZones] = useState<ZonesPrefs>(() => ({ ...DEFAULT_ZONES_PREFS }));
   const [screenshotDir, setScreenshotDir] = useState("");
+  const [notifications, setNotifications] = useState<NotificationPrefs>(() => ({
+    ...DEFAULT_NOTIFICATION_PREFS,
+  }));
   const [installedFeatures, setInstalledFeatures] = useState<Features>(defaultInstalled);
   const [features, setFeatures] = useState<Features>(() =>
     effectiveFeatures(defaultFeatures(), defaultInstalled()),
@@ -166,6 +174,9 @@ export function useAppPrefs(
       if (prefs.startMenu) setStartMenu(clampStartMenu(prefs.startMenu));
       if (prefs.zones) setZones(clampZonesPrefs(prefs.zones));
       if (typeof prefs.screenshotDir === "string") setScreenshotDir(prefs.screenshotDir);
+      const nextNotifications = clampNotificationPrefs(prefs.notifications);
+      setNotifications(nextNotifications);
+      notify.setBrowserPrefs(nextNotifications);
       const nextInstalled = resolveInstalledFeatures(prefs.installedFeatures, prefs.features);
       setInstalledFeatures(nextInstalled);
       setFeatures(effectiveFeatures({ ...defaultFeatures(), ...prefs.features }, nextInstalled));
@@ -193,6 +204,7 @@ export function useAppPrefs(
       }
       setClipboardCloseOnPaste(prefs.clipboardCloseOnPaste !== false);
       setAudioFollowPlug(prefs.audioFollowPlug !== false);
+      setAudioVolumeOsd(prefs.audioVolumeOsd === true);
       if (prefs.hotkeys && typeof prefs.hotkeys === "object") {
         setHotkeys(prefs.hotkeys as Hotkeys);
       }
@@ -231,11 +243,15 @@ export function useAppPrefs(
 
   useEffect(() => {
     if (!desktop()) return;
-    const sub = listen<boolean>("audio-follow", (event) => {
+    const subFollow = listen<boolean>("audio-follow", (event) => {
       if (isBoolean(event.payload)) setAudioFollowPlug(event.payload);
     });
+    const subOsd = listen<boolean>("audio-volume-osd", (event) => {
+      if (isBoolean(event.payload)) setAudioVolumeOsd(event.payload);
+    });
     return () => {
-      void sub.then((stop) => stop());
+      void subFollow.then((stop) => stop());
+      void subOsd.then((stop) => stop());
     };
   }, []);
 
@@ -278,6 +294,8 @@ export function useAppPrefs(
     setClipboardCloseOnPaste,
     audioFollowPlug,
     setAudioFollowPlug,
+    audioVolumeOsd,
+    setAudioVolumeOsd,
     autostart,
     setAutostart,
     windowWidth,
@@ -318,6 +336,8 @@ export function useAppPrefs(
     setZones,
     screenshotDir,
     setScreenshotDir,
+    notifications,
+    setNotifications,
     installedFeatures,
     setInstalledFeatures,
     features,

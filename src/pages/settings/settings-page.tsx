@@ -1,8 +1,10 @@
 import { useState } from "react";
 
+import { DataSection } from "./data-section";
 import { FeaturesSection } from "./features-section";
 import { KeysSection } from "./keys-section";
 import { NavOrderSection } from "./nav-order-section";
+import { NotificationsSection } from "./notifications-section";
 import { ThemeSection } from "./theme-section";
 import { UpdatesSection } from "./updates-section";
 import { WindowSection } from "./window-section";
@@ -27,10 +29,12 @@ export function SettingsPage() {
 
       <ThemeSection run={run} onError={setError} />
       <WindowSection run={run} />
+      <NotificationsSection run={run} />
       <FeaturesSection run={run} />
       <NavOrderSection />
       <KeysSection run={run} />
       <UpdatesSection />
+      <DataSection run={run} />
     </div>
   );
 }

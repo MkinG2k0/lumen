@@ -71,7 +71,16 @@ function DeviceRow({
 
   return (
     <section
-      className={["animate-[device-in_280ms_cubic-bezier(0.16,1,0.3,1)_both] rounded-[14px] border px-3 pt-3 pb-[11px]", offline ? "bg-[color-mix(in_srgb,var(--color-void)_70%,var(--color-surface))]" : "bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)]", low ? "border-[color-mix(in_srgb,var(--color-warn)_28%,transparent)]" : "border-line"].join(" ")}
+      className={[
+        "animate-[device-in_280ms_cubic-bezier(0.16,1,0.3,1)_both] rounded-[14px] border px-3 pt-3 pb-[11px]",
+        onSelect ? "cursor-pointer" : "",
+        offline
+          ? "bg-[color-mix(in_srgb,var(--color-void)_70%,var(--color-surface))]"
+          : "bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)]",
+        low ? "border-[color-mix(in_srgb,var(--color-warn)_28%,transparent)]" : "border-line",
+      ]
+        .filter(Boolean)
+        .join(" ")}
       style={style}
       onClick={() => onSelect?.(device.id)}
     >

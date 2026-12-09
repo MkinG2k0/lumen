@@ -144,6 +144,16 @@ pub struct HapticsCapability {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ForceSensingCapability {
+    pub changeable: bool,
+    pub default_force: u16,
+    pub min_force: u16,
+    pub max_force: u16,
+    pub current_force: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ThumbWheelCapability {
     pub divert: bool,
     pub invert: bool,
@@ -188,6 +198,8 @@ pub struct DeviceCapabilities {
     pub report_rate: Option<Vec<u16>>,
     pub buttons: Option<ButtonsCapability>,
     pub haptics: Option<HapticsCapability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force_sensing: Option<ForceSensingCapability>,
     pub thumb_wheel: Option<ThumbWheelCapability>,
     pub smart_shift: Option<SmartShiftCapability>,
     pub hi_res_wheel: bool,

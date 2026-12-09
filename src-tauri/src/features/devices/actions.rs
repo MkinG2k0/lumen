@@ -9,11 +9,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, VIRTUAL_KEY, VK_BACK,
-    VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_INSERT, VK_LEFT,
-    VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MEDIA_STOP,
-    VK_MENU, VK_NEXT, VK_NUMPAD0, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SNAPSHOT, VK_SPACE,
-    VK_TAB, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
+    VIRTUAL_KEY, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME,
+    VK_INSERT, VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
+    VK_MEDIA_STOP, VK_MENU, VK_NEXT, VK_NUMPAD0, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
+    VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -286,6 +286,23 @@ pub fn send_hotkey(seq: &HotkeySequence) {
 }
 
 pub fn send_media(cmd: MediaCommand) {
+    if crate::features::audio::volume_osd::is_enabled() {
+        match cmd {
+            MediaCommand::VolumeUp => {
+                crate::features::audio::volume_osd::trigger_up();
+                return;
+            }
+            MediaCommand::VolumeDown => {
+                crate::features::audio::volume_osd::trigger_down();
+                return;
+            }
+            MediaCommand::Mute => {
+                crate::features::audio::volume_osd::trigger_mute();
+                return;
+            }
+            _ => {}
+        }
+    }
     let vk = match cmd {
         MediaCommand::PlayPause => VK_MEDIA_PLAY_PAUSE.0,
         MediaCommand::NextTrack => VK_MEDIA_NEXT_TRACK.0,
@@ -323,6 +340,26 @@ pub fn send_mouse_button(btn: MouseBtn) {
     send_inputs(&[make(down), make(up)]);
 }
 
+pub fn send_vertical_scroll(delta: i32) {
+    if delta == 0 {
+        return;
+    }
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: delta as u32,
+                dwFlags: MOUSEEVENTF_WHEEL,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    send_inputs(&[input]);
+}
+
 pub fn send_horizontal_scroll(delta: i32) {
     if delta == 0 {
         return;
@@ -352,7 +389,9 @@ pub fn execute_action(app: Option<&AppHandle>, action: &ActionSpec) {
         | ActionSpec::DpiUp
         | ActionSpec::DpiDown
         | ActionSpec::DpiShift { .. }
-        | ActionSpec::Gesture { .. } => {}
+        | ActionSpec::SwitchHost { .. }
+        | ActionSpec::Gesture { .. }
+        | ActionSpec::RadialMenu { .. } => {}
         ActionSpec::Hotkey { keys } => {
             if let Some(seq) = parse_hotkey_tokens(keys) {
                 send_hotkey(&seq);
@@ -402,6 +441,7 @@ pub fn foreground_exe_name() -> Option<String> {
 
 enum RunnerMsg {
     Run(ActionSpec),
+    VScroll(i32),
     HScroll(i32),
     Stop,
 }
@@ -420,6 +460,7 @@ impl ActionRunner {
                 while let Ok(msg) = rx.recv() {
                     match msg {
                         RunnerMsg::Run(action) => execute_action(app.as_ref(), &action),
+                        RunnerMsg::VScroll(delta) => send_vertical_scroll(delta),
                         RunnerMsg::HScroll(delta) => send_horizontal_scroll(delta),
                         RunnerMsg::Stop => break,
                     }
@@ -431,6 +472,10 @@ impl ActionRunner {
 
     pub fn dispatch(&self, action: ActionSpec) {
         let _ = self.tx.send(RunnerMsg::Run(action));
+    }
+
+    pub fn vscroll(&self, delta: i32) {
+        let _ = self.tx.send(RunnerMsg::VScroll(delta));
     }
 
     pub fn hscroll(&self, delta: i32) {

@@ -2,14 +2,24 @@ import { describe, expect, it } from "vitest";
 
 import { samplePeripherals } from "@shared/api/mocks";
 import {
+  DEFAULT_ALERTS_CONFIG,
+  DEFAULT_EDGES_CONFIG,
   DEFAULT_GESTURE_THRESHOLD,
+  HAPTIC_WAVEFORMS,
   actionShortLabel,
   actionToOptionId,
   buttonsForMouse,
   defaultProfileForMouse,
+  defaultRadialMenuSpec,
   detectMouseVisual,
+  forceThresholdLabel,
+  forceThresholdPreset,
   gestureDistanceMm,
+  normalizeHapticsConfig,
   optionIdToAction,
+  radialDirectionLabels,
+  radialSectorForVector,
+  resizeRadialSlots,
   stepUnitsToThumbWheelSpeed,
   thumbWheelSpeedToStepUnits,
   upsertButtonBinding,
@@ -48,7 +58,7 @@ describe("mouse-catalog", () => {
     const profile = defaultProfileForMouse(g304);
     const dpiBtn = profile.buttons.find((b) => b.cid === 0x0106);
     expect(dpiBtn?.normal).toEqual({ kind: "media", command: "playPause" });
-    expect(buttonsForMouse(g304).map((b) => b.cid)).toEqual([0x0106, 0x0105, 0x0104, 0x0103]);
+    expect(buttonsForMouse(g304).map((b) => b.cid)).toEqual([0x0106, 0x0104, 0x0105, 0x0103]);
   });
 
   it("maps actions to select option ids and back including custom hotkeys", () => {
@@ -73,5 +83,66 @@ describe("mouse-catalog", () => {
     expect(thumbWheelSpeedToStepUnits(50)).toBe(15);
     expect(stepUnitsToThumbWheelSpeed(15)).toBe(50);
     expect(gestureDistanceMm(180, 800)).toBe("5.7 мм");
+  });
+
+  it("maps MX Master 4 force sensing thresholds to presets and labels", () => {
+    const cap = {
+      changeable: true,
+      defaultForce: 4988,
+      minForce: 3990,
+      maxForce: 6634,
+      currentForce: 3990,
+    };
+    expect(forceThresholdPreset(3990, cap)).toBe("light");
+    expect(forceThresholdLabel(3990, cap)).toBe("Лёгкий");
+    expect(forceThresholdPreset(4988, cap)).toBe("medium");
+    expect(forceThresholdLabel(4988, cap)).toBe("Средний");
+    expect(forceThresholdPreset(6634, cap)).toBe("heavy");
+    expect(forceThresholdLabel(6634, cap)).toBe("Тяжёлый");
+  });
+
+  it("computes radial sectors for 4, 6, 8 slots and respects deadzone", () => {
+    expect(radialSectorForVector(0, 0, 90, 6)).toBeNull();
+    expect(radialSectorForVector(50, -50, 90, 6)).toBeNull();
+    expect(radialSectorForVector(0, -120, 90, 4)).toBe(0);
+    expect(radialSectorForVector(120, 0, 90, 4)).toBe(1);
+    expect(radialSectorForVector(0, 120, 90, 4)).toBe(2);
+    expect(radialSectorForVector(-120, 0, 90, 4)).toBe(3);
+
+    expect(radialSectorForVector(104, -60, 90, 6)).toBe(1);
+    expect(radialSectorForVector(-104, -60, 90, 6)).toBe(5);
+
+    expect(radialSectorForVector(90, -90, 90, 8)).toBe(1);
+    expect(radialSectorForVector(-90, -90, 90, 8)).toBe(7);
+  });
+
+  it("exposes all 15 haptic waveforms, radialMenu and switchHost options, and normalizes legacy haptics", () => {
+    expect(HAPTIC_WAVEFORMS).toHaveLength(15);
+    expect(HAPTIC_WAVEFORMS[0].id).toBe(0);
+    expect(HAPTIC_WAVEFORMS[14].id).toBe(14);
+
+    const radial = defaultRadialMenuSpec(6);
+    expect(radial.slots).toHaveLength(6);
+    expect(radialDirectionLabels(6)).toHaveLength(6);
+    expect(resizeRadialSlots(radial.slots, 8)).toHaveLength(8);
+    expect(resizeRadialSlots(radial.slots, 4)).toHaveLength(4);
+    expect(actionToOptionId(radial)).toBe("radialMenu");
+    expect(actionShortLabel(radial)).toBe("Actions Ring");
+    expect(optionIdToAction("radialMenu").kind).toBe("radialMenu");
+
+    const switchHost = optionIdToAction("switchHost:1");
+    expect(switchHost).toEqual({ kind: "switchHost", host: 1 });
+    expect(actionToOptionId(switchHost)).toBe("switchHost:1");
+    expect(actionShortLabel(switchHost)).toBe("ПК 2");
+
+    const normalized = normalizeHapticsConfig({
+      enabled: true,
+      level: 60,
+      powerSave: true,
+      onGesture: true,
+      gestureWaveform: 7,
+    });
+    expect(normalized.alerts).toEqual(DEFAULT_ALERTS_CONFIG);
+    expect(normalized.edges).toEqual(DEFAULT_EDGES_CONFIG);
   });
 });

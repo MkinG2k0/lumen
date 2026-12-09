@@ -5,7 +5,7 @@ use std::time::Duration;
 use tauri::{window::Color, AppHandle, LogicalSize, Manager, PhysicalPosition, WebviewWindow};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, MonitorFromPoint, SetWindowRgn, HGDIOBJ,
+    GetMonitorInfoW, MonitorFromPoint, SetWindowRgn,
     MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -19,12 +19,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::geometry::{
     center_on_cursor, decide_clipboard_place, near_cursor, near_field, place_in_bounds, prefs_size,
-    window_fixed_size, ClipPlace, COPIED_H, COPIED_W,
+    window_fixed_size, ClipPlace,
 };
 use crate::core::models::WindowPrefs;
 use crate::core::state::{guard, AppState, CaptureState};
 
-const CARD_RADIUS: f64 = 18.0;
 const CENTER_WIDTH_SUBCLASS: usize = 0x4C55_4D45; // LUME
 const CLIP_SUBCLASS: usize = 0x4C55_434C; // LUCL
 const MA_NOACTIVATE: isize = 3;
@@ -45,6 +44,9 @@ fn width_sizing_edge(edge: usize) -> bool {
 pub(crate) fn capture_open(app: &AppHandle) -> bool {
     app.try_state::<CaptureState>()
         .is_some_and(|state| guard(&state.session).is_some())
+        || app
+            .try_state::<crate::features::screenshot::ScreenshotState>()
+            .is_some_and(|state| guard(&state.session).is_some())
 }
 
 fn center_width_allowed(app: &AppHandle) -> bool {
@@ -440,51 +442,40 @@ pub fn apply_shape(window: &WebviewWindow, round: bool) {
     if SHAPE.with(|slot| slot.get()) == key {
         return;
     }
-    let _ = window.set_background_color(Some(if round {
-        Color(16, 16, 18, 255)
-    } else {
-        Color(0, 0, 0, 0)
-    }));
-    if !round {
-        unsafe {
-            SetWindowRgn(hwnd, None, false);
-        }
-        SHAPE.with(|slot| slot.set(key));
-        return;
-    }
-    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
-    let radius = (CARD_RADIUS * scale).round() as i32;
-    let region = unsafe { CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2) };
-    if region.0.is_null() {
-        return;
-    }
-    let applied = unsafe { SetWindowRgn(hwnd, Some(region), false) };
-    if applied == 0 {
-        unsafe {
-            let _ = DeleteObject(HGDIOBJ(region.0));
-        }
-        return;
+    let _ = window.set_background_color(Some(Color(0, 0, 0, 0)));
+    unsafe {
+        SetWindowRgn(hwnd, None, false);
     }
     SHAPE.with(|slot| slot.set(key));
 }
 
-pub(crate) fn place_copied(window: &WebviewWindow) {
-    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
-    let width = (COPIED_W * scale).round() as i32;
-    let height = (COPIED_H * scale).round() as i32;
-    let margin = (16.0 * scale).round() as i32;
-    let cursor = window
-        .cursor_position()
-        .ok()
-        .map(|point| POINT {
-            x: point.x.round() as i32,
-            y: point.y.round() as i32,
-        })
-        .unwrap_or(POINT { x: 0, y: 0 });
-    let Some((x, y)) = work_corner(cursor, width, height, margin) else {
+pub(crate) fn place_overlay(
+    window: &WebviewWindow,
+    width: f64,
+    height: f64,
+    position: &str,
+    monitor_pref: &str,
+    margin: u32,
+) {
+    let Some(monitor) = target_monitor(window, monitor_pref) else {
         return;
     };
-    set_outer_pos(window, x, y);
+    let scale = monitor.scale_factor().max(0.5);
+    let (area_left, area_top, area_right, area_bottom) = monitor_work_area(&monitor);
+    let width_px = width * scale;
+    let height_px = height * scale;
+    let margin_px = f64::from(margin) * scale;
+    let (x, y) = place_in_bounds(
+        area_left,
+        area_top,
+        area_right - area_left,
+        area_bottom - area_top,
+        width_px,
+        height_px,
+        position,
+        margin_px,
+    );
+    set_outer_pos(window, x.round() as i32, y.round() as i32);
 }
 
 fn monitor_work_rect(cursor: POINT) -> Option<RECT> {
@@ -504,16 +495,24 @@ fn monitor_work_rect(cursor: POINT) -> Option<RECT> {
     }
 }
 
-fn work_corner(cursor: POINT, width: i32, height: i32, margin: i32) -> Option<(i32, i32)> {
-    let work = monitor_work_rect(cursor)?;
-    Some((work.right - width - margin, work.bottom - height - margin))
-}
-
 pub(crate) fn show_clip_window(window: &WebviewWindow) {
     let _ = window.set_ignore_cursor_events(false);
     // Окно не становится активным: выделение в поле не сбрасывается.
     let _ = window.set_focusable(false);
     fit_shape(window, true);
+    show_noactivate_topmost(window);
+}
+
+/// Показывает прозрачное оверлей-окно без GDI-обрезки `SetWindowRgn`, чтобы
+/// скруглённые бордеры и тень рендерились WebView2 чисто и без ступенек.
+pub(crate) fn show_overlay_window(window: &WebviewWindow) {
+    let _ = window.set_ignore_cursor_events(false);
+    let _ = window.set_focusable(false);
+    let _ = window.set_background_color(Some(Color(0, 0, 0, 0)));
+    show_noactivate_topmost(window);
+}
+
+fn show_noactivate_topmost(window: &WebviewWindow) {
     let Ok(foreign) = window.hwnd() else {
         let _ = window.show();
         return;

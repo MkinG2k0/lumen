@@ -35,6 +35,7 @@ import type {
   ConflictingApp,
   DeviceConfig,
   HeadsetState,
+  MouseProfile,
   OnboardSummary,
   PeripheralInfo,
   PeripheralsConfig,
@@ -90,6 +91,23 @@ export const featuresApi = {
           defaultDpiIndex: 1,
           shiftDpiIndex: 0,
           dpiStages: [400, 900, 1600, 3200],
+          profileFormat: 3,
+          writable: true,
+        }),
+  mouseWriteOnboard: (deviceId: string, profile: MouseProfile) =>
+    desktop()
+      ? call<OnboardSummary>("peripherals_mouse_write_onboard", { deviceId, profile })
+      : Promise.resolve({
+          onboardMode: true,
+          currentProfile: 1,
+          profileCount: 1,
+          buttonCount: 6,
+          reportRateHz: profile.reportRate ?? 1000,
+          defaultDpiIndex: 1,
+          shiftDpiIndex: 0,
+          dpiStages: profile.dpi?.stages ?? [400, 800, 1600, 3200],
+          profileFormat: 3,
+          writable: true,
         }),
   headsetState: (deviceId: string) =>
     desktop() ? call<HeadsetState>("peripherals_headset_state", { deviceId }) : Promise.resolve(sampleHeadsetState),
@@ -217,8 +235,23 @@ export const featuresApi = {
           createdAt: Date.now(),
           thumb: "",
         } satisfies ScreenshotItem),
+  screenshotSaveRegion: (
+    seq: number,
+    region: { x: number; y: number; width: number; height: number },
+    copyToClipboard = true,
+  ) =>
+    desktop()
+      ? call<void>("screenshot_save_region", { seq, region, copyToClipboard })
+      : Promise.resolve(),
   screenshotCopyOnly: (pngBase64: string) =>
     desktop() ? call<void>("screenshot_copy_only", { pngBase64 }) : Promise.resolve(),
+  screenshotCopyRegion: (
+    seq: number,
+    region: { x: number; y: number; width: number; height: number },
+  ) =>
+    desktop()
+      ? call<void>("screenshot_copy_region", { seq, region })
+      : Promise.resolve(),
   screenshotOcrPng: (pngBase64: string) =>
     desktop()
       ? call<OcrResult>("screenshot_ocr_png", { pngBase64 })

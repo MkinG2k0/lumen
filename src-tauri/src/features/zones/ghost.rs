@@ -8,7 +8,7 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmFlush, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, CreatePen,
@@ -318,13 +318,7 @@ impl Engine {
                 None,
             )
             .map_err(|e| format!("Окно призрака зон не создалось: {e}"))?;
-            let corner = DWMWCP_ROUND.0 as i32;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                &corner as *const _ as *const _,
-                std::mem::size_of_val(&corner) as u32,
-            );
+            set_ghost_corners(hwnd, false);
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
             self.ghost_hwnd = Some(hwnd);
             Ok(hwnd)
@@ -360,6 +354,20 @@ impl Engine {
             }
         }
     }
+}
+
+unsafe fn set_ghost_corners(hwnd: HWND, seamless: bool) {
+    let corner = if seamless {
+        DWMWCP_DONOTROUND.0 as i32
+    } else {
+        DWMWCP_ROUND.0 as i32
+    };
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+        &corner as *const _ as *const _,
+        std::mem::size_of_val(&corner) as u32,
+    );
 }
 
 fn clear_paint_data() {
@@ -1468,6 +1476,7 @@ fn run_move(
 
         unsafe {
             let _ = SetLayeredWindowAttributes(ghost_hwnd, COLORREF(0), 255, LWA_ALPHA);
+            set_ghost_corners(ghost_hwnd, req.prefs.seamless);
             let _ = SetWindowPos(
                 ghost_hwnd,
                 Some(HWND_TOPMOST),
@@ -1600,8 +1609,10 @@ fn run_move(
         if let Some((cloaked_hwnd, orig_ex)) = engine.cloaked.take() {
             uncloak_target(cloaked_hwnd, orig_ex);
             let _ = place_target_once(cloaked_hwnd, to, insets, false);
+            super::seamless::reapply_if_seamless(cloaked_hwnd, prefs.seamless);
         } else {
             let _ = place_target_once(target, to, insets, req.was_zoomed);
+            super::seamless::reapply_if_seamless(target, prefs.seamless);
         }
 
         let landed_style = GhostStyle::from_str(&prefs.ghost_style);
@@ -1805,6 +1816,7 @@ fn run_live(
 
         if t >= 1.0 {
             let _ = place_target_once(target, to, insets, false);
+            super::seamless::reapply_if_seamless(target, prefs.seamless);
             clear_active_zone();
             return None;
         }
@@ -1866,6 +1878,7 @@ fn run_toast(
     let start = Instant::now();
 
     unsafe {
+        set_ghost_corners(ghost_hwnd, req.prefs.seamless);
         let _ = SetLayeredWindowAttributes(ghost_hwnd, COLORREF(0), 30, LWA_ALPHA);
         let _ = SetWindowPos(
             ghost_hwnd,

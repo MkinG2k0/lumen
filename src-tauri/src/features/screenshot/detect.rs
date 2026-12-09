@@ -45,6 +45,20 @@ struct WindowInfo {
     local_rect: RectI,
 }
 
+#[derive(Clone, Copy)]
+pub struct WindowSnapshot {
+    hwnd_raw: isize,
+    z_index: u32,
+    screen_rect: RectI,
+    local_rect: RectI,
+}
+
+pub struct FastDetectResult {
+    pub targets: Vec<DetectTarget>,
+    pub bounds: RectI,
+    pub windows: Vec<WindowSnapshot>,
+}
+
 const MAX_WINDOWS: usize = 24;
 const MAX_CHILDREN_PER_WIN: usize = 32;
 const CHILD_WINDOW_LIMIT: usize = 10;
@@ -407,24 +421,26 @@ fn collect_uia_blocks(
     }
 }
 
-pub fn collect_targets(
+pub fn collect_fast_targets(
     origin_x: i32,
     origin_y: i32,
     cap_w: i32,
     cap_h: i32,
     skip_hwnds: &[isize],
-    cursor_x: i32,
-    cursor_y: i32,
-) -> Vec<DetectTarget> {
-    if cap_w <= 0 || cap_h <= 0 {
-        return Vec::new();
-    }
+) -> FastDetectResult {
     let bounds = RectI {
         x: origin_x,
         y: origin_y,
         width: cap_w,
         height: cap_h,
     };
+    if cap_w <= 0 || cap_h <= 0 {
+        return FastDetectResult {
+            targets: Vec::new(),
+            bounds,
+            windows: Vec::new(),
+        };
+    }
     let mut enum_ctx = EnumWindowsCtx {
         bounds,
         skip_hwnds,
@@ -468,8 +484,59 @@ pub fn collect_targets(
         targets.extend(child_ctx.out);
     }
 
-    collect_uia_blocks(&enum_ctx.windows, bounds, cursor_x, cursor_y, &mut targets);
+    let windows = enum_ctx
+        .windows
+        .into_iter()
+        .map(|w| WindowSnapshot {
+            hwnd_raw: w.hwnd.0 as isize,
+            z_index: w.z_index,
+            screen_rect: w.screen_rect,
+            local_rect: w.local_rect,
+        })
+        .collect();
+
+    FastDetectResult {
+        targets: dedup_targets(targets),
+        bounds,
+        windows,
+    }
+}
+
+pub fn collect_uia_targets(
+    fast: FastDetectResult,
+    cursor_x: i32,
+    cursor_y: i32,
+) -> Vec<DetectTarget> {
+    if fast.windows.is_empty() {
+        return fast.targets;
+    }
+    let windows: Vec<WindowInfo> = fast
+        .windows
+        .into_iter()
+        .map(|w| WindowInfo {
+            hwnd: HWND(w.hwnd_raw as *mut std::ffi::c_void),
+            z_index: w.z_index,
+            screen_rect: w.screen_rect,
+            local_rect: w.local_rect,
+        })
+        .collect();
+    let mut targets = fast.targets;
+    collect_uia_blocks(&windows, fast.bounds, cursor_x, cursor_y, &mut targets);
     dedup_targets(targets)
+}
+
+#[allow(dead_code)]
+pub fn collect_targets(
+    origin_x: i32,
+    origin_y: i32,
+    cap_w: i32,
+    cap_h: i32,
+    skip_hwnds: &[isize],
+    cursor_x: i32,
+    cursor_y: i32,
+) -> Vec<DetectTarget> {
+    let fast = collect_fast_targets(origin_x, origin_y, cap_w, cap_h, skip_hwnds);
+    collect_uia_targets(fast, cursor_x, cursor_y)
 }
 
 #[cfg(test)]

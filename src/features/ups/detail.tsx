@@ -39,12 +39,12 @@ export function UpsDetail({
     <div className="fixed inset-0 z-40 flex items-center justify-center p-[18px]" role="presentation">
       <button
         type="button"
-        className="absolute inset-0 cursor-default border-0 bg-void/70"
+        className="modal-backdrop-enter absolute inset-0 cursor-default border-0 bg-void/70 backdrop-blur-[2px]"
         aria-label="Закрыть"
         onClick={onClose}
       />
       <div
-        className="relative z-[1] flex max-h-[min(78vh,640px)] w-full max-w-[420px] flex-col overflow-hidden rounded-2xl border-2 border-line bg-panel shadow-[0_18px_48px_rgba(0,0,0,0.45)]"
+        className="modal-enter relative z-[1] flex max-h-[min(78vh,640px)] w-full max-w-[420px] flex-col overflow-hidden rounded-2xl border-2 border-line bg-panel shadow-[0_18px_48px_rgba(0,0,0,0.45)]"
         role="dialog"
         aria-modal="true"
         aria-label={metric.label}

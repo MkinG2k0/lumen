@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 
 import { api } from "@shared/api";
 import { beep } from "@shared/lib/beep";
+import { notify } from "@shared/notifications";
 import type { TimerState } from "@shared/model/types";
 
-export function useTimer(enabled: boolean, say: (text: string, ms?: number) => void) {
+export function useTimer(enabled: boolean) {
   const [timer, setTimer] = useState<TimerState>({
     running: false,
     endsAt: null,
@@ -28,7 +29,10 @@ export function useTimer(enabled: boolean, say: (text: string, ms?: number) => v
         if (!alarmed.current) {
           alarmed.current = true;
           beep();
-          say(`${label} закончился`);
+          notify.info(`${label} закончился`, "Время вышло", {
+            source: "Таймер",
+            durationMs: 5000,
+          });
           if (enabled) void api.show("tools");
         }
         return;
@@ -38,7 +42,7 @@ export function useTimer(enabled: boolean, say: (text: string, ms?: number) => v
       );
     }, 1000);
     return () => window.clearInterval(id);
-  }, [enabled, say, timer.endsAt, timer.label, timer.running]);
+  }, [enabled, timer.endsAt, timer.label, timer.running]);
 
   useEffect(() => {
     if (enabled) return;

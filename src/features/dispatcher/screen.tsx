@@ -2,7 +2,7 @@ import { api } from "@shared/api";
 import { useStatsSnapshot } from "@shared/ui";
 import { DispatcherView } from "./view";
 
-export function DispatcherScreen({ onToast }: { onToast: (text: string) => void }) {
+export function DispatcherScreen() {
   const stats = useStatsSnapshot();
   return (
     <DispatcherView
@@ -10,7 +10,6 @@ export function DispatcherScreen({ onToast }: { onToast: (text: string) => void 
       onKillNode={() => api.killNode()}
       onKillPort={(port) => api.killPort(port)}
       onKillProgram={(name) => api.killProgram(name)}
-      onToast={onToast}
     />
   );
 }

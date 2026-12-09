@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import {
   applyAudioFollowPlug,
+  applyAudioVolumeOsd,
   applyClipboardCloseOnPaste,
   applyClipboardLayout,
   applyHotkey,
@@ -91,12 +92,12 @@ export function FeatureSettingsHost({
     >
       <button
         type="button"
-        className="absolute inset-0 cursor-default border-0 bg-void/70"
+        className="modal-backdrop-enter absolute inset-0 cursor-default border-0 bg-void/70 backdrop-blur-[2px]"
         aria-label="Закрыть"
         onClick={onClose}
       />
       <div
-        className="relative z-[1] flex max-h-[min(78vh,640px)] w-full max-w-[420px] flex-col overflow-hidden rounded-2xl border-2 border-line bg-panel shadow-[0_18px_48px_rgba(0,0,0,0.45)]"
+        className="modal-enter relative z-[1] flex max-h-[min(78vh,640px)] w-full max-w-[420px] flex-col overflow-hidden rounded-2xl border-2 border-line bg-panel shadow-[0_18px_48px_rgba(0,0,0,0.45)]"
         role="dialog"
         aria-modal="true"
         aria-label={`Настройки: ${featureLabel(featureId)}`}
@@ -255,7 +256,7 @@ export function FeatureSettingsHost({
           ) : null}
 
           {featureId === "audio" ? (
-            <div className="border-t border-line pt-3">
+            <div className="flex flex-col gap-0.5 border-t border-line pt-3">
               <button
                 type="button"
                 className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-3 py-3 text-left hover:bg-[var(--color-hover)]"
@@ -270,6 +271,23 @@ export function FeatureSettingsHost({
                 </span>
                 <span className={statusBadgeClass(state.audioFollowPlug)}>
                   {state.audioFollowPlug ? "вкл" : "выкл"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-3 py-3 text-left hover:bg-[var(--color-hover)]"
+                aria-pressed={state.audioVolumeOsd}
+                onClick={() => runAction(applyAudioVolumeOsd(state, !state.audioVolumeOsd))}
+              >
+                <span className="min-w-0">
+                  <span className="block text-[13px] text-ink">Своя полоска громкости</span>
+                  <span className="mt-1 block text-[12px] leading-relaxed text-faint">
+                    Заменяет системный индикатор громкости Windows на полоску в стиле Lumen.
+                  </span>
+                </span>
+                <span className={statusBadgeClass(state.audioVolumeOsd)}>
+                  {state.audioVolumeOsd ? "вкл" : "выкл"}
                 </span>
               </button>
             </div>

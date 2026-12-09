@@ -180,7 +180,8 @@ fn default_clipboard_layout() -> String {
 
 pub fn normalize_theme(value: &str) -> String {
     match value {
-        "midnight" | "ember" | "chalk" | "graphite" => value.to_string(),
+        "midnight" | "ember" | "moss" | "plum" | "chalk" | "liquid-glass" | "windows"
+        | "graphite" => value.to_string(),
         _ => default_theme(),
     }
 }
@@ -684,7 +685,7 @@ fn default_zones_unblur_ms() -> u32 {
     160
 }
 
-fn default_zones_gap() -> u32 {
+fn default_zones_gap() -> i32 {
     0
 }
 
@@ -731,9 +732,9 @@ pub struct ZonesPrefs {
     #[serde(default = "default_zones_unblur_ms")]
     pub unblur_ms: u32,
     #[serde(default = "default_zones_gap")]
-    pub gap: u32,
+    pub gap: i32,
     #[serde(default)]
-    pub outer_gap: u32,
+    pub outer_gap: i32,
     #[serde(default = "default_zones_easing")]
     pub easing: String,
     #[serde(default = "default_true")]
@@ -742,6 +743,8 @@ pub struct ZonesPrefs {
     pub drag_shift: bool,
     #[serde(default = "default_true")]
     pub snap_new_windows: bool,
+    #[serde(default = "default_true")]
+    pub seamless: bool,
     #[serde(default)]
     pub custom_name: String,
     #[serde(default)]
@@ -765,6 +768,7 @@ impl Default for ZonesPrefs {
             wrap: true,
             drag_shift: true,
             snap_new_windows: true,
+            seamless: true,
             custom_name: String::new(),
             custom_zones: Vec::new(),
         }
@@ -790,8 +794,8 @@ impl ZonesPrefs {
         self.fade_ms = self.fade_ms.clamp(0, 200);
         self.blur_in_ms = self.blur_in_ms.clamp(0, 500);
         self.unblur_ms = self.unblur_ms.clamp(0, 600);
-        self.gap = self.gap.clamp(0, 48);
-        self.outer_gap = self.outer_gap.clamp(0, 48);
+        self.gap = self.gap.clamp(-16, 48);
+        self.outer_gap = self.outer_gap.clamp(-16, 48);
         self.easing = normalize_zones_easing(&self.easing);
         self
     }
@@ -803,6 +807,88 @@ pub struct DockCustomPin {
     pub id: String,
     pub title: String,
     pub path: String,
+}
+
+fn default_notification_position() -> String {
+    "bottom-right".into()
+}
+
+fn default_notification_monitor() -> String {
+    "cursor".into()
+}
+
+fn default_notification_margin() -> u32 {
+    16
+}
+
+fn default_notification_duration_ms() -> u32 {
+    3200
+}
+
+pub fn normalize_notification_position(value: &str) -> String {
+    match value {
+        "top-left" | "top-center" | "top-right" | "bottom-left" | "bottom-center"
+        | "bottom-right" => value.to_string(),
+        _ => default_notification_position(),
+    }
+}
+
+pub fn normalize_notification_monitor(value: &str) -> String {
+    if value == "primary" {
+        "primary".into()
+    } else {
+        default_notification_monitor()
+    }
+}
+
+/// Настройки всплывающих уведомлений Lumen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NotificationPrefs {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_notification_position")]
+    pub position: String,
+    #[serde(default = "default_notification_monitor")]
+    pub monitor: String,
+    #[serde(default = "default_notification_margin")]
+    pub margin: u32,
+    #[serde(default = "default_notification_duration_ms")]
+    pub duration_ms: u32,
+    #[serde(default = "default_true")]
+    pub show_progress: bool,
+    #[serde(default)]
+    pub compact: bool,
+    #[serde(default)]
+    pub sound: bool,
+    #[serde(default)]
+    pub replace_system: bool,
+}
+
+impl Default for NotificationPrefs {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            position: default_notification_position(),
+            monitor: default_notification_monitor(),
+            margin: default_notification_margin(),
+            duration_ms: default_notification_duration_ms(),
+            show_progress: true,
+            compact: false,
+            sound: false,
+            replace_system: false,
+        }
+    }
+}
+
+impl NotificationPrefs {
+    pub fn clamped(mut self) -> Self {
+        self.position = normalize_notification_position(&self.position);
+        self.monitor = normalize_notification_monitor(&self.monitor);
+        self.margin = self.margin.clamp(0, 120);
+        self.duration_ms = self.duration_ms.clamp(1000, 15000);
+        self
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -865,6 +951,9 @@ pub struct WindowPrefs {
     /// Новое устройство воспроизведения сразу становится выходом по умолчанию.
     #[serde(default = "default_true")]
     pub audio_follow_plug: bool,
+    /// Заменяет системную полоску громкости Windows на оверлей Lumen. По умолчанию выкл.
+    #[serde(default)]
+    pub audio_volume_osd: bool,
     /// Горячие клавиши: actionId → "ctrl+shift+t" или "" (выкл). Нет ключа = дефолт.
     #[serde(default)]
     pub hotkeys: std::collections::HashMap<String, String>,
@@ -905,6 +994,9 @@ pub struct WindowPrefs {
     /// Папка для сохранения скриншотов. Пустая строка — папка по умолчанию (<Pictures>\lumen\screenshot).
     #[serde(default)]
     pub screenshot_dir: String,
+    /// Настройки всплывающих уведомлений.
+    #[serde(default)]
+    pub notifications: NotificationPrefs,
 }
 
 impl Default for WindowPrefs {
@@ -937,6 +1029,7 @@ impl Default for WindowPrefs {
             clipboard_layout: default_clipboard_layout(),
             clipboard_close_on_paste: true,
             audio_follow_plug: true,
+            audio_volume_osd: false,
             hotkeys: std::collections::HashMap::new(),
             panel_ignored_ports: Vec::new(),
             ups: UpsLink::default(),
@@ -950,6 +1043,7 @@ impl Default for WindowPrefs {
             zones: ZonesPrefs::default(),
             zones_hotkeys_v2: true,
             screenshot_dir: String::new(),
+            notifications: NotificationPrefs::default(),
         }
     }
 }

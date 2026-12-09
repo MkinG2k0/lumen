@@ -957,6 +957,56 @@ fn should_enter_hook(
     is_win || any_active || maybe_ctrl_esc || maybe_standalone
 }
 
+/// Если WM_KEYUP потерялся (модалка, UAC, переключение на elevated окно),
+/// сбрасываем залипшее состояние по реальному аппаратному GetAsyncKeyState.
+#[allow(clippy::too_many_arguments)]
+fn clear_stale_state(
+    keys: &mut KeyState,
+    timing: &mut KeyTiming,
+    is_win: bool,
+    up: bool,
+    vk: u32,
+    lwin_down: bool,
+    rwin_down: bool,
+    current_vk_down: bool,
+    esc_down: bool,
+) {
+    if is_win || up {
+        return;
+    }
+    if keys.lwin != WinState::Up && !lwin_down {
+        keys.lwin = WinState::Up;
+        timing.lwin_pending_ms = 0;
+    }
+    if keys.rwin != WinState::Up && !rwin_down {
+        keys.rwin = WinState::Up;
+        timing.rwin_pending_ms = 0;
+    }
+    if keys.inj_lwin != WinState::Up && !lwin_down {
+        keys.inj_lwin = WinState::Up;
+    }
+    if keys.inj_rwin != WinState::Up && !rwin_down {
+        keys.inj_rwin = WinState::Up;
+    }
+    if keys.lwin == WinState::Up
+        && keys.rwin == WinState::Up
+        && keys.consumed_vk == Some(vk)
+        && !current_vk_down
+    {
+        keys.consumed_vk = None;
+    }
+    if keys.inj_lwin == WinState::Up
+        && keys.inj_rwin == WinState::Up
+        && keys.inj_consumed_vk == Some(vk)
+        && !current_vk_down
+    {
+        keys.inj_consumed_vk = None;
+    }
+    if keys.consumed_ctrl_esc && !esc_down {
+        keys.consumed_ctrl_esc = false;
+    }
+}
+
 unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let block = BLOCK.load(Ordering::Acquire);
     let has_chords = HAS_CHORDS.load(Ordering::Acquire);
@@ -988,6 +1038,14 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
     let ctrl = unsafe { GetAsyncKeyState(i32::from(VK_CONTROL.0)) } < 0;
     let alt = unsafe { GetAsyncKeyState(i32::from(VK_MENU.0)) } < 0;
     let shift = unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) } < 0;
+    let lwin_down = unsafe { GetAsyncKeyState(i32::from(VK_LWIN.0)) } < 0;
+    let rwin_down = unsafe { GetAsyncKeyState(i32::from(VK_RWIN.0)) } < 0;
+    let current_vk_down = if !up && !is_win {
+        unsafe { GetAsyncKeyState(info.vkCode as i32) < 0 }
+    } else {
+        true
+    };
+    let esc_down = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } < 0;
 
     let now_ms = monotonic_ms();
     let decision = LOCAL_CHORDS.with(|chords_cell| {
@@ -996,6 +1054,17 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
             TIMING.with(|timing_cell| {
                 let mut keys = cell.get();
                 let mut timing = timing_cell.get();
+                clear_stale_state(
+                    &mut keys,
+                    &mut timing,
+                    is_win,
+                    up,
+                    info.vkCode,
+                    lwin_down,
+                    rwin_down,
+                    current_vk_down,
+                    esc_down,
+                );
                 let decision = handle_key_at(
                     &mut keys,
                     &mut timing,
@@ -1893,5 +1962,40 @@ mod tests {
         assert!(!should_enter_hook(false, true, &chords, 0x41, false));
         assert!(!should_enter_hook(false, false, &chords, 0x2C, false));
         assert!(should_enter_hook(false, false, &[], 0x5B, false));
+    }
+
+    #[test]
+    fn stale_win_and_printscreen_states_recover_when_physical_keys_are_up() {
+        let chords = vec![ChordBinding {
+            win: false,
+            ctrl: false,
+            alt: false,
+            shift: false,
+            vk: 0x2C,
+            action: "capture.region".into(),
+        }];
+        let mut s = KeyState::new();
+        let mut timing = KeyTiming::new();
+        s.lwin = WinState::Held;
+        s.consumed_vk = Some(0x2C);
+
+        super::clear_stale_state(&mut s, &mut timing, false, false, 0x2C, false, false, false, false);
+        assert_eq!(s.lwin, WinState::Up);
+        assert_eq!(s.consumed_vk, None);
+        assert_eq!(
+            handle_key_at(&mut s, &mut timing, false, &chords, 0x2C, 0, false, true, false, false, false, false, 2000),
+            HookDecision::Chord {
+                action: "capture.region".into(),
+                suppress_start: false,
+            }
+        );
+
+        // Actual key repeat while physically held still swallows.
+        super::clear_stale_state(&mut s, &mut timing, false, false, 0x2C, false, false, true, false);
+        assert_eq!(s.consumed_vk, Some(0x2C));
+        assert_eq!(
+            handle_key_at(&mut s, &mut timing, false, &chords, 0x2C, 0, false, true, false, false, false, false, 2020),
+            HookDecision::Swallow
+        );
     }
 }

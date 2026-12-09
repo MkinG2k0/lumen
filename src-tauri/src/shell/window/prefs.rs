@@ -102,6 +102,7 @@ pub fn load_prefs(root: &Path) -> WindowPrefs {
     let window_position = normalize_window_position(&prefs.window_position);
     let window_monitor = normalize_window_monitor(&prefs.window_monitor);
     let window_margin = clamp_window_margin(prefs.window_margin);
+    let notifications = prefs.notifications.clone().clamped();
     let mutated = migrated
         || migrated_zones
         || migrated_installed
@@ -112,7 +113,8 @@ pub fn load_prefs(root: &Path) -> WindowPrefs {
         || prefs.clipboard_layout != clipboard_layout
         || prefs.window_position != window_position
         || prefs.window_monitor != window_monitor
-        || prefs.window_margin != window_margin;
+        || prefs.window_margin != window_margin
+        || prefs.notifications != notifications;
     prefs.w = Some(width);
     prefs.h = Some(height);
     prefs.theme = theme;
@@ -120,6 +122,7 @@ pub fn load_prefs(root: &Path) -> WindowPrefs {
     prefs.window_position = window_position;
     prefs.window_monitor = window_monitor;
     prefs.window_margin = window_margin;
+    prefs.notifications = notifications;
     if mutated && !broken {
         let _ = write_prefs(root, &prefs);
     }

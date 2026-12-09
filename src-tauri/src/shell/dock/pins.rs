@@ -301,7 +301,6 @@ fn arrange_with_pins(
                 exe_path,
                 lnk_path: (!pin.custom).then(|| pin.path.clone()),
                 pinned: true,
-                pin_id: Some(pin.id.clone()),
                 custom_pin: pin.custom,
             };
             (app, target)
@@ -319,7 +318,6 @@ fn arrange_with_pins(
                     .or_else(|| pin.custom.then(|| pin.path.clone())),
                 lnk_path: (!pin.custom).then(|| pin.path.clone()),
                 pinned: true,
-                pin_id: Some(pin.id.clone()),
                 custom_pin: pin.custom,
             };
             (app, target)
@@ -356,7 +354,6 @@ fn arrange_with_pins(
                 exe_path: (!win.exe.is_empty()).then(|| win.exe.clone()),
                 lnk_path: None,
                 pinned: false,
-                pin_id: None,
                 custom_pin: false,
             };
             targets.insert(target.order_key.clone(), target);
@@ -384,7 +381,6 @@ fn arrange_with_pins(
             exe_path: (!win.exe.is_empty()).then(|| win.exe.clone()),
             lnk_path: None,
             pinned: false,
-            pin_id: None,
             custom_pin: false,
         };
         targets.insert(target.order_key.clone(), target);

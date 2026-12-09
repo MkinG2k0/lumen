@@ -1,5 +1,6 @@
 //! Выходы воспроизведения и громкость приложений (WASAPI).
 
+pub mod volume_osd;
 mod wasapi;
 
 use std::collections::HashSet;
@@ -136,6 +137,13 @@ fn audio_gate() -> &'static Mutex<()> {
 fn with_audio<T>(work: impl FnOnce() -> T) -> T {
     let _hold = audio_gate().lock().unwrap_or_else(|err| err.into_inner());
     work()
+}
+
+pub fn master_volume_state() -> Option<(u8, bool)> {
+    with_audio(|| {
+        let device = wasapi::default_render().ok()?;
+        Some(wasapi::master_level(&device))
+    })
 }
 
 fn watch_once(

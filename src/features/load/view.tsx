@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { formatBytes, percent } from "@shared/lib/format";
+import { notify } from "@shared/notifications";
 import type { KillResult, MachineStats } from "@shared/model/types";
 import { appColor, cpuItems, gpuItems, memItems, shareSlices, TopRows } from "@shared/ui";
 
@@ -8,21 +9,19 @@ export function LoadView({
   stats,
   colorApps = false,
   onKillProgram,
-  onToast,
 }: {
   stats: MachineStats;
   colorApps?: boolean;
   onKillProgram: (name: string) => Promise<KillResult>;
-  onToast: (text: string) => void;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
 
   const closeProgram = (name: string) => {
     setBusy(name);
     void onKillProgram(name)
-      .then((result) => onToast(result.message))
+      .then((result) => notify.info(result.message, undefined, { source: "Нагрузка" }))
       .catch((reason: unknown) => {
-        onToast(reason instanceof Error ? reason.message : "Не закрылось");
+        notify.fromError(reason, "Не закрылось", { source: "Нагрузка" });
       })
       .finally(() => setBusy(null));
   };
@@ -30,8 +29,6 @@ export function LoadView({
   if (stats.memTotal === 0) {
     return <p className="px-1 pt-[22px] pb-2 text-[13px] leading-normal text-muted">Считаю нагрузку…</p>;
   }
-  const hours = Math.floor(stats.uptimeSecs / 3600);
-  const minutes = Math.floor((stats.uptimeSecs % 3600) / 60);
   const cpu = Math.round(stats.cpu);
   const memPct = percent(stats.memUsed, stats.memTotal);
   const gpu = stats.gpuLoad == null ? null : Math.round(stats.gpuLoad);
@@ -70,12 +67,6 @@ export function LoadView({
 
   return (
     <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
-      <div className="flex items-baseline justify-end px-0.5 pb-0.5 text-[11px] tracking-[0.01em] text-faint">
-        <span title="Время работы">
-          {hours} ч {minutes} мин
-        </span>
-      </div>
-
       <section className={`rounded-[14px] border bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3 ${cpu >= 90 ? "border-[color-mix(in_srgb,var(--color-warn)_28%,transparent)]" : "border-line"}`}>
         <p className="text-[12px] text-faint">Процессор</p>
         {stats.cpuName ? (

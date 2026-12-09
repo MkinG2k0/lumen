@@ -20,7 +20,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::core::debug;
 use crate::core::state::guard;
 use crate::features::phone::{app_root, query_devices, resolve_tools, run_hidden};
-use crate::shell::{off_ui, run_on_main, window as shell_window};
+use crate::shell::{off_ui, run_on_main};
 
 const BEACON_PORT: u16 = 18766;
 const DEFAULT_COMPANION_PORT: u16 = 18765;
@@ -980,7 +980,11 @@ pub async fn phone_companion_download(
             .unwrap_or(&filename)
             .to_string();
         let _ = app.emit("phone:pc-files-changed", ());
-        shell_window::show_notice(&app, "Сохранено на ПК", &saved_name, true);
+        crate::shell::notify::show(
+            &app,
+            crate::shell::notify::NoticeRequest::success("Сохранено на ПК", &saved_name)
+                .with_source("Телефон"),
+        );
 
         Ok(target.to_string_lossy().into_owned())
     })
@@ -1026,11 +1030,13 @@ pub async fn phone_companion_copy_photo(app: AppHandle, id: String) -> Result<()
         return Err("Копирование изображений поддерживается только на Windows".into());
     }
 
-    shell_window::show_notice(
+    crate::shell::notify::show(
         &app,
-        "Фото скопировано",
-        "Изображение помещено в буфер обмена",
-        true,
+        crate::shell::notify::NoticeRequest::success(
+            "Фото скопировано",
+            "Изображение помещено в буфер обмена",
+        )
+        .with_source("Телефон"),
     );
     Ok(())
 }
@@ -1103,7 +1109,14 @@ pub async fn phone_companion_upload(
         let parsed: UploadResponse = resp
             .json()
             .map_err(|e| format!("Ошибка ответа при загрузке: {e}"))?;
-        shell_window::show_notice(&app, "Отправлено на телефон", &parsed.saved_name, true);
+        crate::shell::notify::show(
+            &app,
+            crate::shell::notify::NoticeRequest::success(
+                "Отправлено на телефон",
+                &parsed.saved_name,
+            )
+            .with_source("Телефон"),
+        );
         Ok(parsed.saved_name)
     })
     .await?
@@ -1435,7 +1448,11 @@ fn outbox_loop(app: AppHandle) {
             } else {
                 format!("Файлов: {} ({})", saved_names.len(), saved_names[0])
             };
-            shell_window::show_notice(&app, "Получено с телефона", &summary, true);
+            crate::shell::notify::show(
+                &app,
+                crate::shell::notify::NoticeRequest::success("Получено с телефона", &summary)
+                    .with_source("Телефон"),
+            );
         }
     }
 }

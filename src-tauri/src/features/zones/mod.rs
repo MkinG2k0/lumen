@@ -1,6 +1,7 @@
 pub mod drag;
 pub mod ghost;
 pub mod layout;
+pub mod seamless;
 pub mod win_snap;
 
 use std::collections::HashMap;
@@ -26,8 +27,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use self::ghost::{active_zone_for, animate, measure_window_bounds, place_target_once, MoveRequest};
 use self::layout::{
-    compute_zone_rects, cycle_plan, find_window_zone, pick_new_window_zone, pick_next_zone,
-    zone_overlap_match, RectI,
+    compute_zone_rects, cycle_plan, find_window_zone, matches_zone, pick_new_window_zone,
+    pick_next_zone, zone_overlap_match, RectI,
 };
 use crate::core::models::{WindowPrefs, ZonesPrefs};
 use crate::core::state::{guard, AppState};
@@ -192,7 +193,7 @@ fn target_window() -> Option<HWND> {
     is_eligible_window(hwnd).then_some(hwnd)
 }
 
-fn monitor_work_area(hwnd: HWND) -> Option<RectI> {
+pub(crate) fn monitor_work_area(hwnd: HWND) -> Option<RectI> {
     unsafe {
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         work_area_for_monitor(monitor)
@@ -293,6 +294,33 @@ pub fn is_active(prefs: &WindowPrefs) -> bool {
     prefs.features.on("zones") && prefs.zones.enabled
 }
 
+pub(crate) fn is_window_in_any_zone(app: &AppHandle, hwnd: HWND) -> bool {
+    let Some(state) = app.try_state::<AppState>() else {
+        return false;
+    };
+    let (enabled, prefs) = {
+        let guard = guard(&state.prefs);
+        (is_active(&guard), guard.zones.clone().clamped())
+    };
+    if !enabled {
+        return false;
+    }
+    let Some(work) = monitor_work_area(hwnd) else {
+        return false;
+    };
+    let Some((_, vis, _)) = measure_window_bounds(hwnd) else {
+        return false;
+    };
+    let zones = compute_zone_rects(
+        work,
+        &prefs.layout,
+        &prefs.custom_zones,
+        prefs.gap,
+        prefs.outer_gap,
+    );
+    find_window_zone(vis, &zones).is_some()
+}
+
 pub fn move_active(app: &AppHandle, dir: i32) -> Result<(), String> {
     let Some(state) = app.try_state::<AppState>() else {
         return Err("Состояние ещё не готово".into());
@@ -318,16 +346,25 @@ pub fn move_active(app: &AppHandle, dir: i32) -> Result<(), String> {
         work,
         &prefs.layout,
         &prefs.custom_zones,
-        prefs.gap as i32,
-        prefs.outer_gap as i32,
+        prefs.gap,
+        prefs.outer_gap,
     );
     let active_zone = active_zone_for(hwnd.0 as isize);
     let Some(target_zone) = pick_next_zone(visible_rect, &zones, dir, prefs.wrap, active_zone)
     else {
         return Ok(());
     };
+    let current_zone = active_zone.or_else(|| find_window_zone(visible_rect, &zones));
+    if !prefs.wrap
+        && current_zone == Some(target_zone)
+        && matches_zone(visible_rect, zones[target_zone])
+    {
+        crate::features::devices::mouse_runtime::trigger_screen_zone_bound_haptic();
+        return Ok(());
+    }
     let to_visible = zones[target_zone];
     remember_window_zone(hwnd, target_zone);
+    seamless::sync_window(&state.root, hwnd, enabled && prefs.seamless);
 
     animate(MoveRequest {
         hwnd: hwnd.0 as isize,
@@ -364,8 +401,8 @@ pub fn cycle_active_zone(app: &AppHandle, dir: i32) -> Result<(), String> {
         work,
         &prefs.layout,
         &prefs.custom_zones,
-        prefs.gap as i32,
-        prefs.outer_gap as i32,
+        prefs.gap,
+        prefs.outer_gap,
     );
     let zone_rect = find_window_zone(fg_vis, &zones)
         .map(|idx| zones[idx])
@@ -383,6 +420,7 @@ pub fn cycle_active_zone(app: &AppHandle, dir: i32) -> Result<(), String> {
         );
     }
     let Some((demote, next_raw)) = cycle_plan(&ctx.stack, fg.0 as isize, dir) else {
+        crate::features::devices::mouse_runtime::trigger_screen_zone_bound_haptic();
         return Ok(());
     };
     if prefs.mode == "instant" {
@@ -454,6 +492,7 @@ pub(crate) fn snap_window_to_zone(
     };
     let was_zoomed = unsafe { IsZoomed(hwnd).as_bool() };
     remember_window_zone(hwnd, target_zone);
+    seamless::sync_window(&state.root, hwnd, enabled && prefs.seamless);
 
     animate(MoveRequest {
         hwnd: hwnd.0 as isize,
@@ -487,8 +526,8 @@ pub(crate) fn place_new_window_in_zone(app: &AppHandle, hwnd: HWND) -> Result<()
         work,
         &prefs.layout,
         &prefs.custom_zones,
-        prefs.gap as i32,
-        prefs.outer_gap as i32,
+        prefs.gap,
+        prefs.outer_gap,
     );
     if zones.is_empty() {
         return Ok(());
@@ -498,6 +537,7 @@ pub(crate) fn place_new_window_in_zone(app: &AppHandle, hwnd: HWND) -> Result<()
     };
     if let Some(existing_idx) = find_window_zone(vis, &zones) {
         remember_window_zone(hwnd, existing_idx);
+        seamless::sync_window(&state.root, hwnd, prefs.seamless);
         return Ok(());
     }
 
@@ -511,6 +551,7 @@ pub(crate) fn place_new_window_in_zone(app: &AppHandle, hwnd: HWND) -> Result<()
     let was_zoomed = unsafe { IsZoomed(hwnd).as_bool() };
     if place_target_once(hwnd, zones[target_idx], insets, was_zoomed) {
         remember_window_zone(hwnd, target_idx);
+        seamless::sync_window(&state.root, hwnd, prefs.seamless);
     }
     Ok(())
 }
@@ -522,19 +563,23 @@ pub fn set_zones(
     value: ZonesPrefs,
 ) -> Result<WindowPrefs, String> {
     let clamped = value.clamped();
-    let (was_active, now_active, snapshot) = {
+    let (was_active, now_active, was_seamless, now_seamless, snapshot) = {
         let mut prefs = guard(&state.prefs);
         let was = is_active(&prefs);
+        let was_s = was && prefs.zones.seamless;
         prefs.zones = clamped;
         let now = is_active(&prefs);
+        let now_s = now && prefs.zones.seamless;
         let snapshot = prefs.clone();
         write_prefs(&state.root, &snapshot)?;
-        (was, now, snapshot)
+        (was, now, was_s, now_s, snapshot)
     };
     if was_active != now_active {
         sync(&app, &state.root, now_active);
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || crate::shell::hotkeys::apply(&handle));
+    } else if was_seamless != now_seamless {
+        seamless::sync_all(&state.root, now_seamless, &snapshot.zones.clone().clamped());
     }
     Ok(snapshot)
 }
@@ -554,13 +599,23 @@ pub fn zones_fancyzones_layouts() -> Result<Vec<layout::FancyZonesLayout>, Strin
     layout::load_fancyzones_layouts()
 }
 
+fn current_zones_prefs(app: &AppHandle) -> ZonesPrefs {
+    app.try_state::<AppState>()
+        .map(|state| guard(&state.prefs).zones.clone().clamped())
+        .unwrap_or_default()
+}
+
 pub fn boot(app: &AppHandle, root: &Path, active: bool) {
     win_snap::boot(root, active);
+    let prefs = current_zones_prefs(app);
+    seamless::boot(root, active && prefs.seamless, &prefs);
     drag::sync(app.clone(), active);
 }
 
 pub fn sync(app: &AppHandle, root: &Path, active: bool) {
     win_snap::sync(root, active);
+    let prefs = current_zones_prefs(app);
+    seamless::sync_all(root, active && prefs.seamless, &prefs);
     drag::sync(app.clone(), active);
     if !active {
         ghost::shutdown();
@@ -570,5 +625,6 @@ pub fn sync(app: &AppHandle, root: &Path, active: bool) {
 pub fn shutdown() {
     drag::shutdown();
     ghost::shutdown();
+    seamless::restore_on_exit();
     win_snap::restore_on_exit();
 }

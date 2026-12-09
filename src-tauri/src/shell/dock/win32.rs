@@ -26,7 +26,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindow
 use windows::Win32::UI::WindowsAndMessaging::{
     BeginDeferWindowPos, BringWindowToTop, DeferWindowPos, EndDeferWindowPos, GetAncestor,
     GetCursorPos, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindow,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic,
     IsWindow, IsWindowVisible, SendMessageTimeoutW, SetForegroundWindow, SetWindowLongPtrW,
     SetWindowPos, SetWindowTextW, ShowWindow, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV,
     HWND_TOPMOST, SC_MINIMIZE, SIZE_MINIMIZED, SMTO_ABORTIFHUNG, SMTO_BLOCK, SWP_FRAMECHANGED,

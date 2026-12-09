@@ -24,17 +24,21 @@ import {
 } from "./controls";
 
 const THEME_SWATCHES: Record<UiTheme, [string, string, string, string]> = {
-  graphite: ["#101012", "#f4f4f5", "#2a2a2e", "#d5ddd0"],
+  graphite: ["#0d0d0f", "#f4f4f5", "#27272c", "#ffffff"],
   midnight: ["#0c1220", "#e8eefc", "#243049", "#a8c0ff"],
   ember: ["#14100e", "#f6efe8", "#332b25", "#e8c4a0"],
+  moss: ["#0c120f", "#edf5ef", "#23332a", "#86d9a8"],
+  plum: ["#110e17", "#f2eef9", "#2e263d", "#c4b5fd"],
   chalk: ["#f4f4f5", "#18181b", "#d4d4d8", "#3f4a3c"],
+  "liquid-glass": ["#131a26", "#f5f9ff", "#5c708a", "#7dd3fc"],
+  windows: ["#202020", "#f3f3f3", "#383838", "#60cdff"],
 };
 
 const DEFAULT_CUSTOM_COLORS: CustomThemeColors = {
-  panel: "#101012",
+  panel: "#0d0d0f",
   ink: "#f4f4f5",
-  line: "#2a2a2e",
-  signal: "#d5ddd0",
+  line: "#27272c",
+  signal: "#ffffff",
 };
 
 export function ThemeSection({
@@ -140,42 +144,46 @@ export function ThemeSection({
 
       {themeOpen ? (
         <div className="px-1.5 pt-1 pb-1.5">
-          <div className="grid grid-cols-2 gap-2">
-        {UI_THEMES.map((item) => {
-          const [panel, ink, line, signal] = THEME_SWATCHES[item.id];
-          const pressed = !activeCustomId && state.theme === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              className="flex flex-col gap-2 rounded-xl border border-line bg-surface p-2.5 text-left transition-[border-color,background-color] duration-150 hover:border-[color-mix(in_srgb,var(--color-ink)_18%,var(--color-line))] aria-pressed:border-[color-mix(in_srgb,var(--color-signal)_55%,var(--color-line))] aria-pressed:bg-[linear-gradient(180deg,var(--color-sheen),transparent_50%),var(--color-surface)] aria-pressed:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-signal)_25%,transparent)] hover:aria-pressed:border-[color-mix(in_srgb,var(--color-signal)_55%,var(--color-line))]"
-              aria-pressed={pressed}
-              onClick={() => {
-                previewingRef.current = false;
-                setEditingId(null);
-                setCustomName("");
-                applyPresetTheme(item.id);
-                setActiveCustomId(null);
-                run(() => applyThemeChoice(state, item.id));
-              }}
-            >
-              <span
-                className="grid h-9 grid-cols-4 overflow-hidden rounded-lg border border-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] [&_i]:block"
-                aria-hidden="true"
-              >
-                <i style={{ background: panel }} />
-                <i style={{ background: ink }} />
-                <i style={{ background: line }} />
-                <i style={{ background: signal }} />
-              </span>
-              <span className="text-[12px] tracking-[-0.01em] text-ink">{item.label}</span>
-              <span className="text-[11px] text-faint">{item.hint}</span>
-            </button>
-          );
-        })}
-      </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {UI_THEMES.map((item) => {
+              const [panel, ink, line, signal] = THEME_SWATCHES[item.id];
+              const pressed = !activeCustomId && state.theme === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-line bg-surface p-1.5 text-left transition-[border-color,background-color] duration-150 hover:border-[color-mix(in_srgb,var(--color-ink)_18%,var(--color-line))] aria-pressed:border-[color-mix(in_srgb,var(--color-signal)_55%,var(--color-line))] aria-pressed:bg-[linear-gradient(180deg,var(--color-sheen),transparent_50%),var(--color-surface)] aria-pressed:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-signal)_25%,transparent)] hover:aria-pressed:border-[color-mix(in_srgb,var(--color-signal)_55%,var(--color-line))]"
+                  aria-pressed={pressed}
+                  onClick={() => {
+                    previewingRef.current = false;
+                    setEditingId(null);
+                    setCustomName("");
+                    applyPresetTheme(item.id);
+                    setActiveCustomId(null);
+                    run(() => applyThemeChoice(state, item.id));
+                  }}
+                >
+                  <span
+                    className="grid h-4 grid-cols-4 overflow-hidden rounded-[5px] border border-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] [&_i]:block"
+                    aria-hidden="true"
+                  >
+                    <i style={{ background: panel }} />
+                    <i style={{ background: ink }} />
+                    <i style={{ background: line }} />
+                    <i style={{ background: signal }} />
+                  </span>
+                  <span className="flex min-w-0 flex-col gap-0.5 leading-tight">
+                    <span className="truncate text-[11px] font-medium tracking-[-0.01em] text-ink">
+                      {item.label}
+                    </span>
+                    <span className="truncate text-[10px] text-faint">{item.hint}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
 
-      <div className="mt-3 border-t border-line pt-2">
+          <div className="mt-2 border-t border-line pt-1.5">
         <button
           type="button"
           className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-0.5 py-1.5 text-left text-[11px] tracking-[0.01em] text-muted transition-[background-color] duration-150 enabled:hover:bg-[var(--color-hover)]"

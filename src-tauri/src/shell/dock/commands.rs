@@ -352,20 +352,16 @@ pub(crate) fn validate_custom_pin_launch(
     Ok(canonical_target)
 }
 
-fn dock_launch_sync(path: String) -> Result<(), String> {
-    let verified = validate_pinned_launch(&path)?;
+fn dock_launch_sync(path: String, custom_pins: &[DockCustomPin]) -> Result<(), String> {
+    let verified = validate_pinned_launch(&path)
+        .or_else(|_| validate_custom_pin_launch(&path, custom_pins))?;
     shell_open(&verified.to_string_lossy())
 }
 
 #[tauri::command]
 pub async fn dock_launch(state: State<'_, AppState>, path: String) -> Result<(), String> {
     let custom_pins = guard(&state.prefs).dock_pinned_extra.clone();
-    crate::shell::off_ui(move || {
-        let verified = validate_pinned_launch(&path)
-            .or_else(|_| validate_custom_pin_launch(&path, &custom_pins))?;
-        shell_open(&verified.to_string_lossy())
-    })
-    .await?
+    crate::shell::off_ui(move || dock_launch_sync(path, &custom_pins)).await?
 }
 
 #[tauri::command]
@@ -1085,9 +1081,9 @@ mod tests {
         assert!(validate_pinned_launch(r"\\server\share\foo.lnk").is_err());
         assert!(validate_pinned_launch("search-ms:").is_err());
 
-        assert!(dock_launch_sync("cmd.exe".into()).is_err());
-        assert!(dock_launch_sync("https://example.com".into()).is_err());
-        assert!(dock_launch_sync(r"..\..\foo.lnk".into()).is_err());
+        assert!(dock_launch_sync("cmd.exe".into(), &[]).is_err());
+        assert!(dock_launch_sync("https://example.com".into(), &[]).is_err());
+        assert!(dock_launch_sync(r"..\..\foo.lnk".into(), &[]).is_err());
 
         let dir = std::env::temp_dir().join(format!("lumen-dock-pin-{}", std::process::id()));
         let pinned = dir.join("TaskBar");

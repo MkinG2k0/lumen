@@ -31,8 +31,8 @@ export function ZonesView() {
       ? zones.customName || "Из FancyZones"
       : (layoutMeta?.label ?? "Раскладка");
   const slots = featureHotkeys("zones");
-  const outerPx = Math.round((zones.outerGap / 40) * 10);
-  const gapPx = Math.round((zones.gap / 40) * 8);
+  const outerPx = Math.max(0, Math.round((zones.outerGap / 40) * 10));
+  const gapPx = zones.gap < 0 ? -1 : Math.round((zones.gap / 40) * 8);
   const hasCustomHotkeys = slots.some(
     (slot) => resolveHotkey(state.hotkeys, slot.id) !== (DEFAULT_HOTKEYS[slot.id] ?? ""),
   );
@@ -102,7 +102,9 @@ export function ZonesView() {
                 <div
                   key={index}
                   className={`absolute flex items-center justify-center border border-[color-mix(in_srgb,var(--color-signal)_42%,var(--color-line))] bg-[linear-gradient(180deg,var(--color-sheen),transparent_70%),color-mix(in_srgb,var(--color-signal)_10%,var(--color-surface))] transition-all duration-200 ${
-                    zones.gap === 0 && zones.outerGap === 0 ? "rounded-none" : "rounded-lg"
+                    zones.seamless || (zones.gap <= 0 && zones.outerGap <= 0)
+                      ? "rounded-none"
+                      : "rounded-lg"
                   }`}
                   style={{
                     left: `calc(${rect.x * 100}% + ${leftInset}px)`,
