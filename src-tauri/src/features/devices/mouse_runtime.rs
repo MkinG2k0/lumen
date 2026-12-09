@@ -11,8 +11,8 @@ use tauri::AppHandle;
 
 use super::actions::{foreground_exe_name, ActionRunner};
 use super::config::{
-    self, has_app_profiles, resolve_profile, ActionSpec, DeviceConfig, MediaCommand, MouseProfile,
-    PeripheralsConfig, ThumbWheelMode,
+    self, has_app_profiles, resolve_profile, ActionSpec, ButtonBinding, DeviceConfig, MediaCommand,
+    MouseProfile, PeripheralsConfig, ThumbWheelMode,
 };
 use super::gestures::{ButtonDiffState, GestureDirection, GestureState, GestureTrigger, ThumbWheelState};
 use super::hidpp::{
@@ -120,6 +120,7 @@ struct DeviceRuntimeState {
     diverted_cids: Vec<(u16, bool)>,
     thumb_diverted: bool,
     spy_active: bool,
+    was_onboard_mode: Option<bool>,
     last_profile_id: Option<String>,
 }
 
@@ -387,10 +388,14 @@ fn runtime_loop(app: AppHandle, initial_cfg: PeripheralsConfig, rx: mpsc::Receiv
     state.actions.stop();
 }
 
-fn find_bound_action(profile: &MouseProfile, cid: u16, gshift: bool) -> Option<&ActionSpec> {
-    let binding = profile.buttons.iter().find(|b| {
+fn find_binding(profile: &MouseProfile, cid: u16) -> Option<&ButtonBinding> {
+    profile.buttons.iter().find(|b| {
         b.cid == cid || ((0x0101..=0x0106).contains(&cid) && b.cid == cid - 0x0100)
-    })?;
+    })
+}
+
+fn find_bound_action(profile: &MouseProfile, cid: u16, gshift: bool) -> Option<&ActionSpec> {
+    let binding = find_binding(profile, cid)?;
     if gshift {
         binding.gshift.as_ref().or(Some(&binding.normal))
     } else {
@@ -505,6 +510,10 @@ fn apply_profile_hardware(
 
         if any_remapped && profile.onboard_mode != Some(true) {
             if table.has(FEAT_ONBOARD_PROFILES) {
+                if dev_state.was_onboard_mode.is_none() {
+                    dev_state.was_onboard_mode =
+                        mouse::get_onboard_mode(session, dev_idx, table).ok();
+                }
                 let _ = mouse::set_onboard_mode(session, dev_idx, table, false);
             }
             if mouse::start_button_spy(session, dev_idx, table).is_ok() {
@@ -514,6 +523,11 @@ fn apply_profile_hardware(
         } else if dev_state.spy_active {
             let _ = mouse::set_button_mapping(session, dev_idx, table, &[1, 2, 3, 4, 5, 6]);
             let _ = mouse::stop_button_spy(session, dev_idx, table);
+            if let Some(was_onboard) = dev_state.was_onboard_mode.take() {
+                if table.has(FEAT_ONBOARD_PROFILES) {
+                    let _ = mouse::set_onboard_mode(session, dev_idx, table, was_onboard);
+                }
+            }
             dev_state.spy_active = false;
         }
     }
@@ -541,6 +555,11 @@ fn restore_device(
         let _ = mouse::set_button_mapping(session, dev_idx, table, &[1, 2, 3, 4, 5, 6]);
         let _ = mouse::stop_button_spy(session, dev_idx, table);
         dev_state.spy_active = false;
+    }
+    if let Some(was_onboard) = dev_state.was_onboard_mode.take() {
+        if table.has(FEAT_ONBOARD_PROFILES) {
+            let _ = mouse::set_onboard_mode(session, dev_idx, table, was_onboard);
+        }
     }
 
     dev_state.buttons.clear();
@@ -584,9 +603,20 @@ fn handle_button_edges(
     }
 
     for &cid in pressed {
-        let Some(spec) = find_bound_action(profile, cid, dev_state.gshift).cloned() else {
+        let Some(binding) = find_binding(profile, cid) else {
             continue;
         };
+        let spec = if dev_state.gshift {
+            binding
+                .gshift
+                .as_ref()
+                .unwrap_or(&binding.normal)
+                .clone()
+        } else {
+            binding.normal.clone()
+        };
+        let play_press_haptic =
+            binding.haptic == Some(true) && !matches!(spec, ActionSpec::Gesture { .. });
         match spec {
             ActionSpec::GShift => {
                 dev_state.gshift = true;
@@ -618,6 +648,14 @@ fn handle_button_edges(
                 dev_state.gestures.start(cid, threshold, continuous);
             }
             other => actions.dispatch(other),
+        }
+        if play_press_haptic {
+            if let Some(hap) = &profile.haptics {
+                if hap.enabled {
+                    let _ =
+                        mouse::play_haptic_waveform(session, dev_idx, table, hap.gesture_waveform);
+                }
+            }
         }
     }
 }

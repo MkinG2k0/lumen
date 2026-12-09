@@ -112,12 +112,27 @@ pub struct DpiCapability {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ButtonControlInfo {
+    pub cid: u16,
+    pub tid: u16,
+    pub flags: u8,
+    pub pos: u8,
+    pub group: u8,
+    pub gmask: u8,
+    pub divertable: bool,
+    pub raw_xy: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ButtonsCapability {
     pub count: u8,
     pub supports_divert: bool,
     pub supports_raw_xy: bool,
     pub supports_gestures: bool,
     pub supports_gshift: bool,
+    #[serde(default)]
+    pub controls: Vec<ButtonControlInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +158,10 @@ pub struct SmartShiftCapability {
     pub feature_id: u16,
     pub version: u8,
     pub tunable_torque: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_disengage_default: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_torque: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

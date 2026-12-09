@@ -80,7 +80,7 @@ pub enum ActionSpec {
 }
 
 fn default_gesture_threshold() -> u16 {
-    45
+    180
 }
 
 fn default_true() -> bool {
@@ -176,6 +176,8 @@ pub struct ButtonBinding {
     pub normal: ActionSpec,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gshift: Option<ActionSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub haptic: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -424,11 +426,12 @@ mod tests {
                             right: Box::new(ActionSpec::Hotkey {
                                 keys: "super+arrowright".into(),
                             }),
-                            threshold: 45,
+                            threshold: 180,
                             continuous: true,
                             haptic: true,
                         },
                         gshift: None,
+                        haptic: None,
                     }],
                     onboard_mode: None,
                 }],

@@ -16,7 +16,7 @@ pub enum GestureTrigger {
     Swipe(GestureDirection),
 }
 
-const DEFAULT_THRESHOLD: i32 = 45;
+const DEFAULT_THRESHOLD: i32 = 180;
 const CONTINUOUS_DEBOUNCE_MS: u64 = 220;
 
 #[derive(Debug, Default, Clone)]

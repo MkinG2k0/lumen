@@ -1,8 +1,9 @@
 //! Протокол Logitech HID++ 2.0: фрейминг, классификация пакетов, discovery фич и capabilities.
 
 use super::types::{
-    ButtonsCapability, CidDump, DeviceCapabilities, DpiCapability, FeatureRecord, HapticsCapability,
-    OnboardProfilesCapability, PeripheralKind, SmartShiftCapability, ThumbWheelCapability,
+    ButtonControlInfo, ButtonsCapability, CidDump, DeviceCapabilities, DpiCapability,
+    FeatureRecord, HapticsCapability, OnboardProfilesCapability, PeripheralKind,
+    SmartShiftCapability, ThumbWheelCapability,
 };
 
 pub const LOGITECH_VID: u16 = 0x046d;
@@ -573,14 +574,28 @@ pub fn derive_capabilities(kind: PeripheralKind, table: &FeatureTable) -> Device
             supports_raw_xy: true,
             supports_gestures: matches!(kind, PeripheralKind::Mouse),
             supports_gshift: rec.version >= 4,
+            controls: Vec::new(),
         })
     } else if table.has(FEAT_MOUSE_BUTTON_SPY) {
+        let controls = (0u8..6)
+            .map(|idx| ButtonControlInfo {
+                cid: 0x0101 + u16::from(idx),
+                tid: u16::from(idx + 1),
+                flags: 0x31,
+                pos: idx + 1,
+                group: 0,
+                gmask: 0,
+                divertable: true,
+                raw_xy: false,
+            })
+            .collect();
         Some(ButtonsCapability {
             count: 6,
-            supports_divert: false,
+            supports_divert: true,
             supports_raw_xy: false,
             supports_gestures: false,
             supports_gshift: true,
+            controls,
         })
     } else {
         None
@@ -606,6 +621,8 @@ pub fn derive_capabilities(kind: PeripheralKind, table: &FeatureTable) -> Device
             feature_id: rec.id,
             version: rec.version,
             tunable_torque: rec.id == FEAT_SMART_SHIFT_ENHANCED,
+            auto_disengage_default: None,
+            default_torque: None,
         });
 
     let hi_res_wheel = table.has(FEAT_HIRES_WHEEL);
@@ -648,16 +665,34 @@ pub fn enrich_capabilities(
             let count = r[0].min(32);
             let mut supports_divert = false;
             let mut supports_raw_xy = false;
+            let mut controls = Vec::with_capacity(usize::from(count));
             for idx in 0..count {
                 if let Ok(info) = t.request(dev_idx, feat, 0x01, &[idx]) {
+                    let cid = u16::from_be_bytes([info[0], info[1]]);
+                    let tid = u16::from_be_bytes([info[2], info[3]]);
                     let flags = info[4];
+                    let pos = info.get(5).copied().unwrap_or(0);
+                    let group = info.get(6).copied().unwrap_or(0);
+                    let gmask = info.get(7).copied().unwrap_or(0);
                     let raw_flags = info.get(8).copied().unwrap_or(0);
-                    if (flags & 0x20) != 0 {
+                    let divertable = (flags & 0x20) != 0;
+                    let raw_xy = (raw_flags & 0x01) != 0;
+                    if divertable {
                         supports_divert = true;
                     }
-                    if (raw_flags & 0x01) != 0 {
+                    if raw_xy {
                         supports_raw_xy = true;
                     }
+                    controls.push(ButtonControlInfo {
+                        cid,
+                        tid,
+                        flags,
+                        pos,
+                        group,
+                        gmask,
+                        divertable,
+                        raw_xy,
+                    });
                 }
             }
             if let Some(btn) = caps.buttons.as_mut() {
@@ -665,6 +700,22 @@ pub fn enrich_capabilities(
                 if count > 0 {
                     btn.supports_divert = supports_divert;
                     btn.supports_raw_xy = supports_raw_xy;
+                    btn.supports_gestures = btn.supports_gestures && supports_raw_xy;
+                    btn.controls = controls;
+                }
+            }
+        }
+    }
+
+    if let Some(feat) = table.index_of(FEAT_SMART_SHIFT_ENHANCED) {
+        if let Some(ss) = caps.smart_shift.as_mut() {
+            if let Ok(r) = t.request(dev_idx, feat, 0x00, &[]) {
+                ss.tunable_torque = (r[0] & 0x01) != 0 || ss.tunable_torque;
+                if r[1] > 0 {
+                    ss.auto_disengage_default = Some(r[1]);
+                }
+                if r[2] > 0 {
+                    ss.default_torque = Some(r[2]);
                 }
             }
         }
@@ -861,7 +912,8 @@ pub fn inspect_device_extras(
         (FEAT_THUMB_WHEEL, 0x00, &[], "0x2150.getInfo"),
         (FEAT_THUMB_WHEEL, 0x01, &[], "0x2150.getStatus"),
         (FEAT_SMART_SHIFT, 0x00, &[], "0x2110.getStatus"),
-        (FEAT_SMART_SHIFT_ENHANCED, 0x00, &[], "0x2111.getStatus"),
+        (FEAT_SMART_SHIFT_ENHANCED, 0x00, &[], "0x2111.getCapabilities"),
+        (FEAT_SMART_SHIFT_ENHANCED, 0x01, &[], "0x2111.getStatus"),
         (FEAT_HIRES_WHEEL, 0x00, &[], "0x2121.getCapability"),
         (FEAT_HIRES_WHEEL, 0x01, &[], "0x2121.getMode"),
         (FEAT_ADJUSTABLE_DPI, 0x00, &[], "0x2201.getSensorCount"),

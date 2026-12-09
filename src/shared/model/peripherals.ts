@@ -2,6 +2,17 @@ export type PeripheralKind = "mouse" | "keyboard" | "headset" | "earbuds" | "gam
 
 export type FeatureRecord = { index: number; id: number; version: number; flags: number; name: string };
 
+export type ButtonControlInfo = {
+  cid: number;
+  tid: number;
+  flags: number;
+  pos: number;
+  group: number;
+  gmask: number;
+  divertable: boolean;
+  rawXy: boolean;
+};
+
 export type DeviceCapabilities = {
   battery: boolean;
   dpi?: {
@@ -13,10 +24,23 @@ export type DeviceCapabilities = {
     currentDpi?: number | null;
   } | null;
   reportRate?: number[] | null;
-  buttons?: { count: number; supportsDivert: boolean; supportsRawXy: boolean; supportsGestures: boolean; supportsGshift: boolean } | null;
+  buttons?: {
+    count: number;
+    supportsDivert: boolean;
+    supportsRawXy: boolean;
+    supportsGestures: boolean;
+    supportsGshift: boolean;
+    controls?: ButtonControlInfo[];
+  } | null;
   haptics?: { featureId: number; version: number } | null;
   thumbWheel?: { divert: boolean; invert: boolean } | null;
-  smartShift?: { featureId: number; tunableTorque: boolean } | null;
+  smartShift?: {
+    featureId: number;
+    version: number;
+    tunableTorque: boolean;
+    autoDisengageDefault?: number | null;
+    defaultTorque?: number | null;
+  } | null;
   hiResWheel: boolean;
   easySwitch?: number | null;
   onboardProfiles?: { profileCount: number } | null;
@@ -86,6 +110,13 @@ export type ThumbWheelMode =
   | { kind: "horizontalScroll"; invert: boolean }
   | { kind: "custom"; up: ActionSpec; down: ActionSpec; stepUnits: number; invert: boolean };
 
+export type ButtonBinding = {
+  cid: number;
+  normal: ActionSpec;
+  gshift?: ActionSpec | null;
+  haptic?: boolean | null;
+};
+
 export type MouseProfile = {
   id: string;
   name: string;
@@ -96,7 +127,7 @@ export type MouseProfile = {
   hiResWheel?: { hires: boolean; invert: boolean } | null;
   haptics?: { enabled: boolean; level: number; powerSave: boolean; onGesture: boolean; gestureWaveform: number } | null;
   thumbWheel?: ThumbWheelMode | null;
-  buttons: { cid: number; normal: ActionSpec; gshift?: ActionSpec | null }[];
+  buttons: ButtonBinding[];
   onboardMode?: boolean | null;
 };
 

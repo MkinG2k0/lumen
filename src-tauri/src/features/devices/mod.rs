@@ -630,7 +630,10 @@ fn scan_with_legacy() -> (Vec<DeviceBattery>, HashMap<String, Vec<String>>) {
     enrich_airpods_ble(&mut out, &nodes);
     let deduped = dedupe_by_id(out);
 
-    let known_ids: HashSet<String> = all_peripherals.iter().map(|p| p.id.clone()).collect();
+    let known_ids: HashSet<String> = all_peripherals
+        .iter()
+        .flat_map(|p| std::iter::once(p.id.clone()).chain(p.legacy_ids.iter().cloned()))
+        .collect();
     for dev in &deduped {
         if !known_ids.contains(&dev.id) {
             all_peripherals.push(battery_to_peripheral(dev));
@@ -774,6 +777,8 @@ fn merge_and_store(
 
     // `bt:{mac}` and `airpods:{pid}` are the same pair — Windows address and BLE model.
     collapse_legacy_airpods(&mut by_id, &mut live_ids);
+    // `logi:{pid}:{iface}:{idx}` и `logi:uid:{uid}` одного устройства — схлопываем в канонический UID.
+    collapse_legacy_logitech(&mut by_id, &mut live_ids);
 
     for device in by_id.values_mut() {
         if !live_ids.contains(&device.id) {
@@ -1009,6 +1014,62 @@ fn collapse_legacy_airpods(
         }
     }
     by_id.retain(|key, device| is_canonical_airpods_id(key) || !is_airpods_device(device));
+}
+
+fn is_canonical_logi_id(id: &str) -> bool {
+    id.starts_with("logi:uid:")
+}
+
+fn is_legacy_logi_id(id: &str) -> bool {
+    id.starts_with("logi:") && !is_canonical_logi_id(id)
+}
+
+fn collapse_legacy_logitech(
+    by_id: &mut HashMap<String, DeviceBattery>,
+    live_ids: &mut HashSet<String>,
+) {
+    let mut canonical_by_name: HashMap<String, Vec<String>> = HashMap::new();
+    for (id, dev) in by_id.iter() {
+        if is_canonical_logi_id(id) && dev.source == "logitech" {
+            canonical_by_name
+                .entry(dev.name.trim().to_ascii_lowercase())
+                .or_default()
+                .push(id.clone());
+        }
+    }
+    let mut to_remove = Vec::new();
+    let legacy_entries: Vec<(String, DeviceBattery)> = by_id
+        .iter()
+        .filter(|(id, dev)| is_legacy_logi_id(id) && dev.source == "logitech")
+        .map(|(id, dev)| (id.clone(), dev.clone()))
+        .collect();
+
+    for (legacy_id, old) in legacy_entries {
+        let key = old.name.trim().to_ascii_lowercase();
+        let Some(targets) = canonical_by_name.get(&key) else {
+            continue;
+        };
+        if targets.len() != 1 {
+            continue;
+        }
+        let target_id = &targets[0];
+        if let Some(slot) = by_id.get_mut(target_id) {
+            let legacy_live = live_ids.contains(&legacy_id) && !live_ids.contains(target_id);
+            if legacy_live {
+                slot.percent = old.percent.or(slot.percent);
+                slot.charging = old.charging;
+                slot.connected = true;
+                live_ids.insert(target_id.clone());
+            } else {
+                fill_unset(&mut slot.percent, old.percent);
+            }
+            to_remove.push(legacy_id);
+        }
+    }
+    for id in to_remove {
+        by_id.remove(&id);
+        live_ids.remove(&id);
+    }
 }
 
 fn persist_airpods_store(root: &Path, reading: &airpods::AirPodsReading) -> Result<(), String> {

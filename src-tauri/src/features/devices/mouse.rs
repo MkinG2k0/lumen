@@ -149,6 +149,14 @@ pub fn set_report_rate(
     Ok(())
 }
 
+/// Конвертирует процент чувствительности SmartShift (0..=100%, как в Logi Options+)
+/// в порог `auto_disengage` HID++ (8..=50 четверть-оборотов/с: меньше число = легче срывается в свободный ход).
+pub fn sensitivity_to_auto_disengage(sensitivity_pct: u8) -> u8 {
+    let pct = u16::from(sensitivity_pct.min(100));
+    let inverted = 100u16.saturating_sub(pct);
+    (8 + (inverted * 42 + 50) / 100) as u8
+}
+
 pub fn set_smart_shift(
     t: &dyn HidppTransport,
     dev_idx: u8,
@@ -160,13 +168,14 @@ pub fn set_smart_shift(
         SmartShiftMode::Ratchet => 2u8,
     };
     let auto_disengage = if cfg.enabled {
-        cfg.threshold.clamp(1, 254)
+        sensitivity_to_auto_disengage(cfg.threshold)
     } else {
         0xff
     };
     if let Some(feat) = table.index_of(FEAT_SMART_SHIFT_ENHANCED) {
         let torque = cfg.torque.clamp(1, 100);
-        t.request(dev_idx, feat, 0x01, &[mode_byte, auto_disengage, torque])?;
+        // В фиче 0x2111: 0x00 = getCapabilities, 0x01 = getRatchetControlMode, 0x02 = setRatchetControlMode.
+        t.request(dev_idx, feat, 0x02, &[mode_byte, auto_disengage, torque])?;
         return Ok(());
     }
     let feat = table
@@ -668,8 +677,8 @@ mod tests {
             &SmartShiftConfig {
                 enabled: true,
                 mode: SmartShiftMode::Ratchet,
-                threshold: 75,
-                torque: 83,
+                threshold: 83,
+                torque: 75,
             },
         )
         .unwrap();
@@ -704,7 +713,7 @@ mod tests {
         let calls = t.calls.borrow();
         assert_eq!(calls[0], (2, 1, 0x03, vec![0x00, 0x06, 0x40]));
         assert_eq!(calls[1], (2, 2, 0x02, vec![2]));
-        assert_eq!(calls[2], (2, 3, 0x01, vec![2, 75, 83]));
+        assert_eq!(calls[2], (2, 3, 0x02, vec![2, 15, 75]));
         assert_eq!(calls[3], (2, 4, 0x02, vec![0x02]));
         assert_eq!(calls[4], (2, 5, 0x02, vec![0x03, 45]));
         assert_eq!(calls[5], (2, 5, 0x04, vec![4]));

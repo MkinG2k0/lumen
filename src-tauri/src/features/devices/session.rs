@@ -990,8 +990,10 @@ impl SessionManager {
                     entry.info.telemetry.charging = false;
                     entry.info.telemetry.wireless_active = false;
                     if let Ok(mut g) = self.discovered.lock() {
-                        g.insert(slot_key, entry);
+                        g.insert(slot_key, entry.clone());
                     }
+                    // Сохраняем capabilities и legacy_ids даже когда беспроводная мышь спит.
+                    out.push(entry.info);
                 }
                 continue;
             }
@@ -1006,7 +1008,11 @@ impl SessionManager {
                 continue;
             };
             let (raw_name, raw_kind) = read_device_name(session, dev_idx, &table);
-            let fw_info = read_device_fw_info(session, dev_idx, &table);
+            let mut fw_info = read_device_fw_info(session, dev_idx, &table);
+            if fw_info.unit_id.is_none() {
+                thread::sleep(Duration::from_millis(30));
+                fw_info = read_device_fw_info(session, dev_idx, &table);
+            }
 
             let fallback_name = if ep.is_receiver {
                 "Logitech".to_string()
@@ -1344,7 +1350,10 @@ pub fn dedupe_peripherals(items: Vec<PeripheralInfo>) -> Vec<PeripheralInfo> {
         let key = item.id.clone();
         match by_key.get_mut(&key) {
             Some(existing) => {
-                if item.transport.priority() < existing.transport.priority() {
+                let item_better = (item.telemetry.connected && !existing.telemetry.connected)
+                    || (item.telemetry.connected == existing.telemetry.connected
+                        && item.transport.priority() < existing.transport.priority());
+                if item_better {
                     let mut merged_legacy = existing.legacy_ids.clone();
                     merged_legacy.extend(item.legacy_ids.drain(..));
                     merged_legacy.sort();
