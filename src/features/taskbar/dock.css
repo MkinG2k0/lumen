@@ -442,6 +442,14 @@ html.dock-win .dock.is-blur {
   justify-content: center;
 }
 
+.dock-mic {
+  color: var(--dock-ink, #f3f3f3);
+}
+
+.dock-mic.is-muted {
+  color: #e07a72;
+}
+
 .dock-ups {
   gap: 6px;
   padding: 0 8px;

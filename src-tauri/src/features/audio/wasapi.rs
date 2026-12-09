@@ -92,6 +92,38 @@ pub(super) fn render_devices() -> Result<Vec<AudioDevice>, String> {
     Ok(devices)
 }
 
+pub(super) fn capture_devices() -> Result<Vec<AudioDevice>, String> {
+    let enumerator = enumerator()?;
+    let default_id = unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications) }
+        .or_else(|_| unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) })
+        .ok()
+        .and_then(|device| device_id(&device));
+    let collection = unsafe { enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) }
+        .map_err(|err| err.to_string())?;
+    let count = unsafe { collection.GetCount() }.map_err(|err| err.to_string())?;
+    let mut devices = Vec::new();
+    for index in 0..count {
+        let Ok(device) = (unsafe { collection.Item(index) }) else {
+            continue;
+        };
+        let Some(id) = device_id(&device) else {
+            continue;
+        };
+        let name = device_name(&device);
+        devices.push(AudioDevice {
+            selected: default_id.as_deref() == Some(id.as_str()),
+            form: if device_form(&name) == "headphones" {
+                "headphones".to_string()
+            } else {
+                "mic".to_string()
+            },
+            name,
+            id,
+        });
+    }
+    Ok(devices)
+}
+
 pub(super) fn device_id(device: &IMMDevice) -> Option<String> {
     let ptr = unsafe { device.GetId() }.ok()?;
     Some(take_pwstr(ptr))
@@ -466,11 +498,20 @@ pub(super) fn read_snapshot(follow: bool) -> Result<AudioSnapshot, String> {
     let device = default_render().ok();
     let (master, master_muted) = device.as_ref().map(master_level).unwrap_or((0, false));
     let sessions = device.as_ref().map(sessions).unwrap_or_default();
+    let input_devices = capture_devices().unwrap_or_default();
+    let (mic_level, mic_muted) = default_capture()
+        .ok()
+        .as_ref()
+        .map(master_level)
+        .unwrap_or((0, false));
     Ok(AudioSnapshot {
         devices,
         sessions,
         master,
         master_muted,
+        input_devices,
+        mic_level,
+        mic_muted,
         follow_plug: follow,
     })
 }
@@ -582,10 +623,30 @@ fn find_capture_endpoint(hint: Option<&str>) -> Result<(String, IMMDevice), Stri
     Ok((name, dev))
 }
 
+pub(super) fn default_capture() -> Result<IMMDevice, String> {
+    let enumerator = enumerator()?;
+    unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications) }
+        .or_else(|_| unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) })
+        .map_err(|err| err.to_string())
+}
+
 pub(super) fn read_mic_state(hint: Option<&str>) -> Result<(String, u8, bool), String> {
     let (name, device) = find_capture_endpoint(hint)?;
     let (level, muted) = master_level(&device);
     Ok((name, level, muted))
+}
+
+pub(super) fn toggle_default_mic_mute() -> Result<(u8, bool), String> {
+    let device = default_capture()?;
+    let volume = endpoint_volume(&device)?;
+    let (level, muted) = master_level(&device);
+    let next_muted = !muted;
+    unsafe {
+        volume
+            .SetMute(next_muted, std::ptr::null())
+            .map_err(|err| err.to_string())?;
+    }
+    Ok((level, next_muted))
 }
 
 pub(super) fn write_mic_level(hint: Option<&str>, level: u8) -> Result<(), String> {

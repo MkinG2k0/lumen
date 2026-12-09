@@ -17,6 +17,7 @@ const ACTIONS: &[&str] = &[
     "panel.toggle",
     "clipboard.open",
     "audio.open",
+    "audio.mic_mute",
     "load.open",
     "devices.open",
     "ups.open",
@@ -439,6 +440,11 @@ pub fn dispatch(app: &AppHandle, action: &str) {
         "audio.open" => {
             if features.on("audio") {
                 window::toggle_audio(app);
+            }
+        }
+        "audio.mic_mute" => {
+            if features.on("audio") {
+                crate::features::audio::toggle_mic_hotkey(app);
             }
         }
         "translate.overlay" => screen::start_from_hotkey(app, screen::CaptureIntent::Overlay),

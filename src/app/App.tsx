@@ -158,6 +158,7 @@ export default function App() {
       <AudioScreen
         popup
         hotkey={resolveHotkey(prefs.hotkeys, "audio.open")}
+        micHotkey={resolveHotkey(prefs.hotkeys, "audio.mic_mute")}
         onHide={() => void api.hide()}
       />
     );

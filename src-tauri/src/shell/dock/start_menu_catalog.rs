@@ -2016,7 +2016,7 @@ fn load_or_seed_pins(root: &Path, apps: &[AppRecord]) -> Vec<StartMenuPin> {
     seeded
 }
 
-fn write_pins(root: &Path, pins: &[StartMenuPin]) -> Result<(), String> {
+pub(crate) fn write_pins(root: &Path, pins: &[StartMenuPin]) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(pins).map_err(|err| err.to_string())?;
     std::fs::write(pins_path(root), bytes).map_err(|err| err.to_string())
 }

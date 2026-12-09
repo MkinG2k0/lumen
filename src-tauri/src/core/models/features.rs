@@ -51,6 +51,20 @@ pub struct LoadHit {
     pub gpu_mem: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskStat {
+    pub mount: String,
+    pub name: String,
+    pub fs: String,
+    pub kind: String,
+    pub used: u64,
+    pub total: u64,
+    pub load: f32,
+    pub read_bps: u64,
+    pub write_bps: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineStats {
@@ -71,6 +85,11 @@ pub struct MachineStats {
     pub gpu_mem_used: u64,
     pub gpu_mem_total: u64,
     pub gpu_mhz: u64,
+    pub net_rx_bps: u64,
+    pub net_tx_bps: u64,
+    pub net_name: String,
+    pub net_ip: String,
+    pub disks: Vec<DiskStat>,
     pub uptime_secs: u64,
     pub node_mem: u64,
     pub node_top: Vec<LoadHit>,
@@ -98,6 +117,11 @@ impl MachineStats {
             gpu_mem_used: 0,
             gpu_mem_total: 0,
             gpu_mhz: 0,
+            net_rx_bps: 0,
+            net_tx_bps: 0,
+            net_name: String::new(),
+            net_ip: String::new(),
+            disks: Vec::new(),
             uptime_secs: 0,
             node_mem: 0,
             node_top: Vec::new(),

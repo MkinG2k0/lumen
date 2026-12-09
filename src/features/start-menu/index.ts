@@ -29,5 +29,10 @@ export {
 export { StartMenuPreview } from "./preview";
 export { flipKeyboardLayout, searchStartApps } from "./search";
 export { StartMenuCard } from "./start-menu-card";
-export { START_MENU_THEMES, deriveStartMenuThemeVars } from "./themes";
+export {
+  START_MENU_THEMES,
+  deriveStartMenuThemeVars,
+  readStoredStartMenuThemes,
+  writeStoredStartMenuThemes,
+} from "./themes";
 export { StartMenuScreen } from "./window";

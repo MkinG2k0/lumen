@@ -474,7 +474,28 @@ export function QuickFlyout({ seq }: { seq: number }) {
             </div>
 
             <FlyoutFooter className="flyout-quick-footer">
-              <span />
+              {state.micAvailable ? (
+                <button
+                  type="button"
+                  className={`flyout-mic-btn${state.micMuted ? " is-muted" : ""}`}
+                  aria-pressed={state.micMuted}
+                  title={state.micMuted ? "Включить микрофон" : "Выключить микрофон"}
+                  onClick={() => {
+                    const nextMuted = !state.micMuted;
+                    setState((cur) => {
+                      const updated = { ...cur, micMuted: nextMuted };
+                      setCachedQuick(updated);
+                      return updated;
+                    });
+                    void api.dockMicMute().then(applyState).catch(() => refreshMain());
+                  }}
+                >
+                  <QuickMicIcon muted={Boolean(state.micMuted)} />
+                  <span>{state.micMuted ? "Мик выкл" : "Мик вкл"}</span>
+                </button>
+              ) : (
+                <span />
+              )}
               <button
                 type="button"
                 className="flyout-gear-btn"
@@ -1154,4 +1175,16 @@ function AudioFormIcon({ form }: { form: string }) {
     );
   }
   return <SpeakerIcon level={80} muted={false} />;
+}
+
+function QuickMicIcon({ muted }: { muted: boolean }) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="5.75" y="2" width="4.5" height="7.2" rx="2.25" />
+      <path d="M3.3 7.5a4.7 4.7 0 0 0 9.4 0" />
+      <path d="M8 12.2v2" />
+      <path d="M5.75 14.2h4.5" />
+      {muted ? <path d="M2.5 2.5 13.5 13.5" strokeWidth="1.45" /> : null}
+    </svg>
+  );
 }

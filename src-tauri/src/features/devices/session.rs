@@ -17,14 +17,14 @@ use super::hidpp::{
     classify_report, derive_capabilities, encode_long_request, enrich_capabilities,
     enumerate_features, ping, read_battery, read_device_fw_info, read_device_name, FeatureTable,
     HidppError, HidppPacket, HidppTransport, BOLT_PIDS, LIGHTSPEED_PIDS, LOGITECH_VID,
-    RECEIVER_PIDS, SW_ID,
+    RECEIVER_PIDS, REPORT_SHORT, SW_ID,
 };
 use super::types::{
     DeviceCapabilities, PeripheralInfo, PeripheralKind, PeripheralTelemetry, TransportKind,
 };
 use super::{kind_from_name, DeviceBattery};
 
-const PING_TIMEOUT: Duration = Duration::from_millis(160);
+const PING_TIMEOUT: Duration = Duration::from_millis(260);
 const RPC_TIMEOUT: Duration = Duration::from_millis(600);
 const CENTURION_TIMEOUT: Duration = Duration::from_millis(800);
 
@@ -43,6 +43,9 @@ pub enum HidppEvent {
         connected: bool,
         #[allow(dead_code)]
         payload: [u8; 4],
+    },
+    DeviceReady {
+        device_id: String,
     },
 }
 
@@ -140,11 +143,21 @@ impl HidppSession {
         let alive = Arc::new(AtomicBool::new(true));
         let alive_worker = Arc::clone(&alive);
         let ep_key = info.key.clone();
+        let is_receiver = info.is_receiver;
 
         let join = thread::Builder::new()
             .name(format!("lumen-hidpp-{:04x}", info.pid))
             .spawn(move || {
-                hidpp_worker(ep_key, long, short, very_long, cmd_rx, alive_worker, listeners);
+                hidpp_worker(
+                    ep_key,
+                    is_receiver,
+                    long,
+                    short,
+                    very_long,
+                    cmd_rx,
+                    alive_worker,
+                    listeners,
+                );
             })
             .map_err(|e| HidppError::Io(e.to_string()))?;
 
@@ -271,8 +284,82 @@ fn drain_hid_nonblocking(
     }
 }
 
+fn enable_receiver_notifications(
+    endpoint_key: &str,
+    short: &HidDevice,
+    listeners: &Arc<Mutex<Vec<HidppEventListener>>>,
+) {
+    // HID++ 1.0 GET_REGISTER 0x00 (Enable HID++ Reporting) на ресивере (dev_idx = 0xff),
+    // чтобы получать мгновенные события 0x41 при выходе мыши из сна или смене Easy-Switch.
+    let get_req = [REPORT_SHORT, 0xff, 0x81, 0x00, 0x00, 0x00, 0x00];
+    if short.write(&get_req).is_err() {
+        return;
+    }
+
+    let mut rx = [0u8; 64];
+    let deadline = Instant::now() + Duration::from_millis(80);
+    let mut current: Option<[u8; 3]> = None;
+    while Instant::now() < deadline {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as i32;
+        match short.read_timeout(&mut rx, left.clamp(1, 20)) {
+            Ok(n) if n > 0 => {
+                if n >= 7
+                    && rx[0] == REPORT_SHORT
+                    && rx[1] == 0xff
+                    && rx[2] == 0x81
+                    && rx[3] == 0x00
+                {
+                    current = Some([rx[4], rx[5], rx[6]]);
+                    break;
+                }
+                if n >= 6
+                    && rx[0] == REPORT_SHORT
+                    && rx[1] == 0xff
+                    && rx[2] == 0x8f
+                    && rx[3] == 0x81
+                {
+                    return;
+                }
+                dispatch_hidpp_event(endpoint_key, classify_report(&rx[..n]), listeners);
+            }
+            Ok(_) => {}
+            Err(_) => return,
+        }
+    }
+
+    let Some([r0, r1, r2]) = current else {
+        return;
+    };
+    if (r1 & 0x01) != 0 {
+        return;
+    }
+    let set_req = [REPORT_SHORT, 0xff, 0x80, 0x00, r0, r1 | 0x01, r2];
+    if short.write(&set_req).is_ok() {
+        let ack_deadline = Instant::now() + Duration::from_millis(40);
+        while Instant::now() < ack_deadline {
+            match short.read_timeout(&mut rx, 10) {
+                Ok(n) if n > 0 => {
+                    if n >= 4
+                        && rx[0] == REPORT_SHORT
+                        && rx[1] == 0xff
+                        && matches!(rx[2], 0x80 | 0x8f)
+                    {
+                        break;
+                    }
+                    dispatch_hidpp_event(endpoint_key, classify_report(&rx[..n]), listeners);
+                }
+                _ => break,
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn hidpp_worker(
     endpoint_key: String,
+    is_receiver: bool,
     long: HidDevice,
     short: Option<HidDevice>,
     very_long: Option<HidDevice>,
@@ -280,6 +367,12 @@ fn hidpp_worker(
     alive: Arc<AtomicBool>,
     listeners: Arc<Mutex<Vec<HidppEventListener>>>,
 ) {
+    if is_receiver {
+        if let Some(s) = &short {
+            enable_receiver_notifications(&endpoint_key, s, &listeners);
+        }
+    }
+
     let mut rx = [0u8; 64];
 
     'outer: loop {
@@ -766,25 +859,62 @@ impl SessionManager {
         &self,
         device_id: &str,
     ) -> Option<(Arc<HidppSession>, u8, FeatureTable, PeripheralInfo)> {
-        let entry = {
+        let matches: Vec<CachedHidppDevice> = {
             let guard = self.discovered.lock().ok()?;
             guard
                 .values()
-                .find(|d| {
+                .filter(|d| {
                     d.info.id == device_id
                         || d.info.legacy_ids.iter().any(|legacy| legacy == device_id)
                 })
-                .cloned()?
+                .cloned()
+                .collect()
         };
-        let ep_key = entry.info.endpoint_key.as_ref()?;
+        if matches.is_empty() {
+            return None;
+        }
+        let sessions = self.hidpp_sessions.lock().ok()?;
+        let resolved: Vec<(Arc<HidppSession>, CachedHidppDevice)> = matches
+            .into_iter()
+            .filter_map(|entry| {
+                let ep_key = entry.info.endpoint_key.as_ref()?;
+                let session = sessions.get(ep_key).cloned()?;
+                Some((session, entry))
+            })
+            .collect();
+        let best_idx = select_best_hidpp_index(
+            resolved
+                .iter()
+                .map(|(session, entry)| (&entry.info, session.is_alive())),
+        )?;
+        let (session, entry) = resolved.into_iter().nth(best_idx)?;
         let dev_idx = entry.info.device_index?;
+        Some((session, dev_idx, entry.table, entry.info))
+    }
+
+    pub fn probe_hidpp_slot(&self, endpoint_key: &str, dev_idx: u8) -> Option<PeripheralInfo> {
         let session = self
             .hidpp_sessions
             .lock()
             .ok()?
-            .get(ep_key)
+            .get(endpoint_key)
             .cloned()?;
-        Some((session, dev_idx, entry.table, entry.info))
+        let (info, ready_id) = self.poll_hidpp_slot(&session, dev_idx);
+        if let Some(device_id) = ready_id {
+            self.emit_device_ready(&device_id);
+        }
+        info
+    }
+
+    fn emit_device_ready(&self, device_id: &str) {
+        let event = HidppEvent::DeviceReady {
+            device_id: device_id.to_string(),
+        };
+        if let Ok(guard) = self.listeners.lock() {
+            for cb in guard.iter() {
+                cb(&event);
+            }
+        }
     }
 
     pub fn lookup_hidpp_by_slot(
@@ -980,120 +1110,167 @@ impl SessionManager {
         };
 
         let mut out = Vec::new();
+        let mut ready_ids = Vec::new();
         for dev_idx in indices {
-            let slot_key = format!("{}|{dev_idx:02x}", ep.key);
-            let cached = self
-                .discovered
-                .lock()
-                .ok()
-                .and_then(|g| g.get(&slot_key).cloned());
-
-            if let Some(mut entry) = cached {
-                if let Some((pct, charging, status, mv)) =
-                    read_battery(session, dev_idx, &entry.table)
-                {
-                    entry.info.telemetry.percent = Some(pct);
-                    entry.info.telemetry.charging = charging;
-                    entry.info.telemetry.charging_status = status;
-                    entry.info.telemetry.voltage_mv = mv;
-                    entry.info.telemetry.connected = true;
-                    entry.info.telemetry.wireless_active = true;
-                    if let Ok(mut g) = self.discovered.lock() {
-                        g.insert(slot_key, entry.clone());
-                    }
-                    out.push(entry.info);
-                } else {
-                    entry.info.telemetry.connected = false;
-                    entry.info.telemetry.charging = false;
-                    entry.info.telemetry.wireless_active = false;
-                    if let Ok(mut g) = self.discovered.lock() {
-                        g.insert(slot_key, entry.clone());
-                    }
-                    // Сохраняем capabilities и legacy_ids даже когда беспроводная мышь спит.
-                    out.push(entry.info);
-                }
-                continue;
+            let (info, ready_id) = self.poll_hidpp_slot(session, dev_idx);
+            if let Some(info) = info {
+                out.push(info);
             }
-
-            let Ok((major, minor)) = ping(session, dev_idx) else {
-                continue;
-            };
-            let Ok(table) = enumerate_features(session, dev_idx) else {
-                continue;
-            };
-            let Some((pct, charging, status, mv)) = read_battery(session, dev_idx, &table) else {
-                continue;
-            };
-            let (raw_name, raw_kind) = read_device_name(session, dev_idx, &table);
-            let mut fw_info = read_device_fw_info(session, dev_idx, &table);
-            if fw_info.unit_id.is_none() {
-                thread::sleep(Duration::from_millis(30));
-                fw_info = read_device_fw_info(session, dev_idx, &table);
+            if let Some(device_id) = ready_id {
+                ready_ids.push(device_id);
             }
-
-            let fallback_name = if ep.is_receiver {
-                "Logitech".to_string()
-            } else if ep.product.is_empty() {
-                "Logitech".to_string()
-            } else {
-                ep.product.clone()
-            };
-            let name = raw_name.unwrap_or(fallback_name);
-            let kind = raw_kind.unwrap_or_else(|| PeripheralKind::from_str_kind(kind_from_name(&name)));
-
-            let mut capabilities = derive_capabilities(kind, &table);
-            enrich_capabilities(session, dev_idx, &table, &mut capabilities);
-
-            let legacy_id = format!("logi:{:04x}:{}:{:02x}", ep.pid, ep.iface, dev_idx);
-            let id = match &fw_info.unit_id {
-                Some(uid) => format!("logi:uid:{uid}"),
-                None => legacy_id.clone(),
-            };
-            let legacy_ids = if id != legacy_id {
-                vec![legacy_id]
-            } else {
-                Vec::new()
-            };
-
-            let info = PeripheralInfo {
-                id,
-                legacy_ids,
-                name,
-                vendor_id: Some(LOGITECH_VID),
-                product_id: Some(ep.pid),
-                model_id: fw_info.model_id,
-                unit_id: fw_info.unit_id,
-                firmware: fw_info.firmware,
-                kind,
-                transport: ep.transport,
-                device_index: Some(dev_idx),
-                endpoint_key: Some(ep.key.clone()),
-                protocol_version: Some(format!("{major}.{minor}")),
-                features: table.records().to_vec(),
-                capabilities,
-                telemetry: PeripheralTelemetry {
-                    percent: Some(pct),
-                    charging,
-                    charging_status: status,
-                    voltage_mv: mv,
-                    connected: true,
-                    wireless_active: true,
-                    left_percent: None,
-                    right_percent: None,
-                    case_percent: None,
-                },
-            };
-
-            let cached_entry = CachedHidppDevice {
-                info: info.clone(),
-                table,
-            };
-            if let Ok(mut g) = self.discovered.lock() {
-                g.insert(slot_key, cached_entry);
-            }
-            out.push(info);
+        }
+        for device_id in ready_ids {
+            self.emit_device_ready(&device_id);
         }
         out
+    }
+
+    fn poll_hidpp_slot(
+        &self,
+        session: &HidppSession,
+        dev_idx: u8,
+    ) -> (Option<PeripheralInfo>, Option<String>) {
+        let ep = &session.info;
+        let slot_key = format!("{}|{dev_idx:02x}", ep.key);
+        let cached = self
+            .discovered
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&slot_key).cloned());
+
+        if let Some(mut entry) = cached {
+            let was_connected = entry.info.telemetry.connected;
+            if let Some((pct, charging, status, mv)) =
+                read_battery(session, dev_idx, &entry.table)
+            {
+                if entry.info.unit_id.is_none() {
+                    let fw_info = read_device_fw_info(session, dev_idx, &entry.table);
+                    if let Some(uid) = fw_info.unit_id {
+                        let old_id = entry.info.id.clone();
+                        let next_id = format!("logi:uid:{uid}");
+                        if old_id != next_id && !entry.info.legacy_ids.contains(&old_id) {
+                            entry.info.legacy_ids.push(old_id);
+                        }
+                        entry.info.id = next_id;
+                        entry.info.unit_id = Some(uid);
+                        entry.info.model_id = fw_info.model_id.or(entry.info.model_id);
+                        entry.info.firmware = fw_info.firmware.or(entry.info.firmware);
+                    }
+                }
+                if entry.info.name == "Logitech" {
+                    let (raw_name, raw_kind) = read_device_name(session, dev_idx, &entry.table);
+                    if let Some(name) = raw_name {
+                        entry.info.name = name;
+                    }
+                    if let Some(kind) = raw_kind {
+                        entry.info.kind = kind;
+                    }
+                }
+                entry.info.telemetry.percent = Some(pct);
+                entry.info.telemetry.charging = charging;
+                entry.info.telemetry.charging_status = status;
+                entry.info.telemetry.voltage_mv = mv;
+                entry.info.telemetry.connected = true;
+                entry.info.telemetry.wireless_active = true;
+                if let Ok(mut g) = self.discovered.lock() {
+                    g.insert(slot_key, entry.clone());
+                }
+                let ready = (!was_connected).then(|| entry.info.id.clone());
+                return (Some(entry.info), ready);
+            } else {
+                entry.info.telemetry.connected = false;
+                entry.info.telemetry.charging = false;
+                entry.info.telemetry.wireless_active = false;
+                if let Ok(mut g) = self.discovered.lock() {
+                    g.insert(slot_key, entry.clone());
+                }
+                // Сохраняем capabilities и legacy_ids даже когда беспроводная мышь спит.
+                return (Some(entry.info), None);
+            }
+        }
+
+        let Ok((major, minor)) = ping(session, dev_idx) else {
+            return (None, None);
+        };
+        let Ok(table) = enumerate_features(session, dev_idx) else {
+            return (None, None);
+        };
+        let battery = read_battery(session, dev_idx, &table).or_else(|| {
+            thread::sleep(Duration::from_millis(30));
+            read_battery(session, dev_idx, &table)
+        });
+        let Some((pct, charging, status, mv)) = battery else {
+            return (None, None);
+        };
+        let (raw_name, raw_kind) = read_device_name(session, dev_idx, &table);
+        let mut fw_info = read_device_fw_info(session, dev_idx, &table);
+        if fw_info.unit_id.is_none() {
+            thread::sleep(Duration::from_millis(30));
+            fw_info = read_device_fw_info(session, dev_idx, &table);
+        }
+
+        let fallback_name = if ep.is_receiver {
+            "Logitech".to_string()
+        } else if ep.product.is_empty() {
+            "Logitech".to_string()
+        } else {
+            ep.product.clone()
+        };
+        let name = raw_name.unwrap_or(fallback_name);
+        let kind = raw_kind.unwrap_or_else(|| PeripheralKind::from_str_kind(kind_from_name(&name)));
+
+        let mut capabilities = derive_capabilities(kind, &table);
+        enrich_capabilities(session, dev_idx, &table, &mut capabilities);
+
+        let legacy_id = format!("logi:{:04x}:{}:{:02x}", ep.pid, ep.iface, dev_idx);
+        let id = match &fw_info.unit_id {
+            Some(uid) => format!("logi:uid:{uid}"),
+            None => legacy_id.clone(),
+        };
+        let legacy_ids = if id != legacy_id {
+            vec![legacy_id]
+        } else {
+            Vec::new()
+        };
+
+        let info = PeripheralInfo {
+            id: id.clone(),
+            legacy_ids,
+            name,
+            vendor_id: Some(LOGITECH_VID),
+            product_id: Some(ep.pid),
+            model_id: fw_info.model_id,
+            unit_id: fw_info.unit_id,
+            firmware: fw_info.firmware,
+            kind,
+            transport: ep.transport,
+            device_index: Some(dev_idx),
+            endpoint_key: Some(ep.key.clone()),
+            protocol_version: Some(format!("{major}.{minor}")),
+            features: table.records().to_vec(),
+            capabilities,
+            telemetry: PeripheralTelemetry {
+                percent: Some(pct),
+                charging,
+                charging_status: status,
+                voltage_mv: mv,
+                connected: true,
+                wireless_active: true,
+                left_percent: None,
+                right_percent: None,
+                case_percent: None,
+            },
+        };
+
+        let cached_entry = CachedHidppDevice {
+            info: info.clone(),
+            table,
+        };
+        if let Ok(mut g) = self.discovered.lock() {
+            g.insert(slot_key, cached_entry);
+        }
+        (Some(info), Some(id))
     }
 
     fn poll_centurion_endpoint(&self, session: &CenturionSession) -> Option<PeripheralInfo> {
@@ -1361,6 +1538,15 @@ pub fn peripheral_to_battery(info: &PeripheralInfo) -> DeviceBattery {
     }
 }
 
+fn select_best_hidpp_index<'a>(
+    candidates: impl Iterator<Item = (&'a PeripheralInfo, bool)>,
+) -> Option<usize> {
+    candidates
+        .enumerate()
+        .min_by_key(|(_, (info, alive))| (!*alive, !info.telemetry.connected, info.transport.priority()))
+        .map(|(idx, _)| idx)
+}
+
 pub fn dedupe_peripherals(items: Vec<PeripheralInfo>) -> Vec<PeripheralInfo> {
     let mut by_key: HashMap<String, PeripheralInfo> = HashMap::new();
     for mut item in items {
@@ -1450,5 +1636,58 @@ mod tests {
             deduped[0].legacy_ids,
             vec!["logi:b042:0:00".to_string(), "logi:c548:2:01".to_string()]
         );
+    }
+
+    #[test]
+    fn select_best_hidpp_prefers_alive_and_connected_over_disconnected_or_dead() {
+        let disconnected_bolt = PeripheralInfo {
+            id: "logi:uid:aabbccdd".into(),
+            legacy_ids: vec![],
+            name: "MX Master 4".into(),
+            vendor_id: Some(0x046d),
+            product_id: Some(0xc548),
+            model_id: None,
+            unit_id: Some("aabbccdd".into()),
+            firmware: None,
+            kind: PeripheralKind::Mouse,
+            transport: TransportKind::HidppBolt,
+            device_index: Some(1),
+            endpoint_key: Some("bolt".into()),
+            protocol_version: None,
+            features: Vec::new(),
+            capabilities: DeviceCapabilities::default(),
+            telemetry: PeripheralTelemetry {
+                connected: false,
+                ..PeripheralTelemetry::default()
+            },
+        };
+        let connected_ble = PeripheralInfo {
+            product_id: Some(0xb042),
+            transport: TransportKind::HidppBle,
+            device_index: Some(0),
+            endpoint_key: Some("ble".into()),
+            telemetry: PeripheralTelemetry {
+                connected: true,
+                ..PeripheralTelemetry::default()
+            },
+            ..disconnected_bolt.clone()
+        };
+        let dead_bolt = PeripheralInfo {
+            telemetry: PeripheralTelemetry {
+                connected: true,
+                ..PeripheralTelemetry::default()
+            },
+            ..disconnected_bolt.clone()
+        };
+
+        let idx = select_best_hidpp_index(
+            [
+                (&disconnected_bolt, true),
+                (&dead_bolt, false),
+                (&connected_ble, true),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(idx, Some(2));
     }
 }

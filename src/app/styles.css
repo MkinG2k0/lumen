@@ -204,27 +204,28 @@ html[data-theme="liquid-glass"] {
 
 html[data-theme="windows"] {
   color-scheme: dark;
+  accent-color: #60cdff;
   --color-void: #191919;
   --color-panel: #202020;
   --color-raised: #272727;
   --color-surface: #2b2b2b;
   --color-ink: #ffffff;
-  --color-muted: rgba(255, 255, 255, 0.74);
-  --color-faint: rgba(255, 255, 255, 0.50);
-  --color-line: rgba(255, 255, 255, 0.085);
+  --color-muted: rgba(255, 255, 255, 0.78);
+  --color-faint: rgba(255, 255, 255, 0.6);
+  --color-line: rgba(255, 255, 255, 0.06);
   --color-signal: #60cdff;
   --color-warn: #ff99a4;
   --color-warn-soft: #ffb3bc;
   --color-mid: #fce100;
-  --color-meter: rgba(255, 255, 255, 0.12);
+  --color-meter: rgba(255, 255, 255, 0.14);
   --color-meter-fill: #60cdff;
-  --color-glyph: rgba(255, 255, 255, 0.055);
-  --color-glyph-edge: rgba(255, 255, 255, 0.10);
-  --color-soft-btn: rgba(255, 255, 255, 0.075);
-  --color-hover: rgba(255, 255, 255, 0.065);
-  --color-hover-strong: rgba(255, 255, 255, 0.105);
-  --color-sheen: rgba(255, 255, 255, 0.03);
-  --color-selection: rgba(96, 205, 255, 0.32);
+  --color-glyph: #2a2a2a;
+  --color-glyph-edge: rgba(255, 255, 255, 0.085);
+  --color-soft-btn: #2f2f2f;
+  --color-hover: rgba(255, 255, 255, 0.06);
+  --color-hover-strong: rgba(255, 255, 255, 0.09);
+  --color-sheen: transparent;
+  --color-selection: rgba(96, 205, 255, 0.3);
 }
 
 html,
@@ -970,7 +971,7 @@ html[data-theme="liquid-glass"] ::-webkit-scrollbar-thumb:hover {
 }
 
 /* ==========================================================================
-   Theme: Windows 11 Dark (Fluent Design / Mica & Acrylic)
+   Theme: Windows 11 Dark (Fluent Design / Mica & Settings)
    ========================================================================== */
 
 html[data-theme="windows"] body {
@@ -978,98 +979,202 @@ html[data-theme="windows"] body {
 }
 
 html.preview[data-theme="windows"] body {
-  background:
-    radial-gradient(760px 440px at 20% 0%, rgba(96, 205, 255, 0.14), transparent 60%),
-    #141414;
+  background: #141414;
 }
 
 html[data-theme="windows"] .lumen-shell {
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  background:
-    radial-gradient(100% 50% at 0% 0%, rgba(96, 205, 255, 0.06), transparent 55%),
-    #202020;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 20px 48px rgba(0, 0, 0, 0.55);
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #202020;
+  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.56);
 }
 
 html[data-theme="windows"] .lumen-header {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-bottom: none;
+}
+
+html[data-theme="windows"] .lumen-header button,
+html[data-theme="windows"] .lumen-header a {
+  border-radius: 5px;
 }
 
 html[data-theme="windows"] .lumen-card,
+html[data-theme="windows"] section[class*="rounded-[14px]"][class*="border"],
+html[data-theme="windows"] article[class*="rounded-[14px]"][class*="border"],
+html[data-theme="windows"] div[class*="rounded-[14px]"][class*="border"],
 html[data-theme="windows"] section[class*="bg-surface"][class*="border-line"],
 html[data-theme="windows"] div[class*="bg-surface"][class*="border-line"] {
-  border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.075);
-  border-top-color: rgba(255, 255, 255, 0.115);
-  background: rgba(255, 255, 255, 0.052);
-  box-shadow:
-    0 2px 6px rgba(0, 0, 0, 0.2),
-    0 0 1px rgba(0, 0, 0, 0.28);
+  border-radius: 6px;
+  box-shadow: none;
 }
 
-html[data-theme="windows"] .lumen-card:hover {
-  border-color: rgba(255, 255, 255, 0.11);
-  border-top-color: rgba(255, 255, 255, 0.15);
+html[data-theme="windows"] .lumen-card,
+html[data-theme="windows"] section[class*="border-line"][class*="--color-surface"],
+html[data-theme="windows"] article[class*="border-line"][class*="--color-surface"],
+html[data-theme="windows"] div[class*="border-line"][class*="--color-surface"],
+html[data-theme="windows"] section[class*="bg-surface"][class*="border-line"],
+html[data-theme="windows"] div[class*="bg-surface"][class*="border-line"] {
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  background: #2b2b2b;
+}
+
+html[data-theme="windows"] button.lumen-card:hover,
+html[data-theme="windows"] .lumen-card[role="button"]:hover,
+html[data-theme="windows"] article[role="button"]:hover,
+html[data-theme="windows"] section[class*="cursor-pointer"][class*="border-line"]:hover {
+  background: #323232;
+  border-color: rgba(255, 255, 255, 0.075);
+}
+
+html[data-theme="windows"] .lumen-card > button,
+html[data-theme="windows"] .lumen-card label[class*="rounded-xl"] {
+  border-radius: 5px;
+}
+
+html[data-theme="windows"] .lumen-card > button:hover {
+  background: rgba(255, 255, 255, 0.055);
+}
+
+html[data-theme="windows"] .lumen-card [class*="rounded-xl"] {
+  border-radius: 5px;
+}
+
+html[data-theme="windows"] .lumen-card [class*="bg-surface"][class*="border-line"]:not([aria-pressed="true"]) {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.075);
+}
+
+html[data-theme="windows"] .lumen-card [class*="bg-surface"][class*="border-line"][aria-pressed="true"] {
+  background: rgba(255, 255, 255, 0.065);
+}
+
+html[data-theme="windows"] #root > div[class*="bg-panel"][class*="rounded-xl"] {
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 html[data-theme="windows"] .lumen-btn {
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-top-color: rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.065);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  border-top-color: rgba(255, 255, 255, 0.11);
+  background: #323232;
+  box-shadow: none;
 }
 
 html[data-theme="windows"] .lumen-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.095);
-  border-color: rgba(255, 255, 255, 0.12);
-  border-top-color: rgba(255, 255, 255, 0.18);
+  background: #3a3a3a;
+  border-color: rgba(255, 255, 255, 0.1);
+  border-top-color: rgba(255, 255, 255, 0.14);
+}
+
+html[data-theme="windows"] .lumen-btn:active:not(:disabled) {
+  background: #2a2a2a;
+  color: rgba(255, 255, 255, 0.78);
 }
 
 html[data-theme="windows"] .lumen-input,
 html[data-theme="windows"] input[type="text"],
 html[data-theme="windows"] input[type="password"],
 html[data-theme="windows"] input[type="search"],
+html[data-theme="windows"] input[type="number"],
+html[data-theme="windows"] input[type="url"],
 html[data-theme="windows"] textarea {
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-bottom: 1.5px solid rgba(255, 255, 255, 0.45);
-  background: rgba(255, 255, 255, 0.055);
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  border-bottom: 1.5px solid rgba(255, 255, 255, 0.48);
+  background: #2b2b2b;
 }
 
 html[data-theme="windows"] .lumen-input:focus,
 html[data-theme="windows"] input[type="text"]:focus,
 html[data-theme="windows"] input[type="password"]:focus,
 html[data-theme="windows"] input[type="search"]:focus,
+html[data-theme="windows"] input[type="number"]:focus,
+html[data-theme="windows"] input[type="url"]:focus,
 html[data-theme="windows"] textarea:focus {
   border-color: rgba(255, 255, 255, 0.09);
   border-bottom: 2px solid #60cdff;
-  background: rgba(26, 26, 26, 0.9);
+  background: #1f1f1f;
+}
+
+html[data-theme="windows"] input[type="search"],
+html[data-theme="windows"] input[aria-label="Команда"],
+html[data-theme="windows"] input[aria-label="Поиск по буферу"],
+html[data-theme="windows"] input[aria-label="Поиск расширений"] {
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom-color: rgba(255, 255, 255, 0.12);
+  background: #2d2d2d;
+  padding-inline: 14px;
+}
+
+html[data-theme="windows"] input[type="search"]:hover,
+html[data-theme="windows"] input[aria-label="Команда"]:hover,
+html[data-theme="windows"] input[aria-label="Поиск по буферу"]:hover,
+html[data-theme="windows"] input[aria-label="Поиск расширений"]:hover {
+  background: #323232;
+}
+
+html[data-theme="windows"] input[type="search"]:focus,
+html[data-theme="windows"] input[aria-label="Команда"]:focus,
+html[data-theme="windows"] input[aria-label="Поиск по буферу"]:focus,
+html[data-theme="windows"] input[aria-label="Поиск расширений"]:focus {
+  border-color: rgba(96, 205, 255, 0.55);
+  border-bottom: 1px solid rgba(96, 205, 255, 0.75);
+  background: #252525;
+}
+
+html[data-theme="windows"] .lumen-cmd-row {
+  position: relative;
+  border-radius: 5px;
+  padding-left: 12px;
+}
+
+html[data-theme="windows"] .lumen-cmd-row:hover {
+  background: rgba(255, 255, 255, 0.045);
+}
+
+html[data-theme="windows"] .lumen-cmd-row[aria-selected="true"] {
+  background: rgba(255, 255, 255, 0.065);
+}
+
+html[data-theme="windows"] .lumen-cmd-row[aria-selected="true"]:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+html[data-theme="windows"] .lumen-cmd-row[aria-selected="true"]::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  width: 3px;
+  height: 16px;
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: #60cdff;
 }
 
 html[data-theme="windows"] .lumen-nav {
   padding: 6px 8px;
-  gap: 2px;
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
-  background: #1a1a1a;
+  gap: 3px;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  background: #202020;
 }
 
 html[data-theme="windows"] .lumen-nav-btn {
-  border-radius: 6px;
+  border-radius: 5px;
+  color: rgba(255, 255, 255, 0.72);
   transition: background-color 140ms ease, color 140ms ease;
 }
 
 html[data-theme="windows"] .lumen-nav-btn:hover {
-  background: rgba(255, 255, 255, 0.065);
+  background: rgba(255, 255, 255, 0.055);
   color: #ffffff;
 }
 
 html[data-theme="windows"] .lumen-nav-btn[aria-current="page"] {
-  background: rgba(255, 255, 255, 0.075);
-  color: #60cdff;
+  background: rgba(255, 255, 255, 0.065);
+  color: #ffffff;
 }
 
 html[data-theme="windows"] .lumen-nav-btn[aria-current="page"]::after {
@@ -1085,14 +1190,33 @@ html[data-theme="windows"] .lumen-nav-btn[aria-current="page"]::after {
 }
 
 html[data-theme="windows"] .lumen-footer {
-  border-top-color: rgba(255, 255, 255, 0.07);
-  background: #181818;
+  border-top-color: rgba(255, 255, 255, 0.055);
+  background: #202020;
 }
 
 html[data-theme="windows"] .lumen-menu,
 html[data-theme="windows"] [popover].confirm-popover {
   border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.085);
   background: #2c2c2c;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+}
+
+html[data-theme="windows"] [role="dialog"].modal-enter {
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  background: #242424;
+  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.58);
+}
+
+html[data-theme="windows"] [role="status"][class*="rounded-[15px]"] {
+  border-radius: 8px;
+}
+
+html[data-theme="windows"] ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+html[data-theme="windows"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.36);
 }

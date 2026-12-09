@@ -395,3 +395,13 @@ export function EyeOffIcon() {
     </Glyph>
   );
 }
+
+export function OpenIcon() {
+  return (
+    <Glyph>
+      <path d="M14 4h6v6" />
+      <path d="M10 14 20 4" />
+      <path d="M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5" />
+    </Glyph>
+  );
+}

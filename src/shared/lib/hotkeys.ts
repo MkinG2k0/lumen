@@ -5,6 +5,7 @@ export type HotkeyActionId =
   | "panel.toggle"
   | "clipboard.open"
   | "audio.open"
+  | "audio.mic_mute"
   | "load.open"
   | "devices.open"
   | "ups.open"
@@ -41,6 +42,7 @@ export const DEFAULT_HOTKEYS: Record<HotkeyActionId, string> = {
   "panel.toggle": "alt+x",
   "clipboard.open": "alt+v",
   "audio.open": "alt+a",
+  "audio.mic_mute": "",
   "load.open": "",
   "devices.open": "",
   "ups.open": "",
@@ -69,6 +71,7 @@ export const DEFAULT_HOTKEYS: Record<HotkeyActionId, string> = {
 
 const SLOT_LABEL: Record<string, string> = {
   "clipboard.open": "Быстрый вызов (попап)",
+  "audio.mic_mute": "Микрофон (вкл / выкл)",
   "translate.open": "Открыть перевод",
   "translate.overlay": "Область на экране",
   "translate.copy": "Копия OCR",
@@ -86,6 +89,7 @@ const ACTION_LABELS: Record<HotkeyActionId, string> = {
   "panel.toggle": "Панель (скрыть/показать)",
   "clipboard.open": "Буфер",
   "audio.open": "Аудио",
+  "audio.mic_mute": "Аудио · микрофон",
   "load.open": "Нагрузка",
   "devices.open": "Устройства",
   "ups.open": "ИБП",

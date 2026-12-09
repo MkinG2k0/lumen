@@ -32,8 +32,8 @@ use windows::Win32::System::Registry::{
 
 use super::win32::{com_init, volume_state};
 use crate::features::audio::{
-    dock_audio_devices, dock_set_master_muted, dock_set_master_volume, dock_set_output_device,
-    AudioDevice,
+    dock_audio_devices, dock_mic_state, dock_set_master_muted, dock_set_master_volume,
+    dock_set_output_device, dock_toggle_mic_mute, AudioDevice,
 };
 use crate::features::devices::bluetooth::{self, BtNode};
 
@@ -56,6 +56,9 @@ pub struct DockQuickState {
     pub volume: u8,
     pub muted: bool,
     pub output_name: String,
+    pub mic_available: bool,
+    pub mic_volume: u8,
+    pub mic_muted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -634,6 +637,7 @@ fn quick_state_sync() -> DockQuickState {
     let (bt_available, bt_enabled, bt_label) = bt_status();
     let night_light = night_light_state();
     let (volume, muted) = volume_state();
+    let (mic_available, mic_volume, mic_muted) = dock_mic_state();
     let output_name = dock_audio_devices()
         .ok()
         .and_then(|list| list.into_iter().find(|d| d.selected).map(|d| d.name))
@@ -649,6 +653,9 @@ fn quick_state_sync() -> DockQuickState {
         volume,
         muted,
         output_name,
+        mic_available,
+        mic_volume,
+        mic_muted,
     }
 }
 
@@ -1115,6 +1122,15 @@ pub async fn dock_audio_select(app: AppHandle, id: String) -> Result<DockQuickSt
     off_ui(move || {
         dock_set_output_device(&id)?;
         let _ = app.emit("audio-changed", ());
+        Ok(quick_state_sync())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn dock_mic_mute(app: AppHandle) -> Result<DockQuickState, String> {
+    off_ui(move || {
+        dock_toggle_mic_mute(&app)?;
         Ok(quick_state_sync())
     })
     .await

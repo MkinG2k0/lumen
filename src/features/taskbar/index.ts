@@ -22,7 +22,12 @@ export {
   type DockTray,
   type ToolsPlace,
 } from "./model";
-export { deriveDockThemeVars, DOCK_THEMES } from "./themes";
+export {
+  deriveDockThemeVars,
+  DOCK_THEMES,
+  readStoredDockThemes,
+  writeStoredDockThemes,
+} from "./themes";
 export { DockFlyoutScreen } from "./flyout/screen";
 export { TaskbarView } from "./view";
 export { DockScreen } from "./window";

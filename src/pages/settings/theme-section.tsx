@@ -31,7 +31,7 @@ const THEME_SWATCHES: Record<UiTheme, [string, string, string, string]> = {
   plum: ["#110e17", "#f2eef9", "#2e263d", "#c4b5fd"],
   chalk: ["#f4f4f5", "#18181b", "#d4d4d8", "#3f4a3c"],
   "liquid-glass": ["#131a26", "#f5f9ff", "#5c708a", "#7dd3fc"],
-  windows: ["#202020", "#f3f3f3", "#383838", "#60cdff"],
+  windows: ["#202020", "#ffffff", "#2b2b2b", "#60cdff"],
 };
 
 const DEFAULT_CUSTOM_COLORS: CustomThemeColors = {

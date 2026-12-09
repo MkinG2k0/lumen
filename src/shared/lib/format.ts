@@ -10,6 +10,12 @@ export function formatBytes(value: number): string {
   return `${size.toFixed(digits)} ${units[index]}`;
 }
 
+export function formatRate(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return "0 КБ/с";
+  if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} Б/с`;
+  return `${formatBytes(bytesPerSec)}/с`;
+}
+
 export function ago(ms: number): string {
   const minutes = Math.floor(Math.max(0, Date.now() - ms) / 60000);
   if (minutes < 1) return "только что";

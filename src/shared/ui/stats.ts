@@ -21,6 +21,11 @@ export const emptyStats: MachineStats = {
   gpuMemUsed: 0,
   gpuMemTotal: 0,
   gpuMhz: 0,
+  netRxBps: 0,
+  netTxBps: 0,
+  netName: "",
+  netIp: "",
+  disks: [],
   uptimeSecs: 0,
   nodeMem: 0,
   nodeTop: [],
@@ -43,6 +48,21 @@ function hitsSame(a: MachineStats["cpuTop"], b: MachineStats["cpuTop"]) {
   );
 }
 
+function disksSame(a: NonNullable<MachineStats["disks"]>, b: NonNullable<MachineStats["disks"]>) {
+  return (
+    a.length === b.length &&
+    a.every(
+      (disk, index) =>
+        disk.mount === b[index]?.mount &&
+        disk.used === b[index]?.used &&
+        disk.total === b[index]?.total &&
+        (disk.load ?? 0) === (b[index]?.load ?? 0) &&
+        (disk.readBps ?? 0) === (b[index]?.readBps ?? 0) &&
+        (disk.writeBps ?? 0) === (b[index]?.writeBps ?? 0),
+    )
+  );
+}
+
 export function statsNearlySame(a: MachineStats, b: MachineStats) {
   return (
     a.cpu === b.cpu &&
@@ -57,6 +77,11 @@ export function statsNearlySame(a: MachineStats, b: MachineStats) {
     a.gpuWatts === b.gpuWatts &&
     a.gpuMemUsed === b.gpuMemUsed &&
     a.gpuMhz === b.gpuMhz &&
+    (a.netRxBps ?? 0) === (b.netRxBps ?? 0) &&
+    (a.netTxBps ?? 0) === (b.netTxBps ?? 0) &&
+    (a.netName ?? "") === (b.netName ?? "") &&
+    (a.netIp ?? "") === (b.netIp ?? "") &&
+    disksSame(a.disks ?? [], b.disks ?? []) &&
     a.uptimeSecs === b.uptimeSecs &&
     a.gpuName === b.gpuName &&
     a.cores.length === b.cores.length &&

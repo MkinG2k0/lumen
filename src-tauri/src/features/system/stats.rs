@@ -1,13 +1,15 @@
+use std::collections::HashSet;
 use std::mem::size_of;
+use std::net::IpAddr;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{DiskKind, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::core::models::MachineStats;
+use crate::core::models::{DiskStat, MachineStats};
 use crate::core::state::{guard, AppState, StatsState};
-use crate::features::system::sensors::Sensors;
+use crate::features::system::sensors::{drive_instance, Sensors};
 use crate::features::system::tops;
 
 const PROCESSOR_PERFORMANCE: u32 = 8;
@@ -37,6 +39,11 @@ pub fn spawn(app: AppHandle) {
     thread::spawn(move || {
         let mut system = System::new();
         let mut sensors = Sensors::open();
+        let mut networks = Networks::new_with_refreshed_list();
+        let mut disks = Disks::new_with_refreshed_list();
+        let mut cached_disks = collect_disks(&disks);
+        let mut disk_tick = 0u8;
+        let mut net_tick_at = Instant::now();
         let mut cpu_name = String::new();
         let mut previous = if crate::core::catalog::enabled(&app, "load") {
             system.refresh_memory();
@@ -48,10 +55,22 @@ pub fn spawn(app: AppHandle) {
         loop {
             thread::sleep(Duration::from_millis(1500));
             if !crate::core::catalog::enabled(&app, "load") {
+                net_tick_at = Instant::now();
                 continue;
             }
             system.refresh_memory();
             system.refresh_cpu_frequency();
+            networks.refresh(true);
+            let elapsed_secs = net_tick_at.elapsed().as_secs_f64().max(0.2);
+            net_tick_at = Instant::now();
+            let (net_rx_bps, net_tx_bps, net_name, net_ip) = collect_network(&networks, elapsed_secs);
+
+            disk_tick = disk_tick.wrapping_add(1);
+            if disk_tick >= 5 {
+                disk_tick = 0;
+                disks.refresh(true);
+                cached_disks = collect_disks(&disks);
+            }
             if cpu_name.is_empty() {
                 cpu_name = system
                     .cpus()
@@ -77,6 +96,22 @@ pub fn spawn(app: AppHandle) {
                 .max()
                 .unwrap_or(0);
             let gpu = sensors.gpu();
+            let mounts: Vec<String> = cached_disks.iter().map(|d| d.mount.clone()).collect();
+            let disk_io = sensors.disk_io(&mounts);
+            let disks_with_io: Vec<DiskStat> = cached_disks
+                .iter()
+                .map(|d| {
+                    let io = drive_instance(&d.mount)
+                        .and_then(|key| disk_io.get(&key).copied())
+                        .unwrap_or_default();
+                    DiskStat {
+                        load: io.load,
+                        read_bps: io.read_bps,
+                        write_bps: io.write_bps,
+                        ..d.clone()
+                    }
+                })
+                .collect();
             system.refresh_processes_specifics(ProcessesToUpdate::All, true, proc_kind());
             let gpu_procs = sensors.gpu_processes();
             let tops = tops::collect(&mut system, &gpu_procs);
@@ -97,6 +132,11 @@ pub fn spawn(app: AppHandle) {
                 gpu_mem_used: gpu.mem_used,
                 gpu_mem_total: gpu.mem_total,
                 gpu_mhz: gpu.mhz,
+                net_rx_bps,
+                net_tx_bps,
+                net_name,
+                net_ip,
+                disks: disks_with_io,
                 uptime_secs: System::uptime(),
                 node_mem: tops.node_mem,
                 node_top: tops.node_top,
@@ -329,4 +369,99 @@ pub fn snapshot(app: &AppHandle) -> Option<MachineStats> {
     }
     app.try_state::<StatsState>()
         .map(|state| guard(&state.stats).clone())
+}
+
+fn is_virtual_or_loopback(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("loopback")
+        || lower.contains("pseudo")
+        || lower.contains("vethernet")
+        || lower.contains("teredo")
+        || lower.contains("isatap")
+}
+
+fn pick_ipv4(ips: &[sysinfo::IpNetwork]) -> Option<String> {
+    for net in ips {
+        if let IpAddr::V4(v4) = net.addr {
+            if !v4.is_loopback() && !v4.is_link_local() {
+                return Some(v4.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn collect_network(networks: &Networks, elapsed_secs: f64) -> (u64, u64, String, String) {
+    let mut rx_sum = 0u64;
+    let mut tx_sum = 0u64;
+    let mut best_score = 0u64;
+    let mut best_name = String::new();
+    let mut best_ip = String::new();
+
+    for (name, data) in networks {
+        if is_virtual_or_loopback(name) {
+            continue;
+        }
+        let rx = data.received();
+        let tx = data.transmitted();
+        let ip = pick_ipv4(data.ip_networks());
+        if ip.is_none() && rx == 0 && tx == 0 && data.total_received() == 0 {
+            continue;
+        }
+        rx_sum = rx_sum.saturating_add(rx);
+        tx_sum = tx_sum.saturating_add(tx);
+        let score = rx
+            .saturating_add(tx)
+            .saturating_mul(1000)
+            .saturating_add(if ip.is_some() { 1 } else { 0 })
+            .saturating_add(data.total_received().min(999));
+        if score >= best_score {
+            best_score = score;
+            best_name = name.clone();
+            if let Some(v4) = ip {
+                best_ip = v4;
+            }
+        }
+    }
+
+    let rx_bps = ((rx_sum as f64) / elapsed_secs).round().max(0.0) as u64;
+    let tx_bps = ((tx_sum as f64) / elapsed_secs).round().max(0.0) as u64;
+    (rx_bps, tx_bps, best_name, best_ip)
+}
+
+fn collect_disks(disks: &Disks) -> Vec<DiskStat> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for disk in disks {
+        let total = disk.total_space();
+        if total == 0 {
+            continue;
+        }
+        let mount = disk.mount_point().to_string_lossy().to_string();
+        if mount.is_empty() || !seen.insert(mount.clone()) {
+            continue;
+        }
+        let avail = disk.available_space();
+        let used = total.saturating_sub(avail);
+        let name = disk.name().to_string_lossy().trim().to_string();
+        let fs = disk.file_system().to_string_lossy().trim().to_string();
+        let kind = match disk.kind() {
+            DiskKind::SSD => "SSD".to_string(),
+            DiskKind::HDD => "HDD".to_string(),
+            _ => String::new(),
+        };
+        out.push(DiskStat {
+            mount,
+            name,
+            fs,
+            kind,
+            used,
+            total,
+            load: 0.0,
+            read_bps: 0,
+            write_bps: 0,
+        });
+    }
+    out.sort_by(|a, b| a.mount.cmp(&b.mount));
+    out
 }

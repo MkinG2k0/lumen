@@ -23,12 +23,19 @@ use super::gestures::{
     LowBatteryTracker, RadialMenuState, ThumbWheelState,
 };
 use super::hidpp::{
-    FeatureTable, FEAT_BATTERY_STATUS, FEAT_FORCE_SENSING_BUTTON, FEAT_HAPTICS, FEAT_HIRES_WHEEL,
-    FEAT_MOUSE_BUTTON_SPY, FEAT_ONBOARD_PROFILES, FEAT_REPROG_CONTROLS_V4, FEAT_UNIFIED_BATTERY,
+    FeatureTable, HidppError, HidppTransport, FEAT_ADJUSTABLE_DPI, FEAT_BATTERY_STATUS,
+    FEAT_EXTENDED_ADJUSTABLE_DPI, FEAT_EXTENDED_REPORT_RATE, FEAT_FORCE_SENSING_BUTTON,
+    FEAT_HAPTICS, FEAT_HIRES_WHEEL, FEAT_MOUSE_BUTTON_SPY, FEAT_ONBOARD_PROFILES,
+    FEAT_REPORT_RATE, FEAT_REPROG_CONTROLS_V4, FEAT_SMART_SHIFT, FEAT_SMART_SHIFT_ENHANCED,
+    FEAT_THUMB_WHEEL, FEAT_UNIFIED_BATTERY,
 };
 use super::mouse;
 use super::radial_overlay::{self, RadialOverlaySpec};
 use super::session::{self, HidppEvent, HidppSession};
+
+const FAST_RETRY_DELAY: Duration = Duration::from_millis(600);
+const MAX_FAST_RETRIES: u8 = 4;
+const DRIFT_CHECK_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HapticEventKind {
@@ -38,9 +45,12 @@ pub enum HapticEventKind {
 
 enum RuntimeMsg {
     Hidpp(HidppEvent),
-    ReloadConfig(PeripheralsConfig),
-    ApplyDevice(String),
+    ReloadConfig {
+        cfg: PeripheralsConfig,
+        only_device: Option<String>,
+    },
     ApplyAll,
+    SyncConnected,
     TriggerEventHaptic(HapticEventKind),
     BatteryTelemetry {
         device_id: String,
@@ -88,18 +98,13 @@ pub fn start(app: AppHandle, root: PathBuf) {
     *guard = Some(RuntimeSlot { tx, join });
 }
 
-pub fn reload_config(cfg: PeripheralsConfig) {
+pub fn apply_saved_device_config(cfg: PeripheralsConfig, device_id: &str) {
     if let Ok(guard) = slot().lock() {
         if let Some(rt) = guard.as_ref() {
-            let _ = rt.tx.send(RuntimeMsg::ReloadConfig(cfg));
-        }
-    }
-}
-
-pub fn apply_device(device_id: &str) {
-    if let Ok(guard) = slot().lock() {
-        if let Some(rt) = guard.as_ref() {
-            let _ = rt.tx.send(RuntimeMsg::ApplyDevice(device_id.to_string()));
+            let _ = rt.tx.send(RuntimeMsg::ReloadConfig {
+                cfg,
+                only_device: Some(device_id.to_string()),
+            });
         }
     }
 }
@@ -108,6 +113,14 @@ pub fn apply_all() {
     if let Ok(guard) = slot().lock() {
         if let Some(rt) = guard.as_ref() {
             let _ = rt.tx.send(RuntimeMsg::ApplyAll);
+        }
+    }
+}
+
+pub fn sync_connected() {
+    if let Ok(guard) = slot().lock() {
+        if let Some(rt) = guard.as_ref() {
+            let _ = rt.tx.send(RuntimeMsg::SyncConnected);
         }
     }
 }
@@ -181,6 +194,11 @@ struct DeviceRuntimeState {
     spy_active: bool,
     was_onboard_mode: Option<bool>,
     last_profile_id: Option<String>,
+    hardware_synced: bool,
+    applied_endpoint_key: Option<String>,
+    applied_dev_idx: Option<u8>,
+    last_sync_at: Option<Instant>,
+    pending_retry_attempts: u8,
 }
 
 struct RuntimeState {
@@ -188,6 +206,7 @@ struct RuntimeState {
     cfg: PeripheralsConfig,
     actions: ActionRunner,
     per_device: HashMap<String, DeviceRuntimeState>,
+    pending_retries: HashMap<String, Instant>,
     cached_exe: Option<String>,
     cached_exe_ms: u64,
 }
@@ -199,8 +218,61 @@ impl RuntimeState {
             app,
             cfg,
             per_device: HashMap::new(),
+            pending_retries: HashMap::new(),
             cached_exe: None,
             cached_exe_ms: 0,
+        }
+    }
+
+    fn reset_transient_state(state: &mut DeviceRuntimeState) {
+        state.buttons.clear();
+        state.gestures.reset();
+        if state.radial.is_active() {
+            state.radial.reset();
+            radial_overlay::hide();
+        }
+        state.gshift = false;
+        state.gshift_cid = None;
+        state.dpi_shift_cid = None;
+        state.saved_dpi = None;
+        state.wheel_rem = 0;
+    }
+
+    fn schedule_retry(&mut self, device_id: &str) {
+        let state = self.per_device.entry(device_id.to_string()).or_default();
+        if state.pending_retry_attempts < MAX_FAST_RETRIES {
+            state.pending_retry_attempts += 1;
+            self.pending_retries
+                .insert(device_id.to_string(), Instant::now() + FAST_RETRY_DELAY);
+        }
+    }
+
+    fn clear_retry(&mut self, device_id: &str) {
+        self.pending_retries.remove(device_id);
+        if let Some(state) = self.per_device.get_mut(device_id) {
+            state.pending_retry_attempts = 0;
+        }
+    }
+
+    fn next_retry_wait(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.pending_retries
+            .values()
+            .map(|due| due.saturating_duration_since(now))
+            .min()
+    }
+
+    fn flush_due_retries(&mut self) {
+        let now = Instant::now();
+        let due: Vec<String> = self
+            .pending_retries
+            .iter()
+            .filter(|(_, at)| **at <= now)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            self.pending_retries.remove(&id);
+            self.apply_device(&id);
         }
     }
 
@@ -242,6 +314,93 @@ impl RuntimeState {
         }
     }
 
+    fn sync_connected(&mut self) {
+        let ids: Vec<String> = session::manager()
+            .cached_peripherals()
+            .into_iter()
+            .filter(|p| p.telemetry.connected)
+            .map(|p| p.id)
+            .collect();
+        for id in ids {
+            self.sync_device(&id);
+        }
+    }
+
+    fn sync_device(&mut self, device_id: &str) {
+        let Some((session, dev_idx, table, info)) = session::manager().lookup_hidpp(device_id) else {
+            return;
+        };
+        if !session.is_alive() || !info.telemetry.connected {
+            return;
+        }
+        let active_exe = self.active_exe();
+        let Some(dev_cfg) = self
+            .find_device_config(&info.id, &info.legacy_ids)
+            .cloned()
+        else {
+            if let Some(state) = self.per_device.get_mut(&info.id) {
+                if state.last_profile_id.is_some()
+                    || state.hardware_synced
+                    || !state.diverted_cids.is_empty()
+                    || state.thumb_diverted
+                    || state.wheel_diverted
+                    || state.spy_active
+                {
+                    restore_device(&*session, dev_idx, &table, state);
+                }
+            }
+            self.clear_retry(&info.id);
+            return;
+        };
+
+        if !dev_cfg.enabled {
+            if let Some(state) = self.per_device.get_mut(&info.id) {
+                if state.last_profile_id.is_some()
+                    || state.hardware_synced
+                    || !state.diverted_cids.is_empty()
+                    || state.thumb_diverted
+                    || state.wheel_diverted
+                    || state.spy_active
+                {
+                    restore_device(&*session, dev_idx, &table, state);
+                }
+            }
+            self.clear_retry(&info.id);
+            return;
+        }
+
+        let Some(profile) = resolve_profile(&dev_cfg, active_exe.as_deref()).cloned() else {
+            return;
+        };
+        let dev_state = self.per_device.entry(info.id.clone()).or_default();
+        if !hardware_needs_reapply(
+            &*session,
+            dev_idx,
+            &table,
+            &profile,
+            dev_state,
+            info.endpoint_key.as_deref(),
+        ) {
+            return;
+        }
+
+        crate::core::debug::event(format!("mouse resync {} ({})", info.name, info.id));
+        if dev_state.last_profile_id.as_deref() != Some(profile.id.as_str())
+            && dev_state.radial.is_active()
+        {
+            dev_state.radial.reset();
+            radial_overlay::hide();
+        }
+        let synced = apply_profile_hardware(&*session, dev_idx, &table, &profile, dev_state);
+        dev_state.applied_endpoint_key = info.endpoint_key.clone();
+        dev_state.applied_dev_idx = Some(dev_idx);
+        if synced {
+            self.clear_retry(&info.id);
+        } else {
+            self.schedule_retry(&info.id);
+        }
+    }
+
     fn apply_device(&mut self, device_id: &str) {
         let Some((session, dev_idx, table, info)) = session::manager().lookup_hidpp(device_id) else {
             return;
@@ -252,46 +411,55 @@ impl RuntimeState {
             .cloned()
         else {
             if let Some(state) = self.per_device.get_mut(&info.id) {
-                restore_device(&session, dev_idx, &table, state);
+                restore_device(&*session, dev_idx, &table, state);
             }
+            self.clear_retry(&info.id);
             return;
         };
 
         let dev_state = self.per_device.entry(info.id.clone()).or_default();
         if !dev_cfg.enabled {
-            restore_device(&session, dev_idx, &table, dev_state);
+            restore_device(&*session, dev_idx, &table, dev_state);
+            self.clear_retry(&info.id);
             return;
         }
 
-        let Some(profile) = resolve_profile(&dev_cfg, active_exe.as_deref()) else {
+        let Some(profile) = resolve_profile(&dev_cfg, active_exe.as_deref()).cloned() else {
             return;
         };
-        apply_profile_hardware(&session, dev_idx, &table, profile, dev_state);
+        let synced = apply_profile_hardware(&*session, dev_idx, &table, &profile, dev_state);
+        dev_state.applied_endpoint_key = info.endpoint_key.clone();
+        dev_state.applied_dev_idx = Some(dev_idx);
+        crate::core::debug::event(format!(
+            "mouse apply {} ({}) synced={}",
+            info.name, info.id, synced
+        ));
+        if synced {
+            self.clear_retry(&info.id);
+        } else {
+            self.schedule_retry(&info.id);
+        }
     }
 
     fn handle_event(&mut self, ev: HidppEvent) {
         match ev {
+            HidppEvent::DeviceReady { device_id } => {
+                self.apply_device(&device_id);
+            }
             HidppEvent::ReceiverConnection {
                 endpoint_key,
                 dev_idx,
                 connected: true,
                 ..
             } => {
-                if let Some((_session, _table, info)) =
-                    session::manager().lookup_hidpp_by_slot(&endpoint_key, dev_idx)
-                {
+                let resolved = session::manager()
+                    .lookup_hidpp_by_slot(&endpoint_key, dev_idx)
+                    .map(|(_, _, info)| info)
+                    .or_else(|| session::manager().probe_hidpp_slot(&endpoint_key, dev_idx));
+                if let Some(info) = resolved {
                     if let Some(state) = self.per_device.get_mut(&info.id) {
-                        state.buttons.clear();
-                        state.gestures.reset();
-                        if state.radial.is_active() {
-                            state.radial.reset();
-                            radial_overlay::hide();
-                        }
-                        state.gshift = false;
-                        state.gshift_cid = None;
-                        state.dpi_shift_cid = None;
-                        state.saved_dpi = None;
-                        state.wheel_rem = 0;
+                        Self::reset_transient_state(state);
+                        state.hardware_synced = false;
                     }
                     thread::sleep(Duration::from_millis(150));
                     self.apply_device(&info.id);
@@ -306,18 +474,11 @@ impl RuntimeState {
                 if let Some((_session, _table, info)) =
                     session::manager().lookup_hidpp_by_slot(&endpoint_key, dev_idx)
                 {
+                    self.clear_retry(&info.id);
                     if let Some(state) = self.per_device.get_mut(&info.id) {
-                        state.buttons.clear();
-                        state.gestures.reset();
-                        if state.radial.is_active() {
-                            state.radial.reset();
-                            radial_overlay::hide();
-                        }
-                        state.gshift = false;
-                        state.gshift_cid = None;
-                        state.dpi_shift_cid = None;
-                        state.saved_dpi = None;
-                        state.wheel_rem = 0;
+                        Self::reset_transient_state(state);
+                        state.hardware_synced = false;
+                        state.last_profile_id = None;
                     }
                 }
             }
@@ -354,8 +515,16 @@ impl RuntimeState {
                         dev_state.radial.reset();
                         radial_overlay::hide();
                     }
-                    apply_profile_hardware(&session, dev_idx, &table, &profile, dev_state);
+                    let synced =
+                        apply_profile_hardware(&*session, dev_idx, &table, &profile, dev_state);
+                    dev_state.applied_endpoint_key = info.endpoint_key.clone();
+                    dev_state.applied_dev_idx = Some(dev_idx);
+                    if !synced {
+                        self.schedule_retry(&info.id);
+                    }
                 }
+
+                let dev_state = self.per_device.entry(info.id.clone()).or_default();
 
                 if table.index_of(FEAT_REPROG_CONTROLS_V4) == Some(feat_idx) {
                     match event_id {
@@ -614,10 +783,11 @@ impl RuntimeState {
 
     fn restore_all(&mut self) {
         radial_overlay::hide();
+        self.pending_retries.clear();
         let entries: Vec<(String, DeviceRuntimeState)> = self.per_device.drain().collect();
         for (id, mut state) in entries {
             if let Some((session, dev_idx, table, _info)) = session::manager().lookup_hidpp(&id) {
-                restore_device(&session, dev_idx, &table, &mut state);
+                restore_device(&*session, dev_idx, &table, &mut state);
             }
         }
     }
@@ -625,15 +795,33 @@ impl RuntimeState {
 
 fn runtime_loop(app: AppHandle, initial_cfg: PeripheralsConfig, rx: mpsc::Receiver<RuntimeMsg>) {
     let mut state = RuntimeState::new(app, initial_cfg);
-    while let Ok(msg) = rx.recv() {
+    loop {
+        let next_msg = match state.next_retry_wait() {
+            Some(wait) => match rx.recv_timeout(wait) {
+                Ok(msg) => Some(msg),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    state.flush_due_retries();
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => None,
+            },
+            None => rx.recv().ok(),
+        };
+        let Some(msg) = next_msg else {
+            break;
+        };
         match msg {
             RuntimeMsg::Hidpp(ev) => state.handle_event(ev),
-            RuntimeMsg::ReloadConfig(next) => {
-                state.cfg = next;
-                state.apply_all();
+            RuntimeMsg::ReloadConfig { cfg, only_device } => {
+                state.cfg = cfg;
+                if let Some(id) = only_device {
+                    state.apply_device(&id);
+                } else {
+                    state.apply_all();
+                }
             }
-            RuntimeMsg::ApplyDevice(id) => state.apply_device(&id),
             RuntimeMsg::ApplyAll => state.apply_all(),
+            RuntimeMsg::SyncConnected => state.sync_connected(),
             RuntimeMsg::TriggerEventHaptic(kind) => state.handle_event_haptic(kind),
             RuntimeMsg::BatteryTelemetry {
                 device_id,
@@ -646,6 +834,7 @@ fn runtime_loop(app: AppHandle, initial_cfg: PeripheralsConfig, rx: mpsc::Receiv
                 break;
             }
         }
+        state.flush_due_retries();
     }
     state.actions.stop();
 }
@@ -676,128 +865,201 @@ fn action_needs_raw_xy(spec: &ActionSpec) -> bool {
     )
 }
 
+fn is_transient_hidpp_error(err: &HidppError) -> bool {
+    matches!(
+        err,
+        HidppError::Timeout
+            | HidppError::Io(_)
+            | HidppError::Disconnected
+            | HidppError::Hidpp10Error(_)
+            | HidppError::Protocol(0x05 | 0x09)
+    )
+}
+
+fn track_hw(all_ok: &mut bool, res: Result<(), HidppError>) {
+    if let Err(err) = res {
+        if is_transient_hidpp_error(&err) {
+            *all_ok = false;
+        }
+    }
+}
+
+fn desired_diverted_cids(profile: &MouseProfile) -> Vec<(u16, bool)> {
+    let mut desired = Vec::new();
+    for b in &profile.buttons {
+        let need = action_needs_divert(&b.normal)
+            || b.gshift.as_ref().is_some_and(action_needs_divert);
+        if need {
+            let raw = action_needs_raw_xy(&b.normal)
+                || b.gshift.as_ref().is_some_and(action_needs_raw_xy);
+            desired.push((b.cid, raw));
+        }
+    }
+    desired
+}
+
 fn apply_profile_hardware(
-    session: &HidppSession,
+    transport: &dyn HidppTransport,
     dev_idx: u8,
     table: &FeatureTable,
     profile: &MouseProfile,
     dev_state: &mut DeviceRuntimeState,
-) {
+) -> bool {
+    let mut all_ok = true;
+
     if profile.onboard_mode == Some(true) && table.has(FEAT_ONBOARD_PROFILES) {
         for &(cid, _) in &dev_state.diverted_cids {
-            let _ = mouse::set_cid_reporting(session, dev_idx, table, cid, false, false);
+            track_hw(
+                &mut all_ok,
+                mouse::set_cid_reporting(transport, dev_idx, table, cid, false, false),
+            );
         }
         dev_state.diverted_cids.clear();
         if dev_state.spy_active {
-            let _ = mouse::set_button_mapping(session, dev_idx, table, &[1, 2, 3, 4, 5, 6]);
-            let _ = mouse::stop_button_spy(session, dev_idx, table);
+            track_hw(
+                &mut all_ok,
+                mouse::set_button_mapping(transport, dev_idx, table, &[1, 2, 3, 4, 5, 6]),
+            );
+            track_hw(&mut all_ok, mouse::stop_button_spy(transport, dev_idx, table));
             dev_state.spy_active = false;
         }
         dev_state.was_onboard_mode = None;
-        let _ = mouse::set_onboard_mode(session, dev_idx, table, true);
+        track_hw(
+            &mut all_ok,
+            mouse::set_onboard_mode(transport, dev_idx, table, true),
+        );
+        dev_state.hardware_synced = all_ok;
         dev_state.last_profile_id = Some(profile.id.clone());
-        return;
+        dev_state.last_sync_at = Some(Instant::now());
+        return all_ok;
     }
 
     if let Some(dpi) = &profile.dpi {
-        if dpi.active_dpi > 0 {
-            let _ = mouse::set_dpi(session, dev_idx, table, dpi.active_dpi);
+        if dpi.active_dpi > 0 && (table.has(FEAT_EXTENDED_ADJUSTABLE_DPI) || table.has(FEAT_ADJUSTABLE_DPI)) {
+            track_hw(&mut all_ok, mouse::set_dpi(transport, dev_idx, table, dpi.active_dpi));
         }
     }
     if let Some(rate) = profile.report_rate {
-        let _ = mouse::set_report_rate(session, dev_idx, table, rate);
+        if table.has(FEAT_EXTENDED_REPORT_RATE) || table.has(FEAT_REPORT_RATE) {
+            track_hw(&mut all_ok, mouse::set_report_rate(transport, dev_idx, table, rate));
+        }
     }
     if let Some(ss) = &profile.smart_shift {
-        let _ = mouse::set_smart_shift(session, dev_idx, table, ss);
+        if table.has(FEAT_SMART_SHIFT_ENHANCED) || table.has(FEAT_SMART_SHIFT) {
+            track_hw(&mut all_ok, mouse::set_smart_shift(transport, dev_idx, table, ss));
+        }
     }
     if let Some(hr) = &profile.hi_res_wheel {
-        if hr.hires && dev_state.wheel_multiplier == 0 {
-            dev_state.wheel_multiplier = mouse::get_hires_wheel_multiplier(session, dev_idx, table);
-        }
-        if mouse::set_hires_wheel(session, dev_idx, table, hr).is_ok() {
-            dev_state.wheel_diverted = hr.hires;
-            if !hr.hires {
-                dev_state.wheel_rem = 0;
+        if table.has(FEAT_HIRES_WHEEL) {
+            if hr.hires && dev_state.wheel_multiplier == 0 {
+                dev_state.wheel_multiplier =
+                    mouse::get_hires_wheel_multiplier(transport, dev_idx, table);
+            }
+            match mouse::set_hires_wheel(transport, dev_idx, table, hr) {
+                Ok(()) => {
+                    dev_state.wheel_diverted = hr.hires;
+                    if !hr.hires {
+                        dev_state.wheel_rem = 0;
+                    }
+                }
+                Err(err) => track_hw(&mut all_ok, Err(err)),
             }
         }
-    } else if dev_state.wheel_diverted {
-        let _ = mouse::set_hires_wheel(
-            session,
+    } else if dev_state.wheel_diverted && table.has(FEAT_HIRES_WHEEL) {
+        match mouse::set_hires_wheel(
+            transport,
             dev_idx,
             table,
             &super::config::HiResWheelConfig {
                 hires: false,
                 invert: false,
             },
-        );
-        dev_state.wheel_diverted = false;
-        dev_state.wheel_rem = 0;
+        ) {
+            Ok(()) => {
+                dev_state.wheel_diverted = false;
+                dev_state.wheel_rem = 0;
+            }
+            Err(err) => track_hw(&mut all_ok, Err(err)),
+        }
     }
     if let Some(hap) = &profile.haptics {
-        let _ = mouse::set_haptics(session, dev_idx, table, hap);
+        if table.has(FEAT_HAPTICS) {
+            track_hw(&mut all_ok, mouse::set_haptics(transport, dev_idx, table, hap));
+        }
     }
 
     if table.has(FEAT_FORCE_SENSING_BUTTON) {
         if let Some(force) = profile.force_threshold {
             if dev_state.original_force.is_none() {
                 dev_state.original_force =
-                    mouse::get_button_force(session, dev_idx, table, 0).ok();
+                    mouse::get_button_force(transport, dev_idx, table, 0).ok();
             }
-            let _ = mouse::set_button_force(session, dev_idx, table, 0, force);
+            track_hw(
+                &mut all_ok,
+                mouse::set_button_force(transport, dev_idx, table, 0, force),
+            );
         } else if let Some(orig) = dev_state.original_force.take() {
-            let _ = mouse::set_button_force(session, dev_idx, table, 0, orig);
+            track_hw(
+                &mut all_ok,
+                mouse::set_button_force(transport, dev_idx, table, 0, orig),
+            );
         }
     }
 
     if let Some(onboard) = profile.onboard_mode {
         if table.has(FEAT_ONBOARD_PROFILES) {
-            let _ = mouse::set_onboard_mode(session, dev_idx, table, onboard);
+            track_hw(
+                &mut all_ok,
+                mouse::set_onboard_mode(transport, dev_idx, table, onboard),
+            );
         }
     }
 
-    match &profile.thumb_wheel {
-        None | Some(ThumbWheelMode::Native) => {
-            if dev_state.thumb_diverted {
-                let _ = mouse::set_thumb_wheel(session, dev_idx, table, false, false);
-                dev_state.thumb_diverted = false;
+    if table.has(FEAT_THUMB_WHEEL) {
+        match &profile.thumb_wheel {
+            None | Some(ThumbWheelMode::Native) => {
+                if dev_state.thumb_diverted {
+                    match mouse::set_thumb_wheel(transport, dev_idx, table, false, false) {
+                        Ok(()) => dev_state.thumb_diverted = false,
+                        Err(err) => track_hw(&mut all_ok, Err(err)),
+                    }
+                }
             }
-        }
-        Some(ThumbWheelMode::HorizontalScroll { invert }) => {
-            let _ = mouse::set_thumb_wheel(session, dev_idx, table, false, *invert);
-            dev_state.thumb_diverted = false;
-        }
-        Some(
-            ThumbWheelMode::Volume { .. }
-            | ThumbWheelMode::Tabs { .. }
-            | ThumbWheelMode::Custom { .. },
-        ) => {
-            // При divert инверсию применяем только в софте, иначе железо + софт дают двойную инверсию.
-            if mouse::set_thumb_wheel(session, dev_idx, table, true, false).is_ok() {
-                dev_state.thumb_diverted = true;
+            Some(ThumbWheelMode::HorizontalScroll { invert }) => {
+                match mouse::set_thumb_wheel(transport, dev_idx, table, false, *invert) {
+                    Ok(()) => dev_state.thumb_diverted = false,
+                    Err(err) => track_hw(&mut all_ok, Err(err)),
+                }
+            }
+            Some(
+                ThumbWheelMode::Volume { .. }
+                | ThumbWheelMode::Tabs { .. }
+                | ThumbWheelMode::Custom { .. },
+            ) => {
+                // При divert инверсию применяем только в софте, иначе железо + софт дают двойную инверсию.
+                match mouse::set_thumb_wheel(transport, dev_idx, table, true, false) {
+                    Ok(()) => dev_state.thumb_diverted = true,
+                    Err(err) => track_hw(&mut all_ok, Err(err)),
+                }
             }
         }
     }
 
     if table.has(FEAT_REPROG_CONTROLS_V4) {
-        let mut desired: Vec<(u16, bool)> = Vec::new();
-        for b in &profile.buttons {
-            let need = action_needs_divert(&b.normal)
-                || b.gshift.as_ref().is_some_and(action_needs_divert);
-            if need {
-                let raw = action_needs_raw_xy(&b.normal)
-                    || b.gshift.as_ref().is_some_and(action_needs_raw_xy);
-                desired.push((b.cid, raw));
-            }
-        }
+        let desired = desired_diverted_cids(profile);
         for &(old_cid, _) in &dev_state.diverted_cids {
             if !desired.iter().any(|&(c, _)| c == old_cid) {
-                let _ = mouse::set_cid_reporting(session, dev_idx, table, old_cid, false, false);
+                track_hw(
+                    &mut all_ok,
+                    mouse::set_cid_reporting(transport, dev_idx, table, old_cid, false, false),
+                );
             }
         }
         let mut active = Vec::new();
         for &(cid, raw) in &desired {
-            if mouse::set_cid_reporting(session, dev_idx, table, cid, true, raw).is_ok() {
-                active.push((cid, raw));
+            match mouse::set_cid_reporting(transport, dev_idx, table, cid, true, raw) {
+                Ok(()) => active.push((cid, raw)),
+                Err(err) => track_hw(&mut all_ok, Err(err)),
             }
         }
         dev_state.diverted_cids = active;
@@ -826,48 +1088,139 @@ fn apply_profile_hardware(
             if table.has(FEAT_ONBOARD_PROFILES) {
                 if dev_state.was_onboard_mode.is_none() {
                     dev_state.was_onboard_mode =
-                        mouse::get_onboard_mode(session, dev_idx, table).ok();
+                        mouse::get_onboard_mode(transport, dev_idx, table).ok();
                 }
-                let _ = mouse::set_onboard_mode(session, dev_idx, table, false);
+                track_hw(
+                    &mut all_ok,
+                    mouse::set_onboard_mode(transport, dev_idx, table, false),
+                );
             }
-            if mouse::start_button_spy(session, dev_idx, table).is_ok() {
-                let _ = mouse::set_button_mapping(session, dev_idx, table, &mapping);
-                dev_state.spy_active = true;
+            match mouse::start_button_spy(transport, dev_idx, table) {
+                Ok(()) => {
+                    track_hw(
+                        &mut all_ok,
+                        mouse::set_button_mapping(transport, dev_idx, table, &mapping),
+                    );
+                    dev_state.spy_active = true;
+                }
+                Err(err) => track_hw(&mut all_ok, Err(err)),
             }
         } else if dev_state.spy_active {
-            let _ = mouse::set_button_mapping(session, dev_idx, table, &[1, 2, 3, 4, 5, 6]);
-            let _ = mouse::stop_button_spy(session, dev_idx, table);
+            track_hw(
+                &mut all_ok,
+                mouse::set_button_mapping(transport, dev_idx, table, &[1, 2, 3, 4, 5, 6]),
+            );
+            track_hw(&mut all_ok, mouse::stop_button_spy(transport, dev_idx, table));
             if let Some(was_onboard) = dev_state.was_onboard_mode.take() {
                 if table.has(FEAT_ONBOARD_PROFILES) {
-                    let _ = mouse::set_onboard_mode(session, dev_idx, table, was_onboard);
+                    track_hw(
+                        &mut all_ok,
+                        mouse::set_onboard_mode(transport, dev_idx, table, was_onboard),
+                    );
                 }
             }
             dev_state.spy_active = false;
         }
     }
 
+    dev_state.hardware_synced = all_ok;
     dev_state.last_profile_id = Some(profile.id.clone());
+    dev_state.last_sync_at = Some(Instant::now());
+    all_ok
+}
+
+fn hardware_needs_reapply(
+    transport: &dyn HidppTransport,
+    dev_idx: u8,
+    table: &FeatureTable,
+    profile: &MouseProfile,
+    dev_state: &DeviceRuntimeState,
+    endpoint_key: Option<&str>,
+) -> bool {
+    if dev_state.last_profile_id.as_deref() != Some(profile.id.as_str()) {
+        return true;
+    }
+    if !dev_state.hardware_synced {
+        return true;
+    }
+    if dev_state.applied_endpoint_key.as_deref() != endpoint_key
+        || dev_state.applied_dev_idx != Some(dev_idx)
+    {
+        return true;
+    }
+    if dev_state
+        .last_sync_at
+        .is_some_and(|at| at.elapsed() < DRIFT_CHECK_GRACE)
+    {
+        return false;
+    }
+
+    if profile.onboard_mode == Some(true) && table.has(FEAT_ONBOARD_PROFILES) {
+        return matches!(mouse::get_onboard_mode(transport, dev_idx, table), Ok(false));
+    }
+
+    if table.has(FEAT_REPROG_CONTROLS_V4) {
+        if let Some(&(cid, raw)) = dev_state.diverted_cids.first() {
+            match mouse::get_cid_reporting(transport, dev_idx, table, cid) {
+                Ok((divert, raw_xy)) if !divert || (raw && !raw_xy) => return true,
+                Err(err) if is_transient_hidpp_error(&err) => return true,
+                _ => {}
+            }
+        }
+    }
+
+    if dev_state.thumb_diverted && table.has(FEAT_THUMB_WHEEL) {
+        match mouse::get_thumb_wheel_diverted(transport, dev_idx, table) {
+            Ok(false) => return true,
+            Err(err) if is_transient_hidpp_error(&err) => return true,
+            _ => {}
+        }
+    }
+
+    if dev_state.wheel_diverted && table.has(FEAT_HIRES_WHEEL) {
+        if let Some(hr) = &profile.hi_res_wheel {
+            let expected =
+                u8::from(hr.hires) | (u8::from(hr.hires) << 1) | (u8::from(hr.invert) << 2);
+            match mouse::get_hires_wheel_mode(transport, dev_idx, table) {
+                Ok(mode) if (mode & 0x07) != (expected & 0x07) => return true,
+                Err(err) if is_transient_hidpp_error(&err) => return true,
+                _ => {}
+            }
+        }
+    }
+
+    if let Some(onboard) = profile.onboard_mode {
+        if table.has(FEAT_ONBOARD_PROFILES) {
+            if let Ok(current) = mouse::get_onboard_mode(transport, dev_idx, table) {
+                if current != onboard {
+                    return true;
+                }
+            }
+        }
+    }
+
+    false
 }
 
 fn restore_device(
-    session: &HidppSession,
+    transport: &dyn HidppTransport,
     dev_idx: u8,
     table: &FeatureTable,
     dev_state: &mut DeviceRuntimeState,
 ) {
     for &(cid, _) in &dev_state.diverted_cids {
-        let _ = mouse::set_cid_reporting(session, dev_idx, table, cid, false, false);
+        let _ = mouse::set_cid_reporting(transport, dev_idx, table, cid, false, false);
     }
     dev_state.diverted_cids.clear();
 
     if dev_state.thumb_diverted {
-        let _ = mouse::set_thumb_wheel(session, dev_idx, table, false, false);
+        let _ = mouse::set_thumb_wheel(transport, dev_idx, table, false, false);
         dev_state.thumb_diverted = false;
     }
 
     if dev_state.wheel_diverted {
         let _ = mouse::set_hires_wheel(
-            session,
+            transport,
             dev_idx,
             table,
             &super::config::HiResWheelConfig {
@@ -880,30 +1233,26 @@ fn restore_device(
     }
 
     if dev_state.spy_active {
-        let _ = mouse::set_button_mapping(session, dev_idx, table, &[1, 2, 3, 4, 5, 6]);
-        let _ = mouse::stop_button_spy(session, dev_idx, table);
+        let _ = mouse::set_button_mapping(transport, dev_idx, table, &[1, 2, 3, 4, 5, 6]);
+        let _ = mouse::stop_button_spy(transport, dev_idx, table);
         dev_state.spy_active = false;
     }
     if let Some(was_onboard) = dev_state.was_onboard_mode.take() {
         if table.has(FEAT_ONBOARD_PROFILES) {
-            let _ = mouse::set_onboard_mode(session, dev_idx, table, was_onboard);
+            let _ = mouse::set_onboard_mode(transport, dev_idx, table, was_onboard);
         }
     }
     if let Some(orig_force) = dev_state.original_force.take() {
-        let _ = mouse::set_button_force(session, dev_idx, table, 0, orig_force);
+        let _ = mouse::set_button_force(transport, dev_idx, table, 0, orig_force);
     }
 
-    dev_state.buttons.clear();
-    dev_state.gestures.reset();
-    if dev_state.radial.is_active() {
-        dev_state.radial.reset();
-        radial_overlay::hide();
-    }
-    dev_state.gshift = false;
-    dev_state.gshift_cid = None;
-    dev_state.dpi_shift_cid = None;
-    dev_state.saved_dpi = None;
+    RuntimeState::reset_transient_state(dev_state);
     dev_state.last_profile_id = None;
+    dev_state.hardware_synced = false;
+    dev_state.applied_endpoint_key = None;
+    dev_state.applied_dev_idx = None;
+    dev_state.last_sync_at = None;
+    dev_state.pending_retry_attempts = 0;
 }
 
 fn short_action_label(spec: &ActionSpec) -> String {
@@ -1318,5 +1667,205 @@ fn handle_thumb_wheel(
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::devices::config::{
+        DpiConfig, HapticsConfig, HiResWheelConfig, SmartShiftConfig, SmartShiftMode,
+    };
+    use crate::features::devices::hidpp::feature_name;
+    use crate::features::devices::types::FeatureRecord;
+    use std::cell::RefCell;
+
+    struct FakeMx4Transport {
+        diverted_cids: RefCell<HashMap<u16, u8>>,
+        thumb_diverted: RefCell<bool>,
+        wheel_mode: RefCell<u8>,
+        fail_cid_reporting: RefCell<bool>,
+    }
+
+    impl FakeMx4Transport {
+        fn new() -> Self {
+            Self {
+                diverted_cids: RefCell::new(HashMap::new()),
+                thumb_diverted: RefCell::new(false),
+                wheel_mode: RefCell::new(0),
+                fail_cid_reporting: RefCell::new(false),
+            }
+        }
+
+        fn reset_volatile_state(&self) {
+            self.diverted_cids.borrow_mut().clear();
+            *self.thumb_diverted.borrow_mut() = false;
+            *self.wheel_mode.borrow_mut() = 0;
+        }
+    }
+
+    impl HidppTransport for FakeMx4Transport {
+        fn request(
+            &self,
+            _dev_idx: u8,
+            feat_idx: u8,
+            func: u8,
+            params: &[u8],
+        ) -> Result<[u8; 16], HidppError> {
+            let mut reply = [0u8; 16];
+            match (feat_idx, func) {
+                (4, 0x00) => reply[0] = 15, // HiResWheel multiplier
+                (4, 0x01) => reply[0] = *self.wheel_mode.borrow(),
+                (4, 0x02) => *self.wheel_mode.borrow_mut() = params[0],
+                (6, 0x01) => reply[0] = u8::from(*self.thumb_diverted.borrow()),
+                (6, 0x02) => *self.thumb_diverted.borrow_mut() = params[0] != 0,
+                (7, 0x02) => {
+                    let cid = u16::from_be_bytes([params[0], params[1]]);
+                    reply[0] = params[0];
+                    reply[1] = params[1];
+                    reply[2] = self.diverted_cids.borrow().get(&cid).copied().unwrap_or(0);
+                }
+                (7, 0x03) => {
+                    if *self.fail_cid_reporting.borrow() {
+                        return Err(HidppError::Timeout);
+                    }
+                    let cid = u16::from_be_bytes([params[0], params[1]]);
+                    let flags = params[2];
+                    let stored = (flags & 0x01) | (flags & 0x10);
+                    self.diverted_cids.borrow_mut().insert(cid, stored);
+                }
+                _ => {}
+            }
+            Ok(reply)
+        }
+    }
+
+    fn mx4_table() -> FeatureTable {
+        FeatureTable::from_records(
+            vec![
+                (1, FEAT_EXTENDED_ADJUSTABLE_DPI),
+                (3, FEAT_SMART_SHIFT_ENHANCED),
+                (4, FEAT_HIRES_WHEEL),
+                (5, FEAT_HAPTICS),
+                (6, FEAT_THUMB_WHEEL),
+                (7, FEAT_REPROG_CONTROLS_V4),
+            ]
+            .into_iter()
+            .map(|(index, id)| FeatureRecord {
+                index,
+                id,
+                version: 1,
+                flags: 0,
+                name: feature_name(id).into(),
+            })
+            .collect(),
+        )
+    }
+
+    fn mx4_profile() -> MouseProfile {
+        MouseProfile {
+            id: "default".into(),
+            name: "MX4".into(),
+            app_exe: None,
+            dpi: Some(DpiConfig {
+                active_dpi: 1000,
+                stages: vec![800, 1000, 1600],
+                shift_dpi: None,
+            }),
+            report_rate: None,
+            smart_shift: Some(SmartShiftConfig {
+                enabled: true,
+                mode: SmartShiftMode::Ratchet,
+                threshold: 83,
+                torque: 75,
+            }),
+            hi_res_wheel: Some(HiResWheelConfig {
+                hires: true,
+                invert: false,
+            }),
+            haptics: Some(HapticsConfig {
+                enabled: true,
+                level: 45,
+                power_save: true,
+                on_gesture: true,
+                gesture_waveform: 4,
+                alerts: None,
+                edges: None,
+            }),
+            force_threshold: None,
+            thumb_wheel: Some(ThumbWheelMode::Volume {
+                step_units: 15,
+                invert: false,
+            }),
+            buttons: vec![ButtonBinding {
+                cid: 0x00c3,
+                normal: ActionSpec::Hotkey {
+                    keys: "super+d".into(),
+                },
+                gshift: None,
+                haptic: None,
+            }],
+            onboard_mode: None,
+        }
+    }
+
+    #[test]
+    fn detects_volatile_hardware_reset_and_transient_apply_failures() {
+        let t = FakeMx4Transport::new();
+        let table = mx4_table();
+        let profile = mx4_profile();
+        let mut dev_state = DeviceRuntimeState::default();
+
+        // 1. Transient failure leaves hardware_synced = false -> needs reapply immediately.
+        *t.fail_cid_reporting.borrow_mut() = true;
+        let ok = apply_profile_hardware(&t, 1, &table, &profile, &mut dev_state);
+        dev_state.applied_endpoint_key = Some("ep-bolt".into());
+        dev_state.applied_dev_idx = Some(1);
+        assert!(!ok);
+        assert!(!dev_state.hardware_synced);
+        assert!(hardware_needs_reapply(
+            &t,
+            1,
+            &table,
+            &profile,
+            &dev_state,
+            Some("ep-bolt")
+        ));
+
+        // 2. Retry succeeds -> hardware_synced = true, and past grace window no reapply needed.
+        *t.fail_cid_reporting.borrow_mut() = false;
+        let ok = apply_profile_hardware(&t, 1, &table, &profile, &mut dev_state);
+        assert!(ok);
+        assert!(dev_state.hardware_synced);
+        dev_state.last_sync_at = Some(Instant::now() - Duration::from_secs(5));
+        assert!(!hardware_needs_reapply(
+            &t,
+            1,
+            &table,
+            &profile,
+            &dev_state,
+            Some("ep-bolt")
+        ));
+
+        // 3. Transport switch (e.g. BLE -> Bolt) triggers reapply even if hardware wasn't wiped.
+        assert!(hardware_needs_reapply(
+            &t,
+            2,
+            &table,
+            &profile,
+            &dev_state,
+            Some("ep-ble")
+        ));
+
+        // 4. Mouse deep-sleep / power-cycle wipes volatile diverts -> drift check detects it.
+        t.reset_volatile_state();
+        assert!(hardware_needs_reapply(
+            &t,
+            1,
+            &table,
+            &profile,
+            &dev_state,
+            Some("ep-bolt")
+        ));
     }
 }

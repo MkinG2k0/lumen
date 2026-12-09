@@ -17,6 +17,12 @@ const SAMPLE: AudioSnapshot = {
   ],
   master: 80,
   masterMuted: false,
+  inputDevices: [
+    { id: "mic-main", name: "Микрофон (USB Condenser)", form: "mic", selected: true },
+    { id: "mic-headset", name: "Микрофон (Wireless Headset)", form: "headphones", selected: false },
+  ],
+  micLevel: 85,
+  micMuted: false,
   followPlug: true,
 };
 
@@ -25,16 +31,20 @@ const EMPTY: AudioSnapshot = {
   sessions: [],
   master: 0,
   masterMuted: false,
+  inputDevices: [],
+  micLevel: 0,
+  micMuted: false,
   followPlug: true,
 };
 
 type Props = {
   popup?: boolean;
   hotkey: string;
+  micHotkey?: string;
   onHide?: () => void;
 };
 
-export function AudioScreen({ popup = false, hotkey, onHide }: Props) {
+export function AudioScreen({ popup = false, hotkey, micHotkey = "", onHide }: Props) {
   const live = desktop();
   const [snap, setSnap] = useState<AudioSnapshot>(live ? EMPTY : SAMPLE);
   const [error, setError] = useState("");
@@ -53,6 +63,7 @@ export function AudioScreen({ popup = false, hotkey, onHide }: Props) {
             const hold = draft.current;
             if (!hold) return next;
             if (hold.id === "master") return { ...next, master: hold.volume };
+            if (hold.id === "mic") return { ...next, micLevel: hold.volume };
             return {
               ...next,
               sessions: next.sessions.map((row) => (row.id === hold.id ? { ...row, volume: hold.volume } : row)),
@@ -85,7 +96,8 @@ export function AudioScreen({ popup = false, hotkey, onHide }: Props) {
     const prev = timers.current.get(id);
     if (prev) window.clearTimeout(prev);
     const handle = window.setTimeout(() => {
-      void api.audioSetLevel(id, volume).catch(fail);
+      const req = id === "mic" ? api.audioSetMicLevel(volume) : api.audioSetLevel(id, volume);
+      void req.catch(fail);
       if (draft.current?.id === id && draft.current.volume === volume) draft.current = null;
     }, 40);
     timers.current.set(id, handle);
@@ -95,10 +107,14 @@ export function AudioScreen({ popup = false, hotkey, onHide }: Props) {
     <AudioView
       popup={popup}
       hotkey={hotkey}
+      micHotkey={micHotkey}
       devices={snap.devices}
       sessions={snap.sessions}
       master={snap.master}
       masterMuted={snap.masterMuted}
+      inputDevices={snap.inputDevices}
+      micLevel={snap.micLevel}
+      micMuted={snap.micMuted}
       error={error}
       onDevice={(id) => {
         setSnap((current) => ({
@@ -112,11 +128,24 @@ export function AudioScreen({ popup = false, hotkey, onHide }: Props) {
           .then(setSnap)
           .catch(fail);
       }}
+      onInputDevice={(id) => {
+        setSnap((current) => ({
+          ...current,
+          inputDevices: current.inputDevices.map((device) => ({ ...device, selected: device.id === id })),
+        }));
+        if (!live) return;
+        void api
+          .audioSetInputDevice(id)
+          .then(() => api.audioSnapshot())
+          .then(setSnap)
+          .catch(fail);
+      }}
       onLevel={setLevel}
       onMuted={(id, muted) => {
         setSnap((current) => applyMute(current, id, muted));
         if (!live) return;
-        void api.audioSetMuted(id, muted).catch(fail);
+        const req = id === "mic" ? api.audioSetMicMuted(muted) : api.audioSetMuted(id, muted);
+        void req.catch(fail);
       }}
       onHide={onHide}
     />
@@ -125,6 +154,7 @@ export function AudioScreen({ popup = false, hotkey, onHide }: Props) {
 
 function applyLevel(snap: AudioSnapshot, id: string, volume: number): AudioSnapshot {
   if (id === "master") return { ...snap, master: volume, masterMuted: volume === 0 ? snap.masterMuted : false };
+  if (id === "mic") return { ...snap, micLevel: volume, micMuted: volume === 0 ? snap.micMuted : false };
   return {
     ...snap,
     sessions: snap.sessions.map((row) =>
@@ -135,6 +165,7 @@ function applyLevel(snap: AudioSnapshot, id: string, volume: number): AudioSnaps
 
 function applyMute(snap: AudioSnapshot, id: string, muted: boolean): AudioSnapshot {
   if (id === "master") return { ...snap, masterMuted: muted };
+  if (id === "mic") return { ...snap, micMuted: muted };
   return {
     ...snap,
     sessions: snap.sessions.map((row) => (row.id === id ? { ...row, muted } : row)),

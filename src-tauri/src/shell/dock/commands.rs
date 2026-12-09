@@ -184,6 +184,7 @@ fn dock_snapshot_sync(
         *slot = targets;
     }
     let (volume, muted) = volume_state();
+    let (mic_available, _mic_level, mic_muted) = crate::features::audio::dock_mic_state();
     DockSnapshot {
         apps,
         tray,
@@ -191,6 +192,8 @@ fn dock_snapshot_sync(
         online: net_online(),
         volume,
         muted,
+        mic_available,
+        mic_muted,
         accent: system_accent(),
         fullscreen: foreground_covers(),
     }

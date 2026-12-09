@@ -18,6 +18,7 @@ import type {
   FancyZonesLayout,
   FeatureId,
   Features,
+  ImportConfigResult,
   NotificationPrefs,
   StartMenuBoot,
   StartMenuCatalogSnapshot,
@@ -56,10 +57,10 @@ export const shellApi = {
   setAudioVolumeOsd: (value: boolean) => call<WindowPrefs>("set_audio_volume_osd", { value }),
   volumeOsdHover: (hovered: boolean) =>
     desktop() ? call<void>("volume_osd_hover", { hovered }) : Promise.resolve(),
-  volumeOsdSetLevel: (level: number) =>
-    desktop() ? call<void>("volume_osd_set_level", { level }) : Promise.resolve(),
-  volumeOsdToggleMute: () =>
-    desktop() ? call<void>("volume_osd_toggle_mute") : Promise.resolve(),
+  volumeOsdSetLevel: (level: number, kind?: "volume" | "mic") =>
+    desktop() ? call<void>("volume_osd_set_level", { level, kind: kind ?? null }) : Promise.resolve(),
+  volumeOsdToggleMute: (kind?: "volume" | "mic") =>
+    desktop() ? call<void>("volume_osd_toggle_mute", { kind: kind ?? null }) : Promise.resolve(),
   holdDismiss: (hold: boolean) =>
     desktop() ? call<void>("hold_dismiss", { hold }) : Promise.resolve(),
   dragWindow: () => (desktop() ? getCurrentWindow().startDragging() : Promise.resolve()),
@@ -462,6 +463,27 @@ export const shellApi = {
           volume: 62,
           muted: false,
           outputName: "Выход",
+          micAvailable: true,
+          micVolume: 86,
+          micMuted: false,
+        }),
+  dockMicMute: () =>
+    desktop()
+      ? call<DockQuickState>("dock_mic_mute")
+      : Promise.resolve({
+          wifiAvailable: true,
+          wifiEnabled: true,
+          wifiSsid: "TP-Link_5G",
+          btAvailable: true,
+          btEnabled: true,
+          btLabel: "Не подключено",
+          nightLight: false,
+          volume: 62,
+          muted: false,
+          outputName: "Выход",
+          micAvailable: true,
+          micVolume: 86,
+          micMuted: true,
         }),
   setObsidianPath: (path: string) => call<WindowPrefs>("set_obsidian_path", { path }),
   setObsidianAppendLast: (value: boolean) =>
@@ -497,5 +519,46 @@ export const shellApi = {
       ? call<void>("reset_all_data")
       : Promise.resolve().then(() => {
           window.location.reload();
+        }),
+  exportConfigBundle: (frontend: Record<string, unknown>) =>
+    desktop()
+      ? call<string>("export_config_bundle", { frontend })
+      : Promise.resolve(
+          JSON.stringify(
+            {
+              format: "lumen-config",
+              version: 1,
+              appVersion: "0.10.0",
+              exportedAt: Date.now(),
+              prefs: getSampleWindowPrefs(),
+              frontend,
+            },
+            null,
+            2,
+          ),
+        ),
+  exportConfigSaveDialog: (content: string) =>
+    desktop() ? call<boolean>("export_config_save_dialog", { content }) : Promise.resolve(false),
+  importConfigOpenDialog: () =>
+    desktop() ? call<string | null>("import_config_open_dialog") : Promise.resolve(null),
+  importConfigBundle: (rawJson: string) =>
+    desktop()
+      ? call<ImportConfigResult>("import_config_bundle", { rawJson })
+      : Promise.resolve().then(() => {
+          const parsed = JSON.parse(rawJson) as {
+            format?: string;
+            version?: number;
+            prefs?: Partial<WindowPrefs>;
+            frontend?: Record<string, unknown> | null;
+          };
+          if (parsed.format !== "lumen-config" || parsed.version !== 1 || !parsed.prefs) {
+            throw new Error("Некорректный файл профиля Lumen");
+          }
+          const prefs = patchSampleWindowPrefs(parsed.prefs);
+          return {
+            prefs,
+            sections: ["Настройки и хоткеи"],
+            frontend: parsed.frontend ?? null,
+          } satisfies ImportConfigResult;
         }),
 };

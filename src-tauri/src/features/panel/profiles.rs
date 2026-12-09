@@ -9,7 +9,7 @@ use crate::features::panel::layout::{self, showcase_layout};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Profile {
+pub(crate) struct Profile {
     id: String,
     name: String,
     layout: PanelLayout,
@@ -17,7 +17,7 @@ struct Profile {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ProfileFile {
+pub(crate) struct ProfileFile {
     active: String,
     items: Vec<Profile>,
 }

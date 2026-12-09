@@ -97,6 +97,8 @@ pub struct DockSnapshot {
     pub online: bool,
     pub volume: u8,
     pub muted: bool,
+    pub mic_available: bool,
+    pub mic_muted: bool,
     pub accent: String,
     pub fullscreen: bool,
 }

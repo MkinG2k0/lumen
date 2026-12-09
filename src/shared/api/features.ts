@@ -9,6 +9,7 @@ import type {
   CursorStatus,
   DebugSnapshot,
   DeviceBattery,
+  DispatcherSnapshot,
   UpsStatus,
   GrokUsage,
   KeyStatus,
@@ -343,6 +344,30 @@ export const featuresApi = {
     desktop()
       ? call<KillResult>("kill_program", { name })
       : Promise.resolve({ killed: 1, message: `Закрыт ${name}` }),
+  dispatcherSnapshot: () =>
+    desktop()
+      ? call<DispatcherSnapshot>("dispatcher_snapshot")
+      : Promise.resolve<DispatcherSnapshot>({
+          ports: [
+            { port: 3000, pid: 14200, name: "Vite", address: "127.0.0.1", memory: 310_000_000, selfProcess: false },
+            { port: 5173, pid: 18440, name: "Node.js", address: "0.0.0.0", memory: 240_000_000, selfProcess: false },
+            { port: 8080, pid: 9912, name: "python.exe", address: "127.0.0.1", memory: 120_000_000, selfProcess: false },
+          ],
+          stacks: [
+            { id: "node", label: "Node.js", count: 4, memory: 1_840_000_000, killable: true },
+            { id: "python", label: "Python", count: 2, memory: 340_000_000, killable: true },
+            { id: "rust", label: "Rust / Cargo", count: 2, memory: 960_000_000, killable: true },
+            { id: "wsl", label: "WSL / Docker", count: 1, memory: 2_400_000_000, killable: false },
+          ],
+        }),
+  killPid: (pid: number) =>
+    desktop()
+      ? call<KillResult>("kill_pid", { pid })
+      : Promise.resolve({ killed: 1, message: `Закрыт PID ${pid}` }),
+  killDevGroup: (group: string) =>
+    desktop()
+      ? call<KillResult>("kill_dev_group", { group })
+      : Promise.resolve({ killed: 2, message: `Закрыто процессов (${group}): 2` }),
   devices: () =>
     desktop() ? call<DeviceBattery[]>("devices_battery") : Promise.resolve(sampleDevices),
   upsStatus: () =>
@@ -369,6 +394,14 @@ export const featuresApi = {
     desktop() ? call<void>("audio_set_level", { id, level }) : Promise.resolve(),
   audioSetMuted: (id: string, muted: boolean) =>
     desktop() ? call<void>("audio_set_muted", { id, muted }) : Promise.resolve(),
+  audioSetInputDevice: (id: string) =>
+    desktop() ? call<void>("audio_set_input_device", { id }) : Promise.resolve(),
+  audioSetMicLevel: (level: number) =>
+    desktop() ? call<void>("audio_set_mic_level", { level }) : Promise.resolve(),
+  audioSetMicMuted: (muted: boolean) =>
+    desktop() ? call<void>("audio_set_mic_muted", { muted }) : Promise.resolve(),
+  audioToggleMicMute: () =>
+    desktop() ? call<[number, boolean]>("audio_toggle_mic_mute") : Promise.resolve([85, true] as [number, boolean]),
   phoneStatus: () =>
     desktop()
       ? call<PhoneStatus>("phone_status")

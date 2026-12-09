@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod config_bundle;
 pub mod geometry;
 pub mod lifecycle;
 pub mod prefs;

@@ -244,8 +244,7 @@ pub fn peripherals_config_save_device(
     let device_id = device.device_id.clone();
     cfg.devices.insert(device_id.clone(), device);
     config::save(&state.root, &cfg)?;
-    mouse_runtime::reload_config(cfg.clone());
-    mouse_runtime::apply_device(&device_id);
+    mouse_runtime::apply_saved_device_config(cfg.clone(), &device_id);
     Ok(cfg)
 }
 
@@ -558,6 +557,7 @@ fn run_scan(app: &AppHandle, root: &Path, announce: bool) {
         .ok()
         .and_then(|guard| guard.as_ref().map(|entry| snapshot_sig(&entry.devices)));
     let (live, legacy_map) = scan_with_legacy();
+    mouse_runtime::sync_connected();
     let devices = merge_and_store(root, live, &legacy_map);
     let after = snapshot_sig(&devices);
     let changed = before.as_ref() != Some(&after);

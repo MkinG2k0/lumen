@@ -137,7 +137,12 @@ function ClipboardTab() {
 
 function AudioTab() {
   const state = useMainState();
-  return <AudioScreen hotkey={resolveHotkey(state.hotkeys, "audio.open")} />;
+  return (
+    <AudioScreen
+      hotkey={resolveHotkey(state.hotkeys, "audio.open")}
+      micHotkey={resolveHotkey(state.hotkeys, "audio.mic_mute")}
+    />
+  );
 }
 
 function LoadTab() {

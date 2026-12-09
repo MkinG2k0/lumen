@@ -64,6 +64,8 @@ struct VolumeOsdPayload {
     volume: u8,
     muted: bool,
     fresh: bool,
+    kind: String,
+    label: String,
 }
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -310,8 +312,18 @@ unsafe extern "system" fn hook_proc(code: i32, w_param: WPARAM, l_param: LPARAM)
 }
 
 fn present(app: &AppHandle, volume: u8, muted: bool) {
+    present_kind(app, volume, muted, "volume", "");
+}
+
+pub fn present_mic(app: &AppHandle, volume: u8, muted: bool) {
+    present_kind(app, volume, muted, "mic", "Микрофон");
+}
+
+fn present_kind(app: &AppHandle, volume: u8, muted: bool, kind: &str, label: &str) {
     let gen = OSD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let handle = app.clone();
+    let kind = kind.to_string();
+    let label = label.to_string();
     let _ = app.run_on_main_thread(move || {
         let Some(window) = handle.get_webview_window(VOLUME_OSD_WINDOW_LABEL) else {
             return;
@@ -322,6 +334,8 @@ fn present(app: &AppHandle, volume: u8, muted: bool) {
             volume,
             muted,
             fresh: !already_visible,
+            kind,
+            label,
         };
         let _ = handle.emit_to(VOLUME_OSD_WINDOW_LABEL, VOLUME_OSD_EVENT, &payload);
         if !already_visible {
@@ -393,17 +407,28 @@ pub fn volume_osd_hover(hovered: bool) {
 }
 
 #[tauri::command]
-pub async fn volume_osd_set_level(app: AppHandle, level: u8) -> Result<(), String> {
+pub async fn volume_osd_set_level(
+    app: AppHandle,
+    level: u8,
+    kind: Option<String>,
+) -> Result<(), String> {
     let clamped = level.min(100);
+    let is_mic = kind.as_deref() == Some("mic");
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        with_audio(|| wasapi::write_level("master", clamped))?;
+        if is_mic {
+            with_audio(|| wasapi::write_mic_level(None, clamped))?;
+        } else {
+            with_audio(|| wasapi::write_level("master", clamped))?;
+        }
         let gen = OSD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         let payload = VolumeOsdPayload {
             id: gen,
             volume: clamped,
             muted: false,
             fresh: false,
+            kind: if is_mic { "mic".into() } else { "volume".into() },
+            label: if is_mic { "Микрофон".into() } else { String::new() },
         };
         let _ = handle.emit_to(VOLUME_OSD_WINDOW_LABEL, VOLUME_OSD_EVENT, &payload);
         let _ = handle.emit("audio-changed", ());
@@ -415,16 +440,26 @@ pub async fn volume_osd_set_level(app: AppHandle, level: u8) -> Result<(), Strin
 }
 
 #[tauri::command]
-pub async fn volume_osd_toggle_mute(app: AppHandle) -> Result<(), String> {
+pub async fn volume_osd_toggle_mute(
+    app: AppHandle,
+    kind: Option<String>,
+) -> Result<(), String> {
+    let is_mic = kind.as_deref() == Some("mic");
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let (volume, muted) = with_audio(wasapi::toggle_master_mute)?;
+        let (volume, muted) = if is_mic {
+            with_audio(wasapi::toggle_default_mic_mute)?
+        } else {
+            with_audio(wasapi::toggle_master_mute)?
+        };
         let gen = OSD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         let payload = VolumeOsdPayload {
             id: gen,
             volume,
             muted,
             fresh: false,
+            kind: if is_mic { "mic".into() } else { "volume".into() },
+            label: if is_mic { "Микрофон".into() } else { String::new() },
         };
         let _ = handle.emit_to(VOLUME_OSD_WINDOW_LABEL, VOLUME_OSD_EVENT, &payload);
         let _ = handle.emit("audio-changed", ());

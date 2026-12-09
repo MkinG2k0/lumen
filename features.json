@@ -118,7 +118,10 @@
     "default": true,
     "mode": "audio",
     "background": "none",
-    "hotkeys": [{ "id": "audio.open", "kind": "popup" }],
+    "hotkeys": [
+      { "id": "audio.open", "kind": "popup" },
+      { "id": "audio.mic_mute", "kind": "action" }
+    ],
     "requires": [],
     "optionalRequires": [],
     "provides": [],

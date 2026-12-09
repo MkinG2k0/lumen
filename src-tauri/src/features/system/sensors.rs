@@ -16,6 +16,19 @@ pub struct GpuProc {
     pub memory: u64,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DiskIo {
+    pub load: f32,
+    pub read_bps: u64,
+    pub write_bps: u64,
+}
+
+struct DiskCounters {
+    idle: Option<PDH_HCOUNTER>,
+    read: Option<PDH_HCOUNTER>,
+    write: Option<PDH_HCOUNTER>,
+}
+
 pub struct Sensors {
     query: PDH_HQUERY,
     temps: Vec<PDH_HCOUNTER>,
@@ -24,6 +37,9 @@ pub struct Sensors {
     gpu_query: PDH_HQUERY,
     gpu_mem: Vec<(u32, PDH_HCOUNTER)>,
     gpu_ttl: u8,
+    disk_query: PDH_HQUERY,
+    disk_counters: HashMap<String, DiskCounters>,
+    disk_keys: Vec<String>,
 }
 
 pub struct GpuReading {
@@ -68,7 +84,59 @@ impl Sensors {
             gpu_query: PDH_HQUERY::default(),
             gpu_mem: Vec::new(),
             gpu_ttl: 0,
+            disk_query: PDH_HQUERY::default(),
+            disk_counters: HashMap::new(),
+            disk_keys: Vec::new(),
         }
+    }
+
+    pub fn disk_io(&mut self, mounts: &[String]) -> HashMap<String, DiskIo> {
+        let mut keys: Vec<String> = mounts
+            .iter()
+            .filter_map(|m| drive_instance(m))
+            .collect();
+        keys.sort();
+        keys.dedup();
+        if keys.is_empty() {
+            return HashMap::new();
+        }
+        if self.disk_query.0.is_null() || self.disk_keys != keys {
+            self.rebuild_disk_counters(&keys);
+        }
+        let mut out = HashMap::new();
+        if self.disk_query.0.is_null() {
+            return out;
+        }
+        unsafe {
+            let _ = PdhCollectQueryData(self.disk_query);
+        }
+        for (drive, counters) in &self.disk_counters {
+            let idle = counters
+                .idle
+                .and_then(read)
+                .map(|v| v.clamp(0.0, 100.0))
+                .unwrap_or(100.0);
+            let load = (100.0 - idle).clamp(0.0, 100.0).round() as f32;
+            let read_bps = counters
+                .read
+                .and_then(read)
+                .map(|v| v.max(0.0).round() as u64)
+                .unwrap_or(0);
+            let write_bps = counters
+                .write
+                .and_then(read)
+                .map(|v| v.max(0.0).round() as u64)
+                .unwrap_or(0);
+            out.insert(
+                drive.clone(),
+                DiskIo {
+                    load,
+                    read_bps,
+                    write_bps,
+                },
+            );
+        }
+        out
     }
 
     pub fn gpu_processes(&mut self) -> Vec<GpuProc> {
@@ -157,6 +225,7 @@ impl Drop for Sensors {
     fn drop(&mut self) {
         close_query(self.query);
         close_query(self.gpu_query);
+        close_query(self.disk_query);
     }
 }
 
@@ -227,6 +296,45 @@ impl Sensors {
         }
         self.gpu_query = query;
         self.gpu_mem = mem;
+    }
+
+    fn rebuild_disk_counters(&mut self, keys: &[String]) {
+        close_query(std::mem::take(&mut self.disk_query));
+        self.disk_counters.clear();
+        self.disk_keys = keys.to_vec();
+
+        let mut query = PDH_HQUERY::default();
+        if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) } != 0 {
+            return;
+        }
+        let mut map = HashMap::new();
+        for drive in keys {
+            let idle = add_english(query, &format!(r"\LogicalDisk({drive})\% Idle Time"));
+            let read = add_english(query, &format!(r"\LogicalDisk({drive})\Disk Read Bytes/sec"));
+            let write = add_english(query, &format!(r"\LogicalDisk({drive})\Disk Write Bytes/sec"));
+            if idle.is_some() || read.is_some() || write.is_some() {
+                map.insert(drive.clone(), DiskCounters { idle, read, write });
+            }
+        }
+        if map.is_empty() {
+            close_query(query);
+            return;
+        }
+        unsafe {
+            let _ = PdhCollectQueryData(query);
+        }
+        self.disk_query = query;
+        self.disk_counters = map;
+    }
+}
+
+pub(crate) fn drive_instance(mount: &str) -> Option<String> {
+    let trimmed = mount.trim().trim_end_matches(['\\', '/']);
+    let bytes = trimmed.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        Some(format!("{}:", (bytes[0] as char).to_ascii_uppercase()))
+    } else {
+        None
     }
 }
 
@@ -393,4 +501,26 @@ fn celsius(raw: f64) -> Option<f32> {
     let kelvin = if raw > 1000.0 { raw / 10.0 } else { raw };
     let degrees = kelvin - 273.15;
     (5.0..125.0).contains(&degrees).then_some(degrees as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{drive_instance, Sensors};
+
+    #[test]
+    fn extracts_drive_instance_from_mount() {
+        assert_eq!(drive_instance("C:\\"), Some("C:".to_string()));
+        assert_eq!(drive_instance("d:/"), Some("D:".to_string()));
+        assert_eq!(drive_instance("E:"), Some("E:".to_string()));
+        assert_eq!(drive_instance("/mnt/data"), None);
+    }
+
+    #[test]
+    fn reads_logical_disk_counters_without_panicking() {
+        let mut sensors = Sensors::open();
+        let io = sensors.disk_io(&["C:\\".to_string()]);
+        if let Some(c) = io.get("C:") {
+            assert!((0.0..=100.0).contains(&c.load));
+        }
+    }
 }

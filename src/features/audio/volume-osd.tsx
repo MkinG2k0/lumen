@@ -11,6 +11,8 @@ type VolumeOsdPayload = {
   volume: number;
   muted: boolean;
   fresh: boolean;
+  kind?: "volume" | "mic";
+  label?: string;
 };
 
 const PREVIEW_STATE: VolumeOsdPayload = {
@@ -18,6 +20,8 @@ const PREVIEW_STATE: VolumeOsdPayload = {
   volume: 42,
   muted: false,
   fresh: false,
+  kind: "volume",
+  label: "",
 };
 
 export function VolumeOsdWindow() {
@@ -27,6 +31,8 @@ export function VolumeOsdWindow() {
   const draggingRef = useRef(false);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const lastSentRef = useRef<number>(-1);
+  const kindRef = useRef<"volume" | "mic">("volume");
+  kindRef.current = state.kind === "mic" ? "mic" : "volume";
 
   useEffect(() => {
     const onStorage = () => restoreThemeOnStartup();
@@ -43,6 +49,8 @@ export function VolumeOsdWindow() {
         volume: typeof p.volume === "number" ? Math.max(0, Math.min(100, Math.round(p.volume))) : 0,
         muted: p.muted === true,
         fresh: p.fresh === true,
+        kind: p.kind === "mic" ? "mic" : "volume",
+        label: typeof p.label === "string" ? p.label : "",
       };
       if (!draggingRef.current) {
         setState(next);
@@ -72,7 +80,7 @@ export function VolumeOsdWindow() {
     setState((prev) => ({ ...prev, volume: clamped, muted: false }));
     if (clamped !== lastSentRef.current) {
       lastSentRef.current = clamped;
-      void api.volumeOsdSetLevel(clamped).catch(() => undefined);
+      void api.volumeOsdSetLevel(clamped, kindRef.current).catch(() => undefined);
     }
   }, []);
 
@@ -120,7 +128,7 @@ export function VolumeOsdWindow() {
 
   const handleToggleMute = useCallback(() => {
     setState((prev) => ({ ...prev, muted: !prev.muted }));
-    void api.volumeOsdToggleMute().catch(() => undefined);
+    void api.volumeOsdToggleMute(kindRef.current).catch(() => undefined);
   }, []);
 
   const handleWheel = useCallback(
@@ -133,8 +141,16 @@ export function VolumeOsdWindow() {
     [applyLevel, state.volume],
   );
 
+  const isMic = state.kind === "mic";
   const silent = state.muted || state.volume === 0;
   const fill = state.muted ? 0 : state.volume;
+  const ariaLabel = isMic
+    ? state.muted
+      ? "Микрофон выключен"
+      : `Микрофон ${state.volume}%`
+    : state.muted
+      ? "Звук выключен"
+      : `Громкость ${state.volume}%`;
 
   return (
     <div className="h-full w-full p-1.5">
@@ -142,7 +158,7 @@ export function VolumeOsdWindow() {
         key={animKey}
         role="status"
         aria-live="polite"
-        aria-label={state.muted ? "Звук выключен" : `Громкость ${state.volume}%`}
+        aria-label={ariaLabel}
         onMouseEnter={() => void api.volumeOsdHover(true).catch(() => undefined)}
         onMouseLeave={() => {
           if (!draggingRef.current) {
@@ -150,21 +166,23 @@ export function VolumeOsdWindow() {
           }
         }}
         onWheel={handleWheel}
-        className={`relative flex h-full w-full select-none items-center gap-2.5 overflow-hidden rounded-[14px] border-2 border-[color-mix(in_srgb,var(--color-signal)_36%,var(--color-line))] bg-panel bg-[linear-gradient(180deg,var(--color-sheen),transparent_56%)] px-2.5 text-ink shadow-[0_6px_18px_rgba(0,0,0,0.38)] ${
-          animKey > 0 ? "notice-enter-bottom" : ""
-        }`}
+        className={`relative flex h-full w-full select-none items-center gap-2.5 overflow-hidden rounded-[14px] border-2 bg-panel bg-[linear-gradient(180deg,var(--color-sheen),transparent_56%)] px-2.5 text-ink shadow-[0_6px_18px_rgba(0,0,0,0.38)] ${
+          isMic && state.muted
+            ? "border-[color-mix(in_srgb,var(--color-warn)_48%,var(--color-line))]"
+            : "border-[color-mix(in_srgb,var(--color-signal)_36%,var(--color-line))]"
+        } ${animKey > 0 ? "notice-enter-bottom" : ""}`}
       >
         <button
           type="button"
           onClick={handleToggleMute}
-          title={state.muted ? "Включить звук" : "Выключить звук"}
-          aria-label={state.muted ? "Включить звук" : "Выключить звук"}
+          title={isMic ? (state.muted ? "Включить микрофон" : "Выключить микрофон") : state.muted ? "Включить звук" : "Выключить звук"}
+          aria-label={isMic ? (state.muted ? "Включить микрофон" : "Выключить микрофон") : state.muted ? "Включить звук" : "Выключить звук"}
           aria-pressed={state.muted}
           className={`flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border-0 bg-transparent p-0 transition-colors duration-150 hover:bg-[var(--color-hover)] ${
-            silent ? "text-faint hover:text-ink" : "text-ink"
+            isMic && state.muted ? "text-warn" : silent ? "text-faint hover:text-ink" : "text-ink"
           }`}
         >
-          <VolumeGlyph volume={state.volume} muted={state.muted} />
+          {isMic ? <MicOsdGlyph muted={state.muted} /> : <VolumeGlyph volume={state.volume} muted={state.muted} />}
         </button>
 
         <div
@@ -251,6 +269,18 @@ function VolumeGlyph({ volume, muted }: { volume: number; muted: boolean }) {
           strokeLinecap="round"
         />
       ) : null}
+    </svg>
+  );
+}
+
+function MicOsdGlyph({ muted }: { muted: boolean }) {
+  return (
+    <svg className="size-[17px]" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="6.75" y="2.25" width="4.5" height="8.25" rx="2.25" />
+      <path d="M3.75 8.25a5.25 5.25 0 0 0 10.5 0" />
+      <path d="M9 13.5v2.25" />
+      <path d="M6.5 15.75h5" />
+      {muted ? <path d="M3 3l12 12" strokeWidth="1.5" /> : null}
     </svg>
   );
 }

@@ -154,6 +154,14 @@ export const sampleStats: MachineStats = {
   gpuMemUsed: 1_500_000_000,
   gpuMemTotal: 16_000_000_000,
   gpuMhz: 1005,
+  netRxBps: 4_850_000,
+  netTxBps: 620_000,
+  netName: "Ethernet",
+  netIp: "192.168.1.42",
+  disks: [
+    { mount: "C:\\", name: "System", fs: "NTFS", kind: "SSD", used: 412_000_000_000, total: 1_000_000_000_000, load: 14, readBps: 42_500_000, writeBps: 8_200_000 },
+    { mount: "D:\\", name: "Projects", fs: "NTFS", kind: "SSD", used: 680_000_000_000, total: 2_000_000_000_000, load: 2, readBps: 1_200_000, writeBps: 0 },
+  ],
   uptimeSecs: 36_000,
   nodeMem: 1_840_000_000,
   nodeTop: [
@@ -725,6 +733,9 @@ export const sampleAudioSnapshot: AudioSnapshot = {
   sessions: [],
   master: 0,
   masterMuted: false,
+  inputDevices: [],
+  micLevel: 0,
+  micMuted: false,
   followPlug: true,
 };
 
@@ -735,6 +746,8 @@ export const sampleDockSnapshot: DockSnapshot = {
   online: true,
   volume: 40,
   muted: false,
+  micAvailable: true,
+  micMuted: false,
   accent: "#EABB39",
   fullscreen: false,
 };

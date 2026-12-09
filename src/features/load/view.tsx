@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { formatBytes, percent } from "@shared/lib/format";
+import { formatBytes, formatRate, percent } from "@shared/lib/format";
 import { notify } from "@shared/notifications";
 import type { KillResult, MachineStats } from "@shared/model/types";
 import { appColor, cpuItems, gpuItems, memItems, shareSlices, TopRows } from "@shared/ui";
@@ -176,6 +176,77 @@ export function LoadView({
           reserveRow={gpu != null}
         />
       </section>
+
+      <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
+        <div className="flex items-baseline justify-between gap-2">
+          <p className="text-[12px] text-faint">Сеть</p>
+          <span className="truncate font-mono text-[11px] text-muted">
+            {[stats.netName, stats.netIp].filter(Boolean).join(" · ") || "Нет подключения"}
+          </span>
+        </div>
+        <div className="mt-2.5 grid grid-cols-2 gap-2">
+          <Cell label="↓ скачивание" value={formatRate(stats.netRxBps ?? 0)} />
+          <Cell label="↑ отдача" value={formatRate(stats.netTxBps ?? 0)} />
+        </div>
+      </section>
+
+      {(stats.disks ?? []).length > 0 ? (
+        <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
+          <div className="mb-2 flex items-baseline justify-between gap-2">
+            <p className="text-[12px] text-faint">Диски</p>
+            <span className="font-mono text-[11px] text-muted tabular-nums">
+              {(() => {
+                const list = stats.disks ?? [];
+                const peak = Math.round(Math.max(0, ...list.map((d) => d.load ?? 0)));
+                return `пик ${peak}%`;
+              })()}
+            </span>
+          </div>
+          <div className="flex flex-col gap-3">
+            {(stats.disks ?? []).map((disk) => {
+              const pct = percent(disk.used, disk.total);
+              const free = Math.max(0, disk.total - disk.used);
+              const meta = [disk.name, disk.kind, disk.fs].filter(Boolean).join(" · ");
+              const loadPct = Math.round(disk.load ?? 0);
+              const readBps = disk.readBps ?? 0;
+              const writeBps = disk.writeBps ?? 0;
+              const activeIo = loadPct > 0 || readBps > 0 || writeBps > 0;
+              return (
+                <div key={disk.mount}>
+                  <div className="mb-1.5 flex items-baseline justify-between gap-2 text-[12px]">
+                    <span className="min-w-0 truncate text-ink">
+                      <span className="font-mono">{disk.mount}</span>
+                      {meta ? <span className="ml-1.5 text-[11px] text-faint">{meta}</span> : null}
+                    </span>
+                    <span className="shrink-0 font-mono text-[11.5px] text-muted tabular-nums">
+                      {formatBytes(free)} своб. · {Math.round(pct)}%
+                    </span>
+                  </div>
+                  <div className="meter">
+                    <i style={{ width: `${pct}%` }} />
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                    <div className="flex items-center gap-2">
+                      <span className={`font-mono ${cpuTone(loadPct)}`}>
+                        нагрузка {loadPct}%
+                      </span>
+                      <span className="inline-block h-1 w-14 overflow-hidden rounded-full bg-meter">
+                        <span
+                          className="block h-full rounded-full bg-signal transition-[width] duration-200"
+                          style={{ width: `${Math.min(100, Math.max(0, loadPct))}%` }}
+                        />
+                      </span>
+                    </div>
+                    <span className={`font-mono ${activeIo ? "text-ink" : "text-faint"}`}>
+                      Чт {formatRate(readBps)} · Зп {formatRate(writeBps)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
     </div>
   );
 }

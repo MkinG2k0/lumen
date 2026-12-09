@@ -209,6 +209,18 @@ pub fn get_hires_wheel_multiplier(
         .unwrap_or(8)
 }
 
+pub fn get_hires_wheel_mode(
+    t: &dyn HidppTransport,
+    dev_idx: u8,
+    table: &FeatureTable,
+) -> Result<u8, HidppError> {
+    let feat = table
+        .index_of(FEAT_HIRES_WHEEL)
+        .ok_or(HidppError::Unsupported)?;
+    let r = t.request(dev_idx, feat, 0x01, &[])?;
+    Ok(r[0])
+}
+
 pub fn set_hires_wheel(
     t: &dyn HidppTransport,
     dev_idx: u8,
@@ -282,6 +294,18 @@ pub fn set_button_force(
     Ok(())
 }
 
+pub fn get_thumb_wheel_diverted(
+    t: &dyn HidppTransport,
+    dev_idx: u8,
+    table: &FeatureTable,
+) -> Result<bool, HidppError> {
+    let feat = table
+        .index_of(FEAT_THUMB_WHEEL)
+        .ok_or(HidppError::Unsupported)?;
+    let r = t.request(dev_idx, feat, 0x01, &[])?;
+    Ok((r[0] & 0x01) != 0)
+}
+
 pub fn set_thumb_wheel(
     t: &dyn HidppTransport,
     dev_idx: u8,
@@ -312,6 +336,20 @@ pub fn switch_host(
         .ok_or(HidppError::Unsupported)?;
     t.request(dev_idx, feat, 0x01, &[host_idx])?;
     Ok(())
+}
+
+pub fn get_cid_reporting(
+    t: &dyn HidppTransport,
+    dev_idx: u8,
+    table: &FeatureTable,
+    cid: u16,
+) -> Result<(bool, bool), HidppError> {
+    let feat = table
+        .index_of(FEAT_REPROG_CONTROLS_V4)
+        .ok_or(HidppError::Unsupported)?;
+    let [cid_hi, cid_lo] = cid.to_be_bytes();
+    let r = t.request(dev_idx, feat, 0x02, &[cid_hi, cid_lo])?;
+    Ok(((r[2] & 0x01) != 0, (r[2] & 0x10) != 0))
 }
 
 pub fn set_cid_reporting(
@@ -1246,5 +1284,38 @@ mod tests {
         let calls = t.calls.borrow();
         assert_eq!(calls[0], (2, 12, 0x02, vec![0]));
         assert_eq!(calls[1], (2, 12, 0x03, vec![0, 0x13, 0x7c]));
+    }
+
+    #[test]
+    fn reads_divert_and_wheel_status_registers() {
+        struct ReadbackTransport;
+        impl HidppTransport for ReadbackTransport {
+            fn request(
+                &self,
+                _dev_idx: u8,
+                feat_idx: u8,
+                func: u8,
+                _params: &[u8],
+            ) -> Result<[u8; 16], HidppError> {
+                let mut reply = [0u8; 16];
+                match (feat_idx, func) {
+                    (4, 0x01) => reply[0] = 0x03, // HiResWheel: target + hires
+                    (6, 0x01) => reply[0] = 0x01, // ThumbWheel: diverted
+                    (7, 0x02) => {
+                        reply[0] = 0x00;
+                        reply[1] = 0xc3;
+                        reply[2] = 0x11; // divert + rawXY
+                    }
+                    _ => {}
+                }
+                Ok(reply)
+            }
+        }
+
+        let t = ReadbackTransport;
+        let table = sample_table();
+        assert_eq!(get_hires_wheel_mode(&t, 1, &table), Ok(0x03));
+        assert_eq!(get_thumb_wheel_diverted(&t, 1, &table), Ok(true));
+        assert_eq!(get_cid_reporting(&t, 1, &table, 0x00c3), Ok((true, true)));
     }
 }

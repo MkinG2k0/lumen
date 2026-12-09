@@ -2,10 +2,10 @@ import { useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 
 import { applyFeature, useMainState } from "@entities/app";
-import { featureEntry, FEATURES, isHideableNavMode } from "@entities/feature";
+import { featureEntry, FEATURES, isHideableNavMode, modeAllowed } from "@entities/feature";
 import { featureHotkeys } from "@shared/lib/hotkeys";
-import type { FeatureId } from "@shared/model/types";
-import { ExpandIcon, FeatureIcon, SettingsIcon, StoreIcon } from "@shared/ui";
+import { isMode, type FeatureId } from "@shared/model/types";
+import { ExpandIcon, FeatureIcon, OpenIcon, SettingsIcon, StoreIcon } from "@shared/ui";
 import { tabPath } from "@app/paths";
 import { rowButtonClass, settingsCardClass, statusBadgeClass } from "./controls";
 import { FeatureSettingsHost } from "./feature-settings-modal";
@@ -55,6 +55,10 @@ export function FeaturesSection({
                 featureHotkeys(feature.id).length > 0 ||
                 feature.id === "panel" ||
                 Boolean(on && entry && isHideableNavMode(entry.mode));
+              const openMode =
+                on && entry && isMode(entry.mode) && modeAllowed(entry.mode, state.features)
+                  ? entry.mode
+                  : null;
               return (
                 <div
                   key={feature.id}
@@ -106,6 +110,17 @@ export function FeaturesSection({
                       }
                     >
                       <SettingsIcon />
+                    </button>
+                  ) : null}
+                  {openMode ? (
+                    <button
+                      type="button"
+                      className="absolute right-1.5 bottom-1.5 inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted hover:bg-[var(--color-hover)] hover:text-ink"
+                      title={`Открыть: ${feature.label}`}
+                      aria-label={`Открыть: ${feature.label}`}
+                      onClick={() => navigate(tabPath(openMode))}
+                    >
+                      <OpenIcon />
                     </button>
                   ) : null}
                 </div>

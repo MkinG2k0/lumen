@@ -428,6 +428,15 @@ function LiveDock() {
             "right",
           );
         }}
+        onToggleMic={() => {
+          void api
+            .dockMicMute()
+            .then((next) => {
+              setSnap((cur) => ({ ...cur, micMuted: next.micMuted ?? !cur.micMuted }));
+              tickRef.current?.();
+            })
+            .catch(() => undefined);
+        }}
         ups={role === "tools" ? ups : null}
         onOpenUps={() => {
           void api.dockFlyoutToggle("ups", UPS_FLYOUT_WIDTH, UPS_FLYOUT_HEIGHT, "right");

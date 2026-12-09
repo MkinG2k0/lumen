@@ -56,6 +56,7 @@ type Props = {
   onOpenLang?: () => void;
   onOpenQuick?: () => void;
   onOpenCalendar?: () => void;
+  onToggleMic?: () => void;
   ups?: UpsStatus | null;
   onOpenUps?: () => void;
 };
@@ -95,6 +96,7 @@ export function DockBar({
   onOpenLang,
   onOpenQuick,
   onOpenCalendar,
+  onToggleMic,
   ups = null,
   onOpenUps,
 }: Props) {
@@ -360,6 +362,18 @@ export function DockBar({
                   {snapshot.lang || "—"}
                 </button>
               ) : null}
+              {prefs.volume && snapshot.micAvailable ? (
+                <button
+                  type="button"
+                  className={`dock-sys dock-mic${snapshot.micMuted ? " is-muted" : ""}`}
+                  title={snapshot.micMuted ? "Микрофон выключен (нажми чтобы включить)" : "Микрофон включён (нажми чтобы выключить)"}
+                  aria-label={snapshot.micMuted ? "Включить микрофон" : "Выключить микрофон"}
+                  aria-pressed={snapshot.micMuted}
+                  onClick={onToggleMic}
+                >
+                  <DockMic muted={Boolean(snapshot.micMuted)} />
+                </button>
+              ) : null}
               {prefs.network || prefs.volume ? (
                 <button
                   type="button"
@@ -494,6 +508,18 @@ function Speaker({ level, muted }: { level: number; muted: boolean }) {
       {waves > 1 ? <path d="M10.85 4.85a5 5 0 0 1 0 6.3" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" /> : null}
       {waves > 2 ? <path d="M12.35 3.4a7.2 7.2 0 0 1 0 9.2" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" /> : null}
       {muted ? <path d="M9.4 5.3 14 10.7M14 5.3 9.4 10.7" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" /> : null}
+    </svg>
+  );
+}
+
+function DockMic({ muted }: { muted: boolean }) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="5.75" y="2" width="4.5" height="7.2" rx="2.25" />
+      <path d="M3.3 7.5a4.7 4.7 0 0 0 9.4 0" />
+      <path d="M8 12.2v2" />
+      <path d="M5.75 14.2h4.5" />
+      {muted ? <path d="M2.5 2.5 13.5 13.5" strokeWidth="1.45" /> : null}
     </svg>
   );
 }

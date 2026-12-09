@@ -38,6 +38,9 @@ pub struct AudioSnapshot {
     pub sessions: Vec<AudioApp>,
     pub master: u8,
     pub master_muted: bool,
+    pub input_devices: Vec<AudioDevice>,
+    pub mic_level: u8,
+    pub mic_muted: bool,
     pub follow_plug: bool,
 }
 
@@ -151,7 +154,11 @@ fn watch_once(
     follow: bool,
 ) -> Result<(HashSet<String>, bool), String> {
     let devices = wasapi::render_devices()?;
-    let ids: HashSet<String> = devices.iter().map(|device| device.id.clone()).collect();
+    let captures = wasapi::capture_devices().unwrap_or_default();
+    let mut ids: HashSet<String> = devices.iter().map(|device| device.id.clone()).collect();
+    for cap in &captures {
+        ids.insert(format!("in:{}", cap.id));
+    }
     let changed = known.is_some_and(|prev| prev != &ids);
     if let Some(target) = next_plug(known, &devices, follow) {
         if let Err(err) = wasapi::set_default(&target.id) {
@@ -221,6 +228,74 @@ pub async fn audio_set_muted(app: AppHandle, id: String, muted: bool) -> Result<
         with_audio(|| wasapi::write_muted(&id, muted))
     })
     .await
+}
+
+#[tauri::command]
+pub async fn audio_set_input_device(app: AppHandle, id: String) -> Result<(), String> {
+    off_ui(move || {
+        ensure(&app)?;
+        with_audio(|| wasapi::set_default(&id))?;
+        let _ = app.emit("audio-changed", ());
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn audio_set_mic_level(app: AppHandle, level: u8) -> Result<(), String> {
+    off_ui(move || {
+        ensure(&app)?;
+        with_audio(|| wasapi::write_mic_level(None, level.min(100)))?;
+        let _ = app.emit("audio-changed", ());
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn audio_set_mic_muted(app: AppHandle, muted: bool) -> Result<(), String> {
+    off_ui(move || {
+        ensure(&app)?;
+        with_audio(|| wasapi::write_mic_muted(None, muted))?;
+        let _ = app.emit("audio-changed", ());
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn audio_toggle_mic_mute(app: AppHandle) -> Result<(u8, bool), String> {
+    off_ui(move || {
+        ensure(&app)?;
+        let (level, muted) = with_audio(wasapi::toggle_default_mic_mute)?;
+        let _ = app.emit("audio-changed", ());
+        Ok((level, muted))
+    })
+    .await
+}
+
+pub fn toggle_mic_hotkey(app: &AppHandle) {
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let Ok((level, muted)) = with_audio(wasapi::toggle_default_mic_mute) else {
+            return;
+        };
+        volume_osd::present_mic(&handle, level, muted);
+        let _ = handle.emit("audio-changed", ());
+    });
+}
+
+pub(crate) fn dock_mic_state() -> (bool, u8, bool) {
+    with_audio(|| match wasapi::read_mic_state(None) {
+        Ok((_name, level, muted)) => (true, level, muted),
+        Err(_) => (false, 0, false),
+    })
+}
+
+pub(crate) fn dock_toggle_mic_mute(app: &AppHandle) -> Result<(u8, bool), String> {
+    let (level, muted) = with_audio(wasapi::toggle_default_mic_mute)?;
+    let _ = app.emit("audio-changed", ());
+    Ok((level, muted))
 }
 
 pub(crate) fn dock_audio_devices() -> Result<Vec<AudioDevice>, String> {

@@ -197,6 +197,8 @@ export const SAMPLE_DOCK: DockSnapshot = {
   online: true,
   volume: 62,
   muted: false,
+  micAvailable: true,
+  micMuted: false,
   accent: "#EABB39",
   fullscreen: false,
   apps: [

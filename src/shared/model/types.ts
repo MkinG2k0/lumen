@@ -198,6 +198,8 @@ export type DockSnapshot = {
   online: boolean;
   volume: number;
   muted: boolean;
+  micAvailable?: boolean;
+  micMuted?: boolean;
   accent: string;
   fullscreen: boolean;
 };
@@ -335,6 +337,9 @@ export type DockQuickState = {
   volume: number;
   muted: boolean;
   outputName: string;
+  micAvailable?: boolean;
+  micVolume?: number;
+  micMuted?: boolean;
 };
 
 export type DockWifiNetwork = {
@@ -405,6 +410,18 @@ export type ObsidianNote = {
   modifiedAt: number;
 };
 
+export type DiskStat = {
+  mount: string;
+  name: string;
+  fs: string;
+  kind: string;
+  used: number;
+  total: number;
+  load?: number;
+  readBps?: number;
+  writeBps?: number;
+};
+
 export type MachineStats = {
   cpu: number;
   cpuName: string;
@@ -423,6 +440,11 @@ export type MachineStats = {
   gpuMemUsed: number;
   gpuMemTotal: number;
   gpuMhz: number;
+  netRxBps?: number;
+  netTxBps?: number;
+  netName?: string;
+  netIp?: string;
+  disks?: DiskStat[];
   uptimeSecs: number;
   nodeMem: number;
   nodeTop: LoadHit[];
@@ -497,6 +519,28 @@ export const DEFAULT_AI_ENDPOINT = "https://api.deepseek.com";
 export type KillResult = {
   killed: number;
   message: string;
+};
+
+export type ListeningPort = {
+  port: number;
+  pid: number;
+  name: string;
+  address: string;
+  memory: number;
+  selfProcess: boolean;
+};
+
+export type DevStackGroup = {
+  id: string;
+  label: string;
+  count: number;
+  memory: number;
+  killable: boolean;
+};
+
+export type DispatcherSnapshot = {
+  ports: ListeningPort[];
+  stacks: DevStackGroup[];
 };
 
 export type DebugLogLine = {
@@ -991,7 +1035,7 @@ export function readUpsLink(value: Partial<UpsLink> | null | undefined): UpsLink
   };
 }
 
-export type AudioForm = "headphones" | "speakers" | "display";
+export type AudioForm = "headphones" | "speakers" | "display" | "mic";
 
 export type AudioDevice = {
   id: string;
@@ -1013,6 +1057,9 @@ export type AudioSnapshot = {
   sessions: AudioApp[];
   master: number;
   masterMuted: boolean;
+  inputDevices: AudioDevice[];
+  micLevel: number;
+  micMuted: boolean;
   followPlug: boolean;
 };
 
@@ -1180,6 +1227,12 @@ export type CompanionMediaItem = {
   height: number;
   sizeBytes: number;
   durationSec: number | null;
+};
+
+export type ImportConfigResult = {
+  prefs: WindowPrefs;
+  sections: string[];
+  frontend?: Record<string, unknown> | null;
 };
 
 export function isMode(value: string): value is Mode {
