@@ -9,7 +9,7 @@ export function ChatScreen({ onSettings }: { onSettings: () => void }) {
 
   useEffect(() => {
     void api
-      .keyStatus()
+      .aiConfig()
       .then((status) => {
         setKeySaved(status.saved);
         setKeyKnown(true);

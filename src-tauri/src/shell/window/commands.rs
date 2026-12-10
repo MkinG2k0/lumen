@@ -679,6 +679,11 @@ pub fn set_win_menu(
 }
 
 #[tauri::command]
+pub async fn pick_obsidian_folder() -> Result<Option<String>, String> {
+    crate::shell::off_ui(crate::features::screenshot::pick_folder_dialog_blocking).await?
+}
+
+#[tauri::command]
 pub fn set_obsidian_path(state: State<'_, AppState>, path: String) -> Result<WindowPrefs, String> {
     let trimmed = path.trim().to_string();
     if !trimmed.is_empty() {

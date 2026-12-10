@@ -1899,7 +1899,7 @@ pub async fn screenshot_open_dir(app: AppHandle) -> Result<(), String> {
     .await?
 }
 
-fn pick_folder_dialog_blocking() -> Result<Option<String>, String> {
+pub(crate) fn pick_folder_dialog_blocking() -> Result<Option<String>, String> {
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
         COINIT_APARTMENTTHREADED,

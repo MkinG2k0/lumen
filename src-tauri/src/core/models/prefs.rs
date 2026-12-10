@@ -139,7 +139,7 @@ impl<'de> Deserialize<'de> for InstalledFeatures {
 }
 
 fn default_hotkey_hints() -> bool {
-    true
+    false
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,7 +171,7 @@ fn default_obsidian_path() -> String {
 }
 
 fn default_theme() -> String {
-    String::from("graphite")
+    String::from("midnight")
 }
 
 fn default_clipboard_layout() -> String {
@@ -1054,7 +1054,7 @@ pub struct WindowPrefs {
     #[serde(default = "default_hotkey_hints")]
     pub hotkey_hints: bool,
     /// При открытии панели (Alt+X / трей) — последний выбранный раздел.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub remember_last_mode: bool,
     #[serde(default = "default_last_mode")]
     pub last_mode: String,
@@ -1159,11 +1159,11 @@ pub struct WindowPrefs {
 impl Default for WindowPrefs {
     fn default() -> Self {
         Self {
-            close_outside: false,
+            close_outside: true,
             pinned: false,
             autostart: false,
-            hotkey_hints: true,
-            remember_last_mode: false,
+            hotkey_hints: false,
+            remember_last_mode: true,
             last_mode: default_last_mode(),
             x: None,
             y: None,

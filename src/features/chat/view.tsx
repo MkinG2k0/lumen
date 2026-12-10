@@ -273,7 +273,7 @@ function Message({ message }: { message: ChatMessage }) {
           : "rounded-[14px] border border-line bg-surface px-3 py-2.5"
       }
     >
-      <p className={`m-0 mb-1 font-mono text-[11px] ${mine ? "text-signal" : "text-faint"}`}>{mine ? "ты" : "grok"}</p>
+      <p className={`m-0 mb-1 font-mono text-[11px] ${mine ? "text-signal" : "text-faint"}`}>{mine ? "ты" : "ии"}</p>
       {message.images.length > 0 && (
         <div className="mt-1 flex flex-wrap gap-1">
           {message.images.map((image, index) => (

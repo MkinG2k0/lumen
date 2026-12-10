@@ -4,7 +4,6 @@ import type {
   CompanionInfo,
   CompanionLiveStatus,
   CompanionMediaItem,
-  PhoneStatus,
 } from "@shared/model/types";
 
 export const SIDEBAR_MEDIA_FETCH_LIMIT = 60;
@@ -25,7 +24,6 @@ const THUMB_STORAGE_KEY = "lumen.startMenu.phoneSidebarThumbs.v1";
 export type PhoneSidebarSnapshot = {
   compInfo: CompanionInfo | null;
   live: CompanionLiveStatus | null;
-  adbStatus: PhoneStatus | null;
   media: CompanionMediaItem[];
   statusFetchedAt: number;
   mediaFetchedAt: number;
@@ -48,7 +46,6 @@ let hydrated = false;
 let state: PhoneSidebarSnapshot = {
   compInfo: null,
   live: null,
-  adbStatus: null,
   media: [],
   statusFetchedAt: 0,
   mediaFetchedAt: 0,
@@ -331,11 +328,6 @@ export function applyPhoneSidebarLive(next: CompanionLiveStatus): void {
   persistMeta();
 }
 
-export function applyPhoneSidebarAdb(next: PhoneStatus): void {
-  hydrateOnce();
-  setState({ adbStatus: next });
-}
-
 export function applyPhoneSidebarDiscovered(discovered: CompanionInfo["discovered"]): void {
   hydrateOnce();
   if (!state.compInfo) return;
@@ -368,16 +360,9 @@ export function refreshPhoneSidebarCache(options?: {
         largeThumbCache.clear();
         pendingLargeThumbs.clear();
         clearStoredCache();
-        let pStat = state.adbStatus;
-        try {
-          pStat = await api.phoneStatus();
-        } catch {
-          // Игнорируем ошибку ADB при недоступности
-        }
         setState({
           compInfo: cInfo,
           live: null,
-          adbStatus: pStat,
           media: [],
           statusFetchedAt: 0,
           mediaFetchedAt: 0,
@@ -420,13 +405,7 @@ export function refreshPhoneSidebarCache(options?: {
         } catch {
           nextLive = null;
           statusOnline = false;
-          let pStat = state.adbStatus;
-          try {
-            pStat = await api.phoneStatus();
-          } catch {
-            // Игнорируем ошибку ADB
-          }
-          setState({ live: null, adbStatus: pStat, statusFetchedAt: 0 });
+          setState({ live: null, statusFetchedAt: 0 });
         }
       }
 
@@ -474,7 +453,6 @@ export function resetPhoneSidebarCacheForTests(): void {
   state = {
     compInfo: null,
     live: null,
-    adbStatus: null,
     media: [],
     statusFetchedAt: 0,
     mediaFetchedAt: 0,

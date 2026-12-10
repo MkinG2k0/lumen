@@ -1,6 +1,6 @@
 import { defaultOpts, type PanelLive, type PanelWidget, type WidgetOpts } from "@entities/panel";
 import { formatBytes, percent } from "@shared/lib/format";
-import type { CursorStatus, DeviceBattery, GrokUsage, MachineStats } from "@shared/model/types";
+import type { DeviceBattery, MachineStats } from "@shared/model/types";
 
 const PRAYER_NAMES = ["фаджр", "зухр", "аср", "магриб", "иша"] as const;
 
@@ -85,8 +85,6 @@ function gpuModel(name: string): string {
 export function shownOf(
   widget: PanelWidget,
   stats: MachineStats,
-  cursor: CursorStatus | null,
-  grok: GrokUsage | null,
   live: PanelLive,
   now: Date,
 ): Shown {
@@ -212,17 +210,6 @@ export function shownOf(
     return { main: `${hours}ч ${mins}м`, sub: "" };
   }
   if (widget.kind === "host") return { main: live.host || "этот ПК", sub: "" };
-  if (widget.kind === "cursor") {
-    if (!cursor) return { main: "нет данных", sub: "открой раздел Cursor" };
-    if (cursor.unlimited) return { main: "без лимита", sub: cursor.plan ?? "" };
-    const chips = [`Auto ${cursor.autoPercent ?? "--"}`, `API ${cursor.apiPercent ?? "--"}`];
-    return {
-      main: cursor.totalPercent == null ? "--" : `${Math.round(cursor.totalPercent)}`,
-      sub: chips.join("   "),
-      chips,
-      bar: cursor.totalPercent ?? 0,
-    };
-  }
   if (widget.kind === "print") {
     if (!live.printState || live.printState === "off") {
       return { main: "нет принтера", sub: "IP, серийник и код в карточке" };
@@ -250,15 +237,6 @@ export function shownOf(
       bar: live.printPct ?? 0,
     };
   }
-  if (widget.kind === "grok") {
-    if (!grok) return { main: "нет ключа", sub: "" };
-    return {
-      main: `${Math.round(grok.usedPercent)}`,
-      sub: grok.periodEnd?.slice(0, 10) ?? "неделя",
-      chips: [grok.periodEnd?.slice(0, 10) ?? "неделя"],
-      bar: grok.usedPercent,
-    };
-  }
   if (widget.kind === "text") return { main: widget.label || "надпись", sub: "" };
   if (widget.kind === "board") {
     const temp = live.boardTemp != null ? `${Math.round(live.boardTemp)}` : "—";
@@ -282,8 +260,6 @@ export const UNIT: Partial<Record<PanelWidget["kind"], string>> = {
   ram: "%",
   vram: "%",
   disk: "%",
-  cursor: "%",
-  grok: "%",
   print: "%",
   board: "C",
   top: "%",
@@ -314,8 +290,6 @@ export function labelOf(widget: PanelWidget) {
     top: "топ процесс",
     uptime: "включён",
     host: "компьютер",
-    cursor: "лимит Cursor",
-    grok: "лимит Grok",
     text: "",
     board: "плата",
   };

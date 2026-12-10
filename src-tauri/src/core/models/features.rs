@@ -151,52 +151,11 @@ pub struct OcrResult {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CursorStatus {
-    pub running: bool,
-    pub process_count: u32,
-    pub memory_mb: u64,
-    pub plan: Option<String>,
-    pub subscription: Option<String>,
-    pub auto_percent: Option<f64>,
-    pub api_percent: Option<f64>,
-    pub total_percent: Option<f64>,
-    pub unlimited: Option<bool>,
-    pub cycle_end: Option<String>,
-    pub on_demand: Option<String>,
-    pub note: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GrokProduct {
-    pub name: String,
-    pub percent: Option<f64>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GrokUsage {
-    pub used_percent: f64,
-    pub period_end: Option<String>,
-    pub products: Vec<GrokProduct>,
-    pub extra_usd: Option<f64>,
-    pub extra_cap_usd: Option<f64>,
-    pub credit_usd: Option<f64>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct KeyStatus {
-    pub saved: bool,
-    pub hint: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AiConfigStatus {
     pub saved: bool,
     pub hint: String,
     pub endpoint: String,
+    pub model: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

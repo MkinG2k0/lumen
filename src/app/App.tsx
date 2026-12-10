@@ -25,7 +25,6 @@ import { notify } from "@shared/notifications";
 import type {
   AiConfigStatus,
   FeatureId,
-  KeyStatus,
   OcrResult,
 } from "@shared/model/types";
 import { RegionSelect } from "@shared/ui";
@@ -49,8 +48,6 @@ export default function App() {
   const prefs = useAppPrefs(clipboardWin, welcome.resolve);
 
   const [featureSettings, setFeatureSettings] = useState<FeatureId | null>(null);
-  const [keyStatus, setKeyStatus] = useState<KeyStatus | null>(null);
-  const [keyBusy, setKeyBusy] = useState(false);
   const [aiStatus, setAiStatus] = useState<AiConfigStatus | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
   const [draft, setDraft] = useState("");
@@ -68,14 +65,6 @@ export default function App() {
     await api.writeText(text);
     notify.success("Скопировано", undefined, { source: "Буфер" });
   }, []);
-
-  const refreshGrok = useCallback(
-    (saved: boolean, force = false) => {
-      if (!saved || !prefs.features.chat) return;
-      void api.grokUsage(force).catch(() => undefined);
-    },
-    [prefs.features.chat],
-  );
 
   const { timer, setTimer } = useTimer(prefs.features.timer);
   const updater = useUpdater(desktop() && !studio && !clipboardWin && !audioWin);
@@ -187,7 +176,6 @@ export default function App() {
     setFeatureSettings,
     say,
     copyText,
-    refreshGrok,
     draft,
     setDraft,
     captureError,
@@ -198,10 +186,6 @@ export default function App() {
     ocr,
     timer,
     setTimer,
-    keyStatus,
-    setKeyStatus,
-    keyBusy,
-    setKeyBusy,
     aiStatus,
     setAiStatus,
     aiBusy,

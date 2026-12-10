@@ -26,7 +26,6 @@ export const NAV: { id: Mode; label: string }[] = [
   { id: "notes", label: "Заметки" },
   { id: "obsidian", label: "Obsidian" },
   { id: "tools", label: "Ещё" },
-  { id: "cursor", label: "Cursor" },
   { id: "debug", label: "Debug" },
   { id: "taskbar", label: "Тулбар" },
   { id: "panel", label: "Панель" },

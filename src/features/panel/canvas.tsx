@@ -30,7 +30,7 @@ import {
   type PanelWidget,
 } from "@entities/panel";
 import type { DragPayload, DropHit } from "@shared/lib/drag";
-import type { CursorStatus, GrokUsage, MachineStats } from "@shared/model/types";
+import type { MachineStats } from "@shared/model/types";
 import { Face, shownOf } from "./widget-face";
 
 type Props = {
@@ -43,8 +43,6 @@ type Props = {
   drag: DragPayload | null;
   hover: DropHit | null;
   stats: MachineStats;
-  cursor: CursorStatus | null;
-  grok: GrokUsage | null;
   live: PanelLive;
   onStart: (event: ReactPointerEvent, payload: DragPayload) => void;
 };
@@ -184,8 +182,6 @@ export function PanelCanvas({
   drag,
   hover,
   stats,
-  cursor,
-  grok,
   live,
   onStart,
 }: Props) {
@@ -265,7 +261,7 @@ export function PanelCanvas({
           {cells.map((cell) => {
             const widget = page.widgets[cell.index];
             if (!widget) return null;
-            const shown = shownOf(widget, stats, cursor, grok, live, now);
+            const shown = shownOf(widget, stats, live, now);
             const showLabel = widget.opts?.showLabel !== false && widget.kind !== "text";
             const picked = cell.index === selected;
             return (

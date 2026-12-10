@@ -7,7 +7,7 @@ import type { Mode } from "@shared/model/types";
 type Command = { title: string; hint: string; mode: Mode };
 
 const COMMANDS: Command[] = [
-  { title: "Чат", hint: "grok и фото", mode: "chat" },
+  { title: "Чат", hint: "ИИ и фото", mode: "chat" },
   { title: "Буфер", hint: "история · Alt+V попап", mode: "clipboard" },
   { title: "Нагрузка", hint: "процессор и память", mode: "load" },
   { title: "Датчики", hint: "температуры, вольтаж, частоты (мин/макс)", mode: "sensors" },
@@ -27,7 +27,6 @@ const COMMANDS: Command[] = [
   { title: "Заметки", hint: "короткие", mode: "notes" },
   { title: "Obsidian", hint: "локальный vault", mode: "obsidian" },
   { title: "Таймер, единицы", hint: "инструменты", mode: "tools" },
-  { title: "Лимиты Cursor", hint: "план и расход", mode: "cursor" },
   { title: "Debug", hint: "память, процессы, логи", mode: "debug" },
   { title: "Тулбар", hint: "свой тулбар и меню Пуск", mode: "taskbar" },
   { title: "Панель", hint: "экран на столе", mode: "panel" },

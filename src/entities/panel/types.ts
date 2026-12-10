@@ -16,8 +16,6 @@ export type WidgetKind =
   | "top"
   | "uptime"
   | "host"
-  | "cursor"
-  | "grok"
   | "text"
   | "board";
 

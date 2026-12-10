@@ -397,50 +397,15 @@ export function toggleNavVisibility(state: MainState, id: Mode): boolean {
   return next.includes(id);
 }
 
-export async function saveApiKey(state: MainState, key: string) {
-  state.setKeyBusy(true);
-  try {
-    const status = await api.saveKey(key);
-    state.setKeyStatus(status);
-    state.refreshGrok(status.saved);
-    state.say("Ключ сохранён");
-  } finally {
-    state.setKeyBusy(false);
-  }
-}
-
-export async function importApiKey(state: MainState) {
-  state.setKeyBusy(true);
-  try {
-    const status = await api.importKey();
-    state.setKeyStatus(status);
-    state.refreshGrok(status.saved);
-    state.say("Ключ взят из grok login");
-  } finally {
-    state.setKeyBusy(false);
-  }
-}
-
-export async function clearApiKey(state: MainState) {
-  state.setKeyBusy(true);
-  try {
-    state.setKeyStatus(await api.clearKey());
-    state.refreshGrok(false);
-    state.say("Ключ удалён");
-  } finally {
-    state.setKeyBusy(false);
-  }
-}
-
-export async function saveAi(state: MainState, apiKey: string, endpoint: string) {
+export async function saveAi(state: MainState, apiKey: string, endpoint: string, model?: string) {
   state.setAiBusy(true);
   try {
     if (!desktop()) {
-      state.setAiStatus({ saved: true, hint: "••••demo", endpoint });
+      state.setAiStatus({ saved: true, hint: "••••demo", endpoint, model: model ?? "" });
       state.say("ИИ API сохранён");
       return;
     }
-    state.setAiStatus(await api.saveAiConfig(apiKey, endpoint));
+    state.setAiStatus(await api.saveAiConfig(apiKey, endpoint, model));
     state.say("ИИ API сохранён");
   } finally {
     state.setAiBusy(false);
@@ -455,6 +420,7 @@ export async function clearAi(state: MainState) {
         saved: false,
         hint: "",
         endpoint: state.aiStatus?.endpoint ?? DEFAULT_AI_ENDPOINT,
+        model: "",
       });
       state.say("ИИ API удалён");
       return;

@@ -31,7 +31,6 @@ export type HotkeyActionId =
   | "obsidian.open"
   | "timer.open"
   | "units.open"
-  | "cursor.open"
   | "chat.open"
   | "debug.open"
   | "zones.prev"
@@ -76,7 +75,6 @@ export const DEFAULT_HOTKEYS: Record<HotkeyActionId, string> = {
   "obsidian.open": "",
   "timer.open": "",
   "units.open": "",
-  "cursor.open": "",
   "chat.open": "",
   "debug.open": "",
   "zones.prev": "super+arrowleft",
@@ -135,7 +133,6 @@ const ACTION_LABELS: Record<HotkeyActionId, string> = {
   "obsidian.open": "Obsidian",
   "timer.open": "Таймер",
   "units.open": "Единицы",
-  "cursor.open": "Cursor",
   "chat.open": "Чат",
   "debug.open": "Debug",
   "zones.prev": "Зоны · влево",

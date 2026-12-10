@@ -18,9 +18,12 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::core::debug;
-use crate::core::state::guard;
-use crate::features::phone::{app_root, query_devices, resolve_tools, run_hidden};
+use crate::core::state::{guard, AppState};
 use crate::shell::{off_ui, run_on_main};
+
+fn app_root(app: &AppHandle) -> PathBuf {
+    app.state::<AppState>().root.clone()
+}
 
 const BEACON_PORT: u16 = 18766;
 const DEFAULT_COMPANION_PORT: u16 = 18765;
@@ -1663,109 +1666,6 @@ pub async fn phone_companion_delete_pc_file(
             .map_err(|e| format!("Не удалось удалить файл: {e}"))?;
         let _ = app.emit("phone:pc-files-changed", ());
         list_pc_files(&app)
-    })
-    .await?
-}
-
-#[tauri::command]
-pub async fn phone_companion_usb_tunnel(
-    app: AppHandle,
-    serial: Option<String>,
-) -> Result<CompanionInfo, String> {
-    off_ui(move || {
-        let root = app_root(&app);
-        let tools = resolve_tools(&root);
-        let adb = tools
-            .adb
-            .ok_or_else(|| "adb.exe не найден для USB-туннеля".to_string())?;
-        let devices = query_devices(Some(&adb));
-        let target = match serial.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(s) => s.to_string(),
-            None => devices
-                .into_iter()
-                .find(|d| d.state == "device")
-                .map(|d| d.serial)
-                .ok_or_else(|| "Подключи Android по ADB для USB-туннеля".to_string())?,
-        };
-
-        let out = run_hidden(
-            &adb,
-            &["-s", &target, "forward", "tcp:18765", "tcp:18765"],
-        )?;
-        if !out.status.success() {
-            let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(if msg.is_empty() {
-                "Не удалось пробросить порт 18765 по USB".into()
-            } else {
-                msg
-            });
-        }
-
-        if let Some(state) = app.try_state::<PhoneCompanionState>() {
-            let mut cfg_guard = guard(&state.config);
-            if let Some(ref mut cfg) = *cfg_guard {
-                cfg.host = "127.0.0.1".to_string();
-                cfg.port = DEFAULT_COMPANION_PORT;
-                let _ = save(&root, Some(cfg));
-            }
-        }
-        Ok(build_info(&app))
-    })
-    .await?
-}
-
-#[tauri::command]
-pub async fn phone_companion_install_apk(
-    app: AppHandle,
-    serial: Option<String>,
-) -> Result<String, String> {
-    off_ui(move || {
-        let root = app_root(&app);
-        let tools = resolve_tools(&root);
-        let adb = tools
-            .adb
-            .ok_or_else(|| "adb.exe не найден. Сначала нажми «Скачать scrcpy».".to_string())?;
-        let apk = find_companion_apk(&root).ok_or_else(|| {
-            "APK Lumen Companion не найден. Собери companion (gradle assembleDebug).".to_string()
-        })?;
-
-        let devices = query_devices(Some(&adb));
-        let target = match serial.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(s) => s.to_string(),
-            None => devices
-                .into_iter()
-                .find(|d| d.state == "device")
-                .map(|d| d.serial)
-                .ok_or_else(|| {
-                    "Телефон не подключён по ADB. Подключи по QR-коду или кабелю USB.".to_string()
-                })?,
-        };
-
-        let apk_str = apk.to_string_lossy().into_owned();
-        let out = run_hidden(&adb, &["-s", &target, "install", "-r", &apk_str])?;
-        if !out.status.success() {
-            let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(if msg.is_empty() {
-                "Не удалось установить Lumen Companion на телефон".into()
-            } else {
-                msg
-            });
-        }
-
-        let _ = run_hidden(
-            &adb,
-            &[
-                "-s",
-                &target,
-                "shell",
-                "am",
-                "start",
-                "-n",
-                "app.lumen.companion/.MainActivity",
-            ],
-        );
-
-        Ok("Lumen Companion установлен и запущен на телефоне".into())
     })
     .await?
 }

@@ -1,7 +1,7 @@
 use sysinfo::Disks;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
-use crate::core::models::{CursorStatus, GrokUsage, MachineStats, PanelLive};
+use crate::core::models::{MachineStats, PanelLive};
 use crate::features::devices::DeviceBattery;
 
 pub(super) fn disk_space(disks: &Disks) -> (u64, u64) {
@@ -20,8 +20,6 @@ pub(super) fn disk_space(disks: &Disks) -> (u64, u64) {
 
 pub(super) fn encode(
     stats: &MachineStats,
-    cursor: Option<&CursorStatus>,
-    grok: Option<&GrokUsage>,
     live: &PanelLive,
 ) -> String {
     let cores = stats
@@ -79,15 +77,15 @@ pub(super) fn encode(
         sec = format!("{second:02}"),
         day = day,
         wday = word(&wday, 16),
-        cr = cursor.map(|item| if item.running { "1" } else { "0" }).unwrap_or("na"),
-        cm = cursor.map(|item| item.memory_mb).unwrap_or(0),
-        cn = cursor.map(|item| item.process_count).unwrap_or(0),
-        cpl = word(cursor.and_then(|item| item.plan.as_deref()).unwrap_or("na"), 18),
-        ca = cursor.map(|item| opt64(item.auto_percent)).unwrap_or_else(|| "na".into()),
-        ci = cursor.map(|item| opt64(item.api_percent)).unwrap_or_else(|| "na".into()),
-        cto = cursor.map(|item| opt64(item.total_percent)).unwrap_or_else(|| "na".into()),
-        cu = cursor.map(|item| if item.unlimited == Some(true) { "1" } else { "0" }).unwrap_or("na"),
-        ce = date10(cursor.and_then(|item| item.cycle_end.as_deref()).unwrap_or("")),
+        cr = "na",
+        cm = 0,
+        cn = 0,
+        cpl = "na",
+        ca = "na",
+        ci = "na",
+        cto = "na",
+        cu = "na",
+        ce = "na",
         du = live.disk_used,
         dt = live.disk_total,
         wt = live.temp.map(one).unwrap_or_else(|| "na".into()),
@@ -97,8 +95,8 @@ pub(super) fn encode(
         wf = live.feels.map(one).unwrap_or_else(|| "na".into()),
         ww = live.wind.map(one).unwrap_or_else(|| "na".into()),
         wu = live.uv.map(one).unwrap_or_else(|| "na".into()),
-        gp = grok.map(|item| format!("{:.0}", item.used_percent)).unwrap_or_else(|| "na".into()),
-        ge = date10(grok.and_then(|item| item.period_end.as_deref()).unwrap_or("")),
+        gp = "na",
+        ge = "na",
         pz = if live.prayer.len() >= 29 { live.prayer.as_str() } else { "na" },
         pp = live.print_pct.map(|item| item.to_string()).unwrap_or_else(|| "na".into()),
         pl = live.print_left.map(|item| item.to_string()).unwrap_or_else(|| "na".into()),

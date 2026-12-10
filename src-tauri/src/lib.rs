@@ -9,11 +9,11 @@ use tauri::{Manager, WindowEvent};
 use core::debug;
 use core::models::MachineStats;
 use core::state::{
-    guard, AppState, CaptureState, ChatState, ClipboardState, CursorState, GrokState, NotesState,
+    guard, AppState, CaptureState, ChatState, ClipboardState, NotesState,
     PanelState, StatsState,
 };
-use features::{audio, clipboard, devices, media, phone, phone_companion, phone_stream, prayer, rgb, screenshot, ups, zones};
-use features::ai::{chat, config as ai, cursor as cursorinfo, grok};
+use features::{audio, clipboard, devices, media, phone_companion, prayer, rgb, screenshot, ups, zones};
+use features::ai::{chat, config as ai};
 use features::notes::{obsidian, vault};
 use features::panel::{bambu, layout as panel_layout, profiles as panel_profiles, serial as panel, stream as panel_stream};
 use features::system::{dispatcher, fans, hud, hwmon, stats};
@@ -126,16 +126,8 @@ pub fn run() {
         .manage(fans::new_state(&root))
         .manage(rgb::new_state(&root))
         .manage(hud::new_state(&root))
-        .manage(CursorState {
-            cache: Mutex::new(None),
-        })
-        .manage(GrokState {
-            cache: Mutex::new(None),
-        })
         .manage(ups::UpsState::default())
         .manage(prayer::PrayerState::default())
-        .manage(phone::PhoneState::default())
-        .manage(phone_stream::PhoneStreamState::default())
         .manage(phone_companion::new_state(&root))
         .manage(PanelState {
             layout: Mutex::new(panel),
@@ -355,20 +347,12 @@ pub fn run() {
             screen_translate::screen_translate_repeat,
             screen_translate::screen_translate_watch,
             screen_translate::screen_translate_hotkey_hint,
-            cursorinfo::cursor_status,
-            cursorinfo::cursor_snapshot,
             dispatcher::kill_node_processes,
             dispatcher::kill_program,
             dispatcher::kill_port,
             dispatcher::dispatcher_snapshot,
             dispatcher::kill_pid,
             dispatcher::kill_dev_group,
-            grok::grok_key_status,
-            grok::grok_key_save,
-            grok::grok_key_clear,
-            grok::grok_key_import,
-            grok::grok_usage,
-            grok::grok_snapshot,
             bambu::bambu_get,
             bambu::bambu_save,
             ai::ai_config_status,
@@ -425,22 +409,6 @@ pub fn run() {
             prayer::set_prayer_prefs,
             prayer::prayer_detect_geo,
             prayer::prayer_test_notify,
-            phone::phone_status,
-            phone::phone_install_scrcpy,
-            phone::phone_mirror_start,
-            phone::phone_mirror_stop,
-            phone::phone_wifi_connect,
-            phone::phone_wifi_pair,
-            phone::phone_switch_tcpip,
-            phone::phone_qr_start,
-            phone::phone_qr_cancel,
-            phone_stream::phone_stream_start,
-            phone_stream::phone_stream_stop,
-            phone_stream::phone_input_touch,
-            phone_stream::phone_input_scroll,
-            phone_stream::phone_input_key,
-            phone_stream::phone_input_text,
-            phone_stream::phone_input_action,
             phone_companion::phone_companion_info,
             phone_companion::phone_companion_pair,
             phone_companion::phone_companion_unpair,
@@ -458,8 +426,6 @@ pub fn run() {
             phone_companion::phone_companion_delete_pc_file,
             phone_companion::phone_companion_action,
             phone_companion::phone_companion_upload,
-            phone_companion::phone_companion_usb_tunnel,
-            phone_companion::phone_companion_install_apk,
             devices::devices_snapshot,
             devices::devices_remove,
             devices::peripherals_list,
@@ -601,6 +567,7 @@ pub fn run() {
             shell::dock::quick::dock_audio_outputs,
             shell::dock::quick::dock_audio_select,
             shell::dock::quick::dock_mic_mute,
+            shell::window::commands::pick_obsidian_folder,
             shell::window::commands::set_obsidian_path,
             shell::window::commands::set_obsidian_append_last,
             shell::window::commands::set_load_color_apps,

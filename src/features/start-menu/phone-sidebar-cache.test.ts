@@ -3,7 +3,6 @@ import type {
   CompanionInfo,
   CompanionLiveStatus,
   CompanionMediaItem,
-  PhoneStatus,
 } from "@shared/model/types";
 
 const mockApi = vi.hoisted(() => ({
@@ -11,7 +10,6 @@ const mockApi = vi.hoisted(() => ({
   phoneCompanionStatus: vi.fn(),
   phoneCompanionMedia: vi.fn(),
   phoneCompanionThumb: vi.fn(),
-  phoneStatus: vi.fn(),
 }));
 
 const mockDesktop = vi.hoisted(() => vi.fn(() => true));
@@ -92,27 +90,11 @@ function makeMedia(count: number, prefix = "img"): CompanionMediaItem[] {
   }));
 }
 
-function makePhoneStatus(): PhoneStatus {
-  return {
-    scrcpyFound: false,
-    scrcpyPath: null,
-    adbFound: false,
-    adbPath: null,
-    installing: false,
-    running: false,
-    runningSerial: null,
-    lastError: null,
-    devices: [],
-    qr: null,
-  };
-}
-
-describe("phone-sidebar-cache", () => {
+  describe("phone-sidebar-cache", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockDesktop.mockReturnValue(true);
     resetPhoneSidebarCacheForTests();
-    mockApi.phoneStatus.mockResolvedValue(makePhoneStatus());
   });
 
   it("caches status, media, and thumbnails across refreshes within TTL", async () => {

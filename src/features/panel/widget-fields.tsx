@@ -15,7 +15,7 @@ import { patchWidget } from "@shared/lib/layout-edit";
 import { PrintLink } from "./bambu-form";
 import { DigitPick, Toggle } from "./theme-fields";
 
-const METER_KINDS = new Set(["cpu", "gpu", "ram", "vram", "disk", "cursor", "grok", "print"]);
+const METER_KINDS = new Set(["cpu", "gpu", "ram", "vram", "disk", "print"]);
 
 export function WidgetFields({
   layout,

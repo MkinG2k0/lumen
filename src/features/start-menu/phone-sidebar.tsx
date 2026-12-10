@@ -2,21 +2,15 @@ import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState }
 import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 
-import { PhoneEmbeddedScreen } from "@features/phone/embedded-screen";
-import { loadMirrorPrefs } from "@features/phone/phone-prefs";
 import { api, desktop } from "@shared/api";
 import { formatBytes } from "@shared/lib/format";
 import type {
   CompanionMediaItem,
   DiscoveredCompanion,
   DockPrefs,
-  PhoneDevice,
-  PhoneStatus,
-  PhoneStreamMeta,
   StartMenuPrefs,
 } from "@shared/model/types";
 import {
-  applyPhoneSidebarAdb,
   applyPhoneSidebarDiscovered,
   getCachedSidebarLargeThumb,
   getCachedSidebarThumb,
@@ -37,10 +31,6 @@ const MEDIA_FILTERS: ReadonlyArray<{ id: MediaFilter; label: string }> = [
   { id: "video", label: "Видео" },
   { id: "screenshot", label: "Скрины" },
 ];
-
-function readyAdbDevice(devices: PhoneDevice[]): PhoneDevice | null {
-  return devices.find((d) => d.state === "device") ?? null;
-}
 
 function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return "0:00";
@@ -145,7 +135,7 @@ export function StartMenuPhoneSidebar({
   onCloseMenu: () => void;
 }) {
   const [snapshot, setSnapshot] = useState(getPhoneSidebarSnapshot);
-  const { compInfo, live, adbStatus, media } = snapshot;
+  const { compInfo, live, media } = snapshot;
 
   const [filter, setFilter] = useState<MediaFilter>("all");
   const [previewId, setPreviewId] = useState<string | null>(null);
@@ -163,21 +153,6 @@ export function StartMenuPhoneSidebar({
     totalBytes: number;
     percent: number;
   } | null>(null);
-
-  const [streamMeta, setStreamMeta] = useState<PhoneStreamMeta | null>(null);
-  const [streamScreenOff, setStreamScreenOff] = useState(false);
-  const packetHandlerRef = useRef<((raw: ArrayBuffer) => void) | null>(null);
-  const pendingPacketsRef = useRef<ArrayBuffer[]>([]);
-
-  const registerPacketHandler = useCallback((handler: ((raw: ArrayBuffer) => void) | null) => {
-    packetHandlerRef.current = handler;
-    if (handler && pendingPacketsRef.current.length > 0) {
-      const queued = pendingPacketsRef.current.splice(0, pendingPacketsRef.current.length);
-      for (const raw of queued) {
-        handler(raw);
-      }
-    }
-  }, []);
 
   const themeVars = useMemo(
     () => deriveStartMenuThemeVars(prefs, dockPrefs, "#e6e6e6"),
@@ -231,12 +206,7 @@ export function StartMenuPhoneSidebar({
   useEffect(() => {
     if (open) return;
     setPreviewId(null);
-    if (desktop() && streamMeta) {
-      void api.phoneStreamStop();
-    }
-    setStreamMeta(null);
-    pendingPacketsRef.current = [];
-  }, [open, streamMeta]);
+  }, [open]);
 
   useEffect(() => {
     if (!previewItem) return;
@@ -299,32 +269,13 @@ export function StartMenuPhoneSidebar({
   useEffect(() => {
     if (!desktop()) return;
     let active = true;
-    let unStatus: (() => void) | null = null;
     let unDisc: (() => void) | null = null;
-    let unEnded: (() => void) | null = null;
     let unDl: (() => void) | null = null;
-
-    void listen<PhoneStatus>("phone:status", (e) => {
-      if (active) applyPhoneSidebarAdb(e.payload);
-    }).then((fn) => {
-      if (active) unStatus = fn;
-      else fn();
-    });
 
     void listen<DiscoveredCompanion[]>("phone:companion-discovered", (e) => {
       if (active) applyPhoneSidebarDiscovered(e.payload);
     }).then((fn) => {
       if (active) unDisc = fn;
-      else fn();
-    });
-
-    void listen<{ reason: string | null }>("phone:stream-ended", (e) => {
-      if (!active) return;
-      setStreamMeta(null);
-      pendingPacketsRef.current = [];
-      if (e.payload.reason) setFeedback(e.payload.reason);
-    }).then((fn) => {
-      if (active) unEnded = fn;
       else fn();
     });
 
@@ -355,18 +306,8 @@ export function StartMenuPhoneSidebar({
 
     return () => {
       active = false;
-      unStatus?.();
       unDisc?.();
-      unEnded?.();
       unDl?.();
-    };
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (desktop()) {
-        void api.phoneStreamStop();
-      }
     };
   }, []);
 
@@ -375,88 +316,6 @@ export function StartMenuPhoneSidebar({
     const id = window.setTimeout(() => setFeedback(""), 2400);
     return () => window.clearTimeout(id);
   }, [feedback]);
-
-  const handleToggleScreen = async () => {
-    if (adbStatus?.running) {
-      setBusy(true);
-      try {
-        const next = await api.phoneMirrorStop();
-        applyPhoneSidebarAdb(next);
-      } finally {
-        setBusy(false);
-      }
-      return;
-    }
-    if (streamMeta) {
-      setBusy(true);
-      try {
-        await api.phoneStreamStop();
-      } finally {
-        setStreamMeta(null);
-        pendingPacketsRef.current = [];
-        setBusy(false);
-      }
-      return;
-    }
-
-    const mirrorPrefs = loadMirrorPrefs();
-    const adbDev = readyAdbDevice(adbStatus?.devices ?? []);
-    if (!adbStatus?.scrcpyFound || !adbDev) {
-      setFeedback("Подключи ADB в настройках телефона");
-      return;
-    }
-    setBusy(true);
-    setFeedback("");
-    pendingPacketsRef.current = [];
-    setStreamScreenOff(mirrorPrefs.turnScreenOff);
-    try {
-      const meta = await api.phoneStreamStart(
-        {
-          serial: adbDev.serial,
-          turnScreenOff: mirrorPrefs.turnScreenOff,
-          maxSize: mirrorPrefs.maxSize,
-        },
-        (raw) => {
-          if (packetHandlerRef.current) {
-            packetHandlerRef.current(raw);
-          } else if (pendingPacketsRef.current.length < 32) {
-            pendingPacketsRef.current.push(raw);
-          }
-        },
-      );
-      setStreamMeta(meta);
-    } catch (err) {
-      setFeedback(err instanceof Error ? err.message : "Не удалось открыть экран");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handlePopOut = async () => {
-    const mirrorPrefs = loadMirrorPrefs();
-    const adbDev = readyAdbDevice(adbStatus?.devices ?? []);
-    setBusy(true);
-    try {
-      if (streamMeta) {
-        await api.phoneStreamStop();
-        setStreamMeta(null);
-      }
-      const next = await api.phoneMirrorStart({
-        serial: adbDev?.serial ?? null,
-        alwaysOnTop: mirrorPrefs.alwaysOnTop,
-        turnScreenOff: mirrorPrefs.turnScreenOff,
-        audio: mirrorPrefs.audio,
-        borderless: mirrorPrefs.borderless,
-        maxSize: mirrorPrefs.maxSize,
-      });
-      applyPhoneSidebarAdb(next);
-      onCloseMenu();
-    } catch (err) {
-      setFeedback(err instanceof Error ? err.message : "Ошибка запуска окна");
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const handleQuickPair = async (dev: DiscoveredCompanion) => {
     setBusy(true);
@@ -514,9 +373,6 @@ export function StartMenuPhoneSidebar({
       setDownloading((prev) => (prev?.id === item.id ? null : prev));
     }
   };
-
-  const adbReady = readyAdbDevice(adbStatus?.devices ?? []);
-  const screenActive = streamMeta !== null || Boolean(adbStatus?.running);
 
   const batLeft = live
     ? live.charging
@@ -720,18 +576,7 @@ export function StartMenuPhoneSidebar({
         style={sidebarStyle}
         aria-label="Смартфон"
       >
-        {streamMeta ? (
-          <div className="sm-phone-stream-wrap">
-            <PhoneEmbeddedScreen
-              meta={streamMeta}
-              initialScreenOff={streamScreenOff}
-              registerPacketHandler={registerPacketHandler}
-              onStop={() => void handleToggleScreen()}
-              onPopOut={() => void handlePopOut()}
-              onError={(msg) => setFeedback(msg)}
-            />
-          </div>
-        ) : !compInfo?.paired || !live ? (
+        {!compInfo?.paired || !live ? (
           <div className="sm-phone-body">
             <div className="sm-phone-head">
               <div className="sm-phone-title">
@@ -788,17 +633,6 @@ export function StartMenuPhoneSidebar({
                 ) : null}
               </div>
             )}
-
-            {adbReady && adbStatus?.scrcpyFound ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleToggleScreen()}
-                className="sm-phone-btn is-primary"
-              >
-                {screenActive ? "Закрыть экран" : `Открыть экран (${adbReady.model})`}
-              </button>
-            ) : null}
 
             {feedback ? <p className="sm-phone-feedback">{feedback}</p> : null}
           </div>

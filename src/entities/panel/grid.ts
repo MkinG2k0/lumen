@@ -47,8 +47,6 @@ export function defaultSize(kind: WidgetKind): { w: number; h: number } {
   if (
     kind === "weather" ||
     kind === "prayer" ||
-    kind === "cursor" ||
-    kind === "grok" ||
     kind === "devices"
   ) {
     return { w: 4, h: 2 };

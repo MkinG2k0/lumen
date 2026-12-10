@@ -42,7 +42,6 @@ const ACTIONS: &[&str] = &[
     "obsidian.open",
     "timer.open",
     "units.open",
-    "cursor.open",
     "chat.open",
     "debug.open",
     "zones.prev",

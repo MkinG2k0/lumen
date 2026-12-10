@@ -20,6 +20,7 @@ import { MediaSettingsFields } from "@features/media";
 import { PhoneSettingsFields } from "@features/phone";
 import { PrayerSettingsFields } from "@features/prayer";
 import { ZonesSettingsFields } from "@features/zones";
+import { api } from "@shared/api";
 import {
   actionLabel,
   featureHotkeys,
@@ -324,21 +325,39 @@ export function FeatureSettingsHost({
                 Локальная папка с заметками. Из буфера можно создать новую заметку (текст или фото)
                 и дописать в последнюю.
               </span>
-              <input
-                className={`${settingsInputClass} mt-2`}
-                spellCheck={false}
-                placeholder={String.raw`C:\Users\...\Obsidian Vault`}
-                value={obsidianDraft}
-                onChange={(event) => setObsidianDraft(event.target.value)}
-                onBlur={() => {
-                  const next = obsidianDraft.trim();
-                  if (next === state.obsidianPath.trim()) return;
-                  runAction(applyObsidianPath(state, next));
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") event.currentTarget.blur();
-                }}
-              />
+              <div className="mt-2 flex items-center gap-2">
+                <input
+                  className={`${settingsInputClass} min-w-0 flex-1`}
+                  spellCheck={false}
+                  placeholder={String.raw`C:\Users\...\Obsidian Vault`}
+                  value={obsidianDraft}
+                  onChange={(event) => setObsidianDraft(event.target.value)}
+                  onBlur={() => {
+                    const next = obsidianDraft.trim();
+                    if (next === state.obsidianPath.trim()) return;
+                    runAction(applyObsidianPath(state, next));
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") event.currentTarget.blur();
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    runAction(
+                      (async () => {
+                        const picked = await api.pickObsidianFolder();
+                        if (!picked) return;
+                        setObsidianDraft(picked);
+                        await applyObsidianPath(state, picked);
+                      })(),
+                    )
+                  }
+                  className="shrink-0 rounded-xl border border-line bg-panel px-3 py-2 text-[12px] text-ink hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))] disabled:opacity-45"
+                >
+                  Выбрать…
+                </button>
+              </div>
               <div className="-mx-1.5 mt-1">
                 <button
                   type="button"

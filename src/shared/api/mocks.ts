@@ -10,7 +10,6 @@ import {
   type ChatThread,
   type ChatTurn,
   type Clip,
-  type CursorStatus,
   type DebugSnapshot,
   type DeviceBattery,
   type PrayerPrefs,
@@ -21,9 +20,7 @@ import {
   type FeatureId,
   type Features,
   type FansLiveSnapshot,
-  type GrokUsage,
   type HwMonSnapshot,
-  type KeyStatus,
   type MachineStats,
   type MediaSnapshot,
   type Note,
@@ -201,18 +198,6 @@ export const sampleStats: MachineStats = {
   ],
 };
 
-export const sampleUsage: GrokUsage = {
-  usedPercent: 36,
-  periodEnd: "2026-11-26T00:00:00Z",
-  products: [
-    { name: "Cursor", percent: 36 },
-    { name: "GrokBot", percent: 0 },
-  ],
-  extraUsd: 0,
-  extraCapUsd: null,
-  creditUsd: 0,
-};
-
 export const sampleDebug: DebugSnapshot = {
   version: "0.9.1",
   os: "windows",
@@ -222,12 +207,12 @@ export const sampleDebug: DebugSnapshot = {
   exePath: String.raw`C:\Users\demo\lumen.exe`,
   openMode: "debug",
   pinned: false,
-  closeOutside: false,
+  closeOutside: true,
   autostart: false,
-  hotkeyHints: true,
-  theme: "graphite",
-  windowW: 460,
-  windowH: 640,
+  hotkeyHints: false,
+  theme: "midnight",
+  windowW: 540,
+  windowH: 800,
   obsidianPath: String.raw`C:\Notes\Vault`,
   features: Object.entries(mockDefaultFeatures()).map(([id, on]) => ({ id, on })),
   clips: 2,
@@ -261,11 +246,11 @@ export const sampleDebug: DebugSnapshot = {
   collectedAt: Date.now(),
 };
 
-export const sampleKey: KeyStatus = { saved: true, hint: "••••demo" };
 export const sampleAi: AiConfigStatus = {
   saved: false,
   hint: "",
   endpoint: DEFAULT_AI_ENDPOINT,
+  model: "",
 };
 
 export const samplePrayerPrefs: PrayerPrefs = { ...DEFAULT_PRAYER_PREFS };
@@ -539,21 +524,6 @@ export const sampleHeadsetState: HeadsetState = {
   hwMicMuted: false,
 };
 
-export const sampleCursor: CursorStatus = {
-  running: true,
-  processCount: 6,
-  memoryMb: 980,
-  plan: "premium",
-  subscription: "active",
-  autoPercent: 42,
-  apiPercent: 18,
-  totalPercent: 36,
-  unlimited: false,
-  cycleEnd: null,
-  onDemand: "выключен",
-  note: "Пример для предпросмотра в браузере. В окне Lumen здесь будут данные этой машины.",
-};
-
 export const samplePanelLive: PanelLive = {
   temp: 18,
   condition: "облачно",
@@ -649,14 +619,14 @@ export function samplePanelLayout(): PanelLayout {
 }
 
 let browserPrefs: WindowPrefs = {
-  closeOutside: false,
+  closeOutside: true,
   pinned: false,
   autostart: false,
-  hotkeyHints: true,
-  rememberLastMode: false,
+  hotkeyHints: false,
+  rememberLastMode: true,
   lastMode: "home",
-  w: 460,
-  h: 640,
+  w: 540,
+  h: 800,
   windowPosition: "top-center",
   windowMonitor: "cursor",
   windowMargin: 16,

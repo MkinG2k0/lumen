@@ -9,11 +9,7 @@ import type {
   CompanionMediaItem,
   DiscoveredCompanion,
   PcReceivedFile,
-  PhoneDevice,
-  PhoneStatus,
-  PhoneStreamMeta,
 } from "@shared/model/types";
-import { PhoneEmbeddedScreen } from "./embedded-screen";
 import {
   MEDIA_PAGE_SIZE,
   buildPaginationTokens,
@@ -21,7 +17,7 @@ import {
   sliceMediaPage,
 } from "./media-pagination";
 import { formatDuration, type MediaFilter, type RingerMode } from "./mocks";
-import { enqueueThumbLoad, loadMirrorPrefs, onPhoneChanged } from "./phone-prefs";
+import { enqueueThumbLoad, onPhoneChanged } from "./phone-prefs";
 
 const RINGER_LABELS: Record<RingerMode, string> = {
   sound: "Звук",
@@ -111,10 +107,6 @@ function pcFileKindBadge(kind: string): string {
   return "Файл";
 }
 
-function readyAdbDevice(devices: PhoneDevice[]): PhoneDevice | null {
-  return devices.find((d) => d.state === "device") ?? null;
-}
-
 function MediaThumb({ id, alt }: { id: string; alt: string }) {
   const holderRef = useRef<HTMLDivElement | null>(null);
   const [visible, setVisible] = useState(false);
@@ -175,7 +167,6 @@ export function PhoneView() {
 
   const [compInfo, setCompInfo] = useState<CompanionInfo | null>(null);
   const [live, setLive] = useState<CompanionLiveStatus | null>(null);
-  const [adbStatus, setAdbStatus] = useState<PhoneStatus | null>(null);
 
   const [media, setMedia] = useState<CompanionMediaItem[]>([]);
   const [mediaPage, setMediaPage] = useState(1);
@@ -184,11 +175,6 @@ export function PhoneView() {
   const [savedPaths, setSavedPaths] = useState<Record<string, string>>({});
   const [pcFiles, setPcFiles] = useState<PcReceivedFile[]>([]);
   const mediaSectionRef = useRef<HTMLElement | null>(null);
-
-  const [streamMeta, setStreamMeta] = useState<PhoneStreamMeta | null>(null);
-  const [streamScreenOff, setStreamScreenOff] = useState(false);
-  const packetHandlerRef = useRef<((raw: ArrayBuffer) => void) | null>(null);
-  const pendingPacketsRef = useRef<ArrayBuffer[]>([]);
 
   const [pairCode, setPairCode] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -207,16 +193,6 @@ export function PhoneView() {
   } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const registerPacketHandler = useCallback((handler: ((raw: ArrayBuffer) => void) | null) => {
-    packetHandlerRef.current = handler;
-    if (handler && pendingPacketsRef.current.length > 0) {
-      const queued = pendingPacketsRef.current.splice(0, pendingPacketsRef.current.length);
-      for (const raw of queued) {
-        handler(raw);
-      }
-    }
-  }, []);
 
   const loadPcFiles = useCallback(async () => {
     if (!desktop()) return;
@@ -245,9 +221,8 @@ export function PhoneView() {
   const loadAll = useCallback(async () => {
     try {
       void loadPcFiles();
-      const [cInfo, pStat] = await Promise.all([api.phoneCompanionInfo(), api.phoneStatus()]);
+      const cInfo = await api.phoneCompanionInfo();
       setCompInfo(cInfo);
-      setAdbStatus(pStat);
       if (cInfo.paired) {
         await loadLiveAndMedia();
       } else {
@@ -272,41 +247,16 @@ export function PhoneView() {
   useEffect(() => {
     if (!desktop()) return;
     let active = true;
-    let unlistenStatus: (() => void) | null = null;
     let unlistenDisc: (() => void) | null = null;
-    let unlistenEnded: (() => void) | null = null;
     let unlistenPcFiles: (() => void) | null = null;
     let unlistenMediaChanged: (() => void) | null = null;
     let unlistenDlProgress: (() => void) | null = null;
-
-    void listen<PhoneStatus>("phone:status", (event) => {
-      if (!active) return;
-      setAdbStatus(event.payload);
-      if (event.payload.lastError && !event.payload.running) {
-        setError(event.payload.lastError);
-      }
-    }).then((fn) => {
-      if (active) unlistenStatus = fn;
-      else fn();
-    });
 
     void listen<DiscoveredCompanion[]>("phone:companion-discovered", (event) => {
       if (!active) return;
       setCompInfo((prev) => (prev ? { ...prev, discovered: event.payload } : prev));
     }).then((fn) => {
       if (active) unlistenDisc = fn;
-      else fn();
-    });
-
-    void listen<{ reason: string | null }>("phone:stream-ended", (event) => {
-      if (!active) return;
-      setStreamMeta(null);
-      pendingPacketsRef.current = [];
-      if (event.payload.reason) {
-        setError(event.payload.reason);
-      }
-    }).then((fn) => {
-      if (active) unlistenEnded = fn;
       else fn();
     });
 
@@ -357,9 +307,7 @@ export function PhoneView() {
 
     return () => {
       active = false;
-      unlistenStatus?.();
       unlistenDisc?.();
-      unlistenEnded?.();
       unlistenPcFiles?.();
       unlistenMediaChanged?.();
       unlistenDlProgress?.();
@@ -400,15 +348,6 @@ export function PhoneView() {
       document.removeEventListener("visibilitychange", pullOnFocus);
     };
   }, [compInfo?.paired]);
-
-  // Автоматическое закрытие встроенного экрана при уходе со вкладки
-  useEffect(() => {
-    return () => {
-      if (desktop()) {
-        void api.phoneStreamStop();
-      }
-    };
-  }, []);
 
   useEffect(() => {
     if (!syncNote) return;
@@ -514,90 +453,6 @@ export function PhoneView() {
     }
   };
 
-  const handleToggleScreen = async () => {
-    if (adbStatus?.running) {
-      setBusyAction("stop-ext");
-      try {
-        const next = await api.phoneMirrorStop();
-        setAdbStatus(next);
-      } finally {
-        setBusyAction(null);
-      }
-      return;
-    }
-
-    if (streamMeta) {
-      setBusyAction("stream-stop");
-      try {
-        await api.phoneStreamStop();
-      } finally {
-        setStreamMeta(null);
-        pendingPacketsRef.current = [];
-        setBusyAction(null);
-      }
-      return;
-    }
-
-    const prefs = loadMirrorPrefs();
-    const adbDev = readyAdbDevice(adbStatus?.devices ?? []);
-    if (!adbStatus?.scrcpyFound || !adbDev) {
-      mainState.setFeatureSettings("phone");
-      return;
-    }
-
-    setBusyAction("stream-start");
-    setError(null);
-    pendingPacketsRef.current = [];
-    setStreamScreenOff(prefs.turnScreenOff);
-    try {
-      const meta = await api.phoneStreamStart(
-        {
-          serial: adbDev.serial,
-          turnScreenOff: prefs.turnScreenOff,
-          maxSize: prefs.maxSize,
-        },
-        (raw) => {
-          if (packetHandlerRef.current) {
-            packetHandlerRef.current(raw);
-          } else if (pendingPacketsRef.current.length < 32) {
-            pendingPacketsRef.current.push(raw);
-          }
-        },
-      );
-      setStreamMeta(meta);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось открыть экран");
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handlePopOutWindow = async () => {
-    const prefs = loadMirrorPrefs();
-    const adbDev = readyAdbDevice(adbStatus?.devices ?? []);
-    setBusyAction("popout");
-    setError(null);
-    try {
-      if (streamMeta) {
-        await api.phoneStreamStop();
-        setStreamMeta(null);
-      }
-      const next = await api.phoneMirrorStart({
-        serial: adbDev?.serial ?? null,
-        alwaysOnTop: prefs.alwaysOnTop,
-        turnScreenOff: prefs.turnScreenOff,
-        audio: prefs.audio,
-        borderless: prefs.borderless,
-        maxSize: prefs.maxSize,
-      });
-      setAdbStatus(next);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось открыть окно scrcpy");
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
   const handleAction = async (action: string, value?: string) => {
     setBusyAction(`act:${action}`);
     setError(null);
@@ -687,8 +542,6 @@ export function PhoneView() {
   const cardSurface =
     "rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3";
   const busy = busyAction !== null;
-  const adbReady = readyAdbDevice(adbStatus?.devices ?? []);
-  const screenActive = streamMeta !== null || Boolean(adbStatus?.running);
 
   const renderPcFilesSection = () => (
     <section className={cardSurface}>
@@ -844,56 +697,21 @@ export function PhoneView() {
             </div>
           ) : null}
 
-          <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-line bg-panel px-2.5 py-2">
-            <div className="min-w-0">
-              <p className="m-0 truncate text-[12px] font-[500] text-ink">
-                {adbReady ? adbReady.model : "Экран телефона"}
-              </p>
-              <p className="m-0 truncate text-[11px] text-muted">
-                {adbReady
-                  ? `ADB готов (${adbReady.transport === "wifi" ? "Wi-Fi" : "USB"})`
-                  : "Подключение экрана и QR-код — в настройках ⚙"}
-              </p>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              {compInfo?.paired ? (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void loadAll()}
-                  className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-[11.5px] text-muted hover:text-ink"
-                >
-                  Повторить
-                </button>
-              ) : null}
+          {compInfo?.paired ? (
+            <div className="mt-2.5 flex justify-end">
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleToggleScreen()}
-                className="rounded-lg border border-glyph-edge bg-gradient-to-b from-soft-btn to-glyph px-2.5 py-1.5 text-[11.5px] font-[500] text-ink disabled:opacity-50"
+                onClick={() => void loadAll()}
+                className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-[11.5px] text-muted hover:text-ink"
               >
-                {screenActive
-                  ? "Закрыть экран"
-                  : adbReady && adbStatus?.scrcpyFound
-                    ? "Открыть экран"
-                    : "Настроить"}
+                Повторить
               </button>
             </div>
-          </div>
+          ) : null}
 
           {error ? <p className="m-0 mt-2 text-[11.5px] text-warn-soft">{error}</p> : null}
         </section>
-
-        {streamMeta ? (
-          <PhoneEmbeddedScreen
-            meta={streamMeta}
-            initialScreenOff={streamScreenOff}
-            registerPacketHandler={registerPacketHandler}
-            onStop={() => void handleToggleScreen()}
-            onPopOut={() => void handlePopOutWindow()}
-            onError={(msg) => setError(msg)}
-          />
-        ) : null}
 
         {pcFiles.length > 0 ? renderPcFilesSection() : null}
       </div>
@@ -987,30 +805,7 @@ export function PhoneView() {
           </div>
         </div>
 
-        <div className="mt-3 grid grid-cols-4 gap-1.5">
-          <button
-            type="button"
-            aria-pressed={screenActive}
-            disabled={busy}
-            onClick={() => void handleToggleScreen()}
-            className={
-              screenActive
-                ? "flex items-center justify-center gap-1 rounded-[10px] border border-[color-mix(in_srgb,var(--color-signal)_45%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-signal)_16%,var(--color-panel))] px-1.5 py-1.5 text-[11.5px] font-[500] text-signal"
-                : "flex items-center justify-center gap-1 rounded-[10px] border border-line bg-panel px-1.5 py-1.5 text-[11.5px] text-ink hover:bg-[var(--color-hover)]"
-            }
-          >
-            <ScreenGlyph />
-            <span className="truncate">
-              {busyAction === "stream-start"
-                ? "…"
-                : adbStatus?.running
-                  ? "Окно"
-                  : streamMeta
-                    ? "Скрыть"
-                    : "Экран"}
-            </span>
-          </button>
-
+        <div className="mt-3 grid grid-cols-3 gap-1.5">
           <button
             type="button"
             disabled={busy}
@@ -1070,19 +865,7 @@ export function PhoneView() {
         {error ? <p className="m-0 mt-2 text-[11.5px] text-warn-soft">{error}</p> : null}
       </section>
 
-      {/* 2. Встроенный экран телефона (появляется только при запуске) */}
-      {streamMeta ? (
-        <PhoneEmbeddedScreen
-          meta={streamMeta}
-          initialScreenOff={streamScreenOff}
-          registerPacketHandler={registerPacketHandler}
-          onStop={() => void handleToggleScreen()}
-          onPopOut={() => void handlePopOutWindow()}
-          onError={(msg) => setError(msg)}
-        />
-      ) : null}
-
-      {/* 3. Галерея медиа и отправка файлов на телефон */}
+      {/* 2. Галерея медиа и отправка файлов на телефон */}
       <section ref={mediaSectionRef} className={cardSurface}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
@@ -1536,15 +1319,6 @@ function PhoneGlyph() {
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
       <rect x="6" y="2" width="12" height="20" rx="2.5" />
       <path d="M10.5 18h3" />
-    </svg>
-  );
-}
-
-function ScreenGlyph() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="7" y="2" width="10" height="20" rx="2" />
-      <path d="M10 18h4" />
     </svg>
   );
 }

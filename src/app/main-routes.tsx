@@ -1,7 +1,7 @@
 import { Suspense, lazy, type ReactElement } from "react";
 import { Navigate, Route, Routes } from "react-router";
 
-import { useMainState } from "@entities/app";
+import { applyObsidianPath, useMainState } from "@entities/app";
 import { useExtensionService } from "@entities/extension";
 import { Home } from "@pages/home";
 import { SettingsPage } from "@pages/settings";
@@ -29,9 +29,6 @@ const ClipboardScreen = lazy(() =>
 );
 const ClimateScreen = lazy(() =>
   import("@features/climate").then((m) => ({ default: m.ClimateScreen })),
-);
-const CursorScreen = lazy(() =>
-  import("@features/cursor").then((m) => ({ default: m.CursorScreen })),
 );
 const DebugView = lazy(() =>
   import("@features/debug").then((m) => ({ default: m.DebugView })),
@@ -112,7 +109,6 @@ const tabs: Record<Mode, ReactElement> = {
   notes: <NotesTab />,
   obsidian: <ObsidianTab />,
   tools: <ToolsTab />,
-  cursor: <CursorTab />,
   chat: <ChatTab />,
   debug: <DebugTab />,
   taskbar: <TaskbarTab />,
@@ -281,7 +277,13 @@ function NotesTab() {
 function ObsidianTab() {
   const state = useMainState();
   const go = useGoTab();
-  return <ObsidianScreen vaultPath={state.obsidianPath} onOpenSettings={() => go("settings")} />;
+  return (
+    <ObsidianScreen
+      vaultPath={state.obsidianPath}
+      onOpenSettings={() => go("settings")}
+      onSetVaultPath={(path) => applyObsidianPath(state, path)}
+    />
+  );
 }
 
 function ToolsTab() {
@@ -299,11 +301,6 @@ function ToolsTab() {
 function ChatTab() {
   const go = useGoTab();
   return <ChatScreen onSettings={() => go("settings")} />;
-}
-
-function CursorTab() {
-  const go = useGoTab();
-  return <CursorScreen onSettings={() => go("settings")} />;
 }
 
 function DebugTab() {

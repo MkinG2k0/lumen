@@ -195,8 +195,6 @@ function featurePaths(id: FeatureId): ReactNode {
           <path d="M12 18h8" />
         </>
       );
-    case "cursor":
-      return <path d="M4 4l7.5 16 2.2-6.3L20 11.5z" />;
     case "chat":
       return (
         <path d="M5 6h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H9l-4 3v-3H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" />
@@ -262,7 +260,6 @@ function modePaths(mode: Mode): ReactNode {
     case "capture":
     case "notes":
     case "obsidian":
-    case "cursor":
     case "chat":
     case "debug":
     case "taskbar":

@@ -47,7 +47,7 @@ const emptyLive: PanelLive = {
 };
 
 export function PanelStudio() {
-  const { stats, cursor, grok } = usePanelMetrics();
+  const { stats } = usePanelMetrics();
   const [layout, setLayout] = useState<PanelLayout>(defaultLayout);
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState<number | null>(0);
@@ -174,8 +174,6 @@ export function PanelStudio() {
       <PanelPalette
         theme={layout.theme}
         stats={stats}
-        cursor={cursor}
-        grok={grok}
         live={live}
         onStart={start}
       />
@@ -261,8 +259,6 @@ export function PanelStudio() {
             drag={drag}
             hover={hover}
             stats={stats}
-            cursor={cursor}
-            grok={grok}
             live={live}
             onStart={start}
           />

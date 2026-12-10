@@ -15,7 +15,6 @@ import type {
   ExtensionSettingsMap,
   FeatureId,
   Features,
-  KeyStatus,
   Mode,
   NotificationPrefs,
   OcrResult,
@@ -51,7 +50,6 @@ export type MainState = {
   setFeatureSettings: Dispatch<SetStateAction<FeatureId | null>>;
   say: (text: string, ms?: number) => void;
   copyText: (text: string) => Promise<void>;
-  refreshGrok: (saved: boolean, force?: boolean) => void;
   draft: string;
   setDraft: Dispatch<SetStateAction<string>>;
   captureError: string;
@@ -118,10 +116,6 @@ export type MainState = {
   setWindowMonitor: Dispatch<SetStateAction<WindowMonitor>>;
   windowMargin: number;
   setWindowMargin: Dispatch<SetStateAction<number>>;
-  keyStatus: KeyStatus | null;
-  setKeyStatus: Dispatch<SetStateAction<KeyStatus | null>>;
-  keyBusy: boolean;
-  setKeyBusy: Dispatch<SetStateAction<boolean>>;
   aiStatus: AiConfigStatus | null;
   setAiStatus: Dispatch<SetStateAction<AiConfigStatus | null>>;
   aiBusy: boolean;

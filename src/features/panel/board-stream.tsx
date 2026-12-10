@@ -42,7 +42,7 @@ const emptyLive: PanelLive = {
 
 /** Скрытое 800×480 стекло → JPEG → Wi‑Fi стрим на плату (~2 FPS). */
 export function BoardStream() {
-  const { stats, cursor, grok } = usePanelMetrics();
+  const { stats } = usePanelMetrics();
   const glass = useRef<HTMLDivElement>(null);
   const busy = useRef(false);
   const stuckAt = useRef(0);
@@ -150,7 +150,7 @@ export function BoardStream() {
         {cells.map((cell) => {
           const widget = current.widgets[cell.index];
           if (!widget) return null;
-          const shown = shownOf(widget, stats, cursor, grok, live, now);
+          const shown = shownOf(widget, stats, live, now);
           const showLabel = widget.opts?.showLabel !== false && widget.kind !== "text";
           return (
             <div

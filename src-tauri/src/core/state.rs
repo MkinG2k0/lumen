@@ -4,7 +4,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
 use crate::core::models::{
-    CaptureSession, ChatThread, ClipStore, CursorStatus, GrokUsage, MachineStats, Note,
+    CaptureSession, ChatThread, ClipStore, MachineStats, Note,
     PanelLayout, PanelLive, WindowPrefs,
 };
 
@@ -45,14 +45,6 @@ pub struct CaptureState {
 
 pub struct StatsState {
     pub stats: Mutex<MachineStats>,
-}
-
-pub struct CursorState {
-    pub cache: Mutex<Option<(Instant, CursorStatus)>>,
-}
-
-pub struct GrokState {
-    pub cache: Mutex<Option<(Instant, GrokUsage)>>,
 }
 
 pub struct PanelState {

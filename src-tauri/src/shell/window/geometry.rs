@@ -3,8 +3,8 @@ use tauri::{Manager, WebviewWindow};
 use crate::core::models::WindowPrefs;
 use crate::core::state::{guard, AppState};
 
-pub(crate) const DEFAULT_W: f64 = 460.0;
-pub(crate) const DEFAULT_H: f64 = 640.0;
+pub(crate) const DEFAULT_W: f64 = 540.0;
+pub(crate) const DEFAULT_H: f64 = 800.0;
 pub(crate) const MIN_W: f64 = 420.0;
 pub(crate) const MIN_H: f64 = 520.0;
 pub(crate) const MAX_W: f64 = 1200.0;

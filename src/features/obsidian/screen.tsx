@@ -7,9 +7,11 @@ import { ObsidianView } from "./view";
 export function ObsidianScreen({
   vaultPath,
   onOpenSettings,
+  onSetVaultPath,
 }: {
   vaultPath: string;
   onOpenSettings: () => void;
+  onSetVaultPath: (path: string) => Promise<void>;
 }) {
   const [notes, setNotes] = useState<ObsidianNote[]>([]);
   const [busy, setBusy] = useState(false);
@@ -43,6 +45,7 @@ export function ObsidianScreen({
       vaultPath={vaultPath}
       onRefresh={refresh}
       onOpenSettings={onOpenSettings}
+      onSetVaultPath={onSetVaultPath}
       onRead={(path) => api.obsidianRead(path)}
       onWrite={(path, text) => api.obsidianWrite(path, text)}
       onAsset={(name, fromNote) => api.obsidianAsset(name, fromNote)}

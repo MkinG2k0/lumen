@@ -16,8 +16,6 @@ export const WIDGETS = [
   { kind: "top", label: "Топ процесс", hint: "кто жрёт CPU" },
   { kind: "uptime", label: "Включён", hint: "сколько включён" },
   { kind: "host", label: "Компьютер", hint: "имя машины" },
-  { kind: "cursor", label: "Лимит Cursor", hint: "период, Auto, API" },
-  { kind: "grok", label: "Лимит Grok", hint: "недельный процент" },
   { kind: "text", label: "Надпись", hint: "свой текст" },
   { kind: "board", label: "Плата", hint: "температура и память" },
 ] as const satisfies ReadonlyArray<{ kind: WidgetKind; label: string; hint: string }>;
@@ -52,7 +50,6 @@ export const CATEGORIES = [
   { id: "place", label: "Место", kinds: ["weather"] },
   { id: "load", label: "Нагрузка", kinds: ["cpu", "gpu", "ram", "vram", "cores", "top"] },
   { id: "machine", label: "Машина", kinds: ["disk", "host", "board", "devices"] },
-  { id: "limits", label: "Лимиты", kinds: ["cursor", "grok"] },
   { id: "own", label: "Своё", kinds: ["text"] },
 ] as const;
 

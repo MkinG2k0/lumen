@@ -10,7 +10,7 @@ use crate::core::state::{guard, AppState, PanelState};
 
 const KINDS: &[&str] = &[
     "clock", "date", "weather", "prayer", "print", "devices", "cpu", "gpu", "ram", "vram", "disk",
-    "cores", "top", "uptime", "host", "cursor", "grok", "text", "board",
+    "cores", "top", "uptime", "host", "text", "board",
 ];
 
 const GRID_COLS: u8 = 4;
@@ -21,7 +21,7 @@ fn default_size(kind: &str) -> (u8, u8) {
     match kind {
         "clock" => (4, 2),
         "cores" => (4, 4),
-        "weather" | "prayer" | "cursor" | "grok" | "devices" => (4, 2),
+        "weather" | "prayer" | "devices" => (4, 2),
         "print" => (4, 1),
         "cpu" | "gpu" | "ram" | "vram" | "disk" | "top" => (2, 2),
         _ => (2, 1),
@@ -171,13 +171,6 @@ pub fn default_layout() -> PanelLayout {
                 ],
             ),
             page("Ядра", vec![widget_at("cores", 0, 0, 4, 4)]),
-            page(
-                "Лимиты",
-                vec![
-                    widget_at("cursor", 0, 0, 4, 2),
-                    widget_at("grok", 0, 2, 4, 2),
-                ],
-            ),
         ],
     }
 }
@@ -248,16 +241,6 @@ pub fn showcase_layout(base: &PanelLayout) -> PanelLayout {
                 ],
             ),
             page(
-                "Лимиты",
-                vec![
-                    look(widget_at("cursor", 0, 0, 4, 2), "bar", "display"),
-                    look(widget_at("grok", 0, 2, 4, 2), "donut", "compact"),
-                    look(widget_at("cursor", 0, 4, 2, 1), "value", "plain"),
-                    look(widget_at("grok", 2, 4, 2, 1), "bar", "plain"),
-                    look(widget_at("print", 0, 5, 4, 1), "bar", "plain"),
-                ],
-            ),
-            page(
                 "Ещё",
                 vec![
                     look(widget_at("disk", 0, 0, 2, 2), "bar", "plain"),
@@ -280,7 +263,7 @@ pub fn showcase_layout(base: &PanelLayout) -> PanelLayout {
                     look(widget_at("top", 0, 2, 2, 2), "bar", "plain"),
                     look(widget_at("top", 2, 2, 2, 2), "donut", "compact"),
                     look(widget_at("devices", 0, 4, 2, 2), "value", "plain"),
-                    look(widget_at("host", 2, 4, 2, 1), "bar", "plain"),
+                    look(widget_at("print", 2, 4, 2, 1), "bar", "plain"),
                     look(widget_at("uptime", 2, 5, 2, 1), "bar", "compact"),
                 ],
             ),
@@ -622,7 +605,7 @@ mod tests {
     #[test]
     fn showcase_covers_every_kind_without_overlap() {
         let layout = super::showcase_layout(&super::default_layout());
-        assert_eq!(layout.pages.len(), 7);
+        assert_eq!(layout.pages.len(), 6);
         let mut kinds = std::collections::BTreeSet::new();
         let mut shapes = std::collections::BTreeSet::new();
         for page in &layout.pages {
@@ -653,9 +636,9 @@ mod tests {
     }
 
     #[test]
-    fn default_has_four_pages() {
+    fn default_has_three_pages() {
         let layout = default_layout();
-        assert_eq!(layout.pages.len(), 4);
+        assert_eq!(layout.pages.len(), 3);
         assert_eq!(layout.city, "");
         assert_eq!(layout.weather_lang, "ru");
         assert_eq!(layout.prayer_method, 14);
@@ -663,7 +646,6 @@ mod tests {
         assert_eq!(layout.pages[0].title, "Время");
         assert_eq!(layout.pages[2].widgets[0].kind, "cores");
         assert_eq!(layout.pages[2].widgets[0].h, 4);
-        assert_eq!(layout.pages[3].widgets[0].kind, "cursor");
         assert_eq!(layout.pages[0].widgets[0].w, 4);
     }
 
@@ -799,7 +781,7 @@ mod tests {
     #[test]
     fn lay_protocol_shape() {
         let text = lay(&default_layout());
-        assert!(text.starts_with("LAY 4\n"));
+        assert!(text.starts_with("LAY 3\n"));
         assert!(text.contains("TH f=0 i=F4F4F5 b=09090B c=101012 a=D5DDD0\n"));
         assert!(text.contains("CH h=1 t=1 d=1 k=1\n"));
         assert!(text.contains("P Время\n"));

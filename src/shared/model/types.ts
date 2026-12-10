@@ -382,7 +382,6 @@ export const MODES = [
   "notes",
   "obsidian",
   "tools",
-  "cursor",
   "chat",
   "debug",
   "taskbar",
@@ -482,44 +481,11 @@ export type DeviceBattery = {
   casePercent?: number | null;
 };
 
-export type CursorStatus = {
-  running: boolean;
-  processCount: number;
-  memoryMb: number;
-  plan: string | null;
-  subscription: string | null;
-  autoPercent: number | null;
-  apiPercent: number | null;
-  totalPercent: number | null;
-  unlimited: boolean | null;
-  cycleEnd: string | null;
-  onDemand: string | null;
-  note: string;
-};
-
-export type GrokProduct = {
-  name: string;
-  percent: number | null;
-};
-
-export type GrokUsage = {
-  usedPercent: number;
-  periodEnd: string | null;
-  products: GrokProduct[];
-  extraUsd: number | null;
-  extraCapUsd: number | null;
-  creditUsd: number | null;
-};
-
-export type KeyStatus = {
-  saved: boolean;
-  hint: string;
-};
-
 export type AiConfigStatus = {
   saved: boolean;
   hint: string;
   endpoint: string;
+  model?: string;
 };
 
 export const DEFAULT_AI_ENDPOINT = "https://api.deepseek.com";
@@ -645,7 +611,7 @@ export function isUiTheme(value: string): value is UiTheme {
 }
 
 export function defaultUiTheme(): UiTheme {
-  return "graphite";
+  return "midnight";
 }
 
 export const CLIPBOARD_LAYOUTS = [
@@ -1251,56 +1217,6 @@ export type TimerState = {
   remaining: number;
   total: number;
   label: string;
-};
-
-export type PhoneDevice = {
-  serial: string;
-  state: string;
-  model: string;
-  transport: "usb" | "wifi" | string;
-};
-
-export type PhoneQrSession = {
-  payload: string;
-  serviceName: string;
-  state: "waiting" | "pairing" | "connecting" | "paired" | "error" | string;
-  message: string;
-};
-
-export type PhoneStatus = {
-  scrcpyFound: boolean;
-  scrcpyPath: string | null;
-  adbFound: boolean;
-  adbPath: string | null;
-  installing: boolean;
-  running: boolean;
-  runningSerial: string | null;
-  lastError: string | null;
-  devices: PhoneDevice[];
-  qr: PhoneQrSession | null;
-};
-
-export type PhoneMirrorOptions = {
-  serial: string | null;
-  alwaysOnTop: boolean;
-  turnScreenOff: boolean;
-  audio: boolean;
-  borderless: boolean;
-  maxSize: number | null;
-};
-
-export type PhoneStreamOptions = {
-  serial: string | null;
-  turnScreenOff: boolean;
-  maxSize: number | null;
-};
-
-export type PhoneStreamMeta = {
-  serial: string;
-  deviceName: string;
-  width: number;
-  height: number;
-  scrcpyVersion: string;
 };
 
 export type DiscoveredCompanion = {

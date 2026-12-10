@@ -43,7 +43,6 @@ const modes: Mode[] = [
   "notes",
   "obsidian",
   "tools",
-  "cursor",
   "chat",
   "debug",
   "taskbar",
@@ -62,14 +61,17 @@ describe("features", () => {
       expect(typeof installed[feature.id]).toBe("boolean");
     }
     expect(features.clipboard).toBe(true);
-    expect(features.taskbar).toBe(true);
-    expect(features.zones).toBe(true);
-    expect(features.rgb).toBe(true);
-    expect(modeAllowed("rgb", features)).toBe(true);
+    expect(features.load).toBe(true);
+    expect(features.devices).toBe(true);
+    expect(features.taskbar).toBe(false);
+    expect(features.zones).toBe(false);
+    expect(features.rgb).toBe(false);
+    expect(modeAllowed("rgb", features)).toBe(false);
     expect(features.capture).toBe(false);
     expect(features.panel).toBe(false);
     expect(features.ups).toBe(false);
     expect(installed.clipboard).toBe(true);
+    expect(installed.rgb).toBe(true);
     expect(installed.panel).toBe(false);
     expect(installed.obsidian).toBe(false);
   });
@@ -166,7 +168,7 @@ describe("features", () => {
   });
 
   it("exposes integrations and publicSettings metadata", () => {
-    expect(CATALOG.length).toBe(26);
+    expect(CATALOG.length).toBe(25);
     expect(integratesWith("clipboard").map((item) => item.id)).toContain("obsidian");
     expect(integratesWith("rgb").map((item) => item.id)).toEqual(
       expect.arrayContaining(["load", "sensors"]),

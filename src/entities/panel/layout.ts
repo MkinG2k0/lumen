@@ -185,13 +185,6 @@ export function defaultLayout(): PanelLayout {
         title: "Ядра",
         widgets: [{ ...makeWidget("cores"), col: 0, row: 0, w: 4, h: 4 }],
       },
-      {
-        title: "Лимиты",
-        widgets: [
-          { ...makeWidget("cursor"), col: 0, row: 0, w: 4, h: 2 },
-          { ...makeWidget("grok"), col: 0, row: 2, w: 4, h: 2 },
-        ],
-      },
     ],
   };
 }

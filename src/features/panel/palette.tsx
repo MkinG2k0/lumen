@@ -11,14 +11,12 @@ import {
   type WidgetKind,
 } from "@entities/panel";
 import type { DragPayload } from "@shared/lib/drag";
-import type { CursorStatus, GrokUsage, MachineStats } from "@shared/model/types";
+import type { MachineStats } from "@shared/model/types";
 import { shownOf } from "./widget-format";
 
 type Props = {
   theme: PanelTheme;
   stats: MachineStats;
-  cursor: CursorStatus | null;
-  grok: GrokUsage | null;
   live: PanelLive;
   onStart: (event: ReactPointerEvent, payload: DragPayload) => void;
 };
@@ -31,8 +29,6 @@ function unitOf(kind: WidgetKind) {
     kind === "ram" ||
     kind === "vram" ||
     kind === "disk" ||
-    kind === "cursor" ||
-    kind === "grok" ||
     kind === "top"
   ) {
     return "%";
@@ -44,21 +40,17 @@ function Thumb({
   kind,
   theme,
   stats,
-  cursor,
-  grok,
   live,
   now,
 }: {
   kind: WidgetKind;
   theme: PanelTheme;
   stats: MachineStats;
-  cursor: CursorStatus | null;
-  grok: GrokUsage | null;
   live: PanelLive;
   now: Date;
 }) {
   const widget = makeWidget(kind, kind === "text" ? "свой текст" : "");
-  const shown = shownOf(widget, stats, cursor, grok, live, now);
+  const shown = shownOf(widget, stats, live, now);
   const cores = stats.cores.length ? stats.cores.slice(0, 8) : [28, 46, 18, 62, 14, 33, 22, 9];
   const unit = unitOf(kind);
   const numeric = /^-?\d+$/.test(shown.main);
@@ -103,7 +95,7 @@ function Thumb({
   );
 }
 
-export function PanelPalette({ theme, stats, cursor, grok, live, onStart }: Props) {
+export function PanelPalette({ theme, stats, live, onStart }: Props) {
   const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
@@ -136,8 +128,6 @@ export function PanelPalette({ theme, stats, cursor, grok, live, onStart }: Prop
                   kind={kind}
                   theme={theme}
                   stats={stats}
-                  cursor={cursor}
-                  grok={grok}
                   live={live}
                   now={now}
                 />

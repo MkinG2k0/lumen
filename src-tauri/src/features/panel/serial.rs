@@ -11,8 +11,8 @@ use serialport::{SerialPort, SerialPortType};
 use sysinfo::Disks;
 use tauri::{AppHandle, Manager, State};
 
-use crate::core::models::{CursorStatus, GrokUsage, MachineStats, PanelLive, PanelPortInfo};
-use crate::core::state::{guard, AppState, GrokState, PanelState};
+use crate::core::models::{MachineStats, PanelLive, PanelPortInfo};
+use crate::core::state::{guard, AppState, PanelState};
 use crate::features::panel::feeds::{self, apply_prayer, apply_weather};
 use crate::features::panel::{layout, protocol, stream};
 
@@ -225,7 +225,6 @@ fn serial_loop(app: AppHandle) {
         let (disk_used, disk_total) = protocol::disk_space(&disks);
         let linked_name = port.as_ref().and_then(|link| link.name());
         let live = remember_live(&app, disk_used, disk_total, linked_name);
-        let grok = current_grok(&app);
         if let Some(link) = port.as_mut() {
             let rev = current_rev(&app);
             let mut failed = false;
@@ -253,12 +252,7 @@ fn serial_loop(app: AppHandle) {
                 }
             }
             if !failed {
-                let line = protocol::encode(
-                    &current(&app),
-                    current_cursor(&app).as_ref(),
-                    grok.as_ref(),
-                    &live,
-                );
+                let line = protocol::encode(&current(&app), &live);
                 failed = link.write_all(line.as_bytes()).is_err() || link.flush().is_err();
             }
             if !failed {
@@ -626,7 +620,6 @@ fn rgb565_jpeg(w: u32, h: u32, data: &[u8]) -> Result<String, String> {
 fn feeds_loop(app: AppHandle) {
     let mut weather_at = Instant::now() - Duration::from_secs(10);
     let mut prayer_at = Instant::now() - Duration::from_secs(10);
-    let mut grok_at = Instant::now() - Duration::from_secs(10);
     let mut weather_key: Option<(String, String)> = None;
     let mut prayer_key: Option<(String, String, u8, u8)> = None;
     loop {
@@ -675,25 +668,6 @@ fn feeds_loop(app: AppHandle) {
                     Err(err) => {
                         crate::core::debug::event(format!("намаз {city}: {err}"));
                         prayer_at = Instant::now() + Duration::from_secs(120);
-                    }
-                }
-            }
-        }
-        if Instant::now() >= grok_at && crate::core::catalog::enabled(&app, "chat") {
-            if let Some(state) = app.try_state::<AppState>() {
-                let root = state.root.clone();
-                drop(state);
-                match crate::features::ai::grok::fetch_usage(&root) {
-                    Ok(usage) => {
-                        crate::core::debug::event(format!("grok {:.0}%", usage.used_percent));
-                        if let Some(state) = app.try_state::<GrokState>() {
-                            *guard(&state.cache) = Some((Instant::now(), usage));
-                        }
-                        grok_at = Instant::now() + Duration::from_secs(15 * 60);
-                    }
-                    Err(err) => {
-                        crate::core::debug::event(format!("grok: {err}"));
-                        grok_at = Instant::now() + Duration::from_secs(5 * 60);
                     }
                 }
             }
@@ -845,14 +819,6 @@ fn read_banner(port: &mut dyn SerialPort, budget: Duration) -> bool {
         }
     }
     false
-}
-
-fn current_cursor(app: &AppHandle) -> Option<CursorStatus> {
-    crate::features::ai::cursor::snapshot(app)
-}
-
-fn current_grok(app: &AppHandle) -> Option<GrokUsage> {
-    crate::features::ai::grok::snapshot(app)
 }
 
 fn host_name() -> String {

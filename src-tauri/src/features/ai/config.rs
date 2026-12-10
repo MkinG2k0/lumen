@@ -16,6 +16,8 @@ struct AiDisk {
     api_key: String,
     #[serde(default = "default_endpoint")]
     endpoint: String,
+    #[serde(default)]
+    model: String,
 }
 
 fn default_endpoint() -> String {
@@ -94,6 +96,7 @@ fn read_disk(root: &Path) -> AiDisk {
         .unwrap_or_else(|| AiDisk {
             api_key: String::new(),
             endpoint: DEFAULT_ENDPOINT.into(),
+            model: String::new(),
         });
     if !disk.api_key.is_empty() {
         disk.api_key = unprotect_string(&disk.api_key).unwrap_or_default();
@@ -105,6 +108,7 @@ fn write_disk(root: &Path, disk: &AiDisk) -> Result<(), String> {
     let encrypted = AiDisk {
         api_key: protect_string(&disk.api_key)?,
         endpoint: disk.endpoint.clone(),
+        model: disk.model.clone(),
     };
     let bytes = serde_json::to_vec_pretty(&encrypted).map_err(|err| err.to_string())?;
     std::fs::write(config_file(root), bytes).map_err(|err| err.to_string())
@@ -113,30 +117,36 @@ fn write_disk(root: &Path, disk: &AiDisk) -> Result<(), String> {
 fn status_of(root: &Path) -> AiConfigStatus {
     let disk = read_disk(root);
     let key = normalize_key(&disk.api_key);
+    let model = disk.model.trim().to_string();
     if key.is_empty() {
         AiConfigStatus {
             saved: false,
             hint: String::new(),
             endpoint: normalize_endpoint(&disk.endpoint),
+            model,
         }
     } else {
         AiConfigStatus {
             saved: true,
             hint: hint(&key),
             endpoint: normalize_endpoint(&disk.endpoint),
+            model,
         }
     }
 }
 
-/// Key + base URL for future OpenAI-compatible clients (DeepSeek и др.).
-#[allow(dead_code)]
-pub(crate) fn load_credentials(root: &Path) -> Result<(String, String), String> {
+/// Key + base URL + optional model for OpenAI-compatible clients.
+pub(crate) fn load_credentials(root: &Path) -> Result<(String, String, String), String> {
     let disk = read_disk(root);
     let key = normalize_key(&disk.api_key);
     if key.is_empty() {
         return Err("В настройках нет ИИ API-ключа".into());
     }
-    Ok((key, normalize_endpoint(&disk.endpoint)))
+    Ok((
+        key,
+        normalize_endpoint(&disk.endpoint),
+        disk.model.trim().to_string(),
+    ))
 }
 
 #[tauri::command]
@@ -149,10 +159,12 @@ pub fn ai_config_save(
     state: State<'_, AppState>,
     api_key: String,
     endpoint: String,
+    model: Option<String>,
 ) -> Result<AiConfigStatus, String> {
+    let prev = read_disk(&state.root);
     let mut key = normalize_key(&api_key);
     if key.is_empty() {
-        key = normalize_key(&read_disk(&state.root).api_key);
+        key = normalize_key(&prev.api_key);
     }
     if key.is_empty() {
         return Err("Вставь API-ключ".into());
@@ -162,11 +174,16 @@ pub fn ai_config_save(
     }
     let endpoint = normalize_endpoint(&endpoint);
     validate_endpoint(&endpoint)?;
+    let model = match model {
+        Some(value) => value.trim().to_string(),
+        None => prev.model.trim().to_string(),
+    };
     write_disk(
         &state.root,
         &AiDisk {
             api_key: key,
             endpoint,
+            model,
         },
     )?;
     Ok(status_of(&state.root))
@@ -206,6 +223,7 @@ mod tests {
             &AiDisk {
                 api_key: "sk-secret-value-1234".into(),
                 endpoint: "https://api.deepseek.com".into(),
+                model: String::new(),
             },
         )
         .unwrap();
@@ -214,9 +232,10 @@ mod tests {
         assert!(!raw.contains("sk-secret-value-1234"));
         let disk = read_disk(&root);
         assert_eq!(disk.api_key, "sk-secret-value-1234");
-        let (key, endpoint) = load_credentials(&root).unwrap();
+        let (key, endpoint, model) = load_credentials(&root).unwrap();
         assert_eq!(key, "sk-secret-value-1234");
         assert_eq!(endpoint, "https://api.deepseek.com");
+        assert!(model.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

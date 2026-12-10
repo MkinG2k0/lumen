@@ -487,6 +487,8 @@ export const shellApi = {
           micVolume: 86,
           micMuted: true,
         }),
+  pickObsidianFolder: () =>
+    desktop() ? call<string | null>("pick_obsidian_folder") : Promise.resolve(null),
   setObsidianPath: (path: string) => call<WindowPrefs>("set_obsidian_path", { path }),
   setObsidianAppendLast: (value: boolean) =>
     call<WindowPrefs>("set_obsidian_append_last", { value }),

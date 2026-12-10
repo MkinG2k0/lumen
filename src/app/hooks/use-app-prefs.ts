@@ -73,7 +73,7 @@ function readHotkeyHints(): boolean {
   } catch {
     /* ignore */
   }
-  return true;
+  return false;
 }
 
 function writeHotkeyHints(value: boolean) {
@@ -90,8 +90,8 @@ export function useAppPrefs(
 ) {
   const [shortcutError, setShortcutError] = useState<string | null>(null);
   const [pinned, setPinned] = useState(false);
-  const [closeOutside, setCloseOutside] = useState(false);
-  const [rememberLastMode, setRememberLastMode] = useState(false);
+  const [closeOutside, setCloseOutside] = useState(true);
+  const [rememberLastMode, setRememberLastMode] = useState(true);
   const [hotkeyHints, setHotkeyHints] = useState(() => readHotkeyHints());
   const [hotkeys, setHotkeys] = useState<Hotkeys>({});
   const [theme, setTheme] = useState<UiTheme>(() => readStoredTheme());
@@ -102,8 +102,8 @@ export function useAppPrefs(
   const [audioFollowPlug, setAudioFollowPlug] = useState(true);
   const [audioVolumeOsd, setAudioVolumeOsd] = useState(false);
   const [autostart, setAutostart] = useState(false);
-  const [windowWidth, setWindowWidth] = useState(460);
-  const [windowHeight, setWindowHeight] = useState(640);
+  const [windowWidth, setWindowWidth] = useState(540);
+  const [windowHeight, setWindowHeight] = useState(800);
   const [windowPosition, setWindowPosition] = useState<WindowPosition>(defaultWindowPosition);
   const [windowMonitor, setWindowMonitor] = useState<WindowMonitor>(defaultWindowMonitor);
   const [windowMargin, setWindowMargin] = useState(DEFAULT_WINDOW_MARGIN);
@@ -145,8 +145,8 @@ export function useAppPrefs(
       setCloseOutside(prefs.closeOutside);
       setRememberLastMode(Boolean(prefs.rememberLastMode));
       setAutostart(prefs.autostart);
-      setWindowWidth(prefs.w ?? 460);
-      setWindowHeight(prefs.h ?? 640);
+      setWindowWidth(prefs.w ?? 540);
+      setWindowHeight(prefs.h ?? 800);
       if (typeof prefs.windowPosition === "string" && isWindowPosition(prefs.windowPosition)) {
         setWindowPosition(prefs.windowPosition);
       }

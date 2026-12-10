@@ -9,13 +9,23 @@
     "default": true,
     "mode": "clipboard",
     "background": "poll",
-    "hotkeys": [{ "id": "clipboard.open", "kind": "popup" }],
+    "hotkeys": [
+      {
+        "id": "clipboard.open",
+        "kind": "popup"
+      }
+    ],
     "requires": [],
     "optionalRequires": [],
-    "provides": ["clipboard.history@1"],
+    "provides": [
+      "clipboard.history@1"
+    ],
     "contributes": [],
     "requirements": [],
-    "publicSettings": ["layout", "closeOnPaste"]
+    "publicSettings": [
+      "layout",
+      "closeOnPaste"
+    ]
   },
   {
     "id": "load",
@@ -27,13 +37,26 @@
     "default": true,
     "mode": "load",
     "background": "poll",
-    "hotkeys": [{ "id": "load.open", "kind": "mode" }],
+    "hotkeys": [
+      {
+        "id": "load.open",
+        "kind": "mode"
+      }
+    ],
     "requires": [],
     "optionalRequires": [],
-    "provides": ["telemetry.system@1"],
-    "contributes": ["panel.widgets"],
-    "requirements": ["Драйвер NVIDIA для блока GPU"],
-    "publicSettings": ["colorApps"]
+    "provides": [
+      "telemetry.system@1"
+    ],
+    "contributes": [
+      "panel.widgets"
+    ],
+    "requirements": [
+      "Драйвер NVIDIA для блока GPU"
+    ],
+    "publicSettings": [
+      "colorApps"
+    ]
   },
   {
     "id": "sensors",
@@ -42,15 +65,26 @@
     "category": "system",
     "tier": "default",
     "runtime": "builtin",
-    "default": true,
+    "default": false,
     "mode": "sensors",
     "background": "poll",
-    "hotkeys": [{ "id": "sensors.open", "kind": "mode" }],
+    "hotkeys": [
+      {
+        "id": "sensors.open",
+        "kind": "mode"
+      }
+    ],
     "requires": [],
-    "optionalRequires": ["load"],
-    "provides": ["telemetry.hwmon@1"],
+    "optionalRequires": [
+      "load"
+    ],
+    "provides": [
+      "telemetry.hwmon@1"
+    ],
     "contributes": [],
-    "requirements": ["LibreHardwareMonitor (права администратора для датчиков платы)"],
+    "requirements": [
+      "LibreHardwareMonitor (права администратора для датчиков платы)"
+    ],
     "publicSettings": []
   },
   {
@@ -60,15 +94,26 @@
     "category": "hardware",
     "tier": "default",
     "runtime": "builtin",
-    "default": true,
+    "default": false,
     "mode": "fans",
     "background": "poll",
-    "hotkeys": [{ "id": "fans.open", "kind": "mode" }],
-    "requires": ["sensors"],
+    "hotkeys": [
+      {
+        "id": "fans.open",
+        "kind": "mode"
+      }
+    ],
+    "requires": [
+      "sensors"
+    ],
     "optionalRequires": [],
-    "provides": ["hardware.fans@1"],
+    "provides": [
+      "hardware.fans@1"
+    ],
     "contributes": [],
-    "requirements": ["Права администратора для управления PWM материнской платы"],
+    "requirements": [
+      "Права администратора для управления PWM материнской платы"
+    ],
     "publicSettings": []
   },
   {
@@ -78,15 +123,27 @@
     "category": "hardware",
     "tier": "default",
     "runtime": "builtin",
-    "default": true,
+    "default": false,
     "mode": "rgb",
     "background": "poll",
-    "hotkeys": [{ "id": "rgb.open", "kind": "mode" }],
+    "hotkeys": [
+      {
+        "id": "rgb.open",
+        "kind": "mode"
+      }
+    ],
     "requires": [],
-    "optionalRequires": ["load", "sensors"],
-    "provides": ["hardware.rgb@1"],
+    "optionalRequires": [
+      "load",
+      "sensors"
+    ],
+    "provides": [
+      "hardware.rgb@1"
+    ],
     "contributes": [],
-    "requirements": ["Опционально: OpenRGB SDK Server (порт 6742) или контроллер WLED"],
+    "requirements": [
+      "Опционально: OpenRGB SDK Server (порт 6742) или контроллер WLED"
+    ],
     "publicSettings": []
   },
   {
@@ -96,20 +153,38 @@
     "category": "system",
     "tier": "default",
     "runtime": "builtin",
-    "default": true,
+    "default": false,
     "mode": "hud",
     "background": "poll",
     "hotkeys": [
-      { "id": "hud.open", "kind": "mode" },
-      { "id": "hud.toggle", "kind": "action" },
-      { "id": "hud.cycle_scene", "kind": "action" },
-      { "id": "hud.reset_stats", "kind": "action" }
+      {
+        "id": "hud.open",
+        "kind": "mode"
+      },
+      {
+        "id": "hud.toggle",
+        "kind": "action"
+      },
+      {
+        "id": "hud.cycle_scene",
+        "kind": "action"
+      },
+      {
+        "id": "hud.reset_stats",
+        "kind": "action"
+      }
     ],
-    "requires": ["sensors"],
+    "requires": [
+      "sensors"
+    ],
     "optionalRequires": [],
-    "provides": ["telemetry.hud@1"],
+    "provides": [
+      "telemetry.hud@1"
+    ],
     "contributes": [],
-    "requirements": ["Права администратора или группа Performance Log Users для захвата FPS через ETW"],
+    "requirements": [
+      "Права администратора или группа Performance Log Users для захвата FPS через ETW"
+    ],
     "publicSettings": []
   },
   {
@@ -123,12 +198,23 @@
     "startupPriority": 1,
     "mode": "devices",
     "background": "poll",
-    "hotkeys": [{ "id": "devices.open", "kind": "mode" }],
+    "hotkeys": [
+      {
+        "id": "devices.open",
+        "kind": "mode"
+      }
+    ],
     "requires": [],
     "optionalRequires": [],
-    "provides": ["devices.battery@1"],
-    "contributes": ["panel.widgets"],
-    "requirements": ["Bluetooth-адаптер или USB-ресивер"],
+    "provides": [
+      "devices.battery@1"
+    ],
+    "contributes": [
+      "panel.widgets"
+    ],
+    "requirements": [
+      "Bluetooth-адаптер или USB-ресивер"
+    ],
     "publicSettings": []
   },
   {
@@ -141,13 +227,26 @@
     "default": false,
     "mode": "ups",
     "background": "poll",
-    "hotkeys": [{ "id": "ups.open", "kind": "mode" }],
+    "hotkeys": [
+      {
+        "id": "ups.open",
+        "kind": "mode"
+      }
+    ],
     "requires": [],
     "optionalRequires": [],
-    "provides": ["ups.status@1"],
-    "contributes": ["taskbar.flyouts"],
-    "requirements": ["NUT (Network UPS Tools)"],
-    "publicSettings": ["showTemperature"]
+    "provides": [
+      "ups.status@1"
+    ],
+    "contributes": [
+      "taskbar.flyouts"
+    ],
+    "requirements": [
+      "NUT (Network UPS Tools)"
+    ],
+    "publicSettings": [
+      "showTemperature"
+    ]
   },
   {
     "id": "climate",
@@ -159,30 +258,44 @@
     "default": false,
     "mode": "climate",
     "background": "none",
-    "hotkeys": [{ "id": "climate.open", "kind": "mode" }],
+    "hotkeys": [
+      {
+        "id": "climate.open",
+        "kind": "mode"
+      }
+    ],
     "requires": [],
     "optionalRequires": [],
     "provides": [],
     "contributes": [],
-    "requirements": ["В разработке (UI-макет)"],
+    "requirements": [
+      "В разработке (UI-макет)"
+    ],
     "publicSettings": []
   },
   {
     "id": "phone",
     "label": "Телефон",
-    "summary": "Связь со смартфоном, зеркалирование экрана, заряд, файлы и галерея.",
+    "summary": "Связь со смартфоном, заряд, файлы и галерея.",
     "category": "workspace",
     "tier": "store",
     "runtime": "builtin",
     "default": false,
     "mode": "phone",
     "background": "none",
-    "hotkeys": [{ "id": "phone.open", "kind": "mode" }],
+    "hotkeys": [
+      {
+        "id": "phone.open",
+        "kind": "mode"
+      }
+    ],
     "requires": [],
     "optionalRequires": [],
     "provides": [],
     "contributes": [],
-    "requirements": ["Android-компаньон или scrcpy"],
+    "requirements": [
+      "Lumen Companion на Android"
+    ],
     "publicSettings": []
   },
   {
@@ -192,19 +305,27 @@
     "category": "system",
     "tier": "default",
     "runtime": "builtin",
-    "default": true,
+    "default": false,
     "mode": "audio",
     "background": "none",
     "hotkeys": [
-      { "id": "audio.open", "kind": "popup" },
-      { "id": "audio.mic_mute", "kind": "action" }
+      {
+        "id": "audio.open",
+        "kind": "popup"
+      },
+      {
+        "id": "audio.mic_mute",
+        "kind": "action"
+      }
     ],
     "requires": [],
     "optionalRequires": [],
     "provides": [],
     "contributes": [],
     "requirements": [],
-    "publicSettings": ["followPlug"]
+    "publicSettings": [
+      "followPlug"
+    ]
   },
   {
     "id": "media",
@@ -213,13 +334,17 @@
     "category": "system",
     "tier": "default",
     "runtime": "builtin",
-    "default": true,
+    "default": false,
     "mode": "media",
     "background": "poll",
     "hotkeys": [],
     "requires": [],
-    "optionalRequires": ["audio"],
-    "provides": ["media.control@1"],
+    "optionalRequires": [
+      "audio"
+    ],
+    "provides": [
+      "media.control@1"
+    ],
     "contributes": [],
     "requirements": [],
     "publicSettings": []
@@ -231,10 +356,15 @@
     "category": "dev",
     "tier": "default",
     "runtime": "builtin",
-    "default": true,
+    "default": false,
     "mode": "dispatcher",
     "background": "none",
-    "hotkeys": [{ "id": "dispatcher.open", "kind": "mode" }],
+    "hotkeys": [
+      {
+        "id": "dispatcher.open",
+        "kind": "mode"
+      }
+    ],
     "requires": [],
     "optionalRequires": [],
     "provides": [],
@@ -249,21 +379,40 @@
     "category": "productivity",
     "tier": "default",
     "runtime": "builtin",
-    "default": true,
+    "default": false,
     "mode": "translate",
     "background": "none",
     "hotkeys": [
-      { "id": "translate.open", "kind": "mode" },
-      { "id": "translate.overlay", "kind": "action" },
-      { "id": "translate.copy", "kind": "action" },
-      { "id": "translate.repeat", "kind": "action" },
-      { "id": "translate.watch", "kind": "action" }
+      {
+        "id": "translate.open",
+        "kind": "mode"
+      },
+      {
+        "id": "translate.overlay",
+        "kind": "action"
+      },
+      {
+        "id": "translate.copy",
+        "kind": "action"
+      },
+      {
+        "id": "translate.repeat",
+        "kind": "action"
+      },
+      {
+        "id": "translate.watch",
+        "kind": "action"
+      }
     ],
     "requires": [],
     "optionalRequires": [],
-    "provides": ["text.translate@1"],
+    "provides": [
+      "text.translate@1"
+    ],
     "contributes": [],
-    "requirements": ["Языковые пакеты Windows OCR"],
+    "requirements": [
+      "Языковые пакеты Windows OCR"
+    ],
     "publicSettings": []
   },
   {
@@ -277,11 +426,19 @@
     "mode": "capture",
     "background": "none",
     "hotkeys": [
-      { "id": "capture.region", "kind": "action" },
-      { "id": "capture.open", "kind": "mode" }
+      {
+        "id": "capture.region",
+        "kind": "action"
+      },
+      {
+        "id": "capture.open",
+        "kind": "mode"
+      }
     ],
     "requires": [],
-    "optionalRequires": ["translate"],
+    "optionalRequires": [
+      "translate"
+    ],
     "provides": [],
     "contributes": [],
     "requirements": [],
@@ -297,7 +454,12 @@
     "default": false,
     "mode": "notes",
     "background": "none",
-    "hotkeys": [{ "id": "notes.open", "kind": "mode" }],
+    "hotkeys": [
+      {
+        "id": "notes.open",
+        "kind": "mode"
+      }
+    ],
     "requires": [],
     "optionalRequires": [],
     "provides": [],
@@ -315,13 +477,28 @@
     "default": false,
     "mode": "obsidian",
     "background": "none",
-    "hotkeys": [{ "id": "obsidian.open", "kind": "mode" }],
+    "hotkeys": [
+      {
+        "id": "obsidian.open",
+        "kind": "mode"
+      }
+    ],
     "requires": [],
-    "optionalRequires": ["clipboard"],
-    "provides": ["notes.obsidian@1"],
-    "contributes": ["clipboard.item.actions"],
-    "requirements": ["Локальный vault Obsidian"],
-    "publicSettings": ["appendLast"]
+    "optionalRequires": [
+      "clipboard"
+    ],
+    "provides": [
+      "notes.obsidian@1"
+    ],
+    "contributes": [
+      "clipboard.item.actions"
+    ],
+    "requirements": [
+      "Локальный vault Obsidian"
+    ],
+    "publicSettings": [
+      "appendLast"
+    ]
   },
   {
     "id": "timer",
@@ -333,7 +510,12 @@
     "default": false,
     "mode": "tools",
     "background": "none",
-    "hotkeys": [{ "id": "timer.open", "kind": "mode" }],
+    "hotkeys": [
+      {
+        "id": "timer.open",
+        "kind": "mode"
+      }
+    ],
     "requires": [],
     "optionalRequires": [],
     "provides": [],
@@ -351,7 +533,12 @@
     "default": false,
     "mode": "tools",
     "background": "none",
-    "hotkeys": [{ "id": "units.open", "kind": "mode" }],
+    "hotkeys": [
+      {
+        "id": "units.open",
+        "kind": "mode"
+      }
+    ],
     "requires": [],
     "optionalRequires": [],
     "provides": [],
@@ -360,39 +547,30 @@
     "publicSettings": []
   },
   {
-    "id": "cursor",
-    "label": "Cursor",
-    "summary": "Мониторинг процессов Cursor IDE, тарифа и расхода лимитов подписки.",
-    "category": "ai",
-    "tier": "store",
-    "runtime": "builtin",
-    "default": false,
-    "mode": "cursor",
-    "background": "poll",
-    "hotkeys": [{ "id": "cursor.open", "kind": "mode" }],
-    "requires": [],
-    "optionalRequires": [],
-    "provides": ["ai.cursor@1"],
-    "contributes": ["panel.widgets"],
-    "requirements": ["Установленный и авторизованный Cursor"],
-    "publicSettings": []
-  },
-  {
     "id": "chat",
     "label": "Чат",
-    "summary": "Многопоточный чат с Grok и отслеживание недельного лимита.",
+    "summary": "Многопоточный чат с ИИ по OpenAI-совместимому API-ключу.",
     "category": "ai",
     "tier": "store",
     "runtime": "builtin",
     "default": false,
     "mode": "chat",
     "background": "none",
-    "hotkeys": [{ "id": "chat.open", "kind": "mode" }],
+    "hotkeys": [
+      {
+        "id": "chat.open",
+        "kind": "mode"
+      }
+    ],
     "requires": [],
     "optionalRequires": [],
-    "provides": ["ai.grok@1"],
-    "contributes": ["panel.widgets"],
-    "requirements": ["Ключ входа Grok (grok login)"],
+    "provides": [
+      "ai.chat@1"
+    ],
+    "contributes": [],
+    "requirements": [
+      "API-ключ в Настройках → Ключи"
+    ],
     "publicSettings": []
   },
   {
@@ -405,7 +583,12 @@
     "default": false,
     "mode": "debug",
     "background": "none",
-    "hotkeys": [{ "id": "debug.open", "kind": "mode" }],
+    "hotkeys": [
+      {
+        "id": "debug.open",
+        "kind": "mode"
+      }
+    ],
     "requires": [],
     "optionalRequires": [],
     "provides": [],
@@ -420,12 +603,15 @@
     "category": "workspace",
     "tier": "default",
     "runtime": "builtin",
-    "default": true,
+    "default": false,
     "mode": "taskbar",
     "background": "none",
     "hotkeys": [],
     "requires": [],
-    "optionalRequires": ["ups", "phone"],
+    "optionalRequires": [
+      "ups",
+      "phone"
+    ],
     "provides": [],
     "contributes": [],
     "requirements": [],
@@ -443,10 +629,17 @@
     "background": "none",
     "hotkeys": [],
     "requires": [],
-    "optionalRequires": ["load", "devices", "cursor", "chat"],
+    "optionalRequires": [
+      "load",
+      "devices",
+      "cursor",
+      "chat"
+    ],
     "provides": [],
     "contributes": [],
-    "requirements": ["Плата JC8048W550C + CH340"],
+    "requirements": [
+      "Плата JC8048W550C + CH340"
+    ],
     "publicSettings": []
   },
   {
@@ -456,21 +649,36 @@
     "category": "workspace",
     "tier": "default",
     "runtime": "builtin",
-    "default": true,
+    "default": false,
     "mode": "zones",
     "background": "none",
     "hotkeys": [
-      { "id": "zones.prev", "kind": "action" },
-      { "id": "zones.next", "kind": "action" },
-      { "id": "zones.cycle_prev", "kind": "action" },
-      { "id": "zones.cycle_next", "kind": "action" }
+      {
+        "id": "zones.prev",
+        "kind": "action"
+      },
+      {
+        "id": "zones.next",
+        "kind": "action"
+      },
+      {
+        "id": "zones.cycle_prev",
+        "kind": "action"
+      },
+      {
+        "id": "zones.cycle_next",
+        "kind": "action"
+      }
     ],
     "requires": [],
     "optionalRequires": [],
     "provides": [],
     "contributes": [],
     "requirements": [],
-    "publicSettings": ["enabled", "layout"]
+    "publicSettings": [
+      "enabled",
+      "layout"
+    ]
   },
   {
     "id": "prayer",
@@ -479,16 +687,27 @@
     "category": "productivity",
     "tier": "default",
     "runtime": "builtin",
-    "default": true,
+    "default": false,
     "startupPriority": 45,
     "mode": "prayer",
     "background": "poll",
-    "hotkeys": [{ "id": "prayer.open", "kind": "mode" }],
+    "hotkeys": [
+      {
+        "id": "prayer.open",
+        "kind": "mode"
+      }
+    ],
     "requires": [],
-    "optionalRequires": ["taskbar"],
+    "optionalRequires": [
+      "taskbar"
+    ],
     "provides": [],
     "contributes": [],
     "requirements": [],
-    "publicSettings": ["showInToolbar", "remindBeforeMin", "priorityNotify"]
+    "publicSettings": [
+      "showInToolbar",
+      "remindBeforeMin",
+      "priorityNotify"
+    ]
   }
 ]

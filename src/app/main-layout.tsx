@@ -33,9 +33,8 @@ export function MainLayout() {
 
   useEffect(() => {
     if (pathname !== tabPath("settings")) return;
-    void api.keyStatus().then(state.setKeyStatus).catch(() => undefined);
     void api.aiConfig().then(state.setAiStatus).catch(() => undefined);
-  }, [pathname, state.setAiStatus, state.setKeyStatus]);
+  }, [pathname, state.setAiStatus]);
 
   useEffect(() => {
     if (!desktop()) return;

@@ -7,12 +7,7 @@ use tauri::State;
 
 use crate::core::models::{new_id, now_ms, ChatMessage, ChatThread, ChatTurn};
 use crate::core::state::{guard, AppState, ChatState};
-use crate::features::ai::grok::{ensure_session_key, force_refresh_session, SESSION_HELP};
-
-const CHAT: &str = "https://cli-chat-proxy.grok.com/v1/chat/completions";
-const MODEL: &str = "grok-4.5";
-const CLIENT_VERSION: &str = "1.0.92";
-const MIN_CLIENT: (u32, u32, u32) = (1, 0, 13);
+use crate::features::ai::config::load_credentials;
 
 pub fn load(root: &Path) -> Vec<ChatThread> {
     std::fs::read(root.join("chats.json"))
@@ -221,74 +216,53 @@ fn title_from(text: &str, has_images: bool) -> String {
     }
 }
 
-fn client_version() -> String {
-    installed_version().unwrap_or_else(|| CLIENT_VERSION.to_string())
-}
-
-fn installed_version() -> Option<String> {
-    let home = std::env::var("USERPROFILE").ok()?;
-    let path = std::path::PathBuf::from(home)
-        .join(".grok")
-        .join("version.json");
-    let bytes = std::fs::read(path).ok()?;
-    let value: Value = serde_json::from_slice(&bytes).ok()?;
-    let raw = value.get("version")?.as_str()?.trim();
-    acceptable_version(raw).then(|| raw.to_string())
-}
-
-fn acceptable_version(raw: &str) -> bool {
-    let raw = raw.trim().trim_start_matches('v');
-    if raw.is_empty() || raw.contains('-') || raw.contains('+') {
-        return false;
+fn completions_url(endpoint: &str) -> String {
+    let trimmed = endpoint.trim().trim_end_matches('/');
+    if trimmed.ends_with("/chat/completions") {
+        trimmed.to_string()
+    } else if trimmed.ends_with("/v1") {
+        format!("{trimmed}/chat/completions")
+    } else {
+        format!("{trimmed}/v1/chat/completions")
     }
-    let mut parts = raw.split('.');
-    let Some(major) = parts.next().and_then(|item| item.parse::<u32>().ok()) else {
-        return false;
-    };
-    let Some(minor) = parts.next().and_then(|item| item.parse::<u32>().ok()) else {
-        return false;
-    };
-    let Some(patch) = parts.next().and_then(|item| item.parse::<u32>().ok()) else {
-        return false;
-    };
-    parts.next().is_none() && (major, minor, patch) >= MIN_CLIENT
+}
+
+fn effective_model(endpoint: &str, model: &str) -> String {
+    let custom = model.trim();
+    if !custom.is_empty() {
+        return custom.to_string();
+    }
+    if endpoint.to_ascii_lowercase().contains("deepseek") {
+        "deepseek-chat".into()
+    } else {
+        "gpt-4o-mini".into()
+    }
 }
 
 fn complete(root: &Path, history: &[ChatMessage]) -> Result<String, String> {
-    let mut key = ensure_session_key(root)?;
-    for attempt in 0..2 {
-        let version = client_version();
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(90))
-            .build()
-            .map_err(|_| "Запрос к Grok не собрался".to_string())?;
-        let response = client
-            .post(CHAT)
-            .header("Authorization", format!("Bearer {key}"))
-            .header("X-XAI-Token-Auth", "xai-grok-cli")
-            .header("x-grok-client-version", &version)
-            .header("x-grok-model-override", MODEL)
-            .header("User-Agent", format!("grok-cli/{version}"))
-            .header("Accept", "application/json")
-            .json(&serde_json::json!({
-                "model": MODEL,
-                "stream": false,
-                "messages": outbound(history),
-            }))
-            .send()
-            .map_err(|_| "Grok не ответил".to_string())?;
-        let status = response.status();
-        let body = response
-            .text()
-            .map_err(|_| "Ответ Grok не читается".to_string())?;
-        let code = status.as_u16();
-        if (code == 401 || code == 403) && attempt == 0 {
-            key = force_refresh_session(root)?;
-            continue;
-        }
-        return read_reply(status, &body);
-    }
-    Err(SESSION_HELP.into())
+    let (key, endpoint, model) = load_credentials(root)?;
+    let url = completions_url(&endpoint);
+    let model_name = effective_model(&endpoint, &model);
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(90))
+        .build()
+        .map_err(|_| "Запрос к ИИ API не собрался".to_string())?;
+    let response = client
+        .post(&url)
+        .header("Authorization", format!("Bearer {key}"))
+        .header("Accept", "application/json")
+        .json(&serde_json::json!({
+            "model": model_name,
+            "stream": false,
+            "messages": outbound(history),
+        }))
+        .send()
+        .map_err(|_| "ИИ API не ответил".to_string())?;
+    let status = response.status();
+    let body = response
+        .text()
+        .map_err(|_| "Ответ ИИ API не читается".to_string())?;
+    read_reply(status, &body)
 }
 
 fn outbound(history: &[ChatMessage]) -> Vec<Value> {
@@ -365,15 +339,12 @@ fn read_reply(status: reqwest::StatusCode, body: &str) -> Result<String, String>
 
 fn fail_text(status: u16, body: &str) -> String {
     if status == 401 || status == 403 {
-        return SESSION_HELP.into();
+        return "API-ключ не принят. Проверь ключ и эндпоинт в Настройках → Ключи.".into();
     }
     if let Some(message) = error_message(body) {
-        if status == 426 {
-            return format!("Версия клиента устарела. {message}");
-        }
-        return format!("Grok: {message}");
+        return format!("ИИ API: {message}");
     }
-    format!("Grok не ответил ({status})")
+    format!("ИИ API не ответил ({status})")
 }
 
 fn error_message(body: &str) -> Option<String> {
@@ -442,7 +413,7 @@ fn reply_from_sse(body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        acceptable_version, client_version, content_of, fail_text, reply_from_json, reply_from_sse,
+        completions_url, content_of, effective_model, fail_text, reply_from_json, reply_from_sse,
         title_from, ChatMessage,
     };
 
@@ -496,23 +467,25 @@ mod tests {
 
     #[test]
     fn auth_error_is_plain() {
-        assert!(fail_text(401, "{}").contains("grok login"));
+        assert!(fail_text(401, "{}").contains("API-ключ"));
     }
 
     #[test]
-    fn outdated_client_explains_426() {
-        let body = r#"{"error":"Your Grok CLI version (0.2.101) is outdated. Please update to version 1.0.13 or later"}"#;
-        let text = fail_text(426, body);
-        assert!(text.contains("1.0.13"));
-        assert!(text.contains("устарела"));
-    }
-
-    #[test]
-    fn client_version_meets_proxy_floor() {
-        assert!(acceptable_version("1.0.92"));
-        assert!(acceptable_version("1.0.13"));
-        assert!(!acceptable_version("0.2.101"));
-        assert!(!acceptable_version("1.0.13-rc1"));
-        assert!(acceptable_version(&client_version()));
+    fn builds_openai_compatible_url_and_model() {
+        assert_eq!(
+            completions_url("https://api.deepseek.com"),
+            "https://api.deepseek.com/v1/chat/completions"
+        );
+        assert_eq!(
+            completions_url("https://api.openai.com/v1"),
+            "https://api.openai.com/v1/chat/completions"
+        );
+        assert_eq!(
+            completions_url("http://localhost:11434/v1/chat/completions"),
+            "http://localhost:11434/v1/chat/completions"
+        );
+        assert_eq!(effective_model("https://api.deepseek.com", ""), "deepseek-chat");
+        assert_eq!(effective_model("https://api.openai.com/v1", ""), "gpt-4o-mini");
+        assert_eq!(effective_model("https://api.openai.com/v1", "gpt-4o"), "gpt-4o");
     }
 }
