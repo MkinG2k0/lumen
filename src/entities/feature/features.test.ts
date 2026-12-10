@@ -6,6 +6,7 @@ import {
   FEATURES,
   defaultFeatures,
   defaultInstalled,
+  dependentsOf,
   effectiveFeatures,
   integratesWith,
   isPublicSetting,
@@ -26,6 +27,10 @@ const modes: Mode[] = [
   "clipboard",
   "audio",
   "load",
+  "sensors",
+  "fans",
+  "rgb",
+  "hud",
   "devices",
   "ups",
   "climate",
@@ -57,6 +62,8 @@ describe("features", () => {
     expect(features.clipboard).toBe(true);
     expect(features.taskbar).toBe(true);
     expect(features.zones).toBe(true);
+    expect(features.rgb).toBe(true);
+    expect(modeAllowed("rgb", features)).toBe(true);
     expect(features.capture).toBe(false);
     expect(features.panel).toBe(false);
     expect(features.ups).toBe(false);
@@ -157,8 +164,13 @@ describe("features", () => {
   });
 
   it("exposes integrations and publicSettings metadata", () => {
-    expect(CATALOG.length).toBe(20);
+    expect(CATALOG.length).toBe(24);
     expect(integratesWith("clipboard").map((item) => item.id)).toContain("obsidian");
+    expect(integratesWith("rgb").map((item) => item.id)).toEqual(
+      expect.arrayContaining(["load", "sensors"]),
+    );
+    expect(dependentsOf("sensors").map((item) => item.id)).toContain("fans");
+    expect(dependentsOf("sensors").map((item) => item.id)).toContain("hud");
     expect(isPublicSetting("obsidian", "appendLast")).toBe(true);
     expect(isPublicSetting("obsidian", "vaultPath")).toBe(false);
   });

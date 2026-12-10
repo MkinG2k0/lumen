@@ -36,6 +36,7 @@ function normalizePins(pins: readonly StartMenuPin[]): StartMenuPin[] {
   const seen = new Set<string>();
   const out: StartMenuPin[] = [];
   for (const pin of pins) {
+    if (!pin || typeof pin !== "object") continue;
     if (pin.kind === "app") {
       if (!pin.appId || seen.has(pin.appId)) continue;
       seen.add(pin.appId);
@@ -69,6 +70,7 @@ export function pinApp(pins: readonly StartMenuPin[], appId: string): StartMenuP
 export function unpinApp(pins: readonly StartMenuPin[], appId: string): StartMenuPin[] {
   const next: StartMenuPin[] = [];
   for (const pin of pins) {
+    if (!pin || typeof pin !== "object") continue;
     if (pin.kind === "app") {
       if (pin.appId !== appId) next.push(pin);
       continue;

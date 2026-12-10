@@ -1,8 +1,11 @@
+import { emit, listen } from "@tauri-apps/api/event";
+
 import { defaultUiTheme, isUiTheme, type UiTheme } from "@shared/model/types";
 
 const THEME_KEY = "lumen.theme";
 const CUSTOM_THEMES_KEY = "lumen.customThemes";
 const CUSTOM_ACTIVE_KEY = "lumen.customThemeActive";
+export const THEME_SYNC_EVENT = "lumen-theme-sync";
 
 const CUSTOM_VAR_KEYS = [
   "--color-panel",
@@ -269,23 +272,45 @@ function applyCustomVariables(colors: CustomThemeColors, id: string) {
   root.dataset.theme = id;
 }
 
+export type ThemeSyncPayload =
+  | { kind: "preset"; theme: UiTheme }
+  | { kind: "custom"; theme: CustomTheme }
+  | { kind: "preview"; colors: CustomThemeColors };
+
+function isTauriDesktop(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function emitThemeSync(payload: ThemeSyncPayload) {
+  if (!isTauriDesktop()) return;
+  void emit(THEME_SYNC_EVENT, payload).catch(() => undefined);
+}
+
 export function previewCustomTheme(colors: CustomThemeColors) {
   const clean = sanitizeColors(colors);
   if (!clean) return;
   applyCustomVariables(clean, "custom-preview");
+  emitThemeSync({ kind: "preview", colors: clean });
 }
 
-export function applyCustomTheme(theme: CustomTheme) {
+export function applyCustomTheme(theme: CustomTheme, broadcast = true) {
   const colors = sanitizeColors(theme);
   if (!colors) return;
   applyCustomVariables(colors, theme.id);
   writeActiveCustomId(theme.id);
+  if (broadcast) {
+    emitThemeSync({ kind: "custom", theme: { id: theme.id, name: theme.name, ...colors } });
+  }
 }
 
-export function applyPresetTheme(theme: UiTheme) {
+export function applyPresetTheme(theme: UiTheme, broadcast = true) {
   clearCustomThemeOverride();
   writeActiveCustomId(null);
   document.documentElement.dataset.theme = theme;
+  if (broadcast) {
+    writeStoredTheme(theme);
+    emitThemeSync({ kind: "preset", theme });
+  }
 }
 
 /** Preset apply from App — skips while a custom theme is active (see settings `applyPresetTheme`). */
@@ -295,17 +320,78 @@ export function applyTheme(theme: UiTheme) {
   document.documentElement.dataset.theme = theme;
 }
 
-export function restoreThemeOnStartup() {
+export function restoreThemeOnStartup(broadcast = false) {
   const activeId = readActiveCustomId();
   if (activeId) {
     const found = readStoredCustomThemes().find((item) => item.id === activeId);
     if (found) {
-      applyCustomTheme(found);
+      applyCustomTheme(found, broadcast);
       return;
     }
     writeActiveCustomId(null);
   }
-  applyPresetTheme(readStoredTheme());
+  applyPresetTheme(readStoredTheme(), broadcast);
+}
+
+function applyThemeSyncPayload(payload: ThemeSyncPayload | null | undefined) {
+  if (!payload || typeof payload !== "object") return;
+  if (payload.kind === "preset" && isUiTheme(payload.theme)) {
+    writeStoredTheme(payload.theme);
+    applyPresetTheme(payload.theme, false);
+  } else if (payload.kind === "custom" && payload.theme) {
+    applyCustomTheme(payload.theme, false);
+  } else if (payload.kind === "preview" && payload.colors) {
+    const clean = sanitizeColors(payload.colors);
+    if (clean) applyCustomVariables(clean, "custom-preview");
+  }
+}
+
+/** Syncs preset, custom, and preview themes across secondary Tauri windows. */
+export function subscribeThemeSync(): () => void {
+  const onStorage = (event: StorageEvent) => {
+    if (
+      event.key !== null &&
+      event.key !== THEME_KEY &&
+      event.key !== CUSTOM_THEMES_KEY &&
+      event.key !== CUSTOM_ACTIVE_KEY
+    ) {
+      return;
+    }
+    restoreThemeOnStartup(false);
+  };
+  window.addEventListener("storage", onStorage);
+
+  let disposed = false;
+  const stops: Array<() => void> = [];
+  const keep = (unlisten: () => void) => {
+    if (disposed) unlisten();
+    else stops.push(unlisten);
+  };
+
+  if (isTauriDesktop()) {
+    void listen<ThemeSyncPayload>(THEME_SYNC_EVENT, (event) => {
+      applyThemeSyncPayload(event.payload);
+    })
+      .then(keep)
+      .catch(() => undefined);
+
+    void listen<string>("theme-changed", (event) => {
+      if (typeof event.payload === "string" && isUiTheme(event.payload)) {
+        writeStoredTheme(event.payload);
+        applyTheme(event.payload);
+      } else {
+        restoreThemeOnStartup(false);
+      }
+    })
+      .then(keep)
+      .catch(() => undefined);
+  }
+
+  return () => {
+    disposed = true;
+    window.removeEventListener("storage", onStorage);
+    for (const stop of stops) stop();
+  };
 }
 
 export function upsertCustomTheme(
@@ -334,7 +420,7 @@ export function deleteCustomTheme(id: string): CustomTheme[] {
   if (readActiveCustomId() === id) {
     writeActiveCustomId(null);
     clearCustomThemeOverride();
-    applyPresetTheme(readStoredTheme());
+    applyPresetTheme(readStoredTheme(), true);
   }
   return list;
 }

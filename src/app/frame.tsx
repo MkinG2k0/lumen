@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink } from "react-router";
 
 import { FEATURES, NAV, visibleNav } from "@entities/feature";
@@ -40,6 +40,7 @@ export function Shell({
 }: Props) {
   const [time, setTime] = useState(() => formatTime(new Date()));
   const [toolMenu, setToolMenu] = useState(false);
+  const navRef = useRef<HTMLElement>(null);
   const gear = gearTarget(mode, features);
 
   useEffect(() => {
@@ -50,6 +51,17 @@ export function Shell({
   useEffect(() => {
     setToolMenu(false);
   }, [mode]);
+
+  useEffect(() => {
+    const active = navRef.current?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!active) return;
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    active.scrollIntoView({
+      inline: "nearest",
+      block: "nearest",
+      behavior: reduced ? "auto" : "smooth",
+    });
+  }, [mode, navOrder, navHidden, features]);
 
   return (
     <section className="lumen-shell fixed inset-0 overflow-hidden rounded-[18px] border-0 bg-panel motion-safe:animate-[rise_180ms_ease-out]">
@@ -150,7 +162,16 @@ export function Shell({
         >
           {children}
         </div>
-        <nav className={`lumen-nav flex w-full items-stretch px-1.5${hotkeyHints ? " pb-1" : " pb-2.5"}`}>
+        <nav
+          ref={navRef}
+          className={`lumen-nav flex w-full min-w-0 items-stretch px-1.5${hotkeyHints ? " pb-1" : " pb-2.5"}`}
+          onWheel={(event) => {
+            const el = event.currentTarget;
+            if (el.scrollWidth <= el.clientWidth) return;
+            if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+            el.scrollLeft += event.deltaY;
+          }}
+        >
           {visibleNav(features, navOrder, navHidden).map((item) => (
             <NavButton
               key={item.id}
@@ -189,7 +210,7 @@ function NavButton({ id, label, dot = false }: { id: Mode; label: string; dot?: 
     <NavLink
       to={tabPath(id)}
       end
-      className="lumen-nav-btn relative inline-flex h-9 min-w-10 flex-1 cursor-pointer items-center justify-center rounded-[10px] border-0 bg-transparent p-0 text-muted no-underline [&_svg]:size-5 aria-[current=page]:bg-[color-mix(in_srgb,var(--color-signal)_34%,transparent)] aria-[current=page]:text-signal"
+      className="lumen-nav-btn relative inline-flex h-9 min-w-10 flex-[1_0_2.5rem] cursor-pointer items-center justify-center rounded-[10px] border-0 bg-transparent p-0 text-muted no-underline [&_svg]:size-5 aria-[current=page]:bg-[color-mix(in_srgb,var(--color-signal)_34%,transparent)] aria-[current=page]:text-signal"
       title={label}
       aria-label={label}
     >

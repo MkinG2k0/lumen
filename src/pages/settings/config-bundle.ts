@@ -8,11 +8,12 @@ import {
 import { readStoredStartMenuThemes, writeStoredStartMenuThemes } from "@features/start-menu";
 import { readStoredDockThemes, writeStoredDockThemes } from "@features/taskbar";
 import {
-  applyTheme,
   readActiveCustomId,
   readStoredCustomThemes,
+  restoreThemeOnStartup,
   writeActiveCustomId,
   writeStoredCustomThemes,
+  writeStoredTheme,
   type CustomTheme,
 } from "@shared/lib/theme";
 import { isMode, isUiTheme, type ImportConfigResult, type Mode } from "@shared/model/types";
@@ -86,8 +87,9 @@ export function applyImportedConfig(result: ImportConfigResult): void {
 
   const theme = result.prefs.theme;
   if (typeof theme === "string" && isUiTheme(theme)) {
-    applyTheme(theme);
+    writeStoredTheme(theme);
   }
+  restoreThemeOnStartup(true);
 }
 
 export function previewConfigSummary(rawJson: string): {

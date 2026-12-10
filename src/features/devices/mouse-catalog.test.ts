@@ -52,6 +52,14 @@ describe("mouse-catalog", () => {
 
     const hapticBtn = profile.buttons.find((b) => b.cid === 0x01a0);
     expect(hapticBtn?.haptic).toBe(true);
+
+    const mx4Btns = buttonsForMouse(mx4);
+    const middleSide = mx4Btns.find((b) => b.cid === 0x0056);
+    const lowerSide = mx4Btns.find((b) => b.cid === 0x0053);
+    expect(middleSide?.label).toBe("Средняя боковая");
+    expect(middleSide?.defaultLabel).toBe("Вперёд");
+    expect(lowerSide?.label).toBe("Нижняя боковая");
+    expect(lowerSide?.defaultLabel).toBe("Назад");
   });
 
   it("provides G304 defaults with media play/pause on top DPI button", () => {
@@ -144,5 +152,7 @@ describe("mouse-catalog", () => {
     });
     expect(normalized.alerts).toEqual(DEFAULT_ALERTS_CONFIG);
     expect(normalized.edges).toEqual(DEFAULT_EDGES_CONFIG);
+    expect(actionToOptionId(undefined)).toBe("default");
+    expect(actionToOptionId(null)).toBe("default");
   });
 });

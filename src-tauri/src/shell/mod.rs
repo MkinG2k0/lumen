@@ -28,6 +28,7 @@ pub fn restore_os_on_exit() {
     winkey::restore_on_exit();
     crate::features::zones::seamless::restore_on_exit();
     crate::features::zones::win_snap::restore_on_exit();
+    crate::features::system::hud::etw::stop_session();
     taskbar::restore_on_exit();
 }
 
@@ -38,6 +39,9 @@ pub fn shutdown_all(app: &tauri::AppHandle) {
     start_guard::shutdown();
     winkey::shutdown();
     crate::features::zones::shutdown();
+    crate::features::system::hud::shutdown(app);
+    crate::features::rgb::shutdown(app);
+    crate::features::system::hwmon::shutdown(app);
     crate::features::phone::shutdown(app);
     crate::features::phone_companion::shutdown(app);
     crate::features::phone_stream::shutdown(app);

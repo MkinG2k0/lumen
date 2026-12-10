@@ -310,7 +310,7 @@ impl RuntimeState {
             .map(|p| p.id)
             .collect();
         for id in ids {
-            self.apply_device(&id);
+            self.sync_device(&id);
         }
     }
 
@@ -444,7 +444,7 @@ impl RuntimeState {
     fn handle_event(&mut self, ev: HidppEvent) {
         match ev {
             HidppEvent::DeviceReady { device_id } => {
-                self.apply_device(&device_id);
+                self.sync_device(&device_id);
             }
             HidppEvent::ReceiverConnection {
                 endpoint_key,
@@ -946,7 +946,7 @@ fn apply_profile_hardware(
     }
     if let Some(ss) = &profile.smart_shift {
         if table.has(FEAT_SMART_SHIFT_ENHANCED) || table.has(FEAT_SMART_SHIFT) {
-            track_hw(&mut all_ok, mouse::set_smart_shift(transport, dev_idx, table, ss));
+            track_hw(&mut all_ok, mouse::sync_smart_shift(transport, dev_idx, table, ss));
         }
     }
     if let Some(hr) = &profile.hi_res_wheel {
@@ -1161,19 +1161,17 @@ fn hardware_needs_reapply(
 
     if table.has(FEAT_REPROG_CONTROLS_V4) {
         if let Some(&(cid, raw)) = dev_state.diverted_cids.first() {
-            match mouse::get_cid_reporting(transport, dev_idx, table, cid) {
-                Ok((divert, raw_xy)) if !divert || (raw && !raw_xy) => return true,
-                Err(err) if is_transient_hidpp_error(&err) => return true,
-                _ => {}
+            if let Ok((divert, raw_xy)) = mouse::get_cid_reporting(transport, dev_idx, table, cid) {
+                if !divert || (raw && !raw_xy) {
+                    return true;
+                }
             }
         }
     }
 
     if dev_state.thumb_diverted && table.has(FEAT_THUMB_WHEEL) {
-        match mouse::get_thumb_wheel_diverted(transport, dev_idx, table) {
-            Ok(false) => return true,
-            Err(err) if is_transient_hidpp_error(&err) => return true,
-            _ => {}
+        if let Ok(false) = mouse::get_thumb_wheel_diverted(transport, dev_idx, table) {
+            return true;
         }
     }
 
@@ -1181,10 +1179,10 @@ fn hardware_needs_reapply(
         if let Some(hr) = &profile.hi_res_wheel {
             let expected =
                 u8::from(hr.hires) | (u8::from(hr.hires) << 1) | (u8::from(hr.invert) << 2);
-            match mouse::get_hires_wheel_mode(transport, dev_idx, table) {
-                Ok(mode) if (mode & 0x07) != (expected & 0x07) => return true,
-                Err(err) if is_transient_hidpp_error(&err) => return true,
-                _ => {}
+            if let Ok(mode) = mouse::get_hires_wheel_mode(transport, dev_idx, table) {
+                if (mode & 0x07) != (expected & 0x07) {
+                    return true;
+                }
             }
         }
     }
@@ -1684,7 +1682,10 @@ mod tests {
         diverted_cids: RefCell<HashMap<u16, u8>>,
         thumb_diverted: RefCell<bool>,
         wheel_mode: RefCell<u8>,
+        smart_shift: RefCell<[u8; 3]>,
+        smart_shift_writes: RefCell<usize>,
         fail_cid_reporting: RefCell<bool>,
+        fail_drift_reads: RefCell<bool>,
     }
 
     impl FakeMx4Transport {
@@ -1693,7 +1694,10 @@ mod tests {
                 diverted_cids: RefCell::new(HashMap::new()),
                 thumb_diverted: RefCell::new(false),
                 wheel_mode: RefCell::new(0),
+                smart_shift: RefCell::new([0, 0, 0]),
+                smart_shift_writes: RefCell::new(0),
                 fail_cid_reporting: RefCell::new(false),
+                fail_drift_reads: RefCell::new(false),
             }
         }
 
@@ -1714,12 +1718,33 @@ mod tests {
         ) -> Result<[u8; 16], HidppError> {
             let mut reply = [0u8; 16];
             match (feat_idx, func) {
+                (3, 0x01) => {
+                    let ss = *self.smart_shift.borrow();
+                    reply[0..3].copy_from_slice(&ss);
+                }
+                (3, 0x02) => {
+                    *self.smart_shift_writes.borrow_mut() += 1;
+                    *self.smart_shift.borrow_mut() = [params[0], params[1], params[2]];
+                }
                 (4, 0x00) => reply[0] = 15, // HiResWheel multiplier
-                (4, 0x01) => reply[0] = *self.wheel_mode.borrow(),
+                (4, 0x01) => {
+                    if *self.fail_drift_reads.borrow() {
+                        return Err(HidppError::Timeout);
+                    }
+                    reply[0] = *self.wheel_mode.borrow();
+                }
                 (4, 0x02) => *self.wheel_mode.borrow_mut() = params[0],
-                (6, 0x01) => reply[0] = u8::from(*self.thumb_diverted.borrow()),
+                (6, 0x01) => {
+                    if *self.fail_drift_reads.borrow() {
+                        return Err(HidppError::Timeout);
+                    }
+                    reply[0] = u8::from(*self.thumb_diverted.borrow());
+                }
                 (6, 0x02) => *self.thumb_diverted.borrow_mut() = params[0] != 0,
                 (7, 0x02) => {
+                    if *self.fail_drift_reads.borrow() {
+                        return Err(HidppError::Timeout);
+                    }
                     let cid = u16::from_be_bytes([params[0], params[1]]);
                     reply[0] = params[0];
                     reply[1] = params[1];
@@ -1867,5 +1892,47 @@ mod tests {
             &dev_state,
             Some("ep-bolt")
         ));
+    }
+
+    #[test]
+    fn skips_smart_shift_write_on_restart_and_ignores_idle_read_timeouts() {
+        let t = FakeMx4Transport::new();
+        let table = mx4_table();
+        let profile = mx4_profile();
+        let mut dev_state = DeviceRuntimeState::default();
+
+        // Hardware already has matching SmartShift from a previous run -> 0 writes on restart.
+        *t.smart_shift.borrow_mut() = [2, 15, 75];
+        let ok = apply_profile_hardware(&t, 1, &table, &profile, &mut dev_state);
+        dev_state.applied_endpoint_key = Some("ep-bolt".into());
+        dev_state.applied_dev_idx = Some(1);
+        assert!(ok);
+        assert_eq!(*t.smart_shift_writes.borrow(), 0);
+
+        // Transient timeout while mouse is idle must NOT trigger a spurious resync.
+        dev_state.last_sync_at = Some(Instant::now() - Duration::from_secs(5));
+        *t.fail_drift_reads.borrow_mut() = true;
+        assert!(!hardware_needs_reapply(
+            &t,
+            1,
+            &table,
+            &profile,
+            &dev_state,
+            Some("ep-bolt")
+        ));
+
+        // Even if volatile diverts reset during sleep and reapply runs, SmartShift is untouched.
+        *t.fail_drift_reads.borrow_mut() = false;
+        t.reset_volatile_state();
+        assert!(hardware_needs_reapply(
+            &t,
+            1,
+            &table,
+            &profile,
+            &dev_state,
+            Some("ep-bolt")
+        ));
+        assert!(apply_profile_hardware(&t, 1, &table, &profile, &mut dev_state));
+        assert_eq!(*t.smart_shift_writes.borrow(), 0);
     }
 }

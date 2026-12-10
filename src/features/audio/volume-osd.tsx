@@ -2,9 +2,6 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent, type Wheel
 import { listen } from "@tauri-apps/api/event";
 
 import { api, desktop } from "@shared/api";
-import { isString } from "@shared/lib/guards";
-import { applyTheme, restoreThemeOnStartup } from "@shared/lib/theme";
-import { isUiTheme } from "@shared/model/types";
 
 type VolumeOsdPayload = {
   id: number;
@@ -35,10 +32,8 @@ export function VolumeOsdWindow() {
   kindRef.current = state.kind === "mic" ? "mic" : "volume";
 
   useEffect(() => {
-    const onStorage = () => restoreThemeOnStartup();
-    window.addEventListener("storage", onStorage);
     if (!desktop()) {
-      return () => window.removeEventListener("storage", onStorage);
+      return;
     }
 
     const unlistenOsd = listen<Partial<VolumeOsdPayload>>("volume-osd-show", (event) => {
@@ -60,18 +55,8 @@ export function VolumeOsdWindow() {
       }
     });
 
-    const unlistenTheme = listen<string>("theme-changed", (event) => {
-      if (isString(event.payload) && isUiTheme(event.payload)) {
-        applyTheme(event.payload);
-      } else {
-        restoreThemeOnStartup();
-      }
-    });
-
     return () => {
-      window.removeEventListener("storage", onStorage);
       void unlistenOsd.then((stop) => stop());
-      void unlistenTheme.then((stop) => stop());
     };
   }, []);
 

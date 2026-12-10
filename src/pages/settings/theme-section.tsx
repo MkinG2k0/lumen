@@ -65,7 +65,7 @@ export function ThemeSection({
     return () => {
       if (previewingRef.current) {
         previewingRef.current = false;
-        restoreThemeOnStartup();
+        restoreThemeOnStartup(true);
       }
     };
   }, []);
@@ -79,7 +79,7 @@ export function ThemeSection({
     setCustomSignal(DEFAULT_CUSTOM_COLORS.signal);
     if (restore && previewingRef.current) {
       previewingRef.current = false;
-      restoreThemeOnStartup();
+      restoreThemeOnStartup(true);
     }
   };
 

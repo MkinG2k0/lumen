@@ -228,7 +228,8 @@ export function withTheme(
 ): PanelLayout {
   const pages = (layout.pages ?? []).map((page) => {
     const rawWidgets = (page.widgets ?? []).filter(
-      (widget): widget is RawWidget & { kind: WidgetKind } => isWidgetKind(widget.kind),
+      (widget): widget is RawWidget & { kind: WidgetKind } =>
+        Boolean(widget) && isWidgetKind(widget.kind),
     );
     const hasGrid = rawWidgets.some(
       (widget) =>

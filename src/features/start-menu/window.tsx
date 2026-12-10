@@ -14,6 +14,7 @@ import type {
 } from "@shared/model/types";
 import { clampStartMenu, defaultStartMenu, startMenuPrefsKey } from "./model";
 import { StartMenuPhoneSidebar } from "./phone-sidebar";
+import { markPhoneMediaDirty, refreshPhoneSidebarCache } from "./phone-sidebar-cache";
 import { mockCatalogSnapshot } from "./pins";
 import { StartMenuCard } from "./start-menu-card";
 import "./start-menu.css";
@@ -170,9 +171,25 @@ export function StartMenuScreen() {
     };
   }, [live]);
 
+  const showPhone = Boolean(prefs.showPhone && phoneEnabled);
+
+  useEffect(() => {
+    if (!live || !showPhone) return;
+    let stop = false;
+    void refreshPhoneSidebarCache();
+    const subMedia = listen("phone:media-changed", () => {
+      if (stop) return;
+      markPhoneMediaDirty();
+      void refreshPhoneSidebarCache({ forceMedia: true });
+    });
+    return () => {
+      stop = true;
+      void subMedia.then((drop) => drop());
+    };
+  }, [live, showPhone]);
+
   if (!open) return null;
 
-  const showPhone = Boolean(prefs.showPhone && phoneEnabled);
   const closeMenu = () => {
     if (live) void api.startMenuClose();
   };

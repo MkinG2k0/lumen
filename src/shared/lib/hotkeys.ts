@@ -7,6 +7,13 @@ export type HotkeyActionId =
   | "audio.open"
   | "audio.mic_mute"
   | "load.open"
+  | "sensors.open"
+  | "fans.open"
+  | "rgb.open"
+  | "hud.open"
+  | "hud.toggle"
+  | "hud.cycle_scene"
+  | "hud.reset_stats"
   | "devices.open"
   | "ups.open"
   | "climate.open"
@@ -44,6 +51,13 @@ export const DEFAULT_HOTKEYS: Record<HotkeyActionId, string> = {
   "audio.open": "alt+a",
   "audio.mic_mute": "",
   "load.open": "",
+  "sensors.open": "",
+  "fans.open": "",
+  "rgb.open": "",
+  "hud.open": "",
+  "hud.toggle": "ctrl+shift+f10",
+  "hud.cycle_scene": "ctrl+shift+f11",
+  "hud.reset_stats": "ctrl+shift+f12",
   "devices.open": "",
   "ups.open": "",
   "climate.open": "",
@@ -79,6 +93,10 @@ const SLOT_LABEL: Record<string, string> = {
   "translate.watch": "Наблюдение",
   "capture.open": "Открыть историю",
   "capture.region": "Снимок области / окна",
+  "hud.open": "Открыть конструктор",
+  "hud.toggle": "Показать / скрыть оверлей",
+  "hud.cycle_scene": "Переключить сцену",
+  "hud.reset_stats": "Сбросить статистику FPS",
   "zones.prev": "Зона влево",
   "zones.next": "Зона вправо",
   "zones.cycle_prev": "Предыдущее окно (в зоне)",
@@ -91,6 +109,13 @@ const ACTION_LABELS: Record<HotkeyActionId, string> = {
   "audio.open": "Аудио",
   "audio.mic_mute": "Аудио · микрофон",
   "load.open": "Нагрузка",
+  "sensors.open": "Датчики",
+  "fans.open": "Вентиляторы",
+  "rgb.open": "Подсветка",
+  "hud.open": "Оверлей",
+  "hud.toggle": "Оверлей · показать / скрыть",
+  "hud.cycle_scene": "Оверлей · следующая сцена",
+  "hud.reset_stats": "Оверлей · сбросить FPS",
   "devices.open": "Устройства",
   "ups.open": "ИБП",
   "climate.open": "Климат",

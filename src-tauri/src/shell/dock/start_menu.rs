@@ -30,6 +30,8 @@ use crate::shell::window;
 pub(crate) const START_PAD: f64 = 16.0;
 pub(crate) const PHONE_SIDEBAR_W: f64 = 310.0;
 pub(crate) const PHONE_SIDEBAR_GAP: f64 = 12.0;
+pub(crate) const MEDIA_SIDEBAR_W: f64 = 310.0;
+pub(crate) const MEDIA_SIDEBAR_GAP: f64 = 12.0;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +52,7 @@ pub struct StartMenuBoot {
     pub user_avatar_color: String,
     pub open: bool,
     pub phone_enabled: bool,
+    pub media_enabled: bool,
 }
 
 static OPEN: AtomicBool = AtomicBool::new(false);
@@ -252,6 +255,7 @@ pub(crate) fn start_menu_rect(
     scale: f64,
     edge: DockEdge,
     card_w: f64,
+    extra_left: f64,
     extra_right: f64,
     card_h: f64,
     margin: f64,
@@ -270,8 +274,9 @@ pub(crate) fn start_menu_rect(
     let cw_menu = (card_w.clamp(480.0, 1100.0) * scale)
         .round()
         .min(max_content_w as f64) as i32;
-    let cw_extra = (extra_right.max(0.0) * scale).round() as i32;
-    let cw = (cw_menu + cw_extra).min(max_content_w);
+    let cw_left = (extra_left.max(0.0) * scale).round() as i32;
+    let cw_right = (extra_right.max(0.0) * scale).round() as i32;
+    let cw = (cw_menu + cw_left + cw_right).min(max_content_w);
     let ch = (card_h.clamp(360.0, 900.0) * scale)
         .round()
         .min((mh - edge_pad * 2).max(240) as f64) as i32;
@@ -288,17 +293,17 @@ pub(crate) fn start_menu_rect(
         match edge {
             DockEdge::Bottom => {
                 let x = if align == "start" {
-                    ax
+                    ax - cw_left
                 } else {
-                    mx + (mw - cw_menu) / 2
+                    mx + (mw - cw_menu) / 2 - cw_left
                 };
                 (clamp_x(x), clamp_y(ay - gap - ch))
             }
             DockEdge::Top => {
                 let x = if align == "start" {
-                    ax
+                    ax - cw_left
                 } else {
-                    mx + (mw - cw_menu) / 2
+                    mx + (mw - cw_menu) / 2 - cw_left
                 };
                 (clamp_x(x), clamp_y(ay + ah + gap))
             }
@@ -322,7 +327,7 @@ pub(crate) fn start_menu_rect(
     } else {
         let taskbar_offset = ((margin.clamp(0.0, 48.0) + 52.0) * scale).round() as i32;
         (
-            clamp_x(mx + (mw - cw_menu) / 2),
+            clamp_x(mx + (mw - cw_menu) / 2 - cw_left),
             clamp_y(my + mh - taskbar_offset - ch),
         )
     };
@@ -334,7 +339,7 @@ fn position_window(app: &AppHandle, focusable: bool) -> bool {
     let Some(win) = app.get_webview_window(START_LABEL) else {
         return false;
     };
-    let (sm_prefs, dock_prefs, taskbar_shown, phone_enabled) = app
+    let (sm_prefs, dock_prefs, taskbar_shown, phone_enabled, media_enabled) = app
         .try_state::<AppState>()
         .map(|state| {
             let prefs = guard(&state.prefs);
@@ -343,6 +348,7 @@ fn position_window(app: &AppHandle, focusable: bool) -> bool {
                 prefs.dock.clone(),
                 crate::shell::effective_taskbar_shown(&prefs),
                 prefs.features.on("phone"),
+                prefs.features.on("media"),
             )
         })
         .unwrap_or((
@@ -350,14 +356,20 @@ fn position_window(app: &AppHandle, focusable: bool) -> bool {
             DockPrefs::default(),
             false,
             false,
+            false,
         ));
 
+    let extra_left = if sm_prefs.show_media && media_enabled {
+        MEDIA_SIDEBAR_GAP + MEDIA_SIDEBAR_W
+    } else {
+        0.0
+    };
     let extra_right = if sm_prefs.show_phone && phone_enabled {
         PHONE_SIDEBAR_GAP + PHONE_SIDEBAR_W
     } else {
         0.0
     };
-    let total_w = sm_prefs.width as f64 + extra_right;
+    let total_w = sm_prefs.width as f64 + extra_left + extra_right;
 
     {
         let mut meta = META.lock().unwrap_or_else(|err| err.into_inner());
@@ -407,6 +419,7 @@ fn position_window(app: &AppHandle, focusable: bool) -> bool {
         scale,
         edge,
         sm_prefs.width as f64,
+        extra_left,
         extra_right,
         sm_prefs.height as f64,
         sm_prefs.margin as f64,
@@ -716,6 +729,7 @@ pub fn start_menu_boot(state: State<'_, AppState>) -> StartMenuBoot {
         user_avatar_color: start_menu_catalog::current_user_avatar_color(),
         open: is_open(),
         phone_enabled: prefs.features.on("phone"),
+        media_enabled: prefs.features.on("media"),
     }
 }
 
@@ -863,6 +877,7 @@ mod tests {
             DockEdge::Bottom,
             680.0,
             0.0,
+            0.0,
             526.0,
             12.0,
             "center",
@@ -885,6 +900,7 @@ mod tests {
             DockEdge::Bottom,
             680.0,
             0.0,
+            0.0,
             526.0,
             12.0,
             "start",
@@ -904,6 +920,7 @@ mod tests {
             DockEdge::Left,
             680.0,
             0.0,
+            0.0,
             526.0,
             12.0,
             "center",
@@ -917,6 +934,7 @@ mod tests {
             1.0,
             DockEdge::Top,
             680.0,
+            0.0,
             0.0,
             526.0,
             12.0,
@@ -935,6 +953,7 @@ mod tests {
             1.0,
             DockEdge::Bottom,
             680.0,
+            0.0,
             0.0,
             526.0,
             12.0,
@@ -956,6 +975,7 @@ mod tests {
             1.0,
             DockEdge::Bottom,
             680.0,
+            0.0,
             extra,
             526.0,
             12.0,
@@ -970,6 +990,29 @@ mod tests {
     }
 
     #[test]
+    fn start_menu_rect_keeps_menu_centered_and_expands_left_for_media_sidebar() {
+        let extra_left = super::MEDIA_SIDEBAR_GAP + super::MEDIA_SIDEBAR_W;
+        let (x, y, w, h) = start_menu_rect(
+            Some((600, 1020, 720, 52)),
+            (0, 0, 1920, 1080),
+            1.0,
+            DockEdge::Bottom,
+            680.0,
+            extra_left,
+            0.0,
+            526.0,
+            12.0,
+            "center",
+        );
+        let pad = START_PAD as i32;
+        assert_eq!(w, 1002 + pad * 2);
+        assert_eq!(h, 526 + pad * 2);
+        // Меню Пуск остаётся по центру: его левый край 620, окно сдвигается влево на 322
+        assert_eq!(x, (1920 - 680) / 2 - (extra_left as i32) - pad);
+        assert_eq!(y, 482 - pad);
+    }
+
+    #[test]
     fn start_menu_rect_clamps_right_edge_on_narrow_monitor() {
         let extra = super::PHONE_SIDEBAR_GAP + super::PHONE_SIDEBAR_W;
         let (x, _, w, _) = start_menu_rect(
@@ -978,6 +1021,7 @@ mod tests {
             1.0,
             DockEdge::Bottom,
             680.0,
+            0.0,
             extra,
             526.0,
             12.0,

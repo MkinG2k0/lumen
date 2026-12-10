@@ -10,8 +10,17 @@ import type {
   DebugSnapshot,
   DeviceBattery,
   DispatcherSnapshot,
+  FanControlFile,
+  FansLiveSnapshot,
+  RgbConfig,
+  RgbLiveSnapshot,
   UpsStatus,
   GrokUsage,
+  HudConfig,
+  HudMonitorInfo,
+  HudProcessInfo,
+  HudTelemetrySnapshot,
+  HwMonSnapshot,
   KeyStatus,
   KillResult,
   MachineStats,
@@ -52,8 +61,14 @@ import {
   sampleCursor,
   sampleDebug,
   sampleDevices,
+  sampleFansLive,
   sampleHeadsetState,
+  sampleHudMonitors,
+  sampleHudProcesses,
+  sampleHudTelemetry,
+  sampleHwMon,
   samplePeripherals,
+  sampleRgbLive,
   sampleUps,
   sampleKey,
   sampleNotes,
@@ -567,4 +582,160 @@ export const featuresApi = {
     call<CompanionInfo>("phone_companion_usb_tunnel", { serial: serial ?? null }),
   phoneCompanionInstallApk: (serial?: string) =>
     call<string>("phone_companion_install_apk", { serial: serial ?? null }),
+  hwmonSnapshot: () =>
+    desktop() ? call<HwMonSnapshot>("hwmon_snapshot") : Promise.resolve(sampleHwMon),
+  hwmonResetStats: () =>
+    desktop() ? call<HwMonSnapshot>("hwmon_reset_stats") : Promise.resolve(sampleHwMon),
+  hwmonPollNow: () => (desktop() ? call<void>("hwmon_poll_now") : Promise.resolve()),
+  hwmonElevate: () => (desktop() ? call<void>("hwmon_elevate") : Promise.resolve()),
+  hwmonReopen: () => (desktop() ? call<void>("hwmon_reopen") : Promise.resolve()),
+  fansSnapshot: () =>
+    desktop() ? call<FansLiveSnapshot>("fans_snapshot") : Promise.resolve(sampleFansLive),
+  fansSaveConfig: (config: FanControlFile) =>
+    desktop()
+      ? call<FansLiveSnapshot>("fans_save_config", { config })
+      : Promise.resolve({ ...sampleFansLive, config, masterEnabled: config.MasterEnabled }),
+  fansSetMaster: (enabled: boolean) =>
+    desktop()
+      ? call<FansLiveSnapshot>("fans_set_master", { enabled })
+      : Promise.resolve({ ...sampleFansLive, masterEnabled: enabled }),
+  fansSyncHardware: () =>
+    desktop() ? call<FansLiveSnapshot>("fans_sync_hardware") : Promise.resolve(sampleFansLive),
+  fansCalibrateStart: (identifier: string) =>
+    desktop() ? call<void>("fans_calibrate_start", { identifier }) : Promise.resolve(),
+  fansCalibrateCancel: () =>
+    desktop() ? call<void>("fans_calibrate_cancel") : Promise.resolve(),
+  fansImportJson: (rawJson: string) =>
+    desktop()
+      ? call<FansLiveSnapshot>("fans_import_json", { rawJson })
+      : Promise.resolve(sampleFansLive),
+  fansImportDialog: () =>
+    desktop() ? call<FansLiveSnapshot | null>("fans_import_dialog") : Promise.resolve(null),
+  fansExportDialog: () =>
+    desktop() ? call<boolean>("fans_export_dialog") : Promise.resolve(false),
+  hudConfig: () =>
+    desktop()
+      ? call<HudConfig>("hud_config")
+      : import("@features/hud/model").then((m) => m.createDefaultHudConfig()),
+  hudSaveConfig: (config: HudConfig) =>
+    desktop() ? call<HudConfig>("hud_save_config", { config }) : Promise.resolve(config),
+  hudTelemetry: () =>
+    desktop()
+      ? call<HudTelemetrySnapshot>("hud_telemetry")
+      : Promise.resolve(sampleHudTelemetry),
+  hudSetVisible: (visible: boolean) =>
+    desktop()
+      ? call<HudConfig>("hud_set_visible", { visible })
+      : import("@features/hud/model").then((m) => ({ ...m.createDefaultHudConfig(), visible })),
+  hudSetEditMode: (editMode: boolean) =>
+    desktop()
+      ? call<HudConfig>("hud_set_edit_mode", { editMode })
+      : import("@features/hud/model").then((m) => ({
+          ...m.createDefaultHudConfig(),
+          editMode,
+          visible: editMode,
+        })),
+  hudCycleScene: () =>
+    desktop()
+      ? call<HudConfig>("hud_cycle_scene")
+      : import("@features/hud/model").then((m) => m.createDefaultHudConfig()),
+  hudResetStats: () =>
+    desktop()
+      ? call<HudTelemetrySnapshot>("hud_reset_stats")
+      : Promise.resolve({ ...sampleHudTelemetry, frameCount: 0, frametimeHistory: [] }),
+  hudListProcesses: () =>
+    desktop()
+      ? call<HudProcessInfo[]>("hud_list_processes")
+      : Promise.resolve(sampleHudProcesses),
+  hudListMonitors: () =>
+    desktop()
+      ? call<HudMonitorInfo[]>("hud_list_monitors")
+      : Promise.resolve(sampleHudMonitors),
+  hudElevate: () => (desktop() ? call<void>("hud_elevate") : Promise.resolve()),
+  rgbSnapshot: () =>
+    desktop() ? call<RgbLiveSnapshot>("rgb_snapshot") : Promise.resolve(browserRgbState),
+  rgbSaveConfig: (config: RgbConfig) => {
+    if (desktop()) {
+      return call<RgbLiveSnapshot>("rgb_save_config", { config });
+    }
+    const wledDevs = config.wled
+      .filter((w) => w.enabled && w.host.trim().length > 0)
+      .map((w) => {
+        const count = Math.max(1, Math.min(300, w.ledCount));
+        return {
+          id: `wled:${w.id}`,
+          name: w.name,
+          vendor: "WLED",
+          deviceType: "ledstrip",
+          transport: "wled" as const,
+          topology: "linear" as const,
+          hasDirectMode: true,
+          leds: Array.from({ length: count }, (_, i) => ({
+            index: i,
+            name: `LED ${i + 1}`,
+            lx: count <= 1 ? 0.5 : i / (count - 1),
+            ly: 0.5,
+          })),
+        };
+      });
+    const devices = [
+      ...wledDevs,
+      ...(config.virtualRig ? sampleRgbLive.devices : []),
+    ];
+    const placements = { ...config.placements };
+    for (const d of wledDevs) {
+      if (!placements[d.id]) {
+        placements[d.id] = {
+          deviceId: d.id,
+          x: 160,
+          y: 26,
+          width: 140,
+          height: 18,
+          scale: 1,
+          rotationDeg: 0,
+          flipX: false,
+          flipY: false,
+          enabled: true,
+          brightness: 100,
+          topologyOverride: null,
+        };
+      }
+    }
+    browserRgbState = {
+      ...browserRgbState,
+      ts: Date.now(),
+      config: { ...config, placements },
+      devices,
+    };
+    return Promise.resolve(browserRgbState);
+  },
+  rgbSetMaster: (enabled: boolean) => {
+    if (desktop()) {
+      return call<RgbLiveSnapshot>("rgb_set_master", { enabled });
+    }
+    browserRgbState = {
+      ...browserRgbState,
+      ts: Date.now(),
+      config: { ...browserRgbState.config, masterEnabled: enabled },
+    };
+    return Promise.resolve(browserRgbState);
+  },
+  rgbRescan: () =>
+    desktop() ? call<RgbLiveSnapshot>("rgb_rescan") : Promise.resolve({ ...browserRgbState, ts: Date.now() }),
+  rgbLaunchOpenRgb: () =>
+    desktop()
+      ? call<RgbLiveSnapshot>("rgb_launch_openrgb")
+      : Promise.resolve({ ...browserRgbState, ts: Date.now() }),
+  rgbInstallOpenRgb: () =>
+    desktop()
+      ? call<RgbLiveSnapshot>("rgb_install_openrgb")
+      : Promise.resolve({
+          ...browserRgbState,
+          ts: Date.now(),
+          openrgbExeFound: true,
+        }),
+  rgbPreviewHeartbeat: () =>
+    desktop() ? call<void>("rgb_preview_heartbeat") : Promise.resolve(),
 };
+
+let browserRgbState: RgbLiveSnapshot = sampleRgbLive;

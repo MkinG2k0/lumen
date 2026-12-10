@@ -19,6 +19,13 @@ const ACTIONS: &[&str] = &[
     "audio.open",
     "audio.mic_mute",
     "load.open",
+    "sensors.open",
+    "fans.open",
+    "rgb.open",
+    "hud.open",
+    "hud.toggle",
+    "hud.cycle_scene",
+    "hud.reset_stats",
     "devices.open",
     "ups.open",
     "climate.open",
@@ -54,6 +61,9 @@ pub fn default_hotkey(action: &str) -> &'static str {
         "translate.repeat" => "ctrl+shift+y",
         "translate.watch" => "ctrl+shift+w",
         "capture.region" => "printscreen",
+        "hud.toggle" => "ctrl+shift+f10",
+        "hud.cycle_scene" => "ctrl+shift+f11",
+        "hud.reset_stats" => "ctrl+shift+f12",
         "zones.prev" => "super+arrowleft",
         "zones.next" => "super+arrowright",
         "zones.cycle_prev" => "super+pageup",
@@ -452,6 +462,9 @@ pub fn dispatch(app: &AppHandle, action: &str) {
         "translate.repeat" => screen::repeat_last(app),
         "translate.watch" => screen::toggle_watch(app),
         "capture.region" => crate::features::screenshot::start_from_hotkey(app),
+        "hud.toggle" => crate::features::system::hud::toggle_overlay_hotkey(app),
+        "hud.cycle_scene" => crate::features::system::hud::cycle_scene_hotkey(app),
+        "hud.reset_stats" => crate::features::system::hud::reset_stats_hotkey(app),
         "zones.prev" => {
             let _ = crate::features::zones::move_active(app, -1);
         }

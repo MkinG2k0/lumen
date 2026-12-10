@@ -249,9 +249,15 @@ export function useAppPrefs(
     const subOsd = listen<boolean>("audio-volume-osd", (event) => {
       if (isBoolean(event.payload)) setAudioVolumeOsd(event.payload);
     });
+    const subTheme = listen<string>("theme-changed", (event) => {
+      if (typeof event.payload === "string" && isUiTheme(event.payload)) {
+        setTheme(event.payload);
+      }
+    });
     return () => {
       void subFollow.then((stop) => stop());
       void subOsd.then((stop) => stop());
+      void subTheme.then((stop) => stop());
     };
   }, []);
 

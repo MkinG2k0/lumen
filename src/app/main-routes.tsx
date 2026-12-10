@@ -42,6 +42,18 @@ const DispatcherScreen = lazy(() =>
 const LoadScreen = lazy(() =>
   import("@features/load").then((m) => ({ default: m.LoadScreen })),
 );
+const SensorsScreen = lazy(() =>
+  import("@features/sensors").then((m) => ({ default: m.SensorsScreen })),
+);
+const FansScreen = lazy(() =>
+  import("@features/fans").then((m) => ({ default: m.FansScreen })),
+);
+const RgbScreen = lazy(() =>
+  import("@features/rgb").then((m) => ({ default: m.RgbScreen })),
+);
+const HudScreen = lazy(() =>
+  import("@features/hud").then((m) => ({ default: m.HudScreen })),
+);
 const NotesScreen = lazy(() =>
   import("@features/notes").then((m) => ({ default: m.NotesScreen })),
 );
@@ -78,6 +90,10 @@ const tabs: Record<Mode, ReactElement> = {
   clipboard: <ClipboardTab />,
   audio: <AudioTab />,
   load: <LoadTab />,
+  sensors: <SensorsTab />,
+  fans: <FansTab />,
+  rgb: <RgbTab />,
+  hud: <HudTab />,
   devices: <DevicesTab />,
   ups: <UpsTab />,
   climate: <ClimateTab />,
@@ -148,6 +164,23 @@ function AudioTab() {
 function LoadTab() {
   const state = useMainState();
   return <LoadScreen colorApps={state.loadColorApps} />;
+}
+
+function SensorsTab() {
+  return <SensorsScreen />;
+}
+
+function FansTab() {
+  return <FansScreen />;
+}
+
+function RgbTab() {
+  return <RgbScreen />;
+}
+
+function HudTab() {
+  const state = useMainState();
+  return <HudScreen hotkeys={state.hotkeys} />;
 }
 
 function DevicesTab() {

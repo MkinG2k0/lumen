@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import { deriveThemeVariables, readStoredCustomThemes, upsertCustomTheme } from "./theme";
+import {
+  applyCustomTheme,
+  applyPresetTheme,
+  deriveThemeVariables,
+  readStoredCustomThemes,
+  restoreThemeOnStartup,
+  subscribeThemeSync,
+  upsertCustomTheme,
+  writeStoredTheme,
+} from "./theme";
 
 const contrast = {
   panel: "#3a4bdb",
@@ -9,9 +18,18 @@ const contrast = {
   signal: "#3dcc6a",
 };
 
-function withMockWindowStorage(run: () => void) {
+function withMockWindowStorage(run: (ctx: {
+  store: Map<string, string>;
+  props: Map<string, string>;
+  dataset: Record<string, string | undefined>;
+  emitStorage: (key: string | null) => void;
+}) => void) {
   const store = new Map<string, string>();
+  const props = new Map<string, string>();
+  const dataset: Record<string, string | undefined> = {};
+  const listeners = new Map<string, Set<(event: unknown) => void>>();
   const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevDocument = (globalThis as { document?: unknown }).document;
   (globalThis as { window?: unknown }).window = {
     localStorage: {
       getItem: (key: string) => store.get(key) ?? null,
@@ -22,14 +40,50 @@ function withMockWindowStorage(run: () => void) {
         store.delete(key);
       },
     },
+    addEventListener: (type: string, fn: (event: unknown) => void) => {
+      const set = listeners.get(type) ?? new Set();
+      set.add(fn);
+      listeners.set(type, set);
+    },
+    removeEventListener: (type: string, fn: (event: unknown) => void) => {
+      listeners.get(type)?.delete(fn);
+    },
+  };
+  (globalThis as { document?: unknown }).document = {
+    documentElement: {
+      dataset,
+      style: {
+        colorScheme: "",
+        setProperty: (key: string, value: string) => {
+          props.set(key, value);
+        },
+        removeProperty: (key: string) => {
+          if (key === "color-scheme") {
+            (globalThis as { document: { documentElement: { style: { colorScheme: string } } } })
+              .document.documentElement.style.colorScheme = "";
+          }
+          props.delete(key);
+        },
+      },
+    },
+  };
+  const emitStorage = (key: string | null) => {
+    for (const fn of listeners.get("storage") ?? []) {
+      fn({ key });
+    }
   };
   try {
-    run();
+    run({ store, props, dataset, emitStorage });
   } finally {
     if (prevWindow === undefined) {
       delete (globalThis as { window?: unknown }).window;
     } else {
       (globalThis as { window?: unknown }).window = prevWindow;
+    }
+    if (prevDocument === undefined) {
+      delete (globalThis as { document?: unknown }).document;
+    } else {
+      (globalThis as { document?: unknown }).document = prevDocument;
     }
   }
 }
@@ -86,6 +140,59 @@ describe("upsertCustomTheme", () => {
       expect(list).toHaveLength(2);
       expect(list[0]).toEqual(updated);
       expect(list[1]?.id).toBe(second!.id);
+    });
+  });
+});
+
+describe("subscribeThemeSync", () => {
+  it("syncs preset and custom theme changes from storage events and clears overrides", () => {
+    withMockWindowStorage(({ store, props, dataset, emitStorage }) => {
+      const custom = upsertCustomTheme("Зелёная", contrast)!;
+      applyCustomTheme(custom, false);
+      expect(dataset.theme).toBe(custom.id);
+      expect(props.get("--color-signal")).toBe("#3dcc6a");
+
+      const stop = subscribeThemeSync();
+
+      // Unrelated storage key should not disturb current theme.
+      store.set("lumen.upsHistory", "[]");
+      emitStorage("lumen.upsHistory");
+      expect(dataset.theme).toBe(custom.id);
+
+      // Switching to a preset theme clears custom variables and updates dataset.theme.
+      store.delete("lumen.customThemeActive");
+      store.set("lumen.theme", "windows");
+      emitStorage("lumen.customThemeActive");
+      expect(dataset.theme).toBe("windows");
+      expect(props.has("--color-signal")).toBe(false);
+
+      // Switching back to a custom theme restores custom CSS variables.
+      store.set("lumen.customThemeActive", custom.id);
+      emitStorage("lumen.customThemeActive");
+      expect(dataset.theme).toBe(custom.id);
+      expect(props.get("--color-signal")).toBe("#3dcc6a");
+
+      stop();
+      store.delete("lumen.customThemeActive");
+      store.set("lumen.theme", "midnight");
+      emitStorage("lumen.theme");
+      expect(dataset.theme).toBe(custom.id);
+    });
+  });
+
+  it("applies preset theme cleanly after custom theme and restores on startup", () => {
+    withMockWindowStorage(({ props, dataset }) => {
+      const custom = upsertCustomTheme("Тест", contrast)!;
+      applyCustomTheme(custom, false);
+      expect(props.get("--color-panel")).toBe("#3a4bdb");
+
+      applyPresetTheme("windows", true);
+      expect(dataset.theme).toBe("windows");
+      expect(props.size).toBe(0);
+
+      writeStoredTheme("liquid-glass");
+      restoreThemeOnStartup(false);
+      expect(dataset.theme).toBe("liquid-glass");
     });
   });
 });

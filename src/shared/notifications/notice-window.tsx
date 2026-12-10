@@ -3,8 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 
 import { api, desktop } from "@shared/api";
 import { isString } from "@shared/lib/guards";
-import { applyTheme, restoreThemeOnStartup } from "@shared/lib/theme";
-import { isNotificationPosition, isUiTheme, type NotificationPosition } from "@shared/model/types";
+import { isNotificationPosition, type NotificationPosition } from "@shared/model/types";
 import { NoticeStack } from "./notice-stack";
 import type { NoticePayload, NoticeStackPayload, NoticeTone } from "./types";
 
@@ -79,10 +78,8 @@ export function NoticeWindow() {
   const lastSoundIdRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const onStorage = () => restoreThemeOnStartup();
-    window.addEventListener("storage", onStorage);
     if (!desktop()) {
-      return () => window.removeEventListener("storage", onStorage);
+      return;
     }
 
     const unlistenStack = listen<Partial<NoticeStackPayload>>("notice-stack", (event) => {
@@ -107,18 +104,8 @@ export function NoticeWindow() {
       }
     });
 
-    const unlistenTheme = listen<string>("theme-changed", (event) => {
-      if (isString(event.payload) && isUiTheme(event.payload)) {
-        applyTheme(event.payload);
-      } else {
-        restoreThemeOnStartup();
-      }
-    });
-
     return () => {
-      window.removeEventListener("storage", onStorage);
       void unlistenStack.then((stop) => stop());
-      void unlistenTheme.then((stop) => stop());
     };
   }, []);
 

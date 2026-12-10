@@ -105,9 +105,9 @@ function mx4Hotspots(tab: StageTab, profile: MouseProfile, info: PeripheralInfo)
       side: "left",
     },
     {
-      target: { kind: "button", cid: 0x0056 },
+      target: { kind: "button", cid: 0x0053 },
       title: "Нижняя бок.",
-      subtitle: labelFor(0x0056, "Вперёд"),
+      subtitle: labelFor(0x0053, "Назад"),
       x: 47.5,
       y: 59,
       side: "left",
@@ -129,9 +129,9 @@ function mx4Hotspots(tab: StageTab, profile: MouseProfile, info: PeripheralInfo)
       side: "right",
     },
     {
-      target: { kind: "button", cid: 0x0053 },
+      target: { kind: "button", cid: 0x0056 },
       title: "Средняя бок.",
-      subtitle: labelFor(0x0053, "Назад"),
+      subtitle: labelFor(0x0056, "Вперёд"),
       x: 44.5,
       y: 49,
       side: "right",

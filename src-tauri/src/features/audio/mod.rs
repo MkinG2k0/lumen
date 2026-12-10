@@ -230,6 +230,23 @@ pub async fn audio_set_muted(app: AppHandle, id: String, muted: bool) -> Result<
     .await
 }
 
+pub(crate) fn read_media_audio_state() -> Result<(u8, bool, Vec<AudioApp>), String> {
+    with_audio(|| {
+        let device = wasapi::default_render()?;
+        let (master, master_muted) = wasapi::master_level(&device).unwrap_or((100, false));
+        let sessions = wasapi::sessions(&device);
+        Ok((master, master_muted, sessions))
+    })
+}
+
+pub(crate) fn write_level_direct(id: &str, level: u8) -> Result<(), String> {
+    with_audio(|| wasapi::write_level(id, level))
+}
+
+pub(crate) fn write_muted_direct(id: &str, muted: bool) -> Result<(), String> {
+    with_audio(|| wasapi::write_muted(id, muted))
+}
+
 #[tauri::command]
 pub async fn audio_set_input_device(app: AppHandle, id: String) -> Result<(), String> {
     off_ui(move || {

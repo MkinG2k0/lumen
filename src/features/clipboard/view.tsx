@@ -40,6 +40,8 @@ export function ClipboardView({
   }, [clips, query]);
 
   const clearDisabled = clips.length === 0 || clips.every((clip) => clip.pinned);
+  const searchInputClass =
+    "w-full rounded-xl border border-line bg-surface px-2.5 py-1.5 text-[12px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]";
 
   return (
     <div
@@ -75,7 +77,7 @@ export function ClipboardView({
       ) : (
         <div className="flex items-center gap-3">
           <input
-            className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-[13px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
+            className={searchInputClass}
             aria-label="Поиск по буферу"
             placeholder="Поиск по буферу"
             value={query}
@@ -95,7 +97,7 @@ export function ClipboardView({
       {popup && (
         <div className="px-3 pb-1.5">
           <input
-            className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-[13px] outline-none transition-[border-color] duration-150 placeholder:text-faint focus:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]"
+            className={searchInputClass}
             aria-label="Поиск по буферу"
             placeholder="Поиск"
             value={query}

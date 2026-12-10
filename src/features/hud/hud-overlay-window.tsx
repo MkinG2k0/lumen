@@ -1,0 +1,137 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+
+import { useHwMon } from "@features/sensors/use-hwmon";
+import { activeSceneOf, moveWidgetInScene } from "./model";
+import { useHud } from "./use-hud";
+import { HudWidgetView } from "./hud-widget-view";
+
+export function HudOverlayWindow() {
+  const { config, telemetry, saveConfig, setEditMode } = useHud();
+  const { snapshot: hwmon, getHistory } = useHwMon();
+  const [, setTick] = useState(0);
+
+  // Обновляем часы в системном виджете раз в секунду
+  useEffect(() => {
+    const timer = window.setInterval(() => setTick((t) => t + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const scene = activeSceneOf(config);
+  const scale = scene.style.scale || 1;
+
+  const bounds = useMemo(() => {
+    let maxW = 0;
+    let maxH = 0;
+    for (const w of scene.widgets) {
+      maxW = Math.max(maxW, w.x + w.w);
+      maxH = Math.max(maxH, w.y + w.h);
+    }
+    return { w: Math.max(maxW, 120), h: Math.max(maxH, 40) };
+  }, [scene.widgets]);
+
+  const dragRef = useRef<{
+    widgetId: string;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
+
+  const containerPosStyle = useMemo(() => {
+    const ox = config.offsetX;
+    const oy = config.offsetY;
+    const base = {
+      width: `${bounds.w}px`,
+      height: `${bounds.h}px`,
+      transform: `scale(${scale})`,
+    };
+    switch (config.anchor) {
+      case "top-right":
+        return { ...base, top: `${oy}px`, right: `${ox}px`, transformOrigin: "top right" };
+      case "bottom-left":
+        return { ...base, bottom: `${oy}px`, left: `${ox}px`, transformOrigin: "bottom left" };
+      case "bottom-right":
+        return { ...base, bottom: `${oy}px`, right: `${ox}px`, transformOrigin: "bottom right" };
+      case "free":
+      case "top-left":
+      default:
+        return { ...base, top: `${oy}px`, left: `${ox}px`, transformOrigin: "top left" };
+    }
+  }, [bounds.h, bounds.w, config.anchor, config.offsetX, config.offsetY, scale]);
+
+  const handlePointerMove = (e: React.PointerEvent) => {
+    const drag = dragRef.current;
+    if (!drag || !config.editMode) return;
+    const dx = (e.clientX - drag.startX) / scale;
+    const dy = (e.clientY - drag.startY) / scale;
+    const next = moveWidgetInScene(config, drag.widgetId, drag.origX + dx, drag.origY + dy, true);
+    void saveConfig(next);
+  };
+
+  const handlePointerUp = () => {
+    dragRef.current = null;
+  };
+
+  return (
+    <div
+      className={`relative h-screen w-screen overflow-hidden select-none ${
+        config.editMode ? "bg-black/20" : "bg-transparent pointer-events-none"
+      }`}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+    >
+      {config.editMode && (
+        <div className="fixed top-4 left-1/2 z-50 -translate-x-1/2 flex items-center gap-3 rounded-xl border border-white/15 bg-[#0d0d0f]/95 px-3.5 py-2 text-[12px] text-white shadow-2xl">
+          <span className="font-medium">Режим перемещения оверлея</span>
+          <span className="text-white/55">Перетащите блоки мышью</span>
+          <button
+            type="button"
+            onClick={() => void setEditMode(false)}
+            className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-black hover:bg-white/90"
+          >
+            Зафиксировать
+          </button>
+        </div>
+      )}
+
+      <div className="absolute" style={containerPosStyle}>
+        {scene.widgets.map((widget) => (
+          <div
+            key={widget.id}
+            style={{
+              position: "absolute",
+              left: `${widget.x}px`,
+              top: `${widget.y}px`,
+              width: `${widget.w}px`,
+              height: `${widget.h}px`,
+            }}
+            className={
+              config.editMode
+                ? "cursor-move ring-1 ring-white/40 hover:ring-white/80 rounded-lg"
+                : ""
+            }
+            onPointerDown={(e) => {
+              if (!config.editMode) return;
+              e.currentTarget.setPointerCapture(e.pointerId);
+              dragRef.current = {
+                widgetId: widget.id,
+                startX: e.clientX,
+                startY: e.clientY,
+                origX: widget.x,
+                origY: widget.y,
+              };
+            }}
+          >
+            <HudWidgetView
+              widget={widget}
+              style={scene.style}
+              telemetry={telemetry}
+              hwmon={hwmon}
+              getSensorHistory={getHistory}
+            />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

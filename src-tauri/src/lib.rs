@@ -12,11 +12,11 @@ use core::state::{
     guard, AppState, CaptureState, ChatState, ClipboardState, CursorState, GrokState, NotesState,
     PanelState, StatsState,
 };
-use features::{audio, clipboard, devices, phone, phone_companion, phone_stream, screenshot, ups, zones};
+use features::{audio, clipboard, devices, media, phone, phone_companion, phone_stream, rgb, screenshot, ups, zones};
 use features::ai::{chat, config as ai, cursor as cursorinfo, grok};
 use features::notes::{obsidian, vault};
 use features::panel::{bambu, layout as panel_layout, profiles as panel_profiles, serial as panel, stream as panel_stream};
-use features::system::{dispatcher, stats};
+use features::system::{dispatcher, fans, hud, hwmon, stats};
 use features::translate::{capture, screen as screen_translate, text as translate};
 use shell::{autostart, dock, hotkeys, taskbar, window, winkey};
 
@@ -28,7 +28,12 @@ fn spawn_remaining_features(app: &tauri::AppHandle) {
     let mut spawners: Vec<(&'static str, fn(tauri::AppHandle))> = vec![
         ("clipboard", clipboard::spawn),
         ("audio", audio::spawn),
+        ("media", media::spawn),
         ("load", stats::spawn),
+        ("sensors", hwmon::spawn),
+        ("fans", fans::spawn),
+        ("rgb", rgb::spawn),
+        ("hud", hud::spawn),
         ("ups", ups::spawn),
         ("panel", |handle| {
             panel::spawn(handle.clone());
@@ -83,7 +88,9 @@ pub fn run() {
                 prefs: Mutex::new(prefs),
                 open_mode: Mutex::new(String::from("home")),
             });
-            let _ = autostart::apply(autostart);
+            if autostart::can_register_current_exe() {
+                let _ = autostart::apply(autostart);
+            }
             // Приоритет №1: устройства (и их бинды) стартуют сразу после AppState,
             // не дожидаясь загрузки остальных фич, окон и трея.
             devices::spawn(app.handle().clone(), root.clone());
@@ -109,6 +116,10 @@ pub fn run() {
             app.manage(StatsState {
                 stats: Mutex::new(MachineStats::empty()),
             });
+            app.manage(hwmon::HwMonState::default());
+            app.manage(fans::new_state(&root));
+            app.manage(rgb::new_state(&root));
+            app.manage(hud::new_state(&root));
             app.manage(CursorState {
                 cache: Mutex::new(None),
             });
@@ -147,6 +158,17 @@ pub fn run() {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
                         screenshot::cancel_overlay(&handle);
+                    }
+                });
+            }
+
+            if let Some(hud_win) = app.get_webview_window(hud::HUD_WINDOW_LABEL) {
+                let handle = app.handle().clone();
+                let _ = hud_win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+                hud_win.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        hud::overlay::hide_immediate(&handle);
                     }
                 });
             }
@@ -344,6 +366,37 @@ pub fn run() {
             chat::chats_send,
             stats::stats_now,
             stats::stats_snapshot,
+            hwmon::hwmon_snapshot,
+            hwmon::hwmon_reset_stats,
+            hwmon::hwmon_poll_now,
+            hwmon::hwmon_elevate,
+            hwmon::hwmon_reopen,
+            fans::fans_snapshot,
+            fans::fans_save_config,
+            fans::fans_set_master,
+            fans::fans_sync_hardware,
+            fans::fans_calibrate_start,
+            fans::fans_calibrate_cancel,
+            fans::fans_import_json,
+            fans::fans_import_dialog,
+            fans::fans_export_dialog,
+            rgb::rgb_snapshot,
+            rgb::rgb_save_config,
+            rgb::rgb_set_master,
+            rgb::rgb_rescan,
+            rgb::rgb_launch_openrgb,
+            rgb::rgb_install_openrgb,
+            rgb::rgb_preview_heartbeat,
+            hud::hud_config,
+            hud::hud_save_config,
+            hud::hud_telemetry,
+            hud::hud_set_visible,
+            hud::hud_set_edit_mode,
+            hud::hud_cycle_scene,
+            hud::hud_reset_stats,
+            hud::hud_list_processes,
+            hud::hud_list_monitors,
+            hud::hud_elevate,
             debug::debug_snapshot,
             debug::debug_report,
             debug::debug_clear_logs,
@@ -433,6 +486,11 @@ pub fn run() {
             audio::audio_set_mic_level,
             audio::audio_set_mic_muted,
             audio::audio_toggle_mic_mute,
+            media::media_snapshot,
+            media::media_action,
+            media::media_seek,
+            media::media_set_volume,
+            media::media_set_muted,
             shell::window::commands::set_audio_follow_plug,
             shell::window::commands::set_audio_volume_osd,
             audio::volume_osd::volume_osd_hover,

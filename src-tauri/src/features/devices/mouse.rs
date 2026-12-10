@@ -161,12 +161,7 @@ pub fn sensitivity_to_auto_disengage(sensitivity_pct: u8) -> u8 {
     (8 + (inverted * 42 + 50) / 100) as u8
 }
 
-pub fn set_smart_shift(
-    t: &dyn HidppTransport,
-    dev_idx: u8,
-    table: &FeatureTable,
-    cfg: &SmartShiftConfig,
-) -> Result<(), HidppError> {
+pub fn smart_shift_params(cfg: &SmartShiftConfig) -> (u8, u8, u8) {
     let mode_byte = match cfg.mode {
         SmartShiftMode::Freespin => 1u8,
         SmartShiftMode::Ratchet => 2u8,
@@ -176,8 +171,78 @@ pub fn set_smart_shift(
     } else {
         0xff
     };
+    let torque = cfg.torque.clamp(1, 100);
+    (mode_byte, auto_disengage, torque)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SmartShiftHardwareState {
+    pub mode_byte: u8,
+    pub auto_disengage: u8,
+    pub torque: Option<u8>,
+}
+
+pub fn get_smart_shift(
+    t: &dyn HidppTransport,
+    dev_idx: u8,
+    table: &FeatureTable,
+) -> Result<SmartShiftHardwareState, HidppError> {
     if let Some(feat) = table.index_of(FEAT_SMART_SHIFT_ENHANCED) {
-        let torque = cfg.torque.clamp(1, 100);
+        let r = t.request(dev_idx, feat, 0x01, &[])?;
+        return Ok(SmartShiftHardwareState {
+            mode_byte: r[0],
+            auto_disengage: r[1],
+            torque: Some(r[2]),
+        });
+    }
+    let feat = table
+        .index_of(FEAT_SMART_SHIFT)
+        .ok_or(HidppError::Unsupported)?;
+    let r = t.request(dev_idx, feat, 0x00, &[])?;
+    Ok(SmartShiftHardwareState {
+        mode_byte: r[0],
+        auto_disengage: r[1],
+        torque: None,
+    })
+}
+
+pub fn smart_shift_matches(hw: &SmartShiftHardwareState, cfg: &SmartShiftConfig) -> bool {
+    let (mode_byte, auto_disengage, torque) = smart_shift_params(cfg);
+    if hw.mode_byte != mode_byte || hw.auto_disengage != auto_disengage {
+        return false;
+    }
+    if let Some(hw_torque) = hw.torque {
+        if hw_torque != 0 && hw_torque != torque {
+            return false;
+        }
+    }
+    true
+}
+
+/// Записывает SmartShift (0x2111 / 0x2110) только если аппаратное состояние реально отличается,
+/// чтобы не дёргать электромагнит скролла на каждом рестарте или пробуждении мыши.
+pub fn sync_smart_shift(
+    t: &dyn HidppTransport,
+    dev_idx: u8,
+    table: &FeatureTable,
+    cfg: &SmartShiftConfig,
+) -> Result<(), HidppError> {
+    match get_smart_shift(t, dev_idx, table) {
+        Ok(hw) if smart_shift_matches(&hw, cfg) => Ok(()),
+        Ok(_) => set_smart_shift(t, dev_idx, table, cfg),
+        Err(HidppError::Protocol(0x02 | 0x03 | 0x04)) => set_smart_shift(t, dev_idx, table, cfg),
+        Err(err) => Err(err),
+    }
+}
+
+pub fn set_smart_shift(
+    t: &dyn HidppTransport,
+    dev_idx: u8,
+    table: &FeatureTable,
+    cfg: &SmartShiftConfig,
+) -> Result<(), HidppError> {
+    let (mode_byte, auto_disengage, torque) = smart_shift_params(cfg);
+    if let Some(feat) = table.index_of(FEAT_SMART_SHIFT_ENHANCED) {
         // В фиче 0x2111: 0x00 = getCapabilities, 0x01 = getRatchetControlMode, 0x02 = setRatchetControlMode.
         t.request(dev_idx, feat, 0x02, &[mode_byte, auto_disengage, torque])?;
         return Ok(());
@@ -1317,5 +1382,74 @@ mod tests {
         assert_eq!(get_hires_wheel_mode(&t, 1, &table), Ok(0x03));
         assert_eq!(get_thumb_wheel_diverted(&t, 1, &table), Ok(true));
         assert_eq!(get_cid_reporting(&t, 1, &table, 0x00c3), Ok((true, true)));
+    }
+
+    #[test]
+    fn sync_smart_shift_skips_write_when_hardware_already_matches() {
+        struct SmartShiftMock {
+            mode: RefCell<[u8; 3]>,
+            writes: RefCell<usize>,
+            fail_get: RefCell<Option<HidppError>>,
+        }
+
+        impl HidppTransport for SmartShiftMock {
+            fn request(
+                &self,
+                _dev_idx: u8,
+                _feat_idx: u8,
+                func: u8,
+                params: &[u8],
+            ) -> Result<[u8; 16], HidppError> {
+                match func {
+                    0x01 => {
+                        if let Some(err) = self.fail_get.borrow().clone() {
+                            return Err(err);
+                        }
+                        let m = *self.mode.borrow();
+                        let mut reply = [0u8; 16];
+                        reply[0..3].copy_from_slice(&m);
+                        Ok(reply)
+                    }
+                    0x02 => {
+                        *self.writes.borrow_mut() += 1;
+                        *self.mode.borrow_mut() = [params[0], params[1], params[2]];
+                        Ok([0u8; 16])
+                    }
+                    _ => Ok([0u8; 16]),
+                }
+            }
+        }
+
+        let table = sample_table();
+        let cfg = SmartShiftConfig {
+            enabled: true,
+            mode: SmartShiftMode::Ratchet,
+            threshold: 83,
+            torque: 75,
+        };
+        let t = SmartShiftMock {
+            mode: RefCell::new([2, 15, 75]),
+            writes: RefCell::new(0),
+            fail_get: RefCell::new(None),
+        };
+
+        // Already matches -> zero writes (no magnetic wheel twitch on restart/wake).
+        sync_smart_shift(&t, 1, &table, &cfg).unwrap();
+        assert_eq!(*t.writes.borrow(), 0);
+
+        // Changing torque triggers one write, then subsequent sync skips write again.
+        let mut updated = cfg.clone();
+        updated.torque = 60;
+        sync_smart_shift(&t, 1, &table, &updated).unwrap();
+        assert_eq!(*t.writes.borrow(), 1);
+        sync_smart_shift(&t, 1, &table, &updated).unwrap();
+        assert_eq!(*t.writes.borrow(), 1);
+
+        // Transient read timeout does NOT blindly send a write.
+        *t.fail_get.borrow_mut() = Some(HidppError::Timeout);
+        let mut changed = updated.clone();
+        changed.torque = 40;
+        assert_eq!(sync_smart_shift(&t, 1, &table, &changed), Err(HidppError::Timeout));
+        assert_eq!(*t.writes.borrow(), 1);
     }
 }

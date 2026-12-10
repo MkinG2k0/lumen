@@ -10,13 +10,14 @@ import { ErrorBoundary } from "@app/error-boundary";
 import "@app/styles.css";
 import { VolumeOsdWindow } from "@features/audio";
 import { ScreenshotOverlay } from "@features/capture";
+import { HudOverlayWindow } from "@features/hud";
 import { StartMenuScreen } from "@features/start-menu";
 import { DockFlyoutScreen, DockScreen } from "@features/taskbar";
 import { desktop } from "@shared/api";
 import { startBatterySampler } from "@shared/lib/battery-forecast";
 import { startUpsSampler } from "@shared/lib/ups-history";
 import { bindCaret } from "@shared/lib/caret";
-import { restoreThemeOnStartup } from "@shared/lib/theme";
+import { restoreThemeOnStartup, subscribeThemeSync } from "@shared/lib/theme";
 import { BrowserToastHost, NoticeWindow } from "@shared/notifications";
 
 restoreThemeOnStartup();
@@ -27,22 +28,30 @@ const browserClipboard = !desktop() && params.get("clipboard") === "1";
 const browserAudio = !desktop() && params.get("audio") === "1";
 const dockLabel = desktop() ? getCurrentWindow().label : "";
 const noticeWin = params.get("notice") === "1" || dockLabel === "notice";
-const volumeOsdWin = !noticeWin && (params.get("volume-osd") === "1" || dockLabel === "volume-osd");
+const hudWin = !noticeWin && (params.get("hud") === "1" || dockLabel === "hud");
+const volumeOsdWin =
+  !noticeWin && !hudWin && (params.get("volume-osd") === "1" || dockLabel === "volume-osd");
 const screenshotWin =
-  !noticeWin && !volumeOsdWin && (params.get("screenshot") === "1" || dockLabel === "screenshot");
+  !noticeWin &&
+  !hudWin &&
+  !volumeOsdWin &&
+  (params.get("screenshot") === "1" || dockLabel === "screenshot");
 const startMenuWin =
   !noticeWin &&
+  !hudWin &&
   !volumeOsdWin &&
   !screenshotWin &&
   (params.get("start-menu") === "1" || dockLabel === "start-menu");
 const dockFlyoutWin =
   !noticeWin &&
+  !hudWin &&
   !volumeOsdWin &&
   !screenshotWin &&
   !startMenuWin &&
   (params.get("dock-flyout") === "1" || dockLabel === "dock-flyout");
 const dockWin =
   !noticeWin &&
+  !hudWin &&
   !volumeOsdWin &&
   !screenshotWin &&
   !startMenuWin &&
@@ -58,6 +67,7 @@ if (
   !startMenuWin &&
   !screenshotWin &&
   !noticeWin &&
+  !hudWin &&
   !volumeOsdWin
 ) {
   document.documentElement.classList.add("preview");
@@ -79,6 +89,7 @@ if (dockWin) document.documentElement.classList.add("dock-win");
 if (dockFlyoutWin) document.documentElement.classList.add("dock-flyout-win");
 if (startMenuWin) document.documentElement.classList.add("start-menu-win");
 if (noticeWin) document.documentElement.classList.add("notice-win");
+if (hudWin) document.documentElement.classList.add("hud-win");
 if (volumeOsdWin) document.documentElement.classList.add("volume-osd-win");
 const sideSurface =
   document.documentElement.classList.contains("studio") ||
@@ -86,6 +97,7 @@ const sideSurface =
   document.documentElement.classList.contains("audio-win") ||
   document.documentElement.classList.contains("screenshot-win") ||
   document.documentElement.classList.contains("notice-win") ||
+  document.documentElement.classList.contains("hud-win") ||
   document.documentElement.classList.contains("volume-osd-win") ||
   document.documentElement.classList.contains("dock-win") ||
   document.documentElement.classList.contains("dock-flyout-win") ||
@@ -94,12 +106,17 @@ if (!sideSurface) {
   startBatterySampler();
   startUpsSampler();
 }
+if (!dockWin && !dockFlyoutWin && !startMenuWin) {
+  subscribeThemeSync();
+}
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <ErrorBoundary>
       {noticeWin ? (
         <NoticeWindow />
+      ) : hudWin ? (
+        <HudOverlayWindow />
       ) : volumeOsdWin ? (
         <VolumeOsdWindow />
       ) : screenshotWin ? (

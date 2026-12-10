@@ -478,6 +478,9 @@ fn sync_feature_side_effects(
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || crate::features::screenshot::cancel_overlay(&handle));
     }
+    if id.is_none() || id == Some("hud") {
+        crate::features::system::hud::sync_feature(app, snapshot.is_active("hud"));
+    }
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || hotkeys::apply(&handle));
 }

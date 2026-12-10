@@ -183,7 +183,7 @@ export function StartMenuCard({
   const folders = useMemo(
     () =>
       pins.filter(
-        (pin): pin is Extract<StartMenuPin, { kind: "folder" }> => pin.kind === "folder",
+        (pin): pin is Extract<StartMenuPin, { kind: "folder" }> => Boolean(pin) && pin.kind === "folder",
       ),
     [pins],
   );
@@ -223,6 +223,7 @@ export function StartMenuCard({
     const list: { pin: StartMenuPin; pinIndex: number; app?: StartMenuApp; children?: StartMenuApp[] }[] = [];
     for (let i = 0; i < pins.length; i += 1) {
       const pin = pins[i];
+      if (!pin) continue;
       if (pin.kind === "app") {
         const app = appsById.get(pin.appId);
         if (app) list.push({ pin, pinIndex: i, app });

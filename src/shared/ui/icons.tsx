@@ -38,6 +38,37 @@ function featurePaths(id: FeatureId): ReactNode {
       );
     case "load":
       return <path d="M22 12h-4l-3 9L9 3l-3 9H2" />;
+    case "sensors":
+      return (
+        <>
+          <path d="M14 14.76V3.5a2 2 0 0 0-4 0v11.26a4.5 4.5 0 1 0 4 0z" />
+          <circle cx="12" cy="17.5" r="1.5" fill="currentColor" stroke="none" />
+        </>
+      );
+    case "fans":
+      return (
+        <>
+          <path d="M12 12c-2-2.7-5.5-3.2-7-1s-.5 5 2.5 5c2.2 0 3.7-1.6 4.5-4z" />
+          <path d="M12 12c2.7-2 3.2-5.5 1-7s-5-.5-5 2.5c0 2.2 1.6 3.7 4 4.5z" />
+          <path d="M12 12c2 2.7 5.5 3.2 7 1s.5-5-2.5-5c-2.2 0-3.7 1.6-4.5 4z" />
+          <path d="M12 12c-2.7 2-3.2 5.5-1 7s5 .5 5-2.5c0-2.2-1.6-3.7-4-4.5z" />
+        </>
+      );
+    case "rgb":
+      return (
+        <>
+          <path d="M12 2.5 14.4 8.2 20.5 9.2 15.8 13.2 17.2 19.3 12 16 6.8 19.3 8.2 13.2 3.5 9.2 9.6 8.2Z" />
+          <circle cx="12" cy="11.5" r="1.5" fill="currentColor" stroke="none" />
+        </>
+      );
+    case "hud":
+      return (
+        <>
+          <rect x="2.5" y="4" width="19" height="14" rx="2" />
+          <path d="M6 12.5h2.5l1.5-3.5 2 5 1.5-2.5H18" />
+          <path d="M8 21h8" />
+        </>
+      );
     case "audio":
       return (
         <>
@@ -201,6 +232,10 @@ function modePaths(mode: Mode): ReactNode {
     case "clipboard":
     case "audio":
     case "load":
+    case "sensors":
+    case "fans":
+    case "rgb":
+    case "hud":
     case "devices":
     case "ups":
     case "climate":

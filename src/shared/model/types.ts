@@ -364,6 +364,10 @@ export const MODES = [
   "clipboard",
   "audio",
   "load",
+  "sensors",
+  "fans",
+  "rgb",
+  "hud",
   "devices",
   "ups",
   "climate",
@@ -1233,6 +1237,469 @@ export type ImportConfigResult = {
   prefs: WindowPrefs;
   sections: string[];
   frontend?: Record<string, unknown> | null;
+};
+
+export type HwSensor = {
+  id: string;
+  hardwareId: string;
+  hardwareName: string;
+  hardwareType: string;
+  name: string;
+  sensorType: string;
+  unit: string;
+  index: number;
+  defaultHidden: boolean;
+  value: number | null;
+  min: number | null;
+  max: number | null;
+  avg: number | null;
+  sampleCount: number;
+  hasControl: boolean;
+  controlId: string | null;
+  controlMin: number | null;
+  controlMax: number | null;
+  controlMode: string | null;
+  softwareValue: number | null;
+};
+
+export type HwNode = {
+  id: string;
+  parentId: string | null;
+  name: string;
+  hardwareType: string;
+  sensors: HwSensor[];
+};
+
+export type HwMonSnapshot = {
+  ts: number;
+  connected: boolean;
+  elevated: boolean;
+  helperFound: boolean;
+  motherboardDetected: boolean;
+  ring0Open?: boolean;
+  driverStatus?: string | null;
+  error: string | null;
+  hardware: HwNode[];
+};
+
+export type FanTempSourceRef = {
+  Identifier: string;
+  IsHidden: boolean;
+  Name: string;
+  NickName?: string | null;
+  SelectedTempSource?: FanTempSourceRef | null;
+  SelectedTime?: number | null;
+};
+
+export type FanCustomSensorConfig = {
+  Identifier: string;
+  IsHidden: boolean;
+  Name: string;
+  SelectedTempSource?: FanTempSourceRef | null;
+  SelectedTime?: number | null;
+  SelectedTempSources?: FanTempSourceRef[];
+  MixFunction?: string | null;
+};
+
+export type FanHysteresisConfig = {
+  HysteresisValueDown: number;
+  HysteresisValueUp: number;
+  IgnoreHysteresisAtLimits: boolean;
+  ResponseTimeDown: number;
+  ResponseTimeUp: number;
+};
+
+export type FanCurveConfig = {
+  CommandMode: number;
+  HysteresisConfig: FanHysteresisConfig;
+  IsHidden: boolean;
+  MaximumCommand?: number | null;
+  MaximumTemperature: number;
+  MinimumTemperature: number;
+  MinimumFanSpeed?: number | null;
+  MaximumFanSpeed?: number | null;
+  Name: string;
+  Points: string[];
+  SelectedTempSource?: FanTempSourceRef | null;
+};
+
+export type FanSensorConfig = {
+  Identifier: string;
+  IsHidden: boolean;
+  Name: string;
+  NickName?: string | null;
+};
+
+export type FanControlEntry = {
+  Calibration: [number, number][];
+  Enable: boolean;
+  ForceApply?: boolean;
+  Identifier: string;
+  IsHidden: boolean;
+  ManualControl: boolean;
+  ManualControlValue: number;
+  MinimumPercent: number;
+  Name: string;
+  NickName?: string | null;
+  PairedFanSensor: FanSensorConfig | null;
+  SelectedCommandStepDown: number;
+  SelectedCommandStepUp: number;
+  SelectedFanCurve: FanCurveConfig | null;
+  SelectedOffset: number;
+  SelectedStart: number;
+  SelectedStop: number;
+};
+
+export type FanControlFile = {
+  __VERSION__: string;
+  Main: {
+    Controls: FanControlEntry[];
+    CustomSensors: FanCustomSensorConfig[];
+    Fahrenheit: boolean;
+    FanCurves: FanCurveConfig[];
+    FanSensors: FanSensorConfig[];
+    HideCalibration: boolean;
+    HideFanSpeedCards: boolean;
+    ShowHiddenCards: boolean;
+  };
+  MasterEnabled: boolean;
+};
+
+export type FanControlLive = {
+  identifier: string;
+  targetPercent: number | null;
+  appliedPercent: number | null;
+  rpm: number | null;
+  temp: number | null;
+  activeCurveName: string | null;
+  calibrating: boolean;
+  calibrationProgress: number | null;
+  softwareActive: boolean;
+};
+
+export type FanSensorLive = {
+  identifier: string;
+  rpm: number | null;
+};
+
+export type FanCurveLive = {
+  name: string;
+  temp: number | null;
+  acceptedTemp: number | null;
+  outputPercent: number | null;
+};
+
+export type FanCustomSensorLive = {
+  identifier: string;
+  name: string;
+  value: number | null;
+};
+
+export type FansLiveSnapshot = {
+  config: FanControlFile;
+  masterEnabled: boolean;
+  connected: boolean;
+  elevated: boolean;
+  motherboardDetected?: boolean;
+  ring0Open?: boolean;
+  driverStatus?: string | null;
+  controls: FanControlLive[];
+  fanSensors: FanSensorLive[];
+  curves: FanCurveLive[];
+  customSensors: FanCustomSensorLive[];
+  lastError: string | null;
+};
+
+export type HudThresholds = {
+  tempWarn: number;
+  tempCrit: number;
+  loadWarn: number;
+  frametimeSpikeMs: number;
+};
+
+export type HudStyle = {
+  scale: number;
+  fontSize: number;
+  bgOpacity: number;
+  bgColor: string;
+  borderRadius: number;
+  padding: number;
+  borderOpacity: number;
+  textShadow: boolean;
+  accentFps: string;
+  accentCpu: string;
+  accentGpu: string;
+  accentRam: string;
+  accentSys: string;
+  thresholds: HudThresholds;
+};
+
+export type HudWidgetStyleOverride = {
+  bgOpacity?: number;
+  bgColor?: string;
+  borderRadius?: number;
+  fontSize?: number;
+  accent?: string;
+  textShadow?: boolean;
+};
+
+export type HudSensorItem = {
+  id: string;
+  sensorId: string;
+  autoRole?: string;
+  label: string;
+  showUnit: boolean;
+  warnAt?: number;
+  critAt?: number;
+};
+
+export type HudFpsOptions = {
+  showFps: boolean;
+  showAvg: boolean;
+  showMin: boolean;
+  showMax: boolean;
+  showLow1: boolean;
+  showLow01: boolean;
+  showFrametime: boolean;
+  showApi: boolean;
+  showProcess: boolean;
+  graphMode: "none" | "line" | "bars";
+  compactRow: boolean;
+};
+
+export type HudHardwareCategory = "cpu" | "gpu" | "ram" | "board" | "custom";
+export type HudHardwareLayout = "row" | "grid" | "list";
+
+export type HudHardwareOptions = {
+  category: HudHardwareCategory;
+  layout: HudHardwareLayout;
+  items: HudSensorItem[];
+};
+
+export type HudGraphOptions = {
+  source: "frametime" | "sensor";
+  sensorId?: string;
+  autoRole?: string;
+  mode: "line" | "sparkline" | "bar";
+  label: string;
+  color?: string;
+  min?: number;
+  max?: number;
+};
+
+export type HudSystemOptions = {
+  showClock: boolean;
+  showSessionTimer: boolean;
+  showProcess: boolean;
+  showApi: boolean;
+};
+
+export type HudWidgetKind = "fps" | "hardware" | "graph" | "system";
+
+export type HudWidget = {
+  id: string;
+  kind: HudWidgetKind;
+  title: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  styleOverride?: HudWidgetStyleOverride;
+  fps?: HudFpsOptions;
+  hardware?: HudHardwareOptions;
+  graph?: HudGraphOptions;
+  system?: HudSystemOptions;
+};
+
+export type HudScene = {
+  id: string;
+  name: string;
+  preset?: string;
+  style: HudStyle;
+  widgets: HudWidget[];
+};
+
+export type HudAnchor = "top-left" | "top-right" | "bottom-left" | "bottom-right" | "free";
+
+export type HudConfig = {
+  version: number;
+  visible: boolean;
+  editMode: boolean;
+  activeSceneId: string;
+  monitor: string;
+  anchor: HudAnchor;
+  offsetX: number;
+  offsetY: number;
+  targetMode: "auto" | "pinned";
+  pinnedProcess: string | null;
+  ignoredProcesses: string[];
+  scenes: HudScene[];
+};
+
+export type HudEtwStatus = "stopped" | "running" | "access_denied" | "error";
+
+export type HudTelemetrySnapshot = {
+  etwStatus: HudEtwStatus;
+  etwError: string | null;
+  elevated: boolean;
+  targetPid: number | null;
+  targetProcess: string | null;
+  graphicsApi: string;
+  fps: number;
+  avgFps: number;
+  minFps: number;
+  maxFps: number;
+  low1Fps: number;
+  low01Fps: number;
+  frametimeMs: number;
+  frametimeHistory: number[];
+  frameCount: number;
+  sessionSecs: number;
+};
+
+export type HudProcessInfo = {
+  pid: number;
+  name: string;
+  title: string;
+  ignored: boolean;
+};
+
+export type HudMonitorInfo = {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  scale: number;
+  primary: boolean;
+};
+
+export type RgbTopology = "linear" | "ring" | "matrix";
+export type RgbTransportKind = "openrgb" | "wled" | "virtual";
+export type RgbEffectKind =
+  | "rainbow_wave"
+  | "aurora_plasma"
+  | "screen_ambilight"
+  | "thermal_pulse"
+  | "meteor_rain"
+  | "gradient_static"
+  | "solid_color";
+export type RgbTempSource = "cpu" | "gpu" | "max";
+
+export type RgbPlacement = {
+  deviceId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  scale: number;
+  rotationDeg: number;
+  flipX: boolean;
+  flipY: boolean;
+  enabled: boolean;
+  brightness: number;
+  topologyOverride?: RgbTopology | null;
+};
+
+export type RgbEffectParams = {
+  kind: RgbEffectKind;
+  speed: number;
+  scale: number;
+  angleDeg: number;
+  primaryColor: [number, number, number];
+  secondaryColor: [number, number, number];
+  accentColor: [number, number, number];
+  tempSource: RgbTempSource;
+  saturationBoost: number;
+  smoothing: number;
+};
+
+export type OpenRgbLink = {
+  enabled: boolean;
+  autoLaunch?: boolean;
+  host: string;
+  port: number;
+  exePath?: string | null;
+  zoneSizes?: Record<string, number>;
+};
+
+export type WledEndpoint = {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  ledCount: number;
+  enabled: boolean;
+};
+
+export type RgbConfig = {
+  version: number;
+  masterEnabled: boolean;
+  masterBrightness: number;
+  fps: number;
+  blackoutOnExit: boolean;
+  virtualRig: boolean;
+  openrgb: OpenRgbLink;
+  wled: WledEndpoint[];
+  activeEffect: RgbEffectParams;
+  placements: Record<string, RgbPlacement>;
+};
+
+export type RgbLedNode = {
+  index: number;
+  name: string;
+  lx: number;
+  ly: number;
+};
+
+export type RgbZoneInfo = {
+  index: number;
+  name: string;
+  ledsCount: number;
+  ledsMin: number;
+  ledsMax: number;
+};
+
+export type RgbDevice = {
+  id: string;
+  name: string;
+  vendor: string;
+  deviceType: string;
+  transport: RgbTransportKind;
+  topology: RgbTopology;
+  matrixCols?: number | null;
+  matrixRows?: number | null;
+  hasDirectMode: boolean;
+  leds: RgbLedNode[];
+  zones?: RgbZoneInfo[];
+};
+
+export type RgbConflictApp = {
+  id: string;
+  name: string;
+  processes: string[];
+};
+
+export type RgbLiveSnapshot = {
+  ts: number;
+  config: RgbConfig;
+  openrgbConnected: boolean;
+  openrgbStarting?: boolean;
+  openrgbVersion: number | null;
+  openrgbExeFound: boolean;
+  openrgbError: string | null;
+  devices: RgbDevice[];
+  conflicts: RgbConflictApp[];
+  telemetryTempC: number | null;
+  telemetryLoadPct: number;
+};
+
+export type RgbFrameEvent = {
+  width: number;
+  height: number;
+  rgbB64: string;
+  deviceLeds: Record<string, string>;
 };
 
 export function isMode(value: string): value is Mode {

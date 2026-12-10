@@ -1,0 +1,202 @@
+use serde::{Deserialize, Serialize};
+use tauri::{window::Color, AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOWNOACTIVATE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+};
+
+use super::config::HudConfig;
+
+pub const HUD_WINDOW_LABEL: &str = "hud";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HudMonitorInfo {
+    pub id: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub x: i32,
+    pub y: i32,
+    pub scale: f64,
+    pub primary: bool,
+}
+
+pub fn list_monitors(app: &AppHandle) -> Vec<HudMonitorInfo> {
+    let Some(win) = app
+        .get_webview_window(HUD_WINDOW_LABEL)
+        .or_else(|| app.get_webview_window("main"))
+    else {
+        return Vec::new();
+    };
+    let primary_pos = win
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| (*m.position(), *m.size()));
+    let Ok(monitors) = win.available_monitors() else {
+        return Vec::new();
+    };
+    monitors
+        .into_iter()
+        .enumerate()
+        .map(|(idx, m)| {
+            let pos = *m.position();
+            let size = *m.size();
+            let primary = primary_pos
+                .map(|(pp, ps)| pp.x == pos.x && pp.y == pos.y && ps.width == size.width && ps.height == size.height)
+                .unwrap_or(idx == 0);
+            let raw_name = m
+                .name()
+                .cloned()
+                .unwrap_or_else(|| format!("Монитор {}", idx + 1));
+            let label = format!(
+                "{} ({}×{})",
+                raw_name.trim_start_matches(r"\\.\"),
+                size.width,
+                size.height
+            );
+            HudMonitorInfo {
+                id: format!("monitor:{idx}"),
+                name: label,
+                width: size.width,
+                height: size.height,
+                x: pos.x,
+                y: pos.y,
+                scale: m.scale_factor(),
+                primary,
+            }
+        })
+        .collect()
+}
+
+fn pick_monitor(window: &WebviewWindow, monitor_pref: &str) -> Option<tauri::Monitor> {
+    let monitors = window.available_monitors().ok()?;
+    if monitors.is_empty() {
+        return None;
+    }
+    if monitor_pref == "cursor" {
+        if let Ok(cursor) = window.cursor_position() {
+            if let Some(hit) = monitors.iter().find(|m| {
+                let p = m.position();
+                let s = m.size();
+                cursor.x >= p.x as f64
+                    && cursor.x < p.x as f64 + s.width as f64
+                    && cursor.y >= p.y as f64
+                    && cursor.y < p.y as f64 + s.height as f64
+            }) {
+                return Some(hit.clone());
+            }
+        }
+    }
+    if let Some(idx_str) = monitor_pref.strip_prefix("monitor:") {
+        if let Ok(idx) = idx_str.parse::<usize>() {
+            if let Some(m) = monitors.get(idx) {
+                return Some(m.clone());
+            }
+        }
+    }
+    window
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| monitors.into_iter().next())
+}
+
+/// Применяет Win32-стили click-through (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`).
+/// В режиме редактирования (`edit_mode == true`) временно снимает `WS_EX_TRANSPARENT`, чтобы можно было перетаскивать блоки мышью.
+pub fn apply_window_styles(window: &WebviewWindow, edit_mode: bool) {
+    let _ = window.set_background_color(Some(Color(0, 0, 0, 0)));
+    let _ = window.set_focusable(false);
+    let _ = window.set_ignore_cursor_events(!edit_mode);
+
+    let Ok(foreign) = window.hwnd() else {
+        return;
+    };
+    let hwnd = HWND(foreign.0);
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let base_flags = (WS_EX_LAYERED.0 | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize;
+        let transparent_flag = WS_EX_TRANSPARENT.0 as isize;
+        let next = if edit_mode {
+            (ex | base_flags) & !transparent_flag
+        } else {
+            ex | base_flags | transparent_flag
+        };
+        if next != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+/// Синхронизирует видимость, размер на весь выбранный монитор и режим click-through окна `"hud"`.
+pub fn sync_window(app: &AppHandle, cfg: &HudConfig, feature_enabled: bool) {
+    let Some(window) = app.get_webview_window(HUD_WINDOW_LABEL) else {
+        return;
+    };
+    if !feature_enabled || !cfg.visible {
+        hide_immediate(app);
+        return;
+    }
+
+    if let Some(mon) = pick_monitor(&window, &cfg.monitor) {
+        let pos = mon.position();
+        let size = mon.size();
+        let _ = window.set_size(PhysicalSize::new(size.width, size.height));
+        let _ = window.set_position(PhysicalPosition::new(pos.x, pos.y));
+        if let Ok(foreign) = window.hwnd() {
+            unsafe {
+                let _ = SetWindowPos(
+                    HWND(foreign.0),
+                    Some(HWND_TOPMOST),
+                    pos.x,
+                    pos.y,
+                    size.width as i32,
+                    size.height as i32,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+        }
+    }
+
+    apply_window_styles(&window, cfg.edit_mode);
+
+    if let Ok(foreign) = window.hwnd() {
+        unsafe {
+            let _ = ShowWindow(HWND(foreign.0), SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                HWND(foreign.0),
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    } else {
+        let _ = window.show();
+    }
+}
+
+pub fn hide_immediate(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(HUD_WINDOW_LABEL) {
+        if let Ok(foreign) = window.hwnd() {
+            unsafe {
+                let _ = ShowWindow(HWND(foreign.0), SW_HIDE);
+            }
+        }
+        let _ = window.hide();
+    }
+}

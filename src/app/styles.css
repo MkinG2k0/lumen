@@ -264,7 +264,10 @@ html.notice-win body,
 html.notice-win #root,
 html.volume-osd-win,
 html.volume-osd-win body,
-html.volume-osd-win #root {
+html.volume-osd-win #root,
+html.hud-win,
+html.hud-win body,
+html.hud-win #root {
   height: 100%;
   background: transparent;
 }
@@ -446,6 +449,40 @@ button:disabled {
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--color-line) transparent;
+  }
+}
+
+.lumen-nav {
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+}
+
+.lumen-nav::-webkit-scrollbar {
+  height: 3px;
+}
+
+.lumen-nav::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.lumen-nav::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-ink) 18%, transparent);
+}
+
+.lumen-nav:hover::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--color-ink) 32%, transparent);
+}
+
+.lumen-nav::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--color-ink) 45%, transparent);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .lumen-nav {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--color-ink) 24%, transparent) transparent;
   }
 }
 
@@ -827,7 +864,8 @@ html.preview[data-theme="liquid-glass"] body {
     #070b14;
 }
 
-html[data-theme="liquid-glass"] .lumen-shell {
+html[data-theme="liquid-glass"] .lumen-shell,
+html[data-theme="liquid-glass"] #root > div[class*="bg-panel"][class*="rounded-xl"] {
   border-radius: 24px;
   border: 1px solid rgba(255, 255, 255, 0.24);
   background:
@@ -844,12 +882,17 @@ html[data-theme="liquid-glass"] .lumen-shell {
     0 24px 60px rgba(0, 0, 0, 0.45);
 }
 
+html[data-theme="liquid-glass"] #root > div[class*="bg-panel"][class*="rounded-xl"] {
+  border-radius: 18px;
+}
+
 html[data-theme="liquid-glass"] .lumen-header {
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), transparent);
 }
 
 html[data-theme="liquid-glass"] .lumen-card,
+html[data-theme="liquid-glass"] article[class*="border-line"][class*="--color-surface"],
 html[data-theme="liquid-glass"] section[class*="bg-surface"][class*="border-line"],
 html[data-theme="liquid-glass"] div[class*="bg-surface"][class*="border-line"] {
   border-radius: 16px;
@@ -892,6 +935,7 @@ html[data-theme="liquid-glass"] .lumen-input,
 html[data-theme="liquid-glass"] input[type="text"],
 html[data-theme="liquid-glass"] input[type="password"],
 html[data-theme="liquid-glass"] input[type="search"],
+html[data-theme="liquid-glass"] input[aria-label="Поиск по буферу"],
 html[data-theme="liquid-glass"] textarea {
   border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.18);
@@ -905,6 +949,7 @@ html[data-theme="liquid-glass"] .lumen-input:focus,
 html[data-theme="liquid-glass"] input[type="text"]:focus,
 html[data-theme="liquid-glass"] input[type="password"]:focus,
 html[data-theme="liquid-glass"] input[type="search"]:focus,
+html[data-theme="liquid-glass"] input[aria-label="Поиск по буферу"]:focus,
 html[data-theme="liquid-glass"] textarea:focus {
   border-color: rgba(125, 211, 252, 0.65);
   box-shadow:
@@ -951,7 +996,8 @@ html[data-theme="liquid-glass"] .lumen-footer {
 }
 
 html[data-theme="liquid-glass"] .lumen-menu,
-html[data-theme="liquid-glass"] [popover].confirm-popover {
+html[data-theme="liquid-glass"] [popover].confirm-popover,
+html[data-theme="liquid-glass"] [role="dialog"].modal-enter {
   border-radius: 16px;
   border: 1px solid rgba(255, 255, 255, 0.24);
   background: linear-gradient(165deg, rgba(30, 40, 58, 0.86), rgba(16, 22, 34, 0.82));
@@ -1209,6 +1255,7 @@ html[data-theme="windows"] [role="dialog"].modal-enter {
   box-shadow: 0 20px 52px rgba(0, 0, 0, 0.58);
 }
 
+html[data-theme="windows"] [role="status"][class*="rounded-[14px]"],
 html[data-theme="windows"] [role="status"][class*="rounded-[15px]"] {
   border-radius: 8px;
 }

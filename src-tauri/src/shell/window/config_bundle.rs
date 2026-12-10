@@ -197,7 +197,9 @@ pub async fn import_config_bundle(
 
     let prefs = result.prefs.clone();
     let root_for_sync = app.state::<AppState>().root.clone();
-    let _ = autostart::apply(prefs.autostart);
+    if autostart::can_register_current_exe() {
+        let _ = autostart::apply(prefs.autostart);
+    }
     crate::features::zones::sync(&app, &root_for_sync, crate::features::zones::is_active(&prefs));
     crate::features::audio::volume_osd::set_enabled(
         &app,

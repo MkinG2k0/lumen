@@ -268,7 +268,8 @@ export const ACTION_OPTIONS: ActionOption[] = [
 
 const OPTION_BY_ID = new Map(ACTION_OPTIONS.map((o) => [o.id, o]));
 
-export function actionToOptionId(spec: ActionSpec): string {
+export function actionToOptionId(spec: ActionSpec | null | undefined): string {
+  if (!spec || typeof spec !== "object" || !spec.kind) return "default";
   switch (spec.kind) {
     case "default":
       return "default";
@@ -358,19 +359,19 @@ export function mxMaster4Buttons(): MouseButtonDescriptor[] {
       supportsGesture: true,
     },
     {
-      cid: 0x0053,
+      cid: 0x0056,
       label: "Средняя боковая",
-      shortLabel: "Назад",
-      hint: "Верхняя из пары боковых кнопок — удобно для навигации назад или переключения вкладок.",
-      defaultLabel: "Назад",
+      shortLabel: "Вперёд",
+      hint: "Верхняя из пары боковых кнопок — навигация вперёд или переключение вкладок.",
+      defaultLabel: "Вперёд",
       supportsGesture: true,
     },
     {
-      cid: 0x0056,
+      cid: 0x0053,
       label: "Нижняя боковая",
-      shortLabel: "Вперёд",
-      hint: "Нижняя из пары боковых кнопок — навигация вперёд или переключение вкладок.",
-      defaultLabel: "Вперёд",
+      shortLabel: "Назад",
+      hint: "Нижняя из пары боковых кнопок — навигация назад или переключение вкладок.",
+      defaultLabel: "Назад",
       supportsGesture: true,
     },
     {
@@ -447,16 +448,16 @@ export function g304Buttons(info: PeripheralInfo): MouseButtonDescriptor[] {
 }
 
 export function profileHasHostOnlyActions(profile: MouseProfile): boolean {
-  return profile.buttons.some(
+  return (profile.buttons ?? []).some(
     (b) =>
-      b.normal.kind === "lumen" ||
-      b.normal.kind === "gesture" ||
-      b.normal.kind === "radialMenu" ||
-      b.normal.kind === "switchHost" ||
-      b.gshift?.kind === "lumen" ||
-      b.gshift?.kind === "gesture" ||
-      b.gshift?.kind === "radialMenu" ||
-      b.gshift?.kind === "switchHost",
+      b?.normal?.kind === "lumen" ||
+      b?.normal?.kind === "gesture" ||
+      b?.normal?.kind === "radialMenu" ||
+      b?.normal?.kind === "switchHost" ||
+      b?.gshift?.kind === "lumen" ||
+      b?.gshift?.kind === "gesture" ||
+      b?.gshift?.kind === "radialMenu" ||
+      b?.gshift?.kind === "switchHost",
   );
 }
 
@@ -470,8 +471,8 @@ const KNOWN_CID_LABELS: Record<number, { label: string; shortLabel: string; defa
   0x00fd: { label: "Верхняя кнопка (DPI)", shortLabel: "DPI", defaultLabel: "Смена DPI" },
   0x01a0: { label: "Вибро-кнопка", shortLabel: "Вибро-кнопка", defaultLabel: "Actions Ring" },
   0x0103: { label: "Средняя кнопка", shortLabel: "Средняя", defaultLabel: "Средняя кнопка" },
-  0x0104: { label: "Боковая Назад", shortLabel: "Назад", defaultLabel: "Назад" },
-  0x0105: { label: "Боковая Вперёд", shortLabel: "Вперёд", defaultLabel: "Вперёд" },
+  0x0104: { label: "Боковая Вперёд", shortLabel: "Вперёд", defaultLabel: "Вперёд" },
+  0x0105: { label: "Боковая Назад", shortLabel: "Назад", defaultLabel: "Назад" },
   0x0106: { label: "Верхняя кнопка (DPI)", shortLabel: "DPI", defaultLabel: "Смена DPI" },
 };
 

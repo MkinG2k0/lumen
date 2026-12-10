@@ -88,15 +88,16 @@ export function ActionPicker({
   allowRadial?: boolean;
   compact?: boolean;
 }) {
-  const selectedId = actionToOptionId(value);
-  const showHotkey = selectedId === "hotkey:custom" && value.kind === "hotkey";
+  const safeValue: ActionSpec = value ?? { kind: "default" };
+  const selectedId = actionToOptionId(safeValue);
+  const showHotkey = selectedId === "hotkey:custom" && safeValue.kind === "hotkey";
 
   return (
     <div className="flex flex-col gap-2">
       <select
         className={compact ? `${SELECT_CLASS} !py-1.5` : SELECT_CLASS}
         value={selectedId}
-        onChange={(event) => onChange(optionIdToAction(event.target.value, value))}
+        onChange={(event) => onChange(optionIdToAction(event.target.value, safeValue))}
       >
         {GROUP_ORDER.map((group) => {
           const items = ACTION_OPTIONS.filter((o) => o.group === group);
@@ -122,7 +123,7 @@ export function ActionPicker({
         <div className="rounded-xl border border-line bg-[color-mix(in_srgb,var(--color-void)_45%,var(--color-surface))] px-2.5 py-2">
           <HotkeyField
             label="Сочетание клавиш"
-            value={value.keys}
+            value={safeValue.kind === "hotkey" ? safeValue.keys : ""}
             onChange={(keys) => onChange({ kind: "hotkey", keys })}
           />
         </div>
@@ -242,7 +243,7 @@ export function GestureConstructor({
               </span>
               <ActionPicker
                 compact
-                value={value[slot.key]}
+                value={value[slot.key] ?? { kind: "default" }}
                 onChange={(nextAction) => onChange({ ...value, [slot.key]: nextAction })}
               />
             </div>
@@ -363,13 +364,13 @@ export function RadialMenuConstructor({
           <span className="pt-1.5 text-[12px] text-muted">● В центре</span>
           <ActionPicker
             compact
-            value={value.centerAction}
+            value={value.centerAction ?? { kind: "none" }}
             onChange={(centerAction) => onChange({ ...value, centerAction })}
           />
         </div>
 
         <div className="mt-1 flex flex-col gap-2">
-          {value.slots.map((slot, idx) => (
+          {(value.slots ?? []).map((slot, idx) => (
             <div
               key={idx}
               className="flex flex-col gap-1.5 rounded-xl border border-line/70 bg-surface/50 p-2"
@@ -381,8 +382,8 @@ export function RadialMenuConstructor({
                 <input
                   type="text"
                   maxLength={18}
-                  placeholder={actionShortLabel(slot.action, "Подпись")}
-                  value={slot.label}
+                  placeholder={actionShortLabel(slot?.action, "Подпись")}
+                  value={slot?.label ?? ""}
                   onChange={(event) => {
                     const nextSlots = value.slots.map((item, i) =>
                       i === idx ? { ...item, label: event.target.value } : item,
@@ -394,7 +395,7 @@ export function RadialMenuConstructor({
               </div>
               <ActionPicker
                 compact
-                value={slot.action}
+                value={slot?.action ?? { kind: "none" }}
                 onChange={(action) => {
                   const nextSlots = value.slots.map((item, i) => {
                     if (i !== idx) return item;
