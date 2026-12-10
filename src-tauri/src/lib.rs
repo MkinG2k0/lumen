@@ -12,7 +12,7 @@ use core::state::{
     guard, AppState, CaptureState, ChatState, ClipboardState, CursorState, GrokState, NotesState,
     PanelState, StatsState,
 };
-use features::{audio, clipboard, devices, media, phone, phone_companion, phone_stream, rgb, screenshot, ups, zones};
+use features::{audio, clipboard, devices, media, phone, phone_companion, phone_stream, prayer, rgb, screenshot, ups, zones};
 use features::ai::{chat, config as ai, cursor as cursorinfo, grok};
 use features::notes::{obsidian, vault};
 use features::panel::{bambu, layout as panel_layout, profiles as panel_profiles, serial as panel, stream as panel_stream};
@@ -35,6 +35,7 @@ fn spawn_remaining_features(app: &tauri::AppHandle) {
         ("rgb", rgb::spawn),
         ("hud", hud::spawn),
         ("ups", ups::spawn),
+        ("prayer", prayer::spawn),
         ("panel", |handle| {
             panel::spawn(handle.clone());
             bambu::spawn(handle.clone());
@@ -127,6 +128,7 @@ pub fn run() {
                 cache: Mutex::new(None),
             });
             app.manage(ups::UpsState::default());
+            app.manage(prayer::PrayerState::default());
             app.manage(phone::PhoneState::default());
             app.manage(phone_stream::PhoneStreamState::default());
             app.manage(phone_companion::new_state(&root));
@@ -405,6 +407,12 @@ pub fn run() {
             ups::ups_status,
             ups::ups_command,
             ups::ups_set_var,
+            prayer::prayer_status,
+            prayer::prayer_refresh,
+            prayer::prayer_prefs,
+            prayer::set_prayer_prefs,
+            prayer::prayer_detect_geo,
+            prayer::prayer_test_notify,
             phone::phone_status,
             phone::phone_install_scrcpy,
             phone::phone_mirror_start,

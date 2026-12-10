@@ -217,6 +217,16 @@
                     android:textColor="@color/lumen_ink"
                     app:strokeColor="@color/lumen_line" />
             </LinearLayout>
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnBatteryOpt"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Разрешить работу в фоне"
+                android:textColor="@color/lumen_ink"
+                app:strokeColor="@color/lumen_line" />
         </LinearLayout>
 
     </LinearLayout>

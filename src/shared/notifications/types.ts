@@ -7,6 +7,8 @@ export type NoticeOptions = {
   source?: string;
   /** Переопределение длительности показа (мс). Если не задано — берётся из настроек. */
   durationMs?: number;
+  /** Приоритетное уведомление: держится поверх обычных, выделяется визуально и показывается дольше. */
+  priority?: boolean;
 };
 
 export type NoticeInput = NoticeOptions & {
@@ -21,6 +23,7 @@ export type NoticePayload = {
   body: string;
   tone: NoticeTone;
   source?: string | null;
+  priority?: boolean;
   durationMs: number;
   position: NotificationPosition;
   showProgress: boolean;

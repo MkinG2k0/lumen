@@ -112,6 +112,7 @@ export type NoticeCardProps = {
   body?: string;
   tone?: NoticeTone;
   source?: string | null;
+  priority?: boolean;
   durationMs?: number;
   position?: NotificationPosition;
   showProgress?: boolean;
@@ -128,6 +129,7 @@ export function NoticeCard({
   body = "",
   tone = "info",
   source = null,
+  priority = false,
   position = "bottom-right",
   compact = false,
   preview = false,
@@ -145,11 +147,15 @@ export function NoticeCard({
     <div
       key={preview ? "preview" : noticeId}
       role={preview ? undefined : "status"}
-      aria-live={preview ? undefined : "polite"}
+      aria-live={preview ? undefined : priority ? "assertive" : "polite"}
       onClick={preview ? undefined : onDismiss}
       onMouseEnter={preview ? undefined : () => onHoverChange?.(true)}
       onMouseLeave={preview ? undefined : () => onHoverChange?.(false)}
-      className={`group relative flex w-full select-none items-center overflow-hidden rounded-[15px] border-[1.5px] ${visual.border} bg-panel bg-[linear-gradient(180deg,var(--color-sheen),transparent_52%)] text-left text-ink shadow-[0_6px_18px_rgba(0,0,0,0.36)] ${
+      className={`group relative flex w-full select-none items-center overflow-hidden rounded-[15px] border-[1.5px] ${
+        priority
+          ? "border-[color-mix(in_srgb,var(--color-signal)_65%,var(--color-line))] shadow-[0_8px_24px_rgba(0,0,0,0.48),0_0_0_1px_color-mix(in_srgb,var(--color-signal)_24%,transparent)]"
+          : `${visual.border} shadow-[0_6px_18px_rgba(0,0,0,0.36)]`
+      } bg-panel bg-[linear-gradient(180deg,var(--color-sheen),transparent_52%)] text-left text-ink ${
         compact ? "min-h-[52px] gap-2 px-3 py-1.5" : "min-h-[68px] gap-2.5 px-3.5 py-2"
       } ${preview ? "" : "h-full cursor-pointer"} ${animClass}`}
     >
@@ -188,6 +194,11 @@ export function NoticeCard({
           >
             {title}
           </span>
+          {priority ? (
+            <span className="shrink-0 rounded-md border border-[color-mix(in_srgb,var(--color-signal)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-signal)_14%,transparent)] px-1.5 py-[1px] font-mono text-[9px] font-medium tracking-[0.03em] text-signal uppercase">
+              Важно
+            </span>
+          ) : null}
           {hasSource ? (
             <span className="shrink-0 rounded-md border border-line/80 bg-surface/80 px-1.5 py-[1px] font-mono text-[9px] tracking-[0.03em] text-faint uppercase">
               {source}

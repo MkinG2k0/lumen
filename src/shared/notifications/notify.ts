@@ -45,14 +45,17 @@ function normalizeInput(input: NoticeInput): {
   tone: NoticeTone;
   source?: string;
   durationMs?: number;
+  priority?: boolean;
 } | null {
   const title = input.title.trim();
   const body = (input.body ?? "").trim();
   if (!title && !body) return null;
   const source = input.source?.trim() || undefined;
+  const priority = input.priority ? true : undefined;
+  const maxDuration = priority ? 30000 : 15000;
   const durationMs =
     typeof input.durationMs === "number" && Number.isFinite(input.durationMs)
-      ? Math.round(Math.min(15000, Math.max(1000, input.durationMs)))
+      ? Math.round(Math.min(maxDuration, Math.max(1000, input.durationMs)))
       : undefined;
   return {
     title: title || body,
@@ -60,6 +63,7 @@ function normalizeInput(input: NoticeInput): {
     tone: input.tone ?? "info",
     source,
     durationMs,
+    priority,
   };
 }
 
@@ -74,19 +78,32 @@ function dispatch(input: NoticeInput): void {
 
   if (!browserPrefs.enabled) return;
   browserSeq += 1;
+  const isPriority = Boolean(clean.priority);
   const next: NoticePayload = {
     id: browserSeq,
     title: clean.title,
     body: clean.body,
     tone: clean.tone,
     source: clean.source ?? null,
-    durationMs: clean.durationMs ?? browserPrefs.durationMs,
+    priority: isPriority,
+    durationMs: clean.durationMs ?? (isPriority ? Math.max(browserPrefs.durationMs, 12000) : browserPrefs.durationMs),
     position: browserPrefs.position,
     showProgress: browserPrefs.showProgress,
     compact: browserPrefs.compact,
-    sound: browserPrefs.sound,
+    sound: browserPrefs.sound || isPriority,
   };
-  emitBrowser([next, ...currentBrowserStack].slice(0, MAX_STACK_ITEMS));
+  if (isPriority) {
+    emitBrowser([next, ...currentBrowserStack].slice(0, MAX_STACK_ITEMS));
+  } else {
+    const firstNormalIdx = currentBrowserStack.findIndex((item) => !item.priority);
+    const insertAt = firstNormalIdx === -1 ? currentBrowserStack.length : firstNormalIdx;
+    const merged = [
+      ...currentBrowserStack.slice(0, insertAt),
+      next,
+      ...currentBrowserStack.slice(insertAt),
+    ];
+    emitBrowser(merged.slice(0, MAX_STACK_ITEMS));
+  }
 }
 
 function dismiss(id?: number): void {

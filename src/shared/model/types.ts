@@ -53,6 +53,7 @@ export type StartMenuPrefs = {
   quickPictures: boolean;
   syncDockTheme: boolean;
   showPhone: boolean;
+  showMedia: boolean;
   theme: string;
   customTheme: DockThemeColors | null;
 };
@@ -65,6 +66,7 @@ export type StartMenuBoot = {
   userAvatarColor: string;
   open: boolean;
   phoneEnabled?: boolean;
+  mediaEnabled?: boolean;
 };
 
 export type StartMenuEvent = {
@@ -209,7 +211,7 @@ export type DockLive = {
   dock: DockPrefs;
 };
 
-export type DockFlyoutKind = "lang" | "tray" | "calendar" | "quick" | "ups" | "app-menu";
+export type DockFlyoutKind = "lang" | "tray" | "calendar" | "quick" | "ups" | "prayer" | "app-menu";
 
 export type DockAppMenuAction =
   | "open"
@@ -363,6 +365,7 @@ export const MODES = [
   "home",
   "clipboard",
   "audio",
+  "media",
   "load",
   "sensors",
   "fans",
@@ -371,6 +374,7 @@ export const MODES = [
   "devices",
   "ups",
   "climate",
+  "prayer",
   "phone",
   "dispatcher",
   "translate",
@@ -1008,6 +1012,90 @@ export type WindowPrefs = {
   screenshotDir?: string;
   /** Настройки всплывающих уведомлений. */
   notifications?: NotificationPrefs;
+  /** Настройки времени намаза и приоритетных напоминаний. */
+  prayer?: PrayerPrefs;
+};
+
+export type PrayerName = "fajr" | "dhuhr" | "asr" | "maghrib" | "isha";
+
+export type PrayerTimings = Record<PrayerName, string>;
+
+export type PrayerEnabledMap = Record<PrayerName, boolean>;
+
+export type PrayerOffsetsMap = Record<PrayerName, number>;
+
+export type PrayerGeoMode = "city" | "coords";
+
+export type PrayerRemindBeforeMin = 0 | 5 | 10 | 15;
+
+export type PrayerPrefs = {
+  geoMode: PrayerGeoMode;
+  city: string;
+  lat: number | null;
+  lon: number | null;
+  timezone: string;
+  method: number;
+  school: number;
+  showInToolbar: boolean;
+  toolbarShowCountdown: boolean;
+  remindBeforeMin: PrayerRemindBeforeMin;
+  notifyOnTime: boolean;
+  priorityNotify: boolean;
+  sound: boolean;
+  enabledPrayers: PrayerEnabledMap;
+  offsets: PrayerOffsetsMap;
+};
+
+export const DEFAULT_PRAYER_PREFS: PrayerPrefs = {
+  geoMode: "city",
+  city: "Москва",
+  lat: null,
+  lon: null,
+  timezone: "",
+  method: 14,
+  school: 1,
+  showInToolbar: true,
+  toolbarShowCountdown: true,
+  remindBeforeMin: 10,
+  notifyOnTime: true,
+  priorityNotify: true,
+  sound: true,
+  enabledPrayers: {
+    fajr: true,
+    dhuhr: true,
+    asr: true,
+    maghrib: true,
+    isha: true,
+  },
+  offsets: {
+    fajr: 0,
+    dhuhr: 0,
+    asr: 0,
+    maghrib: 0,
+    isha: 0,
+  },
+};
+
+export type PrayerStatus = {
+  dateKey: string;
+  place: string;
+  timezone: string;
+  hijriDate: string;
+  sunrise: string;
+  timings: PrayerTimings;
+  nextPrayer: PrayerName | null;
+  nextTime: string;
+  remainingSeconds: number;
+  error: string | null;
+  showInToolbar: boolean;
+  toolbarShowCountdown: boolean;
+};
+
+export type DetectedGeo = {
+  city: string;
+  lat: number;
+  lon: number;
+  timezone: string;
 };
 
 export type UpsLink = {
@@ -1065,6 +1153,54 @@ export type AudioSnapshot = {
   micLevel: number;
   micMuted: boolean;
   followPlug: boolean;
+};
+
+export type MediaAction =
+  | "toggle"
+  | "play"
+  | "pause"
+  | "next"
+  | "prev"
+  | "shuffle"
+  | "repeat"
+  | "seek_back_10"
+  | "seek_fwd_10";
+
+export type MediaSessionInfo = {
+  id: string;
+  appName: string;
+  title: string;
+  artist: string;
+  album: string;
+  status: "playing" | "paused" | "stopped" | "closed" | "opened" | "changing" | string;
+  playbackType: "music" | "video" | "image" | "unknown" | string;
+  positionMs: number;
+  durationMs: number;
+  startMs: number;
+  endMs: number;
+  canPlay: boolean;
+  canPause: boolean;
+  canNext: boolean;
+  canPrev: boolean;
+  canSeek: boolean;
+  canShuffle: boolean;
+  canRepeat: boolean;
+  shuffle: boolean;
+  repeat: "none" | "track" | "list" | string;
+  thumbnail: string | null;
+  isCurrent: boolean;
+  audioSessionId: string | null;
+  appVolume: number | null;
+  appMuted: boolean | null;
+};
+
+export type MediaSnapshot = {
+  sessions: MediaSessionInfo[];
+  activeId: string | null;
+  audioSessions: AudioApp[];
+  masterVolume: number;
+  masterMuted: boolean;
+  updatedAtMs: number;
 };
 
 export type OcrResult = {

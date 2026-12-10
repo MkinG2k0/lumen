@@ -8,6 +8,7 @@ pub mod panel;
 pub mod phone;
 pub mod phone_companion;
 pub mod phone_stream;
+pub mod prayer;
 pub mod rgb;
 pub mod screenshot;
 pub mod system;

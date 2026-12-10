@@ -97,6 +97,7 @@ export const shellApi = {
     tone?: "info" | "success" | "warning" | "error";
     source?: string;
     durationMs?: number;
+    priority?: boolean;
   }) => (desktop() ? call<void>("notify_show", { request }) : Promise.resolve()),
   notifyDismiss: (id?: number) =>
     desktop() ? call<void>("notify_dismiss", { id: id ?? null }) : Promise.resolve(),
@@ -149,6 +150,7 @@ export const shellApi = {
           userAvatarColor: "#0078D4",
           open: true,
           phoneEnabled: true,
+          mediaEnabled: true,
         } satisfies StartMenuBoot),
   startMenuToggle: () =>
     desktop() ? call<boolean>("start_menu_toggle") : Promise.resolve(true),

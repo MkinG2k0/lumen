@@ -7,7 +7,6 @@ use std::time::Duration;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
-use windows::core::HSTRING;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession,
     GlobalSystemMediaTransportControlsSessionManager,
@@ -18,6 +17,10 @@ use windows::Storage::Streams::DataReader;
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+    VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
+};
 
 use crate::features::audio::{self, AudioApp};
 
@@ -56,6 +59,7 @@ pub struct MediaSessionInfo {
 pub struct MediaSnapshot {
     pub sessions: Vec<MediaSessionInfo>,
     pub active_id: Option<String>,
+    pub audio_sessions: Vec<AudioApp>,
     pub master_volume: u8,
     pub master_muted: bool,
     pub updated_at_ms: i64,
@@ -317,18 +321,22 @@ fn read_snapshot_inner() -> Result<MediaSnapshot, String> {
             .SourceAppUserModelId()
             .map(|h| h.to_string())
             .unwrap_or_default();
-        if aumid.is_empty() {
-            continue;
-        }
-        let seq = seen_ids.entry(aumid.clone()).or_insert(0);
-        let id = if *seq == 0 {
-            aumid.clone()
+        let effective_aumid = if aumid.is_empty() {
+            format!("session#{i}")
         } else {
-            format!("{aumid}#{seq}")
+            aumid.clone()
+        };
+        let seq = seen_ids.entry(effective_aumid.clone()).or_insert(0);
+        let id = if *seq == 0 {
+            effective_aumid.clone()
+        } else {
+            format!("{effective_aumid}#{seq}")
         };
         *seq += 1;
 
-        let is_current = current_aumid.as_deref() == Some(aumid.as_str()) && *seq == 1;
+        let is_current = !aumid.is_empty()
+            && current_aumid.as_deref() == Some(aumid.as_str())
+            && *seq == 1;
         let app_name = friendly_app_name(&aumid);
 
         let (title, artist, album) = match session.TryGetMediaPropertiesAsync().and_then(|op| op.get()) {
@@ -452,6 +460,7 @@ fn read_snapshot_inner() -> Result<MediaSnapshot, String> {
     Ok(MediaSnapshot {
         sessions,
         active_id,
+        audio_sessions,
         master_volume,
         master_muted,
         updated_at_ms: now_unix_ms(),
@@ -496,7 +505,48 @@ fn find_session(
         .map_err(|_| "Активная медиа-сессия не найдена".into())
 }
 
+fn send_media_vk(vk: VIRTUAL_KEY) {
+    let inputs = [
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: Default::default(),
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        },
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        },
+    ];
+    unsafe {
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
 fn perform_action_inner(session_id: &str, action: &str) -> Result<(), String> {
+    if session_id == "global" {
+        match action {
+            "toggle" | "play" | "pause" => send_media_vk(VK_MEDIA_PLAY_PAUSE),
+            "next" => send_media_vk(VK_MEDIA_NEXT_TRACK),
+            "prev" => send_media_vk(VK_MEDIA_PREV_TRACK),
+            other => return Err(format!("Действие {other} недоступно без SMTC")),
+        }
+        return Ok(());
+    }
     let _com = ComGuard::enter()?;
     let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
         .map_err(|e| format!("SMTC RequestAsync: {e}"))?
@@ -727,4 +777,17 @@ pub async fn media_set_muted(
         Ok(())
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::friendly_app_name;
+
+    #[test]
+    fn friendly_app_name_maps_common_players() {
+        assert_eq!(friendly_app_name("chrome.exe"), "Google Chrome");
+        assert_eq!(friendly_app_name("Spotify.exe"), "Spotify");
+        assert_eq!(friendly_app_name("browser.exe"), "Браузер");
+        assert_eq!(friendly_app_name(""), "Медиа");
+    }
 }

@@ -894,6 +894,157 @@ impl NotificationPrefs {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PrayerEnabledMap {
+    #[serde(default = "default_true")]
+    pub fajr: bool,
+    #[serde(default = "default_true")]
+    pub dhuhr: bool,
+    #[serde(default = "default_true")]
+    pub asr: bool,
+    #[serde(default = "default_true")]
+    pub maghrib: bool,
+    #[serde(default = "default_true")]
+    pub isha: bool,
+}
+
+impl Default for PrayerEnabledMap {
+    fn default() -> Self {
+        Self {
+            fajr: true,
+            dhuhr: true,
+            asr: true,
+            maghrib: true,
+            isha: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PrayerOffsetsMap {
+    pub fajr: i16,
+    pub dhuhr: i16,
+    pub asr: i16,
+    pub maghrib: i16,
+    pub isha: i16,
+}
+
+impl PrayerOffsetsMap {
+    pub fn clamped(mut self) -> Self {
+        self.fajr = self.fajr.clamp(-30, 30);
+        self.dhuhr = self.dhuhr.clamp(-30, 30);
+        self.asr = self.asr.clamp(-30, 30);
+        self.maghrib = self.maghrib.clamp(-30, 30);
+        self.isha = self.isha.clamp(-30, 30);
+        self
+    }
+}
+
+fn default_prayer_geo_mode() -> String {
+    "city".into()
+}
+
+fn default_prayer_city() -> String {
+    "Москва".into()
+}
+
+fn default_prayer_method() -> u8 {
+    14
+}
+
+fn default_prayer_school() -> u8 {
+    1
+}
+
+fn default_prayer_remind_min() -> u8 {
+    10
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PrayerPrefs {
+    #[serde(default = "default_prayer_geo_mode")]
+    pub geo_mode: String,
+    #[serde(default = "default_prayer_city")]
+    pub city: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    #[serde(default)]
+    pub timezone: String,
+    #[serde(default = "default_prayer_method")]
+    pub method: u8,
+    #[serde(default = "default_prayer_school")]
+    pub school: u8,
+    #[serde(default = "default_true")]
+    pub show_in_toolbar: bool,
+    #[serde(default = "default_true")]
+    pub toolbar_show_countdown: bool,
+    #[serde(default = "default_prayer_remind_min")]
+    pub remind_before_min: u8,
+    #[serde(default = "default_true")]
+    pub notify_on_time: bool,
+    #[serde(default = "default_true")]
+    pub priority_notify: bool,
+    #[serde(default = "default_true")]
+    pub sound: bool,
+    #[serde(default)]
+    pub enabled_prayers: PrayerEnabledMap,
+    #[serde(default)]
+    pub offsets: PrayerOffsetsMap,
+}
+
+impl Default for PrayerPrefs {
+    fn default() -> Self {
+        Self {
+            geo_mode: default_prayer_geo_mode(),
+            city: default_prayer_city(),
+            lat: None,
+            lon: None,
+            timezone: String::new(),
+            method: default_prayer_method(),
+            school: default_prayer_school(),
+            show_in_toolbar: true,
+            toolbar_show_countdown: true,
+            remind_before_min: default_prayer_remind_min(),
+            notify_on_time: true,
+            priority_notify: true,
+            sound: true,
+            enabled_prayers: PrayerEnabledMap::default(),
+            offsets: PrayerOffsetsMap::default(),
+        }
+    }
+}
+
+impl PrayerPrefs {
+    pub fn clamped(mut self) -> Self {
+        self.geo_mode = if self.geo_mode == "coords" {
+            "coords".into()
+        } else {
+            "city".into()
+        };
+        self.city = self.city.trim().chars().take(80).collect();
+        self.lat = self
+            .lat
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(-90.0, 90.0));
+        self.lon = self
+            .lon
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(-180.0, 180.0));
+        self.timezone = self.timezone.trim().chars().take(64).collect();
+        self.method = self.method.min(23);
+        self.school = self.school.min(1);
+        self.remind_before_min = match self.remind_before_min {
+            0 | 5 | 10 | 15 => self.remind_before_min,
+            _ => 10,
+        };
+        self.offsets = self.offsets.clamped();
+        self
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WindowPrefs {
@@ -1000,6 +1151,9 @@ pub struct WindowPrefs {
     /// Настройки всплывающих уведомлений.
     #[serde(default)]
     pub notifications: NotificationPrefs,
+    /// Настройки времени намаза и приоритетных напоминаний.
+    #[serde(default)]
+    pub prayer: PrayerPrefs,
 }
 
 impl Default for WindowPrefs {
@@ -1047,6 +1201,7 @@ impl Default for WindowPrefs {
             zones_hotkeys_v2: true,
             screenshot_dir: String::new(),
             notifications: NotificationPrefs::default(),
+            prayer: PrayerPrefs::default(),
         }
     }
 }

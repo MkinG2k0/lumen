@@ -1,5 +1,6 @@
 package app.lumen.companion
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,10 +9,12 @@ import android.app.Service
 import android.content.Intent
 import android.database.ContentObserver
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Binder
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import java.util.concurrent.atomic.AtomicInteger
@@ -28,9 +31,13 @@ class CompanionService : Service() {
     private lateinit var actions: DeviceActions
     private var server: CompanionHttpServer? = null
     private var beacon: LanBeacon? = null
+    private var wifiLock: WifiManager.WifiLock? = null
     private var mediaObserver: ContentObserver? = null
     private var mediaDebounceHandler: Handler? = null
     private var mediaBumpRunnable: Runnable? = null
+
+    @Volatile
+    private var explicitlyStopped = false
 
     @Volatile
     var activePort: Int = HTTP_PORT
@@ -49,6 +56,15 @@ class CompanionService : Service() {
 
         createNotificationChannels()
         startForeground(NOTIF_ID, buildNotification())
+
+        runCatching {
+            val wm = applicationContext.getSystemService(WifiManager::class.java)
+            @Suppress("DEPRECATION")
+            val lock = wm?.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "lumen:companion-wifi")
+            lock?.setReferenceCounted(false)
+            lock?.acquire()
+            wifiLock = lock
+        }
 
         val srv = CompanionHttpServer(
             port = HTTP_PORT,
@@ -94,16 +110,51 @@ class CompanionService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            explicitlyStopped = true
+            pairing.setServiceEnabled(false)
             stopSelf()
             return START_NOT_STICKY
         }
+        explicitlyStopped = false
+        pairing.setServiceEnabled(true)
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!explicitlyStopped && pairing.serviceEnabled()) {
+            runCatching {
+                val restartIntent = Intent(applicationContext, CompanionService::class.java)
+                val pending = PendingIntent.getForegroundService(
+                    applicationContext,
+                    1002,
+                    restartIntent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT,
+                )
+                val am = getSystemService(AlarmManager::class.java)
+                am?.set(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    SystemClock.elapsedRealtime() + 1000L,
+                    pending,
+                )
+            }
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopSelf()
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
         isServiceRunning = false
+        runCatching {
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+            }
+        }
+        wifiLock = null
         mediaObserver?.let { obs -> runCatching { contentResolver.unregisterContentObserver(obs) } }
         mediaObserver = null
         mediaBumpRunnable?.let { r -> mediaDebounceHandler?.removeCallbacks(r) }

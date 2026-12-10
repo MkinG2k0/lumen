@@ -233,7 +233,7 @@ pub async fn audio_set_muted(app: AppHandle, id: String, muted: bool) -> Result<
 pub(crate) fn read_media_audio_state() -> Result<(u8, bool, Vec<AudioApp>), String> {
     with_audio(|| {
         let device = wasapi::default_render()?;
-        let (master, master_muted) = wasapi::master_level(&device).unwrap_or((100, false));
+        let (master, master_muted) = wasapi::master_level(&device);
         let sessions = wasapi::sessions(&device);
         Ok((master, master_muted, sessions))
     })

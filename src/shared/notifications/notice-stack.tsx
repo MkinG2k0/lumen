@@ -134,6 +134,7 @@ export function NoticeStack({
               body={item.body}
               tone={item.tone}
               source={item.source}
+              priority={Boolean(item.priority)}
               durationMs={item.durationMs}
               position={position}
               showProgress={item.showProgress}

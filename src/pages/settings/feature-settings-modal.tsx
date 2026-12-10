@@ -16,7 +16,9 @@ import {
 } from "@entities/app";
 import { featureEntry, isHideableNavMode } from "@entities/feature";
 import { CaptureSettingsFields } from "@features/capture";
+import { MediaSettingsFields } from "@features/media";
 import { PhoneSettingsFields } from "@features/phone";
+import { PrayerSettingsFields } from "@features/prayer";
 import { ZonesSettingsFields } from "@features/zones";
 import {
   actionLabel,
@@ -444,9 +446,21 @@ export function FeatureSettingsHost({
             </div>
           ) : null}
 
+          {featureId === "media" ? (
+            <div className="border-t border-line pt-3">
+              <MediaSettingsFields />
+            </div>
+          ) : null}
+
           {featureId === "capture" ? (
             <div className="border-t border-line pt-3">
               <CaptureSettingsFields onError={setLocalError} />
+            </div>
+          ) : null}
+
+          {featureId === "prayer" ? (
+            <div className="border-t border-line pt-3">
+              <PrayerSettingsFields />
             </div>
           ) : null}
         </div>

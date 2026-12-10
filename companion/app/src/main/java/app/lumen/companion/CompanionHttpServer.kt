@@ -7,6 +7,7 @@ import java.io.BufferedInputStream
 import java.io.FileInputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
@@ -32,7 +33,10 @@ class CompanionHttpServer(
     fun start() {
         if (running) return
         running = true
-        val ss = ServerSocket(port)
+        val ss = ServerSocket().apply {
+            reuseAddress = true
+            bind(InetSocketAddress(port))
+        }
         serverSocket = ss
         val exec = Executors.newFixedThreadPool(16)
         pool = exec

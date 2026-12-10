@@ -43,6 +43,7 @@ export function defaultStartMenu(): StartMenuPrefs {
     quickPictures: false,
     syncDockTheme: false,
     showPhone: false,
+    showMedia: false,
     theme: "glass",
     customTheme: null,
   };
@@ -89,6 +90,7 @@ export function clampStartMenu(value: Partial<StartMenuPrefs> | null | undefined
   next.quickPictures = Boolean(next.quickPictures);
   next.syncDockTheme = Boolean(next.syncDockTheme);
   next.showPhone = Boolean(next.showPhone);
+  next.showMedia = Boolean(next.showMedia);
   next.theme = isStartMenuThemeId(next.theme) ? next.theme : "glass";
   next.customTheme = sanitizeStartMenuThemeColors(next.customTheme);
   return next;

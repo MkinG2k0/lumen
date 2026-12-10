@@ -17,6 +17,7 @@ export type HotkeyActionId =
   | "devices.open"
   | "ups.open"
   | "climate.open"
+  | "prayer.open"
   | "phone.open"
   | "dispatcher.open"
   | "translate.open"
@@ -61,6 +62,7 @@ export const DEFAULT_HOTKEYS: Record<HotkeyActionId, string> = {
   "devices.open": "",
   "ups.open": "",
   "climate.open": "",
+  "prayer.open": "",
   "phone.open": "",
   "dispatcher.open": "",
   "translate.open": "",
@@ -119,6 +121,7 @@ const ACTION_LABELS: Record<HotkeyActionId, string> = {
   "devices.open": "Устройства",
   "ups.open": "ИБП",
   "climate.open": "Климат",
+  "prayer.open": "Время намаза",
   "phone.open": "Телефон",
   "dispatcher.open": "Диспетчер",
   "translate.open": "Перевод",

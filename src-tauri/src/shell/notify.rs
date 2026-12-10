@@ -56,6 +56,8 @@ pub struct NoticeRequest {
     pub source: Option<String>,
     #[serde(default)]
     pub duration_ms: Option<u32>,
+    #[serde(default)]
+    pub priority: bool,
 }
 
 impl NoticeRequest {
@@ -66,6 +68,7 @@ impl NoticeRequest {
             tone,
             source: None,
             duration_ms: None,
+            priority: false,
         }
     }
 
@@ -96,6 +99,11 @@ impl NoticeRequest {
         self.duration_ms = Some(duration_ms);
         self
     }
+
+    pub fn with_priority(mut self, priority: bool) -> Self {
+        self.priority = priority;
+        self
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -106,6 +114,7 @@ struct NoticePayload {
     body: String,
     tone: NoticeTone,
     source: Option<String>,
+    priority: bool,
     duration_ms: u32,
     position: String,
     show_progress: bool,
@@ -177,8 +186,14 @@ fn truncate_text(text: &str, max_chars: usize) -> String {
     out
 }
 
-fn effective_duration_ms(request_ms: Option<u32>, prefs: &NotificationPrefs) -> u32 {
-    request_ms.unwrap_or(prefs.duration_ms).clamp(1000, 15000)
+fn effective_duration_ms(request_ms: Option<u32>, priority: bool, prefs: &NotificationPrefs) -> u32 {
+    let default_ms = if priority {
+        prefs.duration_ms.max(12000)
+    } else {
+        prefs.duration_ms
+    };
+    let max_ms = if priority { 30000 } else { 15000 };
+    request_ms.unwrap_or(default_ms).clamp(1000, max_ms)
 }
 
 fn read_prefs(app: &AppHandle) -> NotificationPrefs {
@@ -198,7 +213,7 @@ fn snapshot_payloads(prefs: &NotificationPrefs) -> Vec<NoticePayload> {
             item.position = prefs.position.clone();
             item.show_progress = prefs.show_progress;
             item.compact = prefs.compact;
-            item.sound = prefs.sound;
+            item.sound = prefs.sound || item.priority;
             item
         })
         .collect()
@@ -394,7 +409,8 @@ fn present(app: &AppHandle, request: NoticeRequest) {
     }
 
     let id = NOTICE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
-    let duration_ms = effective_duration_ms(request.duration_ms, &prefs);
+    let priority = request.priority;
+    let duration_ms = effective_duration_ms(request.duration_ms, priority, &prefs);
     let source = request
         .source
         .map(|s| truncate_text(&s, 32))
@@ -410,19 +426,28 @@ fn present(app: &AppHandle, request: NoticeRequest) {
         },
         tone: request.tone,
         source,
+        priority,
         duration_ms,
         position: prefs.position.clone(),
         show_progress: prefs.show_progress,
         compact: prefs.compact,
-        sound: prefs.sound,
+        sound: prefs.sound || priority,
     };
 
     {
         let mut stack = stack_store()
             .lock()
             .unwrap_or_else(|err| err.into_inner());
+        let insert_idx = if priority {
+            0
+        } else {
+            stack
+                .iter()
+                .position(|item| !item.payload.priority)
+                .unwrap_or(stack.len())
+        };
         stack.insert(
-            0,
+            insert_idx,
             ActiveNotice {
                 payload,
                 remaining_ms: duration_ms,
@@ -436,7 +461,7 @@ fn present(app: &AppHandle, request: NoticeRequest) {
     COLLAPSE_GEN.fetch_add(1, Ordering::SeqCst);
     let items = snapshot_payloads(&prefs);
     let expanded = NOTICE_HOVERED.load(Ordering::SeqCst) && items.len() > 1;
-    let sound_id = prefs.sound.then_some(id);
+    let sound_id = (prefs.sound || priority).then_some(id);
 
     layout_window(app, &prefs, items.len(), expanded, true);
     emit_stack(app, &prefs, items, expanded, sound_id);
@@ -588,10 +613,12 @@ mod tests {
     #[test]
     fn effective_duration_uses_override_and_clamps() {
         let prefs = NotificationPrefs::default();
-        assert_eq!(effective_duration_ms(None, &prefs), 3200);
-        assert_eq!(effective_duration_ms(Some(200), &prefs), 1000);
-        assert_eq!(effective_duration_ms(Some(99_000), &prefs), 15000);
-        assert_eq!(effective_duration_ms(Some(4500), &prefs), 4500);
+        assert_eq!(effective_duration_ms(None, false, &prefs), 3200);
+        assert_eq!(effective_duration_ms(None, true, &prefs), 12000);
+        assert_eq!(effective_duration_ms(Some(200), false, &prefs), 1000);
+        assert_eq!(effective_duration_ms(Some(99_000), false, &prefs), 15000);
+        assert_eq!(effective_duration_ms(Some(99_000), true, &prefs), 30000);
+        assert_eq!(effective_duration_ms(Some(4500), false, &prefs), 4500);
     }
 
     #[test]

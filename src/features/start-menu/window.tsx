@@ -13,6 +13,7 @@ import type {
   StartMenuRecent,
 } from "@shared/model/types";
 import { clampStartMenu, defaultStartMenu, startMenuPrefsKey } from "./model";
+import { StartMenuMediaSidebar } from "./media-sidebar";
 import { StartMenuPhoneSidebar } from "./phone-sidebar";
 import { markPhoneMediaDirty, refreshPhoneSidebarCache } from "./phone-sidebar-cache";
 import { mockCatalogSnapshot } from "./pins";
@@ -31,6 +32,7 @@ export function StartMenuScreen() {
   );
   const [open, setOpen] = useState(!live);
   const [phoneEnabled, setPhoneEnabled] = useState(() => !live);
+  const [mediaEnabled, setMediaEnabled] = useState(() => !live);
   const [closing, setClosing] = useState(false);
   const [closeMs, setCloseMs] = useState(140);
   const [animSeq, setAnimSeq] = useState(0);
@@ -89,6 +91,9 @@ export function StartMenuScreen() {
           if (boot.userAvatarColor) setUserAvatarColor(boot.userAvatarColor);
           if (typeof boot.phoneEnabled === "boolean") {
             setPhoneEnabled(boot.phoneEnabled);
+          }
+          if (typeof boot.mediaEnabled === "boolean") {
+            setMediaEnabled(boot.mediaEnabled);
           }
           if (applyOpen && latestSeqRef.current === 0 && boot.open) {
             clearCloseTimer();
@@ -172,6 +177,7 @@ export function StartMenuScreen() {
   }, [live]);
 
   const showPhone = Boolean(prefs.showPhone && phoneEnabled);
+  const showMedia = Boolean(prefs.showMedia && mediaEnabled);
 
   useEffect(() => {
     if (!live || !showPhone) return;
@@ -202,6 +208,13 @@ export function StartMenuScreen() {
         style={{ "--sm-close-ms": `${closeMs}ms` } as CSSProperties}
       >
         <div className="sm-pair">
+          {showMedia ? (
+            <StartMenuMediaSidebar
+              prefs={prefs}
+              dockPrefs={dockPrefs}
+              open={open && !closing}
+            />
+          ) : null}
           <StartMenuCard
             prefs={prefs}
             dockPrefs={dockPrefs}

@@ -3,11 +3,19 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { api, desktop } from "@shared/api";
-import type { DockApp, DockFlyoutEvent, DockFlyoutKind, DockTrayDragEvent, UpsStatus } from "@shared/model/types";
+import type {
+  DockApp,
+  DockFlyoutEvent,
+  DockFlyoutKind,
+  DockTrayDragEvent,
+  PrayerStatus,
+  UpsStatus,
+} from "@shared/model/types";
 import { appOrderKey, reorderAppsByKeys } from "./apps-dnd";
 import { DockBar, type DockTrayDragState } from "./bar";
 import { CALENDAR_FLYOUT_DEFAULT_HEIGHT, CALENDAR_FLYOUT_WIDTH } from "./flyout/calendar-flyout";
 import { LANG_FLYOUT_WIDTH, langFlyoutHeight } from "./flyout/lang-flyout";
+import { PRAYER_FLYOUT_HEIGHT, PRAYER_FLYOUT_WIDTH } from "./flyout/prayer-flyout";
 import { QUICK_FLYOUT_DEFAULT_HEIGHT, QUICK_FLYOUT_WIDTH } from "./flyout/quick-flyout";
 import { trayFlyoutSize } from "./flyout/tray-flyout";
 import { UPS_FLYOUT_HEIGHT, UPS_FLYOUT_WIDTH } from "./flyout/ups-flyout";
@@ -38,6 +46,7 @@ function LiveDock() {
   const [hidden, setHidden] = useState(false);
   const [activeFlyout, setActiveFlyout] = useState<DockFlyoutKind | null>(null);
   const [ups, setUps] = useState<UpsStatus | null>(null);
+  const [prayer, setPrayer] = useState<PrayerStatus | null>(null);
   const [trayDrag, setTrayDrag] = useState<DockTrayDragState | null>(null);
   const [draggingAppKey, setDraggingAppKey] = useState<string | null>(null);
 
@@ -82,6 +91,36 @@ function LiveDock() {
       : null;
     return () => {
       stop = true;
+      if (unlisten) void unlisten.then((stopListen) => stopListen());
+    };
+  }, [role]);
+
+  useEffect(() => {
+    if (role !== "tools") return;
+    let stop = false;
+    void api
+      .prayerStatus()
+      .then((next) => {
+        if (!stop) setPrayer(next);
+      })
+      .catch(() => {
+        if (!stop) setPrayer(null);
+      });
+    const unlisten = desktop()
+      ? listen<PrayerStatus>("prayer-status", (event) => {
+          if (!stop) setPrayer(event.payload);
+        })
+      : null;
+    const tick = window.setInterval(() => {
+      setPrayer((cur) =>
+        cur && cur.remainingSeconds > 0
+          ? { ...cur, remainingSeconds: cur.remainingSeconds - 1 }
+          : cur,
+      );
+    }, 1000);
+    return () => {
+      stop = true;
+      window.clearInterval(tick);
       if (unlisten) void unlisten.then((stopListen) => stopListen());
     };
   }, [role]);
@@ -231,7 +270,7 @@ function LiveDock() {
 
   const cover = snap.fullscreen && !prefs.overFullscreen;
   const visible = !shown && prefs.enabled && !cover;
-  const placeSeq = useRef(0);
+  const placeSeq = useRef(Date.now());
   const hoverOpenTimer = useRef<number | null>(null);
   const hoverOffTimer = useRef<number | null>(null);
   const previewActiveRef = useRef(false);
@@ -288,6 +327,8 @@ function LiveDock() {
     prefs.monitor,
     hidden,
     snap.lang,
+    ups ? `${ups.charge}:${ups.onBattery ? 1 : 0}` : "",
+    prayer && prayer.showInToolbar && prayer.nextPrayer ? prayer.nextTime : "",
     [...snap.apps.map((app) => `${app.hwnd}:${app.windows?.length ?? 0}`)].sort().join("|"),
     snap.tray.map((icon) => `${icon.id}:${icon.hidden ? 1 : 0}`).join("|"),
   ].join("~");
@@ -440,6 +481,10 @@ function LiveDock() {
         ups={role === "tools" ? ups : null}
         onOpenUps={() => {
           void api.dockFlyoutToggle("ups", UPS_FLYOUT_WIDTH, UPS_FLYOUT_HEIGHT, "right");
+        }}
+        prayer={role === "tools" ? prayer : null}
+        onOpenPrayer={() => {
+          void api.dockFlyoutToggle("prayer", PRAYER_FLYOUT_WIDTH, PRAYER_FLYOUT_HEIGHT, "right");
         }}
         onTrayContext={(id) => {
           void api.dockTrayAction(id, "right");

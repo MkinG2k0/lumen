@@ -1,15 +1,18 @@
 package app.lumen.companion
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
 import android.widget.TextView
@@ -37,6 +40,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnToggleService: MaterialButton
     private lateinit var btnGrantPerms: MaterialButton
     private lateinit var btnDndAccess: MaterialButton
+    private lateinit var btnBatteryOpt: MaterialButton
     private lateinit var chkAutoOpenReceived: MaterialCheckBox
     private var suppressAutoOpenListener = false
 
@@ -105,6 +109,7 @@ class MainActivity : AppCompatActivity() {
         btnToggleService = findViewById(R.id.btnToggleService)
         btnGrantPerms = findViewById(R.id.btnGrantPerms)
         btnDndAccess = findViewById(R.id.btnDndAccess)
+        btnBatteryOpt = findViewById(R.id.btnBatteryOpt)
         chkAutoOpenReceived = findViewById(R.id.chkAutoOpenReceived)
 
         chkAutoOpenReceived.setOnCheckedChangeListener { _, isChecked ->
@@ -139,8 +144,16 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
         }
 
+        btnBatteryOpt.setOnClickListener {
+            requestIgnoreBatteryOptimizations()
+        }
+
         if (!CompanionService.isServiceRunning) {
             startCompanionService()
+        }
+        if (!isIgnoringBatteryOptimizations() && !activePairing().batteryPromptShown()) {
+            activePairing().markBatteryPromptShown()
+            requestIgnoreBatteryOptimizations()
         }
         renderUi()
     }
@@ -178,6 +191,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopCompanionService() {
+        activePairing().setServiceEnabled(false)
         if (isBound) {
             unbindService(connection)
             isBound = false
@@ -185,6 +199,40 @@ class MainActivity : AppCompatActivity() {
         boundService = null
         stopService(Intent(this, CompanionService::class.java))
         renderUi()
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        val pm = getSystemService(PowerManager::class.java) ?: return false
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun requestIgnoreBatteryOptimizations() {
+        if (isIgnoringBatteryOptimizations()) {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }
+            return
+        }
+        val direct = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:$packageName"),
+        )
+        if (runCatching { startActivity(direct) }.isSuccess) {
+            return
+        }
+        val listIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        if (runCatching { startActivity(listIntent) }.isSuccess) {
+            return
+        }
+        runCatching {
+            startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName"),
+                ),
+            )
+        }
     }
 
     private fun requestNeededPermissions() {
@@ -247,14 +295,30 @@ class MainActivity : AppCompatActivity() {
         }
         val nm = getSystemService(NotificationManager::class.java)
         val dndOk = nm?.isNotificationPolicyAccessGranted == true
+        val notifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            hasPerm(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            true
+        }
+        val batteryOk = isIgnoringBatteryOptimizations()
 
         fun mark(ok: Boolean): String = if (ok) "✓" else "✗"
         txtPermStatus.text = listOf(
+            "${mark(batteryOk)} Работа в фоне (без оптимизации батареи)",
+            "${mark(notifOk)} Уведомления службы",
             "${mark(mediaOk)} Фото и видео (галерея)",
             "${mark(wifiOk)} Wi-Fi SSID (геолокация)",
             "${mark(btOk)} Bluetooth устройства",
             "${mark(dndOk)} Управление «Не беспокоить» и звуком",
         ).joinToString("\n")
+
+        if (batteryOk) {
+            btnBatteryOpt.text = "✓ Оптимизация батареи отключена"
+            btnBatteryOpt.setTextColor(ContextCompat.getColor(this, R.color.lumen_ok))
+        } else {
+            btnBatteryOpt.text = "Разрешить работу в фоне"
+            btnBatteryOpt.setTextColor(ContextCompat.getColor(this, R.color.lumen_ink))
+        }
     }
 
     private fun hasPerm(permission: String): Boolean =

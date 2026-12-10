@@ -8,7 +8,15 @@ import {
 } from "react";
 import { Reorder } from "motion/react";
 
-import type { DockApp, DockFlyoutKind, DockPrefs, DockSnapshot, UpsStatus } from "@shared/model/types";
+import { formatRemaining, PRAYER_LABELS } from "@features/prayer";
+import type {
+  DockApp,
+  DockFlyoutKind,
+  DockPrefs,
+  DockSnapshot,
+  PrayerStatus,
+  UpsStatus,
+} from "@shared/model/types";
 import { APP_REORDER_SPRING, appOrderKey } from "./apps-dnd";
 import { dockParts, formatDockDate, formatDockTime } from "./model";
 import { deriveDockThemeVars } from "./themes";
@@ -59,6 +67,8 @@ type Props = {
   onToggleMic?: () => void;
   ups?: UpsStatus | null;
   onOpenUps?: () => void;
+  prayer?: PrayerStatus | null;
+  onOpenPrayer?: () => void;
 };
 
 export function DockBar({
@@ -99,6 +109,8 @@ export function DockBar({
   onToggleMic,
   ups = null,
   onOpenUps,
+  prayer = null,
+  onOpenPrayer,
 }: Props) {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -402,6 +414,19 @@ export function DockBar({
           ) : null}
           {part === "clock" ? (
             <>
+            {prayer && prayer.showInToolbar && prayer.nextPrayer ? (
+              <button
+                type="button"
+                className={`dock-prayer${activeFlyout === "prayer" ? " is-open" : ""}`}
+                title={`${PRAYER_LABELS[prayer.nextPrayer]} в ${prayer.nextTime} (через ${formatRemaining(prayer.remainingSeconds)})`}
+                aria-label={`Следующий намаз: ${PRAYER_LABELS[prayer.nextPrayer]} в ${prayer.nextTime}`}
+                aria-pressed={activeFlyout === "prayer"}
+                onClick={onOpenPrayer}
+              >
+                <PrayerMark />
+                <b>{prayer.nextTime}</b>
+              </button>
+            ) : null}
             {ups ? (
               <button
                 type="button"
@@ -520,6 +545,16 @@ function DockMic({ muted }: { muted: boolean }) {
       <path d="M8 12.2v2" />
       <path d="M5.75 14.2h4.5" />
       {muted ? <path d="M2.5 2.5 13.5 13.5" strokeWidth="1.45" /> : null}
+    </svg>
+  );
+}
+
+function PrayerMark() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M14.5 3.5a8.5 8.5 0 1 0 6 14.5 7 7 0 0 1-6-14.5z" />
+      <path d="M17.5 6.5v2" />
+      <path d="M16.5 7.5h2" />
     </svg>
   );
 }

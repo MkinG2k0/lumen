@@ -157,4 +157,24 @@ describe("notifications", () => {
     expect(computeStackHeight(3, true, false)).toBeGreaterThan(computeStackHeight(3, false, false));
     expect(computeStackHeight(5, false, false)).toBe(computeStackHeight(3, false, false));
   });
+
+  it("keeps priority notifications at the top of the stack with extended duration", () => {
+    let stack: NoticePayload[] = [];
+    const stop = notify.subscribeBrowserStack((items) => {
+      stack = items;
+    });
+
+    notify.info("Обычное 1");
+    notify.info("Приоритетное", "Скоро намаз", { source: "Намаз", priority: true });
+    notify.info("Обычное 2");
+
+    expect(stack[0].title).toBe("Приоритетное");
+    expect(stack[0].priority).toBe(true);
+    expect(stack[0].durationMs).toBeGreaterThanOrEqual(12000);
+    expect(stack[0].sound).toBe(true);
+    expect(stack[1].title).toBe("Обычное 2");
+    expect(stack[2].title).toBe("Обычное 1");
+
+    stop();
+  });
 });

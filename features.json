@@ -471,5 +471,24 @@
     "contributes": [],
     "requirements": [],
     "publicSettings": ["enabled", "layout"]
+  },
+  {
+    "id": "prayer",
+    "label": "Время намаза",
+    "summary": "Расписание пяти намазов по геопозиции, вывод следующего намаза в тулбар и приоритетные напоминания.",
+    "category": "productivity",
+    "tier": "default",
+    "runtime": "builtin",
+    "default": true,
+    "startupPriority": 45,
+    "mode": "prayer",
+    "background": "poll",
+    "hotkeys": [{ "id": "prayer.open", "kind": "mode" }],
+    "requires": [],
+    "optionalRequires": ["taskbar"],
+    "provides": [],
+    "contributes": [],
+    "requirements": [],
+    "publicSettings": ["showInToolbar", "remindBeforeMin", "priorityNotify"]
   }
 ]

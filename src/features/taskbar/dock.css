@@ -136,6 +136,7 @@ html.dock-win .dock.is-blur {
 .dock-lang,
 .dock-quick,
 .dock-ups,
+.dock-prayer,
 .dock-clock {
   display: inline-flex;
   flex: none;
@@ -170,6 +171,7 @@ html.dock-win .dock.is-blur {
 .dock-lang:hover,
 .dock-quick:hover,
 .dock-ups:hover,
+.dock-prayer:hover,
 .dock-clock:hover {
   background: var(--dock-hover, rgba(255, 255, 255, 0.08));
 }
@@ -224,6 +226,7 @@ html.dock-win .dock.is-blur {
 .dock-lang.is-open,
 .dock-quick.is-open,
 .dock-ups.is-open,
+.dock-prayer.is-open,
 .dock-clock.is-open {
   background: var(--dock-active-bg, rgba(255, 255, 255, 0.11));
   border-color: var(--dock-tile-border, rgba(255, 255, 255, 0.08));
@@ -236,6 +239,7 @@ html.dock-win .dock.is-blur {
 .dock-lang:active,
 .dock-quick:active,
 .dock-ups:active,
+.dock-prayer:active,
 .dock-clock:active {
   background: var(--dock-press-bg, rgba(255, 255, 255, 0.05));
 }
@@ -328,6 +332,7 @@ html.dock-win .dock.is-blur {
 .dock-lang,
 .dock-quick,
 .dock-ups,
+.dock-prayer,
 .dock-clock {
   height: calc(var(--dock-h, 52px) - 12px);
   min-height: 32px;
@@ -468,6 +473,26 @@ html.dock-win .dock.is-blur {
 
 .dock-ups.is-low {
   color: #e07a72;
+}
+
+.dock-prayer {
+  gap: 5px;
+  padding: 0 8px;
+  color: var(--dock-ink, #f3f3f3);
+}
+
+.dock-prayer b {
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dock-prayer small {
+  font-size: 10.5px;
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .dock-clock {

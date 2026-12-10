@@ -2,6 +2,7 @@ import catalog from "../../../features.json";
 import type { PanelLayout, PanelLive, PanelStreamStatus } from "@entities/panel";
 import {
   DEFAULT_AI_ENDPOINT,
+  DEFAULT_PRAYER_PREFS,
   DEFAULT_ZONES_PREFS,
   defaultUiTheme,
   type AiConfigStatus,
@@ -12,6 +13,8 @@ import {
   type CursorStatus,
   type DebugSnapshot,
   type DeviceBattery,
+  type PrayerPrefs,
+  type PrayerStatus,
   type UpsStatus,
   type DockPrefs,
   type DockSnapshot,
@@ -22,6 +25,7 @@ import {
   type HwMonSnapshot,
   type KeyStatus,
   type MachineStats,
+  type MediaSnapshot,
   type Note,
   type StartMenuPrefs,
   type WindowPrefs,
@@ -110,6 +114,7 @@ function mockDefaultStartMenu(): StartMenuPrefs {
     quickPictures: false,
     syncDockTheme: false,
     showPhone: false,
+    showMedia: false,
     theme: "glass",
     customTheme: null,
   };
@@ -261,6 +266,29 @@ export const sampleAi: AiConfigStatus = {
   saved: false,
   hint: "",
   endpoint: DEFAULT_AI_ENDPOINT,
+};
+
+export const samplePrayerPrefs: PrayerPrefs = { ...DEFAULT_PRAYER_PREFS };
+
+export const samplePrayerStatus: PrayerStatus = {
+  dateKey: "2026-12-10",
+  place: "Москва",
+  timezone: "Europe/Moscow",
+  hijriDate: "20 Jumada Al-Thani 1448",
+  sunrise: "08:46",
+  timings: {
+    fajr: "06:40",
+    dhuhr: "12:24",
+    asr: "14:02",
+    maghrib: "15:57",
+    isha: "17:48",
+  },
+  nextPrayer: "maghrib",
+  nextTime: "15:57",
+  remainingSeconds: 2400,
+  error: null,
+  showInToolbar: true,
+  toolbarShowCountdown: true,
 };
 
 export const sampleUps: UpsStatus = {
@@ -1578,4 +1606,49 @@ export const sampleRgbLive: import("@shared/model/types").RgbLiveSnapshot = {
       },
     },
   },
+};
+
+export const sampleMediaSnapshot: MediaSnapshot = {
+  sessions: [
+    {
+      id: "chrome.exe",
+      appName: "Google Chrome",
+      title: "Lofi Hip Hop Radio — Beats to Relax/Study to",
+      artist: "Lofi Girl · YouTube",
+      album: "",
+      status: "playing",
+      playbackType: "video",
+      positionMs: 142_000,
+      durationMs: 360_000,
+      startMs: 0,
+      endMs: 360_000,
+      canPlay: true,
+      canPause: true,
+      canNext: true,
+      canPrev: true,
+      canSeek: true,
+      canShuffle: false,
+      canRepeat: false,
+      shuffle: false,
+      repeat: "none",
+      thumbnail: null,
+      isCurrent: true,
+      audioSessionId: "chrome",
+      appVolume: 72,
+      appMuted: false,
+    },
+  ],
+  activeId: "chrome.exe",
+  audioSessions: [
+    {
+      id: "chrome",
+      name: "Google Chrome",
+      icon: "",
+      volume: 72,
+      muted: false,
+    },
+  ],
+  masterVolume: 64,
+  masterMuted: false,
+  updatedAtMs: Date.now(),
 };

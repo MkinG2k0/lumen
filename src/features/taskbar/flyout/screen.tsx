@@ -12,6 +12,7 @@ import { LangFlyout } from "./lang-flyout";
 import { QuickFlyout } from "./quick-flyout";
 import { TrayFlyout } from "./tray-flyout";
 import { UpsFlyout } from "./ups-flyout";
+import { PrayerFlyout } from "./prayer-flyout";
 import "./flyout.css";
 
 function previewKindFromUrl(): DockFlyoutKind | null {
@@ -22,6 +23,7 @@ function previewKindFromUrl(): DockFlyoutKind | null {
     raw === "calendar" ||
     raw === "quick" ||
     raw === "ups" ||
+    raw === "prayer" ||
     raw === "app-menu"
   ) {
     return raw;
@@ -142,6 +144,7 @@ export function DockFlyoutScreen() {
         {rendered.kind === "calendar" ? <CalendarFlyout seq={rendered.seq} /> : null}
         {rendered.kind === "quick" ? <QuickFlyout seq={rendered.seq} /> : null}
         {rendered.kind === "ups" ? <UpsFlyout seq={rendered.seq} /> : null}
+        {rendered.kind === "prayer" ? <PrayerFlyout seq={rendered.seq} /> : null}
         {rendered.kind === "app-menu" ? <AppMenuFlyout seq={rendered.seq} /> : null}
       </div>
     </div>

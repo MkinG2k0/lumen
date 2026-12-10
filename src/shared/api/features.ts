@@ -14,6 +14,9 @@ import type {
   FansLiveSnapshot,
   RgbConfig,
   RgbLiveSnapshot,
+  DetectedGeo,
+  PrayerPrefs,
+  PrayerStatus,
   UpsStatus,
   GrokUsage,
   HudConfig,
@@ -24,6 +27,8 @@ import type {
   KeyStatus,
   KillResult,
   MachineStats,
+  MediaAction,
+  MediaSnapshot,
   CompanionInfo,
   CompanionLiveStatus,
   CompanionMediaItem,
@@ -67,7 +72,10 @@ import {
   sampleHudProcesses,
   sampleHudTelemetry,
   sampleHwMon,
+  sampleMediaSnapshot,
   samplePeripherals,
+  samplePrayerPrefs,
+  samplePrayerStatus,
   sampleRgbLive,
   sampleUps,
   sampleKey,
@@ -395,6 +403,32 @@ export const featuresApi = {
     desktop()
       ? call<string>("ups_set_var", { name, value })
       : Promise.resolve("Значение сохранено (превью)"),
+  prayerStatus: () =>
+    desktop() ? call<PrayerStatus>("prayer_status") : Promise.resolve(samplePrayerStatus),
+  prayerRefresh: () =>
+    desktop() ? call<PrayerStatus>("prayer_refresh") : Promise.resolve(samplePrayerStatus),
+  prayerPrefs: () =>
+    desktop() ? call<PrayerPrefs>("prayer_prefs") : Promise.resolve(samplePrayerPrefs),
+  setPrayerPrefs: (prefs: PrayerPrefs) =>
+    desktop()
+      ? call<PrayerStatus>("set_prayer_prefs", { prefs })
+      : Promise.resolve({
+          ...samplePrayerStatus,
+          place: prefs.city || samplePrayerStatus.place,
+          showInToolbar: prefs.showInToolbar,
+          toolbarShowCountdown: prefs.toolbarShowCountdown,
+        }),
+  prayerDetectGeo: () =>
+    desktop()
+      ? call<DetectedGeo>("prayer_detect_geo")
+      : Promise.resolve({
+          city: "Москва",
+          lat: 55.7558,
+          lon: 37.6173,
+          timezone: "Europe/Moscow",
+        }),
+  prayerTestNotify: () =>
+    desktop() ? call<void>("prayer_test_notify") : Promise.resolve(),
   removeDevice: (id: string) =>
     desktop()
       ? call<DeviceBattery[]>("devices_remove", { id })
@@ -417,6 +451,22 @@ export const featuresApi = {
     desktop() ? call<void>("audio_set_mic_muted", { muted }) : Promise.resolve(),
   audioToggleMicMute: () =>
     desktop() ? call<[number, boolean]>("audio_toggle_mic_mute") : Promise.resolve([85, true] as [number, boolean]),
+  mediaSnapshot: () =>
+    desktop()
+      ? call<MediaSnapshot>("media_snapshot")
+      : Promise.resolve(sampleMediaSnapshot),
+  mediaAction: (sessionId: string, action: MediaAction) =>
+    desktop()
+      ? call<MediaSnapshot>("media_action", { sessionId, action })
+      : Promise.resolve(sampleMediaSnapshot),
+  mediaSeek: (sessionId: string, positionMs: number) =>
+    desktop()
+      ? call<MediaSnapshot>("media_seek", { sessionId, positionMs })
+      : Promise.resolve(sampleMediaSnapshot),
+  mediaSetVolume: (target: string, level: number) =>
+    desktop() ? call<void>("media_set_volume", { target, level }) : Promise.resolve(),
+  mediaSetMuted: (target: string, muted: boolean) =>
+    desktop() ? call<void>("media_set_muted", { target, muted }) : Promise.resolve(),
   phoneStatus: () =>
     desktop()
       ? call<PhoneStatus>("phone_status")

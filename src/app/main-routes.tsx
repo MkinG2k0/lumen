@@ -15,6 +15,9 @@ import { useGoTab } from "./use-go-tab";
 const AudioScreen = lazy(() =>
   import("@features/audio").then((m) => ({ default: m.AudioScreen })),
 );
+const MediaScreen = lazy(() =>
+  import("@features/media").then((m) => ({ default: m.MediaScreen })),
+);
 const CaptureView = lazy(() =>
   import("@features/capture").then((m) => ({ default: m.CaptureView })),
 );
@@ -66,6 +69,9 @@ const PanelView = lazy(() =>
 const PhoneScreen = lazy(() =>
   import("@features/phone").then((m) => ({ default: m.PhoneScreen })),
 );
+const PrayerScreen = lazy(() =>
+  import("@features/prayer").then((m) => ({ default: m.PrayerScreen })),
+);
 const TaskbarTab = lazy(() =>
   import("./taskbar-tab").then((m) => ({ default: m.TaskbarTab })),
 );
@@ -89,6 +95,7 @@ const tabs: Record<Mode, ReactElement> = {
   home: <HomeTab />,
   clipboard: <ClipboardTab />,
   audio: <AudioTab />,
+  media: <MediaTab />,
   load: <LoadTab />,
   sensors: <SensorsTab />,
   fans: <FansTab />,
@@ -97,6 +104,7 @@ const tabs: Record<Mode, ReactElement> = {
   devices: <DevicesTab />,
   ups: <UpsTab />,
   climate: <ClimateTab />,
+  prayer: <PrayerScreen />,
   phone: <PhoneTab />,
   dispatcher: <DispatcherTab />,
   translate: <TranslateTab />,
@@ -159,6 +167,10 @@ function AudioTab() {
       micHotkey={resolveHotkey(state.hotkeys, "audio.mic_mute")}
     />
   );
+}
+
+function MediaTab() {
+  return <MediaScreen />;
 }
 
 function LoadTab() {

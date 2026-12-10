@@ -66,6 +66,22 @@ class PairingStore(context: Context) {
             .apply()
     }
 
+    fun serviceEnabled(): Boolean = prefs.getBoolean(KEY_SERVICE_ENABLED, true)
+
+    fun setServiceEnabled(enabled: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_SERVICE_ENABLED, enabled)
+            .apply()
+    }
+
+    fun batteryPromptShown(): Boolean = prefs.getBoolean(KEY_BATTERY_PROMPT_SHOWN, false)
+
+    fun markBatteryPromptShown() {
+        prefs.edit()
+            .putBoolean(KEY_BATTERY_PROMPT_SHOWN, true)
+            .apply()
+    }
+
     private fun generateSixDigits(): String {
         val num = rng.nextInt(1_000_000)
         return "%06d".format(num)
@@ -75,6 +91,8 @@ class PairingStore(context: Context) {
         private const val KEY_TOKEN = "auth_token"
         private const val KEY_HOST_LABEL = "host_label"
         private const val KEY_AUTO_OPEN_RECEIVED = "auto_open_received"
+        private const val KEY_SERVICE_ENABLED = "service_enabled"
+        private const val KEY_BATTERY_PROMPT_SHOWN = "battery_prompt_shown"
 
         fun normalizeCode(raw: String): String = raw.filter { it.isDigit() }
 

@@ -76,6 +76,13 @@ function featurePaths(id: FeatureId): ReactNode {
           <path d="M16 9a5 5 0 0 1 0 6" />
         </>
       );
+    case "media":
+      return (
+        <>
+          <circle cx="12" cy="12" r="9.5" />
+          <polygon points="10 8.5 16 12 10 15.5 10 8.5" fill="currentColor" stroke="none" />
+        </>
+      );
     case "devices":
       return (
         <>
@@ -104,6 +111,14 @@ function featurePaths(id: FeatureId): ReactNode {
           <path d="m9 20 3-3 3 3" />
           <path d="m4 9 3 3-3 3" />
           <path d="m20 9-3 3 3 3" />
+        </>
+      );
+    case "prayer":
+      return (
+        <>
+          <path d="M14.5 3.5a8.5 8.5 0 1 0 6 14.5 7 7 0 0 1-6-14.5z" />
+          <path d="M17.5 6.5v2" />
+          <path d="M16.5 7.5h2" />
         </>
       );
     case "phone":
@@ -231,6 +246,7 @@ function modePaths(mode: Mode): ReactNode {
   switch (mode) {
     case "clipboard":
     case "audio":
+    case "media":
     case "load":
     case "sensors":
     case "fans":
@@ -239,6 +255,7 @@ function modePaths(mode: Mode): ReactNode {
     case "devices":
     case "ups":
     case "climate":
+    case "prayer":
     case "phone":
     case "dispatcher":
     case "translate":
