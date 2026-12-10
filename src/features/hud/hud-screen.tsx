@@ -16,6 +16,7 @@ import {
   moveWidgetInScene,
   renameActiveScene,
   resizeWidgetInScene,
+  snapCoord,
 } from "./model";
 import { useHud } from "./use-hud";
 
@@ -51,9 +52,17 @@ export function HudScreen({ hotkeys }: Props) {
   );
 
   const canvasHeight = useMemo(() => {
-    const maxBottom = scene.widgets.reduce((acc, w) => Math.max(acc, w.y + w.h), 180);
-    return Math.max(210, Math.min(440, maxBottom + 36));
+    const maxBottom = scene.widgets.reduce((acc, w) => Math.max(acc, w.y + w.h), 280);
+    return Math.max(360, Math.min(600, maxBottom + 72));
   }, [scene.widgets]);
+
+  const [liveOp, setLiveOp] = useState<{
+    widgetId: string;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  } | null>(null);
 
   const interactionRef = useRef<{
     kind: "drag" | "resize";
@@ -64,6 +73,10 @@ export function HudScreen({ hotkeys }: Props) {
     origY: number;
     origW: number;
     origH: number;
+    lastX: number;
+    lastY: number;
+    lastW: number;
+    lastH: number;
   } | null>(null);
 
   const handleCanvasPointerMove = (e: React.PointerEvent) => {
@@ -72,14 +85,34 @@ export function HudScreen({ hotkeys }: Props) {
     const dx = e.clientX - op.startX;
     const dy = e.clientY - op.startY;
     if (op.kind === "drag") {
-      void saveConfig(moveWidgetInScene(config, op.widgetId, op.origX + dx, op.origY + dy, true));
+      const nx = snapCoord(op.origX + dx);
+      const ny = snapCoord(op.origY + dy);
+      if (nx === op.lastX && ny === op.lastY) return;
+      op.lastX = nx;
+      op.lastY = ny;
+      setLiveOp({ widgetId: op.widgetId, x: nx, y: ny, w: op.origW, h: op.origH });
     } else {
-      void saveConfig(resizeWidgetInScene(config, op.widgetId, op.origW + dx, op.origH + dy, true));
+      const nw = Math.max(96, snapCoord(op.origW + dx));
+      const nh = Math.max(28, snapCoord(op.origH + dy));
+      if (nw === op.lastW && nh === op.lastH) return;
+      op.lastW = nw;
+      op.lastH = nh;
+      setLiveOp({ widgetId: op.widgetId, x: op.origX, y: op.origY, w: nw, h: nh });
     }
   };
 
   const handleCanvasPointerUp = () => {
+    const op = interactionRef.current;
     interactionRef.current = null;
+    setLiveOp(null);
+    if (!op) return;
+    if (op.kind === "drag") {
+      if (op.lastX !== op.origX || op.lastY !== op.origY) {
+        void saveConfig(moveWidgetInScene(config, op.widgetId, op.lastX, op.lastY, true));
+      }
+    } else if (op.lastW !== op.origW || op.lastH !== op.origH) {
+      void saveConfig(resizeWidgetInScene(config, op.widgetId, op.lastW, op.lastH, true));
+    }
   };
 
   const handleAddWidget = (kind: HudWidgetKind) => {
@@ -331,10 +364,10 @@ export function HudScreen({ hotkeys }: Props) {
 
       {/* WYSIWYG-холст с сеткой и живыми цифрами */}
       <div
-        className="relative w-full overflow-auto rounded-xl border border-line select-none"
+        className="relative w-full shrink-0 overflow-auto rounded-xl border border-line select-none"
         style={{
           height: `${canvasHeight}px`,
-          minHeight: "200px",
+          minHeight: "360px",
           backgroundColor: "#0a0a0d",
           backgroundImage:
             "radial-gradient(rgba(255,255,255,0.09) 1px, transparent 0), linear-gradient(135deg, rgba(35,45,65,0.35), rgba(15,15,20,0.9))",
@@ -342,9 +375,14 @@ export function HudScreen({ hotkeys }: Props) {
         }}
         onPointerMove={handleCanvasPointerMove}
         onPointerUp={handleCanvasPointerUp}
+        onPointerCancel={handleCanvasPointerUp}
       >
         <div className="relative min-w-[680px] min-h-full p-3">
-          {scene.widgets.map((widget) => {
+          {scene.widgets.map((rawWidget) => {
+            const widget =
+              liveOp && liveOp.widgetId === rawWidget.id
+                ? { ...rawWidget, x: liveOp.x, y: liveOp.y, w: liveOp.w, h: liveOp.h }
+                : rawWidget;
             const isSelected = selectedWidget?.id === widget.id;
             return (
               <div
@@ -374,6 +412,10 @@ export function HudScreen({ hotkeys }: Props) {
                     origY: widget.y,
                     origW: widget.w,
                     origH: widget.h,
+                    lastX: widget.x,
+                    lastY: widget.y,
+                    lastW: widget.w,
+                    lastH: widget.h,
                   };
                 }}
               >
@@ -401,6 +443,10 @@ export function HudScreen({ hotkeys }: Props) {
                       origY: widget.y,
                       origW: widget.w,
                       origH: widget.h,
+                      lastX: widget.x,
+                      lastY: widget.y,
+                      lastW: widget.w,
+                      lastH: widget.h,
                     };
                   }}
                   className="absolute right-0.5 bottom-0.5 h-3 w-3 cursor-nwse-resize rounded-sm bg-white/20 opacity-0 transition-opacity group-hover:opacity-100"

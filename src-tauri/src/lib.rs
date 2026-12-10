@@ -49,8 +49,40 @@ fn spawn_remaining_features(app: &tauri::AppHandle) {
     }
 }
 
+fn resolve_app_data_dir() -> std::path::PathBuf {
+    #[cfg(target_os = "windows")]
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        if !appdata.is_empty() {
+            return std::path::PathBuf::from(appdata).join("app.lumen.desktop");
+        }
+    }
+    std::env::temp_dir().join("lumen")
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let root = resolve_app_data_dir();
+    std::fs::create_dir_all(root.join("images")).ok();
+    std::fs::create_dir_all(root.join("note-images")).ok();
+    debug::install(&root);
+
+    // Регистрируем все State до Builder::build(), потому что Tauri создаёт
+    // окна из tauri.conf.json до setup(); в релизе WebView2 с прогретым кэшем
+    // успевает вызвать IPC-команды раньше, чем выполнится setup().
+    let prefs = window::load_prefs(&root);
+    let autostart = prefs.autostart;
+    if let (Some(width), Some(height)) = (prefs.w, prefs.h) {
+        debug::note("info", format!("размер {width:.0}×{height:.0} из файла"));
+    }
+    let clips = clipboard::load(&root);
+    let notes = vault::load(&root);
+    let chats = chat::load(&root);
+    let panel = panel_layout::load(&root);
+    panel_profiles::ensure(&root, &panel);
+    let panel_port = panel::load_port_pref(&root);
+
+    let setup_root = root.clone();
+
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("lumenshot", |ctx, request, responder| {
             screenshot::serve_protocol(ctx.app_handle().clone(), request, responder);
@@ -61,88 +93,68 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .setup(|app| {
-            let root = app
-                .path()
-                .app_data_dir()
-                .unwrap_or_else(|_| std::env::temp_dir().join("lumen"));
-            // Страница может вызвать window_prefs, как только состояние
-            // зарегистрировано. Размер читаем до этого, иначе поля видят 460×640.
-            std::fs::create_dir_all(root.join("images")).ok();
-            std::fs::create_dir_all(root.join("note-images")).ok();
-            debug::install(&root);
-            let prefs = window::load_prefs(&root);
-            let autostart = prefs.autostart;
-            if let (Some(width), Some(height)) = (prefs.w, prefs.h) {
-                debug::note("info", format!("размер {width:.0}×{height:.0} из файла"));
-            }
-            app.manage(AppState {
-                root: root.clone(),
-                shortcut_error: Mutex::new(None),
-                paste_hwnd: Mutex::new(0),
-                paste_focus: Mutex::new(0),
-                paste_stream: Mutex::new(0),
-                dismiss_on_blur: Mutex::new(false),
-                blur_after: Mutex::new(std::time::Instant::now()),
-                focus_gen: Mutex::new(0),
-                hold_dismiss: Mutex::new(false),
-                prefs: Mutex::new(prefs),
-                open_mode: Mutex::new(String::from("home")),
-            });
+        .manage(AppState {
+            root: root.clone(),
+            shortcut_error: Mutex::new(None),
+            paste_hwnd: Mutex::new(0),
+            paste_focus: Mutex::new(0),
+            paste_stream: Mutex::new(0),
+            dismiss_on_blur: Mutex::new(false),
+            blur_after: Mutex::new(std::time::Instant::now()),
+            focus_gen: Mutex::new(0),
+            hold_dismiss: Mutex::new(false),
+            prefs: Mutex::new(prefs),
+            open_mode: Mutex::new(String::from("home")),
+        })
+        .manage(ClipboardState {
+            clips: Mutex::new(clips),
+        })
+        .manage(NotesState {
+            notes: Mutex::new(notes),
+        })
+        .manage(ChatState {
+            chats: Mutex::new(chats),
+        })
+        .manage(CaptureState {
+            session: Mutex::new(None),
+        })
+        .manage(screenshot::ScreenshotState::default())
+        .manage(StatsState {
+            stats: Mutex::new(MachineStats::empty()),
+        })
+        .manage(hwmon::HwMonState::default())
+        .manage(fans::new_state(&root))
+        .manage(rgb::new_state(&root))
+        .manage(hud::new_state(&root))
+        .manage(CursorState {
+            cache: Mutex::new(None),
+        })
+        .manage(GrokState {
+            cache: Mutex::new(None),
+        })
+        .manage(ups::UpsState::default())
+        .manage(prayer::PrayerState::default())
+        .manage(phone::PhoneState::default())
+        .manage(phone_stream::PhoneStreamState::default())
+        .manage(phone_companion::new_state(&root))
+        .manage(PanelState {
+            layout: Mutex::new(panel),
+            rev: Mutex::new(1),
+            live: Mutex::new(core::models::PanelLive {
+                port_pref: panel_port.clone(),
+                ..core::models::PanelLive::default()
+            }),
+            port: Mutex::new(panel_port),
+            resync: std::sync::atomic::AtomicBool::new(false),
+            page_req: Mutex::new(None),
+        })
+        .setup(move |app| {
             if autostart::can_register_current_exe() {
                 let _ = autostart::apply(autostart);
             }
-            // Приоритет №1: устройства (и их бинды) стартуют сразу после AppState,
+            // Приоритет №1: устройства (и их бинды) стартуют сразу после старта setup,
             // не дожидаясь загрузки остальных фич, окон и трея.
-            devices::spawn(app.handle().clone(), root.clone());
-            let clips = clipboard::load(&root);
-            let notes = vault::load(&root);
-            let chats = chat::load(&root);
-            let panel = panel_layout::load(&root);
-            panel_profiles::ensure(&root, &panel);
-            let panel_port = panel::load_port_pref(&root);
-            app.manage(ClipboardState {
-                clips: Mutex::new(clips),
-            });
-            app.manage(NotesState {
-                notes: Mutex::new(notes),
-            });
-            app.manage(ChatState {
-                chats: Mutex::new(chats),
-            });
-            app.manage(CaptureState {
-                session: Mutex::new(None),
-            });
-            app.manage(screenshot::ScreenshotState::default());
-            app.manage(StatsState {
-                stats: Mutex::new(MachineStats::empty()),
-            });
-            app.manage(hwmon::HwMonState::default());
-            app.manage(fans::new_state(&root));
-            app.manage(rgb::new_state(&root));
-            app.manage(hud::new_state(&root));
-            app.manage(CursorState {
-                cache: Mutex::new(None),
-            });
-            app.manage(GrokState {
-                cache: Mutex::new(None),
-            });
-            app.manage(ups::UpsState::default());
-            app.manage(prayer::PrayerState::default());
-            app.manage(phone::PhoneState::default());
-            app.manage(phone_stream::PhoneStreamState::default());
-            app.manage(phone_companion::new_state(&root));
-            app.manage(PanelState {
-                layout: Mutex::new(panel),
-                rev: Mutex::new(1),
-                live: Mutex::new(core::models::PanelLive {
-                    port_pref: panel_port.clone(),
-                    ..core::models::PanelLive::default()
-                }),
-                port: Mutex::new(panel_port),
-                resync: std::sync::atomic::AtomicBool::new(false),
-                page_req: Mutex::new(None),
-            });
+            devices::spawn(app.handle().clone(), setup_root.clone());
 
             if let Some(studio) = app.get_webview_window("studio") {
                 let handle = app.handle().clone();

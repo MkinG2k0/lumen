@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useHwMon } from "@features/sensors/use-hwmon";
-import { activeSceneOf, moveWidgetInScene } from "./model";
+import { activeSceneOf, moveWidgetInScene, snapCoord } from "./model";
 import { useHud } from "./use-hud";
 import { HudWidgetView } from "./hud-widget-view";
 
@@ -19,15 +19,28 @@ export function HudOverlayWindow() {
   const scene = activeSceneOf(config);
   const scale = scene.style.scale || 1;
 
+  const [dragOverride, setDragOverride] = useState<{
+    widgetId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const widgets = useMemo(() => {
+    if (!dragOverride) return scene.widgets;
+    return scene.widgets.map((w) =>
+      w.id === dragOverride.widgetId ? { ...w, x: dragOverride.x, y: dragOverride.y } : w,
+    );
+  }, [scene.widgets, dragOverride]);
+
   const bounds = useMemo(() => {
     let maxW = 0;
     let maxH = 0;
-    for (const w of scene.widgets) {
+    for (const w of widgets) {
       maxW = Math.max(maxW, w.x + w.w);
       maxH = Math.max(maxH, w.y + w.h);
     }
     return { w: Math.max(maxW, 120), h: Math.max(maxH, 40) };
-  }, [scene.widgets]);
+  }, [widgets]);
 
   const dragRef = useRef<{
     widgetId: string;
@@ -35,6 +48,8 @@ export function HudOverlayWindow() {
     startY: number;
     origX: number;
     origY: number;
+    lastX: number;
+    lastY: number;
   } | null>(null);
 
   const containerPosStyle = useMemo(() => {
@@ -64,12 +79,22 @@ export function HudOverlayWindow() {
     if (!drag || !config.editMode) return;
     const dx = (e.clientX - drag.startX) / scale;
     const dy = (e.clientY - drag.startY) / scale;
-    const next = moveWidgetInScene(config, drag.widgetId, drag.origX + dx, drag.origY + dy, true);
-    void saveConfig(next);
+    const nx = snapCoord(drag.origX + dx);
+    const ny = snapCoord(drag.origY + dy);
+    if (nx === drag.lastX && ny === drag.lastY) return;
+    drag.lastX = nx;
+    drag.lastY = ny;
+    setDragOverride({ widgetId: drag.widgetId, x: nx, y: ny });
   };
 
   const handlePointerUp = () => {
+    const drag = dragRef.current;
     dragRef.current = null;
+    setDragOverride(null);
+    if (!drag) return;
+    if (drag.lastX !== drag.origX || drag.lastY !== drag.origY) {
+      void saveConfig(moveWidgetInScene(config, drag.widgetId, drag.lastX, drag.lastY, true));
+    }
   };
 
   return (
@@ -79,6 +104,7 @@ export function HudOverlayWindow() {
       }`}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
     >
       {config.editMode && (
         <div className="fixed top-4 left-1/2 z-50 -translate-x-1/2 flex items-center gap-3 rounded-xl border border-white/15 bg-[#0d0d0f]/95 px-3.5 py-2 text-[12px] text-white shadow-2xl">
@@ -95,7 +121,7 @@ export function HudOverlayWindow() {
       )}
 
       <div className="absolute" style={containerPosStyle}>
-        {scene.widgets.map((widget) => (
+        {widgets.map((widget) => (
           <div
             key={widget.id}
             style={{
@@ -119,6 +145,8 @@ export function HudOverlayWindow() {
                 startY: e.clientY,
                 origX: widget.x,
                 origY: widget.y,
+                lastX: widget.x,
+                lastY: widget.y,
               };
             }}
           >

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 
 import { api, desktop } from "@shared/api";
@@ -86,11 +86,16 @@ export function useHud() {
     };
   }, []);
 
+  const saveSeqRef = useRef(0);
+
   const saveConfig = useCallback(async (next: HudConfig) => {
+    const seq = ++saveSeqRef.current;
     setConfig(next);
     try {
       const saved = await api.hudSaveConfig(next);
-      setConfig(saved);
+      if (saveSeqRef.current === seq) {
+        setConfig(saved);
+      }
     } catch {
       /* ignore */
     }

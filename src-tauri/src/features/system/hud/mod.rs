@@ -331,6 +331,7 @@ pub fn sync_feature(app: &AppHandle, enabled: bool) {
         let _ = app.run_on_main_thread(move || overlay::hide_immediate(&handle));
     } else if let Some(state) = app.try_state::<HudState>() {
         let cfg = guard(&state.config).clone();
+        let _ = app.emit("hud-config", cfg.clone());
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || overlay::sync_window(&handle, &cfg, true));
     }
