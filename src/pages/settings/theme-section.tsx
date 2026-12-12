@@ -31,6 +31,7 @@ const THEME_SWATCHES: Record<UiTheme, [string, string, string, string]> = {
   plum: ["#110e17", "#f2eef9", "#2e263d", "#c4b5fd"],
   chalk: ["#f4f4f5", "#18181b", "#d4d4d8", "#3f4a3c"],
   "liquid-glass": ["#131a26", "#f5f9ff", "#5c708a", "#7dd3fc"],
+  "apple-widgets": ["#000000", "#f5f5f7", "#23232a", "#30d158"],
   windows: ["#202020", "#ffffff", "#2b2b2b", "#60cdff"],
 };
 
@@ -39,6 +40,8 @@ const DEFAULT_CUSTOM_COLORS: CustomThemeColors = {
   ink: "#f4f4f5",
   line: "#27272c",
   signal: "#ffffff",
+  mid: "#fbbf24",
+  warn: "#f87171",
 };
 
 export function ThemeSection({
@@ -59,6 +62,13 @@ export function ThemeSection({
   const [customInk, setCustomInk] = useState(DEFAULT_CUSTOM_COLORS.ink);
   const [customLine, setCustomLine] = useState(DEFAULT_CUSTOM_COLORS.line);
   const [customSignal, setCustomSignal] = useState(DEFAULT_CUSTOM_COLORS.signal);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [customSignal2, setCustomSignal2] = useState(DEFAULT_CUSTOM_COLORS.signal);
+  const [customSignal3, setCustomSignal3] = useState(DEFAULT_CUSTOM_COLORS.signal);
+  const [customSignal4, setCustomSignal4] = useState(DEFAULT_CUSTOM_COLORS.signal);
+  const [customSignal5, setCustomSignal5] = useState(DEFAULT_CUSTOM_COLORS.signal);
+  const [customMid, setCustomMid] = useState(DEFAULT_CUSTOM_COLORS.mid!);
+  const [customWarn, setCustomWarn] = useState(DEFAULT_CUSTOM_COLORS.warn!);
   const previewingRef = useRef(false);
 
   useEffect(() => {
@@ -77,6 +87,13 @@ export function ThemeSection({
     setCustomInk(DEFAULT_CUSTOM_COLORS.ink);
     setCustomLine(DEFAULT_CUSTOM_COLORS.line);
     setCustomSignal(DEFAULT_CUSTOM_COLORS.signal);
+    setCustomSignal2(DEFAULT_CUSTOM_COLORS.signal);
+    setCustomSignal3(DEFAULT_CUSTOM_COLORS.signal);
+    setCustomSignal4(DEFAULT_CUSTOM_COLORS.signal);
+    setCustomSignal5(DEFAULT_CUSTOM_COLORS.signal);
+    setCustomMid(DEFAULT_CUSTOM_COLORS.mid!);
+    setCustomWarn(DEFAULT_CUSTOM_COLORS.warn!);
+    setAdvancedOpen(false);
     if (restore && previewingRef.current) {
       previewingRef.current = false;
       restoreThemeOnStartup(true);
@@ -88,28 +105,64 @@ export function ThemeSection({
       resetEditor(true);
       return;
     }
+    const hasExtraSignals = Boolean(
+      (item.signal2 && item.signal2 !== item.signal) ||
+        (item.signal3 && item.signal3 !== item.signal) ||
+        (item.signal4 && item.signal4 !== item.signal) ||
+        (item.signal5 && item.signal5 !== item.signal) ||
+        (item.mid && item.mid !== DEFAULT_CUSTOM_COLORS.mid) ||
+        (item.warn && item.warn !== DEFAULT_CUSTOM_COLORS.warn),
+    );
     setEditingId(item.id);
     setCustomOpen(true);
+    setAdvancedOpen(hasExtraSignals);
     setCustomName(item.name);
     setCustomPanel(item.panel);
     setCustomInk(item.ink);
     setCustomLine(item.line);
     setCustomSignal(item.signal);
+    setCustomSignal2(item.signal2 ?? item.signal);
+    setCustomSignal3(item.signal3 ?? item.signal);
+    setCustomSignal4(item.signal4 ?? item.signal);
+    setCustomSignal5(item.signal5 ?? item.signal);
+    setCustomMid(item.mid ?? DEFAULT_CUSTOM_COLORS.mid!);
+    setCustomWarn(item.warn ?? DEFAULT_CUSTOM_COLORS.warn!);
     previewingRef.current = true;
     previewCustomTheme(item);
   };
 
   const updateColor = (patch: Partial<CustomThemeColors>) => {
+    const nextSignal = patch.signal ?? customSignal;
+    const syncExtras = patch.signal !== undefined && !advancedOpen;
+    const nextSignal2 = patch.signal2 ?? (syncExtras ? nextSignal : customSignal2);
+    const nextSignal3 = patch.signal3 ?? (syncExtras ? nextSignal : customSignal3);
+    const nextSignal4 = patch.signal4 ?? (syncExtras ? nextSignal : customSignal4);
+    const nextSignal5 = patch.signal5 ?? (syncExtras ? nextSignal : customSignal5);
+    const nextMid = patch.mid ?? customMid;
+    const nextWarn = patch.warn ?? customWarn;
+
     const next: CustomThemeColors = {
       panel: patch.panel ?? customPanel,
       ink: patch.ink ?? customInk,
       line: patch.line ?? customLine,
-      signal: patch.signal ?? customSignal,
+      signal: nextSignal,
+      ...(advancedOpen || nextSignal2 !== nextSignal ? { signal2: nextSignal2 } : {}),
+      ...(advancedOpen || nextSignal3 !== nextSignal ? { signal3: nextSignal3 } : {}),
+      ...(advancedOpen || nextSignal4 !== nextSignal ? { signal4: nextSignal4 } : {}),
+      ...(advancedOpen || nextSignal5 !== nextSignal ? { signal5: nextSignal5 } : {}),
+      ...(advancedOpen || nextMid !== DEFAULT_CUSTOM_COLORS.mid ? { mid: nextMid } : {}),
+      ...(advancedOpen || nextWarn !== DEFAULT_CUSTOM_COLORS.warn ? { warn: nextWarn } : {}),
     };
     if (patch.panel !== undefined) setCustomPanel(patch.panel);
     if (patch.ink !== undefined) setCustomInk(patch.ink);
     if (patch.line !== undefined) setCustomLine(patch.line);
     if (patch.signal !== undefined) setCustomSignal(patch.signal);
+    if (patch.signal2 !== undefined || syncExtras) setCustomSignal2(nextSignal2);
+    if (patch.signal3 !== undefined || syncExtras) setCustomSignal3(nextSignal3);
+    if (patch.signal4 !== undefined || syncExtras) setCustomSignal4(nextSignal4);
+    if (patch.signal5 !== undefined || syncExtras) setCustomSignal5(nextSignal5);
+    if (patch.mid !== undefined) setCustomMid(nextMid);
+    if (patch.warn !== undefined) setCustomWarn(nextWarn);
     previewingRef.current = true;
     previewCustomTheme(next);
   };
@@ -231,6 +284,52 @@ export function ThemeSection({
                   onChange={(signal) => updateColor({ signal })}
                 />
               </div>
+
+              <button
+                type="button"
+                className="flex w-full items-center justify-between gap-2 rounded-lg border-0 bg-transparent px-0.5 py-1 text-left text-[11px] text-muted transition-[background-color] duration-150 enabled:hover:bg-[var(--color-hover)]"
+                aria-expanded={advancedOpen}
+                onClick={() => setAdvancedOpen((open) => !open)}
+              >
+                <span>продвинутый режим · сигналы и статусы</span>
+                <ExpandIcon open={advancedOpen} />
+              </button>
+
+              {advancedOpen ? (
+                <div className="grid grid-cols-2 gap-2 rounded-xl border border-line bg-raised p-2">
+                  <ColorField
+                    label="сигнал 2"
+                    value={customSignal2}
+                    onChange={(signal2) => updateColor({ signal2 })}
+                  />
+                  <ColorField
+                    label="сигнал 3"
+                    value={customSignal3}
+                    onChange={(signal3) => updateColor({ signal3 })}
+                  />
+                  <ColorField
+                    label="сигнал 4"
+                    value={customSignal4}
+                    onChange={(signal4) => updateColor({ signal4 })}
+                  />
+                  <ColorField
+                    label="сигнал 5"
+                    value={customSignal5}
+                    onChange={(signal5) => updateColor({ signal5 })}
+                  />
+                  <ColorField
+                    label="средний (mid)"
+                    value={customMid}
+                    onChange={(mid) => updateColor({ mid })}
+                  />
+                  <ColorField
+                    label="опасный (warn)"
+                    value={customWarn}
+                    onChange={(warn) => updateColor({ warn })}
+                  />
+                </div>
+              ) : null}
+
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -244,6 +343,12 @@ export function ThemeSection({
                         ink: customInk,
                         line: customLine,
                         signal: customSignal,
+                        ...(advancedOpen || customSignal2 !== customSignal ? { signal2: customSignal2 } : {}),
+                        ...(advancedOpen || customSignal3 !== customSignal ? { signal3: customSignal3 } : {}),
+                        ...(advancedOpen || customSignal4 !== customSignal ? { signal4: customSignal4 } : {}),
+                        ...(advancedOpen || customSignal5 !== customSignal ? { signal5: customSignal5 } : {}),
+                        ...(advancedOpen || customMid !== DEFAULT_CUSTOM_COLORS.mid ? { mid: customMid } : {}),
+                        ...(advancedOpen || customWarn !== DEFAULT_CUSTOM_COLORS.warn ? { warn: customWarn } : {}),
                       },
                       editingId ?? undefined,
                     );
@@ -258,6 +363,7 @@ export function ThemeSection({
                     setActiveCustomId(saved.id);
                     setEditingId(null);
                     setCustomName("");
+                    setAdvancedOpen(false);
                   }}
                 >
                   Сохранить

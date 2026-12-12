@@ -180,8 +180,8 @@ fn default_clipboard_layout() -> String {
 
 pub fn normalize_theme(value: &str) -> String {
     match value {
-        "midnight" | "ember" | "moss" | "plum" | "chalk" | "liquid-glass" | "windows"
-        | "graphite" => value.to_string(),
+        "midnight" | "ember" | "moss" | "plum" | "chalk" | "liquid-glass" | "apple-widgets"
+        | "windows" | "graphite" => value.to_string(),
         _ => default_theme(),
     }
 }
