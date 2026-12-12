@@ -164,6 +164,18 @@ export default function App() {
         <ClipboardScreen
           popup
           layout={prefs.clipboardLayout}
+          showSaveButton={prefs.clipboardShowSaveButton}
+          saveDir={prefs.clipboardSaveDir}
+          onRememberSaveDir={async (dir) => {
+            if (!desktop()) {
+              prefs.setClipboardSaveDir(dir);
+              return;
+            }
+            const next = await api.setClipboardSaveDir(dir);
+            prefs.setClipboardSaveDir(
+              typeof next.clipboardSaveDir === "string" ? next.clipboardSaveDir : dir,
+            );
+          }}
           onHide={() => void api.hide()}
         />
       </ExtensionHostProvider>

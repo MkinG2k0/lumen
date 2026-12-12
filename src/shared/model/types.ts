@@ -11,7 +11,8 @@ export type FeatureCategory =
   | "notes"
   | "ai"
   | "hardware"
-  | "dev";
+  | "dev"
+  | "wip";
 export type ExtensionSettingsMap = Record<string, Record<string, unknown>>;
 
 export type DockEdge = "bottom" | "top" | "left" | "right";
@@ -959,6 +960,10 @@ export type WindowPrefs = {
   clipboardLayout?: string;
   /** Попап буфера прячется после вставки. Нет поля = вкл. */
   clipboardCloseOnPaste?: boolean;
+  /** Показывать иконку сохранения записи на диск на карточках буфера. Нет поля = вкл. */
+  clipboardShowSaveButton?: boolean;
+  /** Запомненная папка для сохранения записей буфера на диск. */
+  clipboardSaveDir?: string;
   /** Новое устройство сразу становится выходом. Нет поля = вкл. */
   audioFollowPlug?: boolean;
   /** Заменять системную полоску громкости Windows на оверлей Lumen. Нет поля = выкл. */

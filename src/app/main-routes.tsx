@@ -1,7 +1,7 @@
 import { Suspense, lazy, type ReactElement } from "react";
 import { Navigate, Route, Routes } from "react-router";
 
-import { applyObsidianPath, useMainState } from "@entities/app";
+import { applyClipboardSaveDir, applyObsidianPath, useMainState } from "@entities/app";
 import { useExtensionService } from "@entities/extension";
 import { Home } from "@pages/home";
 import { SettingsPage } from "@pages/settings";
@@ -152,7 +152,14 @@ function HomeTab() {
 
 function ClipboardTab() {
   const state = useMainState();
-  return <ClipboardScreen layout={state.clipboardLayout} />;
+  return (
+    <ClipboardScreen
+      layout={state.clipboardLayout}
+      showSaveButton={state.clipboardShowSaveButton}
+      saveDir={state.clipboardSaveDir}
+      onRememberSaveDir={(dir) => applyClipboardSaveDir(state, dir)}
+    />
+  );
 }
 
 function AudioTab() {

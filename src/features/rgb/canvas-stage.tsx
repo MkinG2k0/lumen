@@ -311,7 +311,7 @@ export function RgbCanvasStage({
 
       {/* Инспектор выбранного устройства */}
       {selectedDevice && selectedPlacement ? (
-        <div className="flex flex-col gap-2 rounded-xl border border-line bg-surface p-2.5 text-[11px]">
+        <div className="aw-widget flex flex-col gap-2.5 rounded-[18px] border border-line bg-surface p-3 text-[11px]">
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="truncate font-medium text-ink">{selectedDevice.name}</div>
@@ -352,11 +352,20 @@ export function RgbCanvasStage({
                   onUpdatePlacement(selectedDevice.id, { enabled: !selectedPlacement.enabled })
                 }
                 aria-pressed={selectedPlacement.enabled}
-                className={`rounded-md border px-2 py-1 text-[10px] font-medium ${
+                className="rounded-lg border px-2 py-1 text-[10px] font-medium transition-colors"
+                style={
                   selectedPlacement.enabled
-                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-400"
-                    : "border-line bg-panel text-faint"
-                }`}
+                    ? {
+                        borderColor: "color-mix(in srgb, var(--color-signal) 45%, var(--color-line))",
+                        background: "color-mix(in srgb, var(--color-signal) 14%, var(--color-raised))",
+                        color: "var(--color-signal)",
+                      }
+                    : {
+                        borderColor: "var(--color-line)",
+                        background: "var(--color-panel)",
+                        color: "var(--color-faint)",
+                      }
+                }
               >
                 {selectedPlacement.enabled ? "Вкл" : "Выкл"}
               </button>

@@ -184,7 +184,7 @@ export function LoadView({
             </div>
             <SegmentedBar
               value={cpu}
-              gradient={`linear-gradient(90deg, ${cpuAccent}, var(--color-signal-2))`}
+              gradient={cpuAccent}
               slices={cpuSlices}
             />
           </div>
@@ -233,7 +233,7 @@ export function LoadView({
         <div className="mt-2.5">
           <SegmentedBar
             value={memPct}
-            gradient="linear-gradient(90deg, var(--color-signal-4), var(--color-signal-2), var(--color-signal))"
+            gradient={ramAccent}
             slices={ramSlices}
           />
         </div>
@@ -309,7 +309,7 @@ export function LoadView({
                 </div>
                 <SegmentedBar
                   value={gpu}
-                  gradient={`linear-gradient(90deg, ${gpuAccent}, var(--color-signal-2))`}
+                  gradient={gpuAccent}
                   slices={gpuSlices}
                 />
               </div>
@@ -334,7 +334,7 @@ export function LoadView({
               </div>
               <SegmentedBar
                 value={vramPct}
-                gradient="linear-gradient(90deg, var(--color-signal-3), var(--color-signal-4), var(--color-signal-2))"
+                gradient={vramAccent}
                 slices={vramSlices}
               />
             </div>
@@ -454,7 +454,7 @@ export function LoadView({
 
                   <SegmentedBar
                     value={pct}
-                    gradient={`linear-gradient(90deg, var(--color-signal-4), ${capAccent})`}
+                    gradient={capAccent}
                   />
 
                   <div className="mt-2 flex items-center justify-between gap-2 font-mono text-[10px] tabular-nums">

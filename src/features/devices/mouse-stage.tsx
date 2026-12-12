@@ -204,17 +204,21 @@ function CalloutPill({
       type="button"
       onClick={onSelect}
       className={[
-        "flex w-full flex-col rounded-[10px] border px-2 py-1.5 transition-[border-color,background-color,color] duration-150",
+        "aw-subcard flex w-full flex-col rounded-xl border px-2.5 py-1.5 transition-[border-color,background-color,color] duration-150",
         align === "right" ? "items-end text-right" : "items-start text-left",
         active
-          ? "border-signal bg-[color-mix(in_srgb,var(--color-signal)_18%,var(--color-surface))] text-ink shadow-[0_0_0_1px_color-mix(in_srgb,var(--color-signal)_35%,transparent)]"
-          : "border-line bg-[color-mix(in_srgb,var(--color-surface)_88%,transparent)] text-ink hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))] hover:bg-[var(--color-hover)]",
+          ? "border-signal bg-[color-mix(in_srgb,var(--color-signal)_14%,var(--color-raised))] text-ink"
+          : "border-line/80 bg-raised text-ink hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))] hover:bg-[var(--color-hover)]",
       ].join(" ")}
     >
-      <span className={`max-w-full truncate text-[10px] leading-tight ${active ? "text-signal" : "text-faint"}`}>
+      <span
+        className={`max-w-full truncate text-[9.5px] font-semibold uppercase tracking-[0.05em] leading-tight ${
+          active ? "text-signal" : "text-faint"
+        }`}
+      >
         {item.title}
       </span>
-      <span className="mt-0.5 max-w-full truncate text-[11px] leading-tight font-medium text-ink">
+      <span className="mt-0.5 max-w-full truncate text-[11.5px] leading-tight font-medium text-ink">
         {item.subtitle}
       </span>
     </button>
@@ -272,7 +276,7 @@ export function MouseStage({
     const rightItems = items.filter((i) => i.side === "right");
 
     return (
-      <section className="relative shrink-0 overflow-hidden rounded-[14px] border border-line bg-[radial-gradient(circle_at_50%_48%,color-mix(in_srgb,var(--color-ink)_7%,transparent),transparent_68%),color-mix(in_srgb,var(--color-void)_82%,var(--color-surface))] px-2.5 py-3">
+      <section className="aw-widget relative shrink-0 overflow-hidden rounded-[18px] border border-line bg-surface px-2.5 py-3">
         <div className="grid grid-cols-[minmax(0,1fr)_148px_minmax(0,1fr)] items-center gap-2">
           <div className="flex flex-col gap-1.5">
             {leftItems.map((item) => (
@@ -322,7 +326,7 @@ export function MouseStage({
   // Logitech G304 / G305 Lightspeed
   const items = g304Hotspots(profile, info);
   return (
-    <section className="relative flex shrink-0 flex-col gap-2.5 overflow-hidden rounded-[14px] border border-line bg-[radial-gradient(circle_at_50%_38%,color-mix(in_srgb,var(--color-ink)_8%,transparent),transparent_66%),color-mix(in_srgb,var(--color-void)_82%,var(--color-surface))] px-3 py-3">
+    <section className="aw-widget relative flex shrink-0 flex-col gap-2.5 overflow-hidden rounded-[18px] border border-line bg-surface px-3 py-3">
       <div className="relative mx-auto h-[156px] w-[232px] shrink-0">
         <img
           src={g304Img}

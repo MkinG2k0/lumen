@@ -20,6 +20,7 @@ import {
   type SensorViewMode,
 } from "./model";
 import { ProfileEditorModal } from "./profile-editor";
+import { DetailSparkline, rangeRatio, sensorAccent, sensorKindAccent, TileSparkline } from "./widgets";
 
 const SELECTION_STORAGE_KEY = "lumen.sensors.viewMode";
 const COLLAPSED_STORAGE_KEY = "lumen.sensors.collapsed";
@@ -70,100 +71,6 @@ function writeSelection(value: string) {
   } catch {
     /* ignore */
   }
-}
-
-function Sparkline({ points }: { points: number[] }) {
-  if (points.length < 2) {
-    return (
-      <div className="flex h-10 items-center justify-center rounded-lg border border-line/70 bg-raised text-[11px] text-faint">
-        Накопление истории…
-      </div>
-    );
-  }
-  const min = Math.min(...points);
-  const max = Math.max(...points);
-  const span = Math.max(max - min, 0.001);
-  const w = 260;
-  const h = 40;
-  const coords = points
-    .map((val, idx) => {
-      const x = (idx / Math.max(points.length - 1, 1)) * w;
-      const y = h - 4 - ((val - min) / span) * (h - 8);
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(" ");
-
-  return (
-    <svg
-      viewBox={`0 0 ${w} ${h}`}
-      className="h-10 w-full rounded-lg border border-line/70 bg-raised"
-      preserveAspectRatio="none"
-    >
-      <polyline
-        fill="none"
-        stroke="var(--color-signal)"
-        strokeWidth="1.75"
-        strokeLinejoin="round"
-        strokeLinecap="round"
-        points={coords}
-      />
-    </svg>
-  );
-}
-
-function TileSparkline({ points, isHot }: { points: number[]; isHot?: boolean }) {
-  const w = 180;
-  const h = 38;
-  const stroke = isHot ? "var(--color-warn)" : "var(--color-signal)";
-  if (points.length < 2) {
-    return (
-      <svg
-        viewBox={`0 0 ${w} ${h}`}
-        className="h-[38px] min-w-[76px] flex-1 opacity-35"
-        preserveAspectRatio="none"
-      >
-        <line
-          x1="2"
-          x2={w - 2}
-          y1={h / 2}
-          y2={h / 2}
-          stroke="var(--color-line)"
-          strokeWidth="1.5"
-          strokeDasharray="3 4"
-          vectorEffect="non-scaling-stroke"
-        />
-      </svg>
-    );
-  }
-  const min = Math.min(...points);
-  const max = Math.max(...points);
-  const span = Math.max(max - min, 0.5);
-  const coordsList = points.map((val, idx) => {
-    const x = 2 + (idx / Math.max(points.length - 1, 1)) * (w - 4);
-    const y = h - 4 - ((val - min) / span) * (h - 8);
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  });
-  const poly = coordsList.join(" ");
-  const area = `2,${h - 2} ${poly} ${(w - 2).toFixed(1)},${h - 2}`;
-
-  return (
-    <svg
-      viewBox={`0 0 ${w} ${h}`}
-      className="h-[38px] min-w-[76px] flex-1"
-      preserveAspectRatio="none"
-    >
-      <polygon points={area} fill={stroke} opacity="0.11" />
-      <polyline
-        fill="none"
-        stroke={stroke}
-        strokeWidth="1.5"
-        strokeLinejoin="round"
-        strokeLinecap="round"
-        vectorEffect="non-scaling-stroke"
-        points={poly}
-      />
-    </svg>
-  );
 }
 
 export function SensorsView({
@@ -296,7 +203,7 @@ export function SensorsView({
 
   return (
     <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
-      <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-2.5">
+      <section className="aw-widget rounded-[18px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
         <div className="flex flex-wrap items-center justify-between gap-1.5">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <select
@@ -347,10 +254,17 @@ export function SensorsView({
           <div className="flex items-center gap-1.5">
             {snapshot.elevated ? (
               <span
-                className="inline-flex items-center gap-1 rounded-full border border-line bg-raised px-2 py-0.5 text-[10.5px] text-[#86efac]"
+                className="inline-flex items-center gap-1.5 rounded-full border border-line bg-raised px-2.5 py-0.5 text-[10.5px] font-medium"
+                style={{ color: "var(--color-signal)" }}
                 title="Модуль датчиков запущен с правами администратора"
               >
-                <span className="size-1.5 rounded-full bg-[#86efac]" />
+                <span
+                  className="size-1.5 rounded-full"
+                  style={{
+                    background: "var(--color-signal)",
+                    boxShadow: "0 0 6px var(--color-signal)",
+                  }}
+                />
                 Полный доступ
               </span>
             ) : snapshot.motherboardDetected ? (
@@ -358,10 +272,10 @@ export function SensorsView({
                 type="button"
                 disabled={busy}
                 onClick={runElevate}
-                className="inline-flex items-center gap-1 rounded-full border border-line bg-raised px-2.5 py-0.5 text-[10.5px] text-muted transition-colors hover:bg-[var(--color-hover)] hover:text-ink"
+                className="inline-flex items-center gap-1.5 rounded-full border border-line bg-raised px-2.5 py-0.5 text-[10.5px] text-muted transition-colors hover:bg-[var(--color-hover)] hover:text-ink"
                 title="Датчики платы читаются; права администратора нужны только для записи PWM без FanControl"
               >
-                <span className="size-1.5 rounded-full bg-[#86efac]" />
+                <span className="size-1.5 rounded-full" style={{ background: "var(--color-signal)" }} />
                 {busy ? "Запуск…" : "Плата · Админ"}
               </button>
             ) : (
@@ -440,58 +354,79 @@ export function SensorsView({
       ) : null}
 
       {liveSelected ? (
-        <section className="rounded-[14px] border border-[color-mix(in_srgb,var(--color-signal)_28%,var(--color-line))] bg-surface p-3">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <p className="truncate text-[12.5px] font-medium text-ink">
-                {liveSelected.hardwareName} · {liveSelected.name}
-              </p>
-              <p className="mt-0.5 truncate font-mono text-[10.5px] text-faint" title={liveSelected.id}>
-                {liveSelected.id}
-              </p>
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              <button
-                type="button"
-                onClick={() => copyId(liveSelected.id)}
-                className="rounded-md border border-line bg-raised px-2 py-0.5 text-[10.5px] text-muted hover:text-ink"
-              >
-                Копировать ID
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelected(null)}
-                aria-label="Закрыть детали"
-                className="inline-flex size-6 items-center justify-center rounded-md border-0 bg-transparent text-muted hover:bg-[var(--color-hover)] hover:text-ink"
-              >
-                ×
-              </button>
-            </div>
-          </div>
+        (() => {
+          const detailAccent = sensorAccent(liveSelected);
+          return (
+            <section
+              className="aw-widget rounded-[18px] border bg-[linear-gradient(180deg,var(--color-sheen),transparent_40%),var(--color-surface)] p-3"
+              style={{
+                borderColor: `color-mix(in srgb, ${detailAccent} 32%, var(--color-line))`,
+              }}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <i
+                      className="size-1.5 shrink-0 rounded-full"
+                      style={{ background: detailAccent, boxShadow: `0 0 6px ${detailAccent}` }}
+                      aria-hidden="true"
+                    />
+                    <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-faint">
+                      {sensorTypeLabel(liveSelected.sensorType)}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 truncate text-[13px] font-medium text-ink">
+                    {liveSelected.hardwareName} · {liveSelected.name}
+                  </p>
+                  <p className="mt-0.5 truncate font-mono text-[10px] text-faint" title={liveSelected.id}>
+                    {liveSelected.id}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => copyId(liveSelected.id)}
+                    className="rounded-lg border border-line bg-raised px-2 py-1 text-[10.5px] text-muted transition-colors hover:text-ink"
+                  >
+                    Копировать ID
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelected(null)}
+                    aria-label="Закрыть детали"
+                    className="inline-flex size-6 items-center justify-center rounded-lg border-0 bg-transparent text-muted hover:bg-[var(--color-hover)] hover:text-ink"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
 
-          <div className="mt-2.5 grid grid-cols-4 gap-1.5">
-            <StatChip
-              label="Тек."
-              value={formatSensorValue(liveSelected.value, liveSelected.sensorType, liveSelected.unit)}
-            />
-            <StatChip
-              label="Мин"
-              value={formatSensorValue(liveSelected.min, liveSelected.sensorType, liveSelected.unit)}
-            />
-            <StatChip
-              label="Макс"
-              value={formatSensorValue(liveSelected.max, liveSelected.sensorType, liveSelected.unit)}
-            />
-            <StatChip
-              label="Сред."
-              value={formatSensorValue(liveSelected.avg, liveSelected.sensorType, liveSelected.unit)}
-            />
-          </div>
+              <div className="mt-2.5 grid grid-cols-4 gap-1.5">
+                <StatChip
+                  label="Тек."
+                  accent={detailAccent}
+                  value={formatSensorValue(liveSelected.value, liveSelected.sensorType, liveSelected.unit)}
+                />
+                <StatChip
+                  label="Мин"
+                  value={formatSensorValue(liveSelected.min, liveSelected.sensorType, liveSelected.unit)}
+                />
+                <StatChip
+                  label="Макс"
+                  value={formatSensorValue(liveSelected.max, liveSelected.sensorType, liveSelected.unit)}
+                />
+                <StatChip
+                  label="Сред."
+                  value={formatSensorValue(liveSelected.avg, liveSelected.sensorType, liveSelected.unit)}
+                />
+              </div>
 
-          <div className="mt-2">
-            <Sparkline points={getHistory(liveSelected.id)} />
-          </div>
-        </section>
+              <div className="mt-2">
+                <DetailSparkline points={getHistory(liveSelected.id)} accent={detailAccent} />
+              </div>
+            </section>
+          );
+        })()
       ) : null}
 
       {activeCustomProfile || effectiveMode === "simple" ? (
@@ -546,11 +481,16 @@ export function SensorsView({
   );
 }
 
-function StatChip({ label, value }: { label: string; value: string }) {
+function StatChip({ label, value, accent }: { label: string; value: string; accent?: string }) {
   return (
-    <div className="rounded-lg border border-line/70 bg-raised px-2 py-1.5">
-      <div className="text-[10px] text-faint">{label}</div>
-      <div className="mt-0.5 truncate font-mono text-[11.5px] text-ink tabular-nums">{value}</div>
+    <div className="aw-subcard rounded-xl border border-line/70 bg-raised px-2.5 py-1.5">
+      <div className="flex items-center gap-1 text-[9.5px] font-semibold uppercase tracking-[0.06em] text-faint">
+        {accent ? (
+          <i className="size-1.5 rounded-full" style={{ background: accent }} aria-hidden="true" />
+        ) : null}
+        <span>{label}</span>
+      </div>
+      <div className="mt-0.5 truncate font-mono text-[12px] font-semibold text-ink tabular-nums">{value}</div>
     </div>
   );
 }
@@ -586,27 +526,31 @@ function SimpleView({
         return (
           <section
             key={node.id}
-            className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3"
+            className="aw-widget rounded-[18px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3"
           >
             <button
               type="button"
               onClick={() => onToggle(node.id)}
               aria-expanded={!isCollapsed}
               className={`flex w-full items-center justify-between gap-2 border-0 bg-transparent p-0 text-left ${
-                isCollapsed ? "" : "mb-2"
+                isCollapsed ? "" : "mb-2.5"
               }`}
             >
-              <span className="flex min-w-0 items-center gap-1.5 text-[13px] font-medium text-ink">
+              <span className="flex min-w-0 items-center gap-1.5">
                 <span className="w-3 text-center font-mono text-[10px] text-faint">
                   {isCollapsed ? "▸" : "▾"}
                 </span>
-                <span className="truncate">{hardwareDisplayName(node, allNodes)}</span>
+                <span className="truncate text-[13px] font-medium tracking-tight text-ink">
+                  {hardwareDisplayName(node, allNodes)}
+                </span>
               </span>
-              <span className="flex shrink-0 items-baseline gap-2">
+              <span className="flex shrink-0 items-center gap-2">
                 {summary ? (
-                  <span className="font-mono text-[11.5px] text-ink tabular-nums">{summary}</span>
+                  <span className="rounded-full bg-[var(--aw-track)] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-ink tabular-nums">
+                    {summary}
+                  </span>
                 ) : null}
-                <span className="text-[10.5px] text-faint">
+                <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-faint">
                   {hardwareTypeLabel(node.hardwareType)}
                 </span>
               </span>
@@ -615,39 +559,68 @@ function SimpleView({
             {isCollapsed ? null : node.sensors.length === 0 ? (
               <p className="m-0 text-[11.5px] text-faint">В этом блоке пока нет датчиков.</p>
             ) : (
-              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {node.sensors.map((sensor) => {
                   const isTemp = sensor.sensorType === "Temperature";
-                  const isHot = isTemp && (sensor.value ?? 0) >= 85;
                   const isSelected = selectedId === sensor.id;
+                  const accent = sensorAccent(sensor);
+                  const ratio = rangeRatio(sensor.value, sensor.min, sensor.max);
                   return (
                     <button
                       key={sensor.id}
                       type="button"
                       onClick={() => onSelect(sensor)}
-                      className={`flex items-end justify-between gap-3 rounded-[10px] border px-2.5 py-2 text-left transition-colors ${
+                      className={`aw-subcard flex items-center justify-between gap-3 rounded-[14px] border px-2.5 py-2 text-left transition-[border-color,background-color] ${
                         isSelected
-                          ? "border-[color-mix(in_srgb,var(--color-signal)_45%,var(--color-line))] bg-raised"
-                          : "border-line/70 bg-panel/70 hover:bg-raised"
+                          ? "bg-raised"
+                          : "border-line/70 bg-raised/85 hover:border-[color-mix(in_srgb,var(--color-ink)_18%,var(--color-line))]"
                       }`}
+                      style={
+                        isSelected
+                          ? {
+                              borderColor: `color-mix(in srgb, ${accent} 50%, var(--color-line))`,
+                              boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${accent} 20%, transparent)`,
+                            }
+                          : undefined
+                      }
                     >
-                      <div className="min-w-[104px] max-w-[45%] shrink-0">
-                        <div className="truncate text-[10.5px] text-faint" title={sensor.name}>
-                          {sensor.name}
+                      <div className="min-w-[108px] max-w-[48%] shrink-0">
+                        <div className="flex items-center gap-1.5">
+                          <i
+                            className="size-1.5 shrink-0 rounded-full"
+                            style={{ background: accent }}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate text-[10.5px] font-medium text-faint" title={sensor.name}>
+                            {sensor.name}
+                          </span>
                         </div>
                         <div
-                          className={`mt-0.5 truncate font-mono text-[15px] font-medium tabular-nums ${
+                          className={`mt-1 truncate font-mono text-[15.5px] font-semibold tracking-tight tabular-nums ${
                             isTemp ? tempToneClass(sensor.value) : "text-ink"
                           }`}
                         >
                           {formatSensorValue(sensor.value, sensor.sensorType, sensor.unit)}
                         </div>
-                        <div className="mt-0.5 font-mono text-[10px] text-faint tabular-nums">
-                          {formatCompactNumber(sensor.min, sensor.sensorType)}–
-                          {formatCompactNumber(sensor.max, sensor.sensorType)}
+                        <div className="mt-1.5 flex items-center gap-1.5">
+                          <span
+                            className="relative h-1 w-10 shrink-0 overflow-hidden rounded-full"
+                            style={{ background: "var(--aw-track)" }}
+                          >
+                            {ratio != null ? (
+                              <span
+                                className="block h-full rounded-full transition-[width] duration-200"
+                                style={{ width: `${Math.round(ratio * 100)}%`, background: accent }}
+                              />
+                            ) : null}
+                          </span>
+                          <span className="truncate font-mono text-[9.5px] text-faint tabular-nums">
+                            {formatCompactNumber(sensor.min, sensor.sensorType)}–
+                            {formatCompactNumber(sensor.max, sensor.sensorType)}
+                          </span>
                         </div>
                       </div>
-                      <TileSparkline points={getHistory(sensor.id)} isHot={isHot} />
+                      <TileSparkline points={getHistory(sensor.id)} accent={accent} />
                     </button>
                   );
                 })}
@@ -689,14 +662,14 @@ function DetailedView({
         return (
           <section
             key={node.id}
-            className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3"
+            className="aw-widget rounded-[18px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3"
           >
             <button
               type="button"
               onClick={() => onToggle(node.id)}
               aria-expanded={!isCollapsed}
               className={`flex w-full items-center justify-between gap-2 border-0 bg-transparent p-0 text-left ${
-                isCollapsed ? "" : "mb-2"
+                isCollapsed ? "" : "mb-2.5"
               }`}
             >
               <span className="flex min-w-0 items-center gap-1.5 text-[13px] font-medium text-ink">
@@ -705,11 +678,13 @@ function DetailedView({
                 </span>
                 <span className="truncate">{hardwareDisplayName(node, allNodes)}</span>
               </span>
-              <span className="flex shrink-0 items-baseline gap-2">
+              <span className="flex shrink-0 items-center gap-2">
                 {summary ? (
-                  <span className="font-mono text-[11.5px] text-ink tabular-nums">{summary}</span>
+                  <span className="rounded-full bg-[var(--aw-track)] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-ink tabular-nums">
+                    {summary}
+                  </span>
                 ) : null}
-                <span className="text-[10.5px] text-faint">
+                <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-faint">
                   {hardwareTypeLabel(node.hardwareType)}
                 </span>
               </span>
@@ -718,10 +693,15 @@ function DetailedView({
             <div className="flex flex-col gap-2.5">
               {Array.from(grouped.entries()).map(([kind, sensors]) => (
                 <div key={kind}>
-                  <p className="mb-1 text-[10.5px] tracking-wide text-faint uppercase">
-                    {sensorTypeLabel(kind)}
+                  <p className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold tracking-[0.06em] text-faint uppercase">
+                    <i
+                      className="size-1.5 rounded-full"
+                      style={{ background: sensorKindAccent(kind) }}
+                      aria-hidden="true"
+                    />
+                    <span>{sensorTypeLabel(kind)}</span>
                   </p>
-                  <div className="flex flex-col divide-y divide-line/50 rounded-[10px] border border-line/70 bg-panel/60">
+                  <div className="aw-subcard flex flex-col divide-y divide-line/50 rounded-[14px] border border-line/70 bg-raised/70">
                     {sensors.map((sensor) => {
                       const isTemp = sensor.sensorType === "Temperature";
                       const isSelected = selectedId === sensor.id;
@@ -783,7 +763,7 @@ function TableTreeView({
   onSelect: (sensor: HwSensor) => void;
 }) {
   return (
-    <div className="overflow-hidden rounded-[14px] border border-line bg-surface">
+    <div className="aw-widget overflow-hidden rounded-[18px] border border-line bg-surface">
       <div className="grid grid-cols-[minmax(0,1fr)_64px_56px_56px_56px] items-center gap-1 border-b border-line bg-panel px-2.5 py-1.5 text-[10.5px] text-faint">
         <span>Датчик</span>
         <span className="text-right">Текущее</span>

@@ -124,7 +124,7 @@ export function FansView({
 
   return (
     <div className="flex flex-col gap-3 px-0.5 pt-0.5 pb-2">
-      <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-2.5">
+      <section className="aw-widget rounded-[18px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
@@ -132,14 +132,20 @@ export function FansView({
             onClick={() => void onSetMaster(!live.masterEnabled)}
             className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11.5px] font-medium transition-colors ${
               live.masterEnabled
-                ? "border-[color-mix(in_srgb,var(--color-mid)_45%,var(--color-line))] bg-raised text-ink"
+                ? "border-[color-mix(in_srgb,var(--color-signal)_45%,var(--color-line))] bg-raised text-ink"
                 : "border-line bg-panel text-muted"
             }`}
           >
             <span
-              className={`size-2 rounded-full ${
-                live.masterEnabled ? "bg-mid" : "bg-faint"
-              }`}
+              className="size-2 rounded-full"
+              style={
+                live.masterEnabled
+                  ? {
+                      background: "var(--color-signal)",
+                      boxShadow: "0 0 8px var(--color-signal)",
+                    }
+                  : { background: "var(--color-faint)" }
+              }
             />
             {live.masterEnabled ? "Управление активно" : "Пауза (BIOS)"}
           </button>
@@ -218,14 +224,16 @@ export function FansView({
 
       <section className="flex flex-col gap-2">
         <div className="flex items-center justify-between px-0.5">
-          <h2 className="m-0 text-[12px] font-medium text-muted">Управление</h2>
-          <span className="font-mono text-[10.5px] text-faint tabular-nums">
+          <h2 className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">
+            Управление
+          </h2>
+          <span className="font-mono text-[10.5px] text-muted tabular-nums">
             {visibleControls.filter((c) => c.Enable).length}/{visibleControls.length} вкл
           </span>
         </div>
 
         {visibleControls.length === 0 ? (
-          <div className="rounded-[14px] border border-line bg-surface p-3 text-[12px] text-faint">
+          <div className="aw-widget rounded-[18px] border border-line bg-surface p-3 text-[12px] text-faint">
             Каналы управления пока не найдены. Нажмите «↻» для сканирования или «Импорт .json» для
             загрузки профиля FanControl.
           </div>
@@ -259,7 +267,9 @@ export function FansView({
       </section>
 
       <section className="flex flex-col gap-2">
-        <h2 className="m-0 px-0.5 text-[12px] font-medium text-muted">Скорости</h2>
+        <h2 className="m-0 px-0.5 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">
+          Скорости
+        </h2>
         {visibleFanSensors.length === 0 ? (
           <p className="m-0 px-0.5 text-[11.5px] text-faint">Датчики оборотов не найдены.</p>
         ) : (
@@ -271,12 +281,19 @@ export function FansView({
               return (
                 <div
                   key={fs.Identifier}
-                  className="flex flex-col justify-between rounded-[13px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] px-3 py-2.5"
+                  className="aw-widget flex flex-col justify-between rounded-[16px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] px-3 py-2.5"
                 >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="truncate text-[12px] text-ink" title={displayName(fs)}>
-                      {displayName(fs)}
-                    </span>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <i
+                        className="size-1.5 shrink-0 rounded-full"
+                        style={{ background: "var(--color-signal-2)" }}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate text-[11.5px] font-medium text-ink" title={displayName(fs)}>
+                        {displayName(fs)}
+                      </span>
+                    </div>
                     <button
                       type="button"
                       onClick={() =>
@@ -298,9 +315,12 @@ export function FansView({
                       {fs.IsHidden ? "показ" : "×"}
                     </button>
                   </div>
-                  <p className="m-0 mt-1.5 font-mono text-[16px] text-ink tabular-nums">
-                    {liveFs?.rpm != null ? `${Math.round(liveFs.rpm)} RPM` : "— RPM"}
-                  </p>
+                  <div className="mt-1.5 flex items-baseline gap-1">
+                    <span className="font-mono text-[17px] font-semibold tracking-tight text-ink tabular-nums">
+                      {liveFs?.rpm != null ? Math.round(liveFs.rpm) : "—"}
+                    </span>
+                    <span className="font-mono text-[10px] uppercase text-faint">RPM</span>
+                  </div>
                 </div>
               );
             })}
@@ -310,11 +330,13 @@ export function FansView({
 
       <section className="flex flex-col gap-2">
         <div className="flex items-center justify-between px-0.5">
-          <h2 className="m-0 text-[12px] font-medium text-muted">Кривые</h2>
+          <h2 className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">
+            Кривые
+          </h2>
           <button
             type="button"
             onClick={addCurve}
-            className="rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] text-ink hover:bg-[var(--color-hover)]"
+            className="rounded-xl border border-line bg-surface px-2.5 py-1 text-[11px] text-ink hover:bg-[var(--color-hover)]"
           >
             + Кривая
           </button>
@@ -361,11 +383,13 @@ export function FansView({
 
       <section className="flex flex-col gap-2">
         <div className="flex items-center justify-between px-0.5">
-          <h2 className="m-0 text-[12px] font-medium text-muted">Пользовательские датчики</h2>
+          <h2 className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">
+            Пользовательские датчики
+          </h2>
           <button
             type="button"
             onClick={addCustomSensor}
-            className="rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] text-ink hover:bg-[var(--color-hover)]"
+            className="rounded-xl border border-line bg-surface px-2.5 py-1 text-[11px] text-ink hover:bg-[var(--color-hover)]"
           >
             + Time Average
           </button>
@@ -489,11 +513,13 @@ function ControlCard({
   const pct = live?.appliedPercent;
   const rpm = live?.rpm;
 
+  const fillPct = pct != null ? Math.max(0, Math.min(100, pct)) : 0;
+
   return (
     <div
-      className={`rounded-[14px] border bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3 ${
+      className={`aw-widget rounded-[18px] border bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3 ${
         ctrl.Enable
-          ? "border-[color-mix(in_srgb,var(--color-mid)_32%,var(--color-line))]"
+          ? "border-[color-mix(in_srgb,var(--color-signal)_32%,var(--color-line))]"
           : "border-line"
       }`}
     >
@@ -507,14 +533,22 @@ function ControlCard({
             onClick={() => onChange((c) => ({ ...c, Enable: !c.Enable }))}
             className={`relative h-5 w-9 shrink-0 rounded-full border transition-colors ${
               ctrl.Enable
-                ? "border-[color-mix(in_srgb,var(--color-mid)_55%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-mid)_28%,var(--color-panel))]"
+                ? "border-[color-mix(in_srgb,var(--color-signal)_55%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-signal)_24%,var(--color-panel))]"
                 : "border-line bg-panel"
             }`}
           >
             <span
               className={`block size-3.5 rounded-full transition-transform ${
-                ctrl.Enable ? "translate-x-4 bg-mid" : "translate-x-0.5 bg-faint"
+                ctrl.Enable ? "translate-x-4" : "translate-x-0.5 bg-faint"
               }`}
+              style={
+                ctrl.Enable
+                  ? {
+                      background: "var(--color-signal)",
+                      boxShadow: "0 0 6px color-mix(in srgb, var(--color-signal) 55%, transparent)",
+                    }
+                  : undefined
+              }
             />
           </button>
           <span className="truncate text-[13px] font-medium text-ink" title={ctrl.Identifier}>
@@ -526,7 +560,7 @@ function ControlCard({
           type="button"
           onClick={onToggleExpand}
           aria-expanded={expanded}
-          className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted hover:bg-[var(--color-hover)] hover:text-ink"
+          className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-[var(--color-hover)] hover:text-ink"
           title="Параметры канала"
         >
           ⋮
@@ -561,10 +595,11 @@ function ControlCard({
               max={100}
               step={1}
               value={ctrl.ManualControlValue}
+              style={{ ["--fill" as string]: `${Math.round(ctrl.ManualControlValue)}%` }}
               onChange={(e) =>
                 onChange((c) => ({ ...c, ManualControlValue: Number(e.target.value) }))
               }
-              className="min-w-0 flex-1 accent-[var(--color-mid)]"
+              className="min-w-0 flex-1"
             />
             <span className="w-9 text-right font-mono text-[11px] text-ink tabular-nums">
               {Math.round(ctrl.ManualControlValue)}%
@@ -577,7 +612,7 @@ function ControlCard({
               const found = curves.find((c) => c.Name === e.target.value) ?? null;
               onChange((c) => ({ ...c, SelectedFanCurve: found }));
             }}
-            className="min-w-0 flex-1 rounded-lg border border-line bg-panel px-2 py-1 text-[11.5px] text-ink outline-none"
+            className="min-w-0 flex-1 rounded-xl border border-line bg-panel px-2.5 py-1 text-[11.5px] text-ink outline-none"
           >
             <option value="">Без кривой</option>
             {curves.map((curve) => (
@@ -589,17 +624,32 @@ function ControlCard({
         )}
       </div>
 
-      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-2">
+      {/* Live PWM bar */}
+      <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full" style={{ background: "var(--aw-track)" }}>
+        <div
+          className="h-full rounded-full transition-[width] duration-200"
+          style={{
+            width: `${fillPct}%`,
+            background: ctrl.Enable ? "var(--color-signal)" : "var(--color-faint)",
+            opacity: ctrl.Enable ? 1 : 0.45,
+          }}
+        />
+      </div>
+
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-0.5">
         {!live?.calibrating ? (
           <div className="flex min-w-0 items-center gap-1.5 text-[10.5px]">
-            <span className={`whitespace-nowrap ${calibrated ? "text-mid" : "text-faint"}`}>
+            <span
+              className="whitespace-nowrap font-medium"
+              style={{ color: calibrated ? "var(--color-signal)" : "var(--color-faint)" }}
+            >
               {calibrated ? "Откалибровано ✓" : "Не откалибровано"}
             </span>
             <button
               type="button"
               onClick={onCalibrate}
               disabled={!ctrl.PairedFanSensor}
-              className="rounded-md border border-line bg-panel px-1.5 py-0.5 text-[10.5px] text-muted hover:text-ink disabled:opacity-40"
+              className="rounded-lg border border-line bg-panel px-2 py-0.5 text-[10.5px] text-muted hover:text-ink disabled:opacity-40"
               title={
                 ctrl.PairedFanSensor
                   ? "Прогнать 0..100% и записать кривую RPM"
@@ -617,7 +667,7 @@ function ControlCard({
             <button
               type="button"
               onClick={onCancelCalibrate}
-              className="rounded-md border border-line bg-panel px-1.5 py-0.5 text-warn-soft"
+              className="rounded-lg border border-line bg-panel px-1.5 py-0.5 text-warn-soft"
             >
               Стоп
             </button>
@@ -625,10 +675,10 @@ function ControlCard({
         )}
 
         <div className="ml-auto flex shrink-0 items-baseline gap-2.5">
-          <span className="font-mono text-[14px] text-ink tabular-nums">
+          <span className="font-mono text-[14.5px] font-semibold text-ink tabular-nums">
             {pct != null ? `${pct.toFixed(1)} %` : "— %"}
           </span>
-          <span className="font-mono text-[12.5px] text-muted tabular-nums">
+          <span className="font-mono text-[12px] text-muted tabular-nums">
             {rpm != null ? `${Math.round(rpm)} RPM` : "— RPM"}
           </span>
         </div>
@@ -736,17 +786,18 @@ function CurveCard({
   const w = 220;
   const h = 44;
 
-  const polyline = (() => {
+  const linePath = (() => {
     const pts: string[] = [];
     for (let i = 0; i <= 24; i++) {
       const t = minT + ((maxT - minT) * i) / 24;
       const p = evaluateCurveLocal(curve, t);
       const x = (i / 24) * w;
       const y = h - 4 - (p / 100) * (h - 8);
-      pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+      pts.push(`${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`);
     }
     return pts.join(" ");
   })();
+  const areaPath = `${linePath} L${w},${h - 2} L0,${h - 2} Z`;
 
   const dotX =
     liveTemp != null
@@ -755,13 +806,21 @@ function CurveCard({
   const dotY = livePct != null ? h - 4 - (livePct / 100) * (h - 8) : null;
 
   return (
-    <div className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
+    <div className="aw-widget rounded-[18px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
       <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-[13px] font-medium text-ink">{curve.Name}</span>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <i
+            className="size-1.5 shrink-0 rounded-full"
+            style={{ background: "var(--color-signal-5)" }}
+            aria-hidden="true"
+          />
+          <span className="truncate text-[13px] font-medium text-ink">{curve.Name}</span>
+        </div>
         <button
           type="button"
           onClick={onEdit}
-          className="rounded-md px-2 py-0.5 text-[11px] font-medium text-mid hover:bg-[var(--color-hover)]"
+          className="rounded-lg px-2 py-0.5 text-[11px] font-medium hover:bg-[var(--color-hover)]"
+          style={{ color: "var(--color-signal-5)" }}
         >
           Редактировать
         </button>
@@ -770,7 +829,7 @@ function CurveCard({
       <select
         value={curve.SelectedTempSource?.Identifier ?? ""}
         onChange={(e) => onChangeSource(e.target.value)}
-        className="mt-2 w-full rounded-lg border border-line bg-panel px-2 py-1 text-[11px] text-muted outline-none"
+        className="mt-2 w-full rounded-xl border border-line bg-panel px-2.5 py-1 text-[11px] text-muted outline-none"
       >
         <option value="">Источник температуры не выбран</option>
         {tempOptions.map((opt) => (
@@ -782,22 +841,58 @@ function CurveCard({
       </select>
 
       <div className="mt-2 flex items-baseline justify-between font-mono text-[12px] tabular-nums">
-        <span className="text-ink">{livePct != null ? `${livePct.toFixed(1)} %` : "— %"}</span>
-        <span className="text-faint">{liveTemp != null ? `${liveTemp.toFixed(1)} °C` : "— °C"}</span>
+        <span className="font-semibold text-ink">{livePct != null ? `${livePct.toFixed(1)} %` : "— %"}</span>
+        <span style={{ color: "var(--color-signal-5)" }}>
+          {liveTemp != null ? `${liveTemp.toFixed(1)} °C` : "— °C"}
+        </span>
       </div>
 
-      <svg viewBox={`0 0 ${w} ${h}`} className="mt-1.5 h-11 w-full rounded-lg bg-panel/70">
-        <polyline
-          fill="none"
-          stroke="var(--color-muted)"
-          strokeWidth="1.5"
-          strokeLinejoin="round"
-          points={polyline}
-        />
-        {dotX != null && dotY != null ? (
-          <circle cx={dotX} cy={dotY} r="3.5" fill="var(--color-mid)" />
-        ) : null}
-      </svg>
+      <div className="aw-subcard mt-1.5 h-12 w-full rounded-xl border border-line/70 bg-raised px-2 py-1.5">
+        <div className="relative h-full w-full">
+          <svg viewBox={`0 0 ${w} ${h}`} className="block h-full w-full" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id={`curve-${curve.Name}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="var(--color-signal-5)" stopOpacity="0.16" />
+                <stop offset="100%" stopColor="var(--color-signal-5)" stopOpacity="0" />
+              </linearGradient>
+            </defs>
+            {[0.25, 0.5, 0.75].map((r) => (
+              <line
+                key={r}
+                x1={w * r}
+                y1={2}
+                x2={w * r}
+                y2={h - 2}
+                stroke="var(--aw-grid)"
+                strokeWidth="1"
+                strokeDasharray="2 3"
+                vectorEffect="non-scaling-stroke"
+              />
+            ))}
+            <path d={areaPath} fill={`url(#curve-${curve.Name})`} />
+            <path
+              d={linePath}
+              fill="none"
+              stroke="var(--color-signal-5)"
+              strokeWidth="1.6"
+              strokeLinejoin="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          </svg>
+          {dotX != null && dotY != null ? (
+            <span
+              className="pointer-events-none absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-full"
+              style={{
+                left: `${(dotX / w) * 100}%`,
+                top: `${(dotY / h) * 100}%`,
+                background: "var(--color-signal-5)",
+                boxShadow: "0 0 0 3px color-mix(in srgb, var(--color-signal-5) 24%, transparent), 0 0 8px var(--color-signal-5)",
+              }}
+              aria-hidden="true"
+            />
+          ) : null}
+        </div>
+      </div>
     </div>
   );
 }
@@ -817,9 +912,16 @@ function CustomSensorCard({
 }) {
   const sec = sensor.SelectedTime ?? 10;
   return (
-    <div className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
+    <div className="aw-widget rounded-[18px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
       <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-[13px] font-medium text-ink">{sensor.Name}</span>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <i
+            className="size-1.5 shrink-0 rounded-full"
+            style={{ background: "var(--color-signal-3)" }}
+            aria-hidden="true"
+          />
+          <span className="truncate text-[13px] font-medium text-ink">{sensor.Name}</span>
+        </div>
         <button
           type="button"
           onClick={onDelete}

@@ -99,70 +99,107 @@ export function RgbView({
   const totalLeds = live.devices.reduce((sum, d) => sum + d.leds.length, 0);
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3 text-ink">
+    <div className="flex h-full min-h-0 flex-col gap-2.5 overflow-y-auto px-0.5 pt-0.5 pb-1 text-ink">
       {/* Шапка управления */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface p-2.5">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onSetMaster(!cfg.masterEnabled)}
-            aria-pressed={cfg.masterEnabled}
-            className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-              cfg.masterEnabled
-                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-400"
-                : "border-line bg-panel text-muted"
-            }`}
-          >
-            {cfg.masterEnabled ? "● Подсветка вкл" : "○ Выключено"}
-          </button>
+      <div className="aw-widget flex flex-col gap-2.5 rounded-[18px] border border-line bg-surface p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onSetMaster(!cfg.masterEnabled)}
+              aria-pressed={cfg.masterEnabled}
+              className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-medium transition-colors"
+              style={
+                cfg.masterEnabled
+                  ? {
+                      borderColor: "color-mix(in srgb, var(--color-signal) 45%, var(--color-line))",
+                      background: "color-mix(in srgb, var(--color-signal) 14%, var(--color-raised))",
+                      color: "var(--color-ink)",
+                    }
+                  : {
+                      borderColor: "var(--color-line)",
+                      background: "var(--color-panel)",
+                      color: "var(--color-muted)",
+                    }
+              }
+            >
+              <span
+                className="size-1.5 rounded-full"
+                style={
+                  cfg.masterEnabled
+                    ? {
+                        background: "var(--color-signal)",
+                        boxShadow: "0 0 6px var(--color-signal)",
+                      }
+                    : { background: "var(--color-faint)" }
+                }
+              />
+              {cfg.masterEnabled ? "Подсветка вкл" : "Выключено"}
+            </button>
 
-          <span className="rounded-md border border-line bg-panel px-2 py-1 text-[10px] text-muted">
-            {live.openrgbConnected
-              ? `OpenRGB · ${openRgbCount} устр.`
-              : live.openrgbStarting
-                ? "Подключение OpenRGB…"
-                : cfg.virtualRig
-                  ? `Стенд · ${live.devices.length} устр.`
-                  : "Нет контроллеров"}
-            {totalLeds > 0 ? ` · ${totalLeds} LED` : ""}
+            <span className="rounded-full border border-line bg-raised px-2.5 py-0.5 font-mono text-[10px] text-muted tabular-nums">
+              {live.openrgbConnected
+                ? `OpenRGB · ${openRgbCount} устр.`
+                : live.openrgbStarting
+                  ? "Подключение OpenRGB…"
+                  : cfg.virtualRig
+                    ? `Стенд · ${live.devices.length} устр.`
+                    : "Нет контроллеров"}
+              {totalLeds > 0 ? ` · ${totalLeds} LED` : ""}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {!live.openrgbConnected && !live.openrgbExeFound ? (
+              <button
+                type="button"
+                disabled={installingOpenRgb}
+                onClick={onInstallOpenRgb}
+                className="rounded-xl border px-2.5 py-1 text-[11px] font-medium transition-colors"
+                style={{
+                  borderColor: "color-mix(in srgb, var(--color-signal-2) 45%, var(--color-line))",
+                  background: "color-mix(in srgb, var(--color-signal-2) 14%, var(--color-raised))",
+                  color: "var(--color-signal-2)",
+                }}
+              >
+                {installingOpenRgb ? "Установка OpenRGB…" : "Установить OpenRGB"}
+              </button>
+            ) : null}
+            {!live.openrgbConnected && live.openrgbExeFound ? (
+              <button
+                type="button"
+                disabled={Boolean(live.openrgbStarting)}
+                onClick={onLaunchOpenRgb}
+                className="flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-medium transition-colors"
+                style={{
+                  borderColor: "color-mix(in srgb, var(--color-signal-2) 45%, var(--color-line))",
+                  background: "color-mix(in srgb, var(--color-signal-2) 14%, var(--color-raised))",
+                  color: "var(--color-signal-2)",
+                }}
+              >
+                {live.openrgbStarting ? (
+                  <span
+                    className="inline-block size-2.5 animate-spin rounded-full border-2 border-t-transparent"
+                    style={{ borderColor: "var(--color-signal-2)", borderTopColor: "transparent" }}
+                  />
+                ) : null}
+                {live.openrgbStarting ? "Запуск OpenRGB…" : "Запустить OpenRGB"}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={onRescan}
+              className="rounded-xl border border-line bg-raised px-2.5 py-1 text-[11px] text-muted transition-colors enabled:hover:bg-[var(--color-hover)] enabled:hover:text-ink"
+            >
+              Сканировать
+            </button>
+          </div>
+        </div>
+
+        <label className="aw-subcard flex w-full items-center gap-2.5 rounded-xl border border-line/70 bg-raised px-2.5 py-1.5">
+          <span className="shrink-0 text-[10px] font-semibold uppercase tracking-[0.06em] text-faint">
+            Яркость
           </span>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          {!live.openrgbConnected && !live.openrgbExeFound ? (
-            <button
-              type="button"
-              disabled={installingOpenRgb}
-              onClick={onInstallOpenRgb}
-              className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-2 py-1 text-[11px] font-medium text-sky-300 enabled:hover:bg-sky-500/25"
-            >
-              {installingOpenRgb ? "Установка OpenRGB…" : "Установить OpenRGB"}
-            </button>
-          ) : null}
-          {!live.openrgbConnected && live.openrgbExeFound ? (
-            <button
-              type="button"
-              disabled={Boolean(live.openrgbStarting)}
-              onClick={onLaunchOpenRgb}
-              className="flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2 py-1 text-[11px] text-sky-300 enabled:hover:bg-sky-500/25"
-            >
-              {live.openrgbStarting ? (
-                <span className="inline-block h-2.5 w-2.5 animate-spin rounded-full border-2 border-sky-300 border-t-transparent" />
-              ) : null}
-              {live.openrgbStarting ? "Запуск OpenRGB…" : "Запустить OpenRGB"}
-            </button>
-          ) : null}
-          <button
-            type="button"
-            onClick={onRescan}
-            className="rounded-lg border border-line bg-panel px-2 py-1 text-[11px] text-muted enabled:hover:bg-[var(--color-hover)] enabled:hover:text-ink"
-          >
-            Сканировать
-          </button>
-        </div>
-
-        <label className="flex w-full items-center gap-2.5 pt-1">
-          <span className="shrink-0 text-[11px] text-muted">Яркость</span>
           <input
             type="range"
             min={0}
@@ -171,9 +208,9 @@ export function RgbView({
             value={cfg.masterBrightness}
             style={rangeFill(cfg.masterBrightness, 0, 100)}
             onChange={(e) => patchConfig({ masterBrightness: Number(e.target.value) })}
-            className="h-1.5 flex-1 accent-current"
+            className="flex-1"
           />
-          <span className="w-8 text-right text-[11px] tabular-nums text-ink">
+          <span className="w-9 text-right font-mono text-[11.5px] font-semibold tabular-nums text-ink">
             {cfg.masterBrightness}%
           </span>
         </label>
@@ -181,7 +218,7 @@ export function RgbView({
 
       {/* Предупреждение о конфликтующем RGB-софте */}
       {live.conflicts.length > 0 ? (
-        <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+        <div className="rounded-2xl border border-[color-mix(in_srgb,var(--color-mid)_38%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-mid)_10%,var(--color-surface))] px-3 py-2 text-[11px] text-mid">
           <span className="font-medium">Обнаружен конфликтующий RGB-софт: </span>
           {live.conflicts.map((c) => c.name).join(", ")}. Он может перехватывать управление
           контроллерами у OpenRGB.
@@ -200,7 +237,7 @@ export function RgbView({
       />
 
       {/* Вкладки «Эффекты» / «Устройства» */}
-      <div className="flex gap-1 rounded-xl border border-line bg-surface p-1">
+      <div className="grid grid-cols-2 gap-1 rounded-2xl border border-line bg-surface p-1">
         {(
           [
             { id: "effects", label: `Эффекты (${EFFECT_CATALOG.length})` },
@@ -212,9 +249,9 @@ export function RgbView({
             type="button"
             onClick={() => setTab(item.id)}
             aria-selected={tab === item.id}
-            className={`flex-1 rounded-lg px-3 py-1.5 text-[11px] font-medium transition-colors ${
+            className={`rounded-xl px-3 py-1.5 text-[11.5px] font-medium transition-colors ${
               tab === item.id
-                ? "bg-[var(--color-hover-strong)] text-ink"
+                ? "bg-raised text-ink"
                 : "text-muted enabled:hover:bg-[var(--color-hover)]"
             }`}
           >
@@ -224,7 +261,7 @@ export function RgbView({
       </div>
 
       {tab === "effects" ? (
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-2.5">
           {/* Карточки эффектов */}
           <div className="grid grid-cols-2 gap-2">
             {EFFECT_CATALOG.map((item) => {
@@ -234,19 +271,23 @@ export function RgbView({
                   key={item.id}
                   type="button"
                   onClick={() => patchEffect({ kind: item.id as RgbEffectKind }, true)}
-                  className={`flex items-center gap-2.5 rounded-xl border p-2 text-left transition-colors ${
+                  className="aw-widget flex items-center gap-2.5 rounded-[16px] border p-2.5 text-left transition-colors"
+                  style={
                     active
-                      ? "border-ink/50 bg-[var(--color-hover-strong)]"
-                      : "border-line bg-surface enabled:hover:bg-[var(--color-hover)]"
-                  }`}
+                      ? {
+                          borderColor: "color-mix(in srgb, var(--color-signal) 50%, var(--color-line))",
+                          background: "color-mix(in srgb, var(--color-signal) 10%, var(--color-surface))",
+                        }
+                      : undefined
+                  }
                 >
                   <span
                     aria-hidden="true"
                     style={{ background: item.previewGradient }}
-                    className="h-8 w-8 shrink-0 rounded-lg border border-white/20"
+                    className="size-8 shrink-0 rounded-xl border border-white/15"
                   />
                   <span className="min-w-0">
-                    <span className="block truncate text-[11px] font-medium text-ink">
+                    <span className="block truncate text-[12px] font-medium text-ink">
                       {item.label}
                     </span>
                     <span className="block truncate text-[10px] text-faint">{item.subtitle}</span>
@@ -257,9 +298,11 @@ export function RgbView({
           </div>
 
           {/* Параметры активного эффекта */}
-          <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-surface p-3 text-[11px]">
+          <div className="aw-widget flex flex-col gap-2.5 rounded-[18px] border border-line bg-surface p-3 text-[11px]">
             <div className="flex items-center justify-between">
-              <span className="font-medium text-ink">Параметры эффекта</span>
+              <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-faint">
+                Параметры эффекта
+              </span>
               {fx.kind === "thermal_pulse" ? (
                 <span className="text-[10px] tabular-nums text-muted">
                   {live.telemetryTempC != null ? `${Math.round(live.telemetryTempC)}°C` : "—"} ·{" "}
@@ -485,12 +528,12 @@ export function RgbView({
           </div>
         </div>
       ) : (
-        <div className="flex flex-col gap-3 text-[11px]">
+        <div className="flex flex-col gap-2.5 text-[11px]">
           {/* OpenRGB и общие опции */}
-          <div className="flex flex-col gap-2 rounded-xl border border-line bg-surface p-3">
+          <div className="aw-widget flex flex-col gap-2.5 rounded-[18px] border border-line bg-surface p-3">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="font-medium text-ink">OpenRGB SDK (материнка, ОЗУ, GPU, кулеры)</div>
+                <div className="text-[12px] font-medium text-ink">OpenRGB SDK (материнка, ОЗУ, GPU, кулеры)</div>
                 <div className="text-[10px] text-faint">
                   {live.openrgbConnected
                     ? `Подключено (протокол v${live.openrgbVersion ?? 1})`
@@ -507,7 +550,12 @@ export function RgbView({
                     type="button"
                     disabled={installingOpenRgb}
                     onClick={onInstallOpenRgb}
-                    className="rounded-md border border-sky-500/40 bg-sky-500/15 px-2 py-1 text-[10px] font-medium text-sky-300 enabled:hover:bg-sky-500/25"
+                    className="rounded-xl border px-2 py-1 text-[10px] font-medium"
+                    style={{
+                      borderColor: "color-mix(in srgb, var(--color-signal-2) 45%, var(--color-line))",
+                      background: "color-mix(in srgb, var(--color-signal-2) 14%, var(--color-raised))",
+                      color: "var(--color-signal-2)",
+                    }}
                   >
                     {installingOpenRgb ? "Установка…" : "Установить OpenRGB"}
                   </button>
@@ -516,10 +564,18 @@ export function RgbView({
                     type="button"
                     disabled={Boolean(live.openrgbStarting)}
                     onClick={onLaunchOpenRgb}
-                    className="flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/15 px-2 py-1 text-[10px] text-sky-300 enabled:hover:bg-sky-500/25"
+                    className="flex items-center gap-1 rounded-xl border px-2 py-1 text-[10px]"
+                    style={{
+                      borderColor: "color-mix(in srgb, var(--color-signal-2) 45%, var(--color-line))",
+                      background: "color-mix(in srgb, var(--color-signal-2) 14%, var(--color-raised))",
+                      color: "var(--color-signal-2)",
+                    }}
                   >
                     {live.openrgbStarting ? (
-                      <span className="inline-block h-2 w-2 animate-spin rounded-full border border-sky-300 border-t-transparent" />
+                      <span
+                        className="inline-block size-2 animate-spin rounded-full border border-t-transparent"
+                        style={{ borderColor: "var(--color-signal-2)", borderTopColor: "transparent" }}
+                      />
                     ) : null}
                     {live.openrgbStarting ? "Запуск…" : "Запустить"}
                   </button>
@@ -532,11 +588,20 @@ export function RgbView({
                       true,
                     )
                   }
-                  className={`rounded-md border px-2 py-1 text-[10px] ${
+                  className="rounded-xl border px-2.5 py-1 text-[10px] font-medium transition-colors"
+                  style={
                     cfg.openrgb.enabled
-                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-400"
-                      : "border-line bg-panel text-faint"
-                  }`}
+                      ? {
+                          borderColor: "color-mix(in srgb, var(--color-signal) 45%, var(--color-line))",
+                          background: "color-mix(in srgb, var(--color-signal) 14%, var(--color-raised))",
+                          color: "var(--color-signal)",
+                        }
+                      : {
+                          borderColor: "var(--color-line)",
+                          background: "var(--color-panel)",
+                          color: "var(--color-faint)",
+                        }
+                  }
                 >
                   {cfg.openrgb.enabled ? "Вкл" : "Выкл"}
                 </button>
@@ -602,8 +667,10 @@ export function RgbView({
           </div>
 
           {/* Сетевые контроллеры WLED (ESP32) */}
-          <div className="flex flex-col gap-2 rounded-xl border border-line bg-surface p-3">
-            <div className="font-medium text-ink">WLED (ESP32 / ARGB-ленты по Wi-Fi)</div>
+          <div className="aw-widget flex flex-col gap-2 rounded-[18px] border border-line bg-surface p-3">
+            <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-faint">
+              WLED (ESP32 / ARGB-ленты по Wi-Fi)
+            </div>
             <div className="grid grid-cols-2 gap-1.5">
               <input
                 type="text"
@@ -661,7 +728,7 @@ export function RgbView({
                     <button
                       type="button"
                       onClick={() => removeWled(w.id)}
-                      className="rounded border border-line px-2 py-0.5 text-[10px] text-muted enabled:hover:text-rose-400"
+                      className="rounded-lg border border-line px-2 py-0.5 text-[10px] text-muted enabled:hover:text-warn-soft"
                     >
                       Удалить
                     </button>
@@ -672,8 +739,10 @@ export function RgbView({
           </div>
 
           {/* Список активных устройств */}
-          <div className="flex flex-col gap-1.5 rounded-xl border border-line bg-surface p-3">
-            <div className="font-medium text-ink">Устройства на холсте</div>
+          <div className="aw-widget flex flex-col gap-2 rounded-[18px] border border-line bg-surface p-3">
+            <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-faint">
+              Устройства на холсте
+            </div>
             {live.devices.length === 0 ? (
               <div className="text-[11px] text-faint">
                 Нет подключённых устройств. Запустите OpenRGB, добавьте WLED или включите
@@ -712,11 +781,20 @@ export function RgbView({
                             e.stopPropagation();
                             updatePlacement(dev.id, { enabled: !pl.enabled });
                           }}
-                          className={`rounded border px-2 py-0.5 text-[10px] ${
+                          className="rounded-lg border px-2 py-0.5 text-[10px] font-medium transition-colors"
+                          style={
                             pl.enabled
-                              ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-400"
-                              : "border-line bg-surface text-faint"
-                          }`}
+                              ? {
+                                  borderColor: "color-mix(in srgb, var(--color-signal) 45%, var(--color-line))",
+                                  background: "color-mix(in srgb, var(--color-signal) 14%, var(--color-raised))",
+                                  color: "var(--color-signal)",
+                                }
+                              : {
+                                  borderColor: "var(--color-line)",
+                                  background: "var(--color-surface)",
+                                  color: "var(--color-faint)",
+                                }
+                          }
                         >
                           {pl.enabled ? "Вкл" : "Выкл"}
                         </button>

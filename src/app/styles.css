@@ -1393,20 +1393,16 @@ html[data-theme="apple-widgets"] section[class*="rounded-[14px]"][class*="border
 html[data-theme="apple-widgets"] article[class*="rounded-[14px]"][class*="border"],
 html[data-theme="apple-widgets"] section[class*="bg-surface"][class*="border-line"] {
   border-radius: 18px;
-  border: 1px solid rgba(255, 255, 255, 0.085);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.032) 0%, rgba(255, 255, 255, 0) 36%), #0d0d10;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #0d0d10;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
 html[data-theme="apple-widgets"] .aw-widget {
   border-radius: 20px;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  background:
-    radial-gradient(120% 80% at 0% 0%, rgba(255, 255, 255, 0.038) 0%, transparent 56%),
-    #0c0c0f;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 8px 24px rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  background: #0b0b0e;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
 html[data-theme="apple-widgets"] .aw-subcard {

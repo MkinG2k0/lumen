@@ -148,7 +148,7 @@ export function Sparkline({
         </span>
       </div>
 
-      <div className="relative w-full overflow-hidden rounded-lg">
+      <div className="relative w-full rounded-lg">
         <svg
           viewBox={`0 0 ${width} ${height}`}
           preserveAspectRatio="none"
@@ -158,8 +158,7 @@ export function Sparkline({
         >
           <defs>
             <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={accent} stopOpacity="0.34" />
-              <stop offset="85%" stopColor={accent} stopOpacity="0.04" />
+              <stop offset="0%" stopColor={accent} stopOpacity="0.18" />
               <stop offset="100%" stopColor={accent} stopOpacity="0" />
             </linearGradient>
           </defs>
@@ -198,9 +197,17 @@ export function Sparkline({
             strokeLinejoin="round"
             vectorEffect="non-scaling-stroke"
           />
-          <circle cx={last.x} cy={last.y} r="3.2" fill={accent} />
-          <circle cx={last.x} cy={last.y} r="6" fill={accent} fillOpacity="0.22" />
         </svg>
+        <span
+          className="pointer-events-none absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-full"
+          style={{
+            left: `${(last.x / width) * 100}%`,
+            top: `${(last.y / height) * 100}%`,
+            background: accent,
+            boxShadow: `0 0 0 3px color-mix(in srgb, ${accent} 24%, transparent), 0 0 8px ${accent}`,
+          }}
+          aria-hidden="true"
+        />
       </div>
 
       <div className="mt-1 flex items-center justify-between font-mono text-[9.5px] uppercase tracking-[0.05em] text-faint">

@@ -174,17 +174,16 @@ pub(crate) fn list_windows(
 
 unsafe extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let found = unsafe { &mut *(lparam.0 as *mut Vec<HWND>) };
-    if found.len() < 2048
-        && unsafe { IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() }
-    {
+    if found.len() < 2048 && unsafe { IsWindowVisible(hwnd).as_bool() } {
         found.push(hwnd);
     }
     BOOL(1)
 }
 
-/// Как кнопка панели задач: видимое или свёрнутое окно, не служебное.
-pub(crate) fn task_window_flags(visible: bool, iconic: bool, tool: bool, appwindow: bool) -> bool {
-    (visible || iconic) && (!tool || appwindow)
+/// Как кнопка панели задач: видимое окно (включая свёрнутое на панель), не служебное.
+/// Окна, скрытые в трей (`!visible`, даже если `iconic`), на панель попадать не должны.
+pub(crate) fn task_window_flags(visible: bool, _iconic: bool, tool: bool, appwindow: bool) -> bool {
+    visible && (!tool || appwindow)
 }
 
 pub(crate) fn is_taskbar_style(
@@ -386,9 +385,10 @@ mod tests {
     }
 
     #[test]
-    fn minimized_app_stays_on_the_bar_and_a_tool_does_not() {
+    fn minimized_app_stays_on_the_bar_and_hidden_or_tool_does_not() {
         assert!(task_window_flags(true, false, false, false));
-        assert!(task_window_flags(false, true, false, false));
+        assert!(task_window_flags(true, true, false, false));
+        assert!(!task_window_flags(false, true, false, false));
         assert!(task_window_flags(true, false, true, true));
         assert!(!task_window_flags(true, false, true, false));
         assert!(!task_window_flags(false, false, false, false));
@@ -397,7 +397,8 @@ mod tests {
     #[test]
     fn taskbar_style_filters_tool_noactivate_and_owned_unless_appwindow() {
         assert!(is_taskbar_style(true, false, false, false, false, false));
-        assert!(is_taskbar_style(false, true, false, false, false, false));
+        assert!(is_taskbar_style(true, true, false, false, false, false));
+        assert!(!is_taskbar_style(false, true, false, false, false, false));
         assert!(!is_taskbar_style(false, false, false, false, false, false));
         assert!(!is_taskbar_style(true, false, true, false, false, false));
         assert!(!is_taskbar_style(true, false, false, false, true, false));

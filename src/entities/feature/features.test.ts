@@ -8,10 +8,13 @@ import {
   defaultInstalled,
   dependentsOf,
   effectiveFeatures,
+  featureEntry,
   integratesWith,
   isPublicSetting,
   modeAllowed,
   resolveInstalledFeatures,
+  visibleCatalog,
+  visibleFeatures,
 } from "./catalog";
 import {
   defaultNavOrder,
@@ -208,5 +211,33 @@ describe("features", () => {
       sanitizeNavHidden(["clipboard", "settings", "home", "store", "clipboard", "unknown", 123]),
     ).toEqual(["clipboard"]);
     expect(sanitizeNavHidden("not-an-array")).toEqual([]);
+  });
+
+  it("hides wip features in release builds while keeping them visible in dev", () => {
+    expect(featureEntry("climate")?.category).toBe("wip");
+    expect(featureEntry("ups")?.category).toBe("wip");
+
+    const devIds = visibleCatalog(true).map((entry) => entry.id);
+    const releaseIds = visibleCatalog(false).map((entry) => entry.id);
+    expect(devIds).toEqual(expect.arrayContaining(["climate", "ups"]));
+    expect(releaseIds).not.toContain("climate");
+    expect(releaseIds).not.toContain("ups");
+    expect(visibleFeatures(false).map((item) => item.id)).not.toContain("climate");
+    expect(visibleFeatures(false).map((item) => item.id)).not.toContain("ups");
+
+    const rawFeatures = { ...defaultFeatures(), climate: true, ups: true };
+    const installed = { ...defaultInstalled(), climate: true, ups: true };
+
+    const devEffective = effectiveFeatures(rawFeatures, installed, true);
+    expect(devEffective.climate).toBe(true);
+    expect(devEffective.ups).toBe(true);
+    expect(modeAllowed("climate", rawFeatures, true)).toBe(true);
+    expect(modeAllowed("ups", rawFeatures, true)).toBe(true);
+
+    const releaseEffective = effectiveFeatures(rawFeatures, installed, false);
+    expect(releaseEffective.climate).toBe(false);
+    expect(releaseEffective.ups).toBe(false);
+    expect(modeAllowed("climate", rawFeatures, false)).toBe(false);
+    expect(modeAllowed("ups", rawFeatures, false)).toBe(false);
   });
 });

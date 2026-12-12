@@ -1102,6 +1102,12 @@ pub struct WindowPrefs {
     /// Попап буфера прячется после вставки. Выкл — окно остаётся, можно вставить ещё.
     #[serde(default = "default_true")]
     pub clipboard_close_on_paste: bool,
+    /// Показывать иконку сохранения записи на диск на карточках буфера.
+    #[serde(default = "default_true")]
+    pub clipboard_show_save_button: bool,
+    /// Запомненная папка для сохранения записей буфера на диск. Пустая строка — спрашивать каждый раз.
+    #[serde(default)]
+    pub clipboard_save_dir: String,
     /// Новое устройство воспроизведения сразу становится выходом по умолчанию.
     #[serde(default = "default_true")]
     pub audio_follow_plug: bool,
@@ -1185,6 +1191,8 @@ impl Default for WindowPrefs {
             theme: default_theme(),
             clipboard_layout: default_clipboard_layout(),
             clipboard_close_on_paste: true,
+            clipboard_show_save_button: true,
+            clipboard_save_dir: String::new(),
             audio_follow_plug: true,
             audio_volume_osd: false,
             hotkeys: std::collections::HashMap::new(),
@@ -1212,7 +1220,9 @@ impl WindowPrefs {
     }
 
     pub fn is_active(&self, id: &str) -> bool {
-        self.is_installed(id) && self.features.on(id)
+        crate::core::catalog::available_in_current_build(id)
+            && self.is_installed(id)
+            && self.features.on(id)
     }
 
     /// Гарантирует два инварианта:

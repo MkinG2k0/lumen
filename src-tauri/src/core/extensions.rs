@@ -34,6 +34,9 @@ pub fn install(prefs: &mut WindowPrefs, id: &str) -> Result<Vec<String>, String>
     if !catalog::known(id) {
         return Err("Неизвестное расширение".into());
     }
+    if !catalog::available_in_current_build(id) {
+        return Err("Расширение доступно только в dev-режиме".into());
+    }
     let mut visited = HashSet::new();
     let mut installed = Vec::new();
     install_recursive(prefs, id, &mut visited, &mut installed)?;
@@ -73,6 +76,8 @@ pub fn read_setting(prefs: &WindowPrefs, ext_id: &str, key: &str) -> Option<Valu
         ("obsidian", "vaultPath") => Some(Value::String(prefs.obsidian_path.clone())),
         ("clipboard", "layout") => Some(Value::String(prefs.clipboard_layout.clone())),
         ("clipboard", "closeOnPaste") => Some(Value::Bool(prefs.clipboard_close_on_paste)),
+        ("clipboard", "showSaveButton") => Some(Value::Bool(prefs.clipboard_show_save_button)),
+        ("clipboard", "saveDir") => Some(Value::String(prefs.clipboard_save_dir.clone())),
         ("audio", "followPlug") => Some(Value::Bool(prefs.audio_follow_plug)),
         ("load", "colorApps") => Some(Value::Bool(prefs.load_color_apps)),
         ("ups", "showTemperature") => Some(Value::Bool(prefs.ups_show_temperature)),
@@ -129,6 +134,18 @@ pub fn write_setting(
                 .as_bool()
                 .ok_or_else(|| "Ожидалось boolean-значение".to_string())?;
             prefs.clipboard_close_on_paste = v;
+        }
+        ("clipboard", "showSaveButton") => {
+            let v = value
+                .as_bool()
+                .ok_or_else(|| "Ожидалось boolean-значение".to_string())?;
+            prefs.clipboard_show_save_button = v;
+        }
+        ("clipboard", "saveDir") => {
+            let v = value
+                .as_str()
+                .ok_or_else(|| "Ожидалась строка".to_string())?;
+            prefs.clipboard_save_dir = v.trim().to_string();
         }
         ("audio", "followPlug") => {
             let v = value

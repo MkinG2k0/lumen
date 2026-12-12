@@ -87,6 +87,29 @@ export async function applyClipboardCloseOnPaste(state: MainState, value: boolea
   }
 }
 
+export async function applyClipboardShowSaveButton(state: MainState, value: boolean) {
+  state.setClipboardShowSaveButton(value);
+  if (!desktop()) return;
+  try {
+    const next = await api.setClipboardShowSaveButton(value);
+    state.setClipboardShowSaveButton(next.clipboardShowSaveButton !== false);
+  } catch {
+    /* UI already updated */
+  }
+}
+
+export async function applyClipboardSaveDir(state: MainState, path: string | null) {
+  const normalized = path?.trim() ?? "";
+  if (!desktop()) {
+    state.setClipboardSaveDir(normalized);
+    return;
+  }
+  const next = await api.setClipboardSaveDir(normalized || null);
+  state.setClipboardSaveDir(
+    typeof next.clipboardSaveDir === "string" ? next.clipboardSaveDir : normalized,
+  );
+}
+
 export async function applyThemeChoice(state: MainState, value: UiTheme) {
   state.setTheme(value);
   applyTheme(value);
@@ -283,6 +306,12 @@ export async function applyExtensionSetting(
     state.setClipboardLayout(next.clipboardLayout);
   } else if (extId === "clipboard" && key === "closeOnPaste") {
     state.setClipboardCloseOnPaste(next.clipboardCloseOnPaste !== false);
+  } else if (extId === "clipboard" && key === "showSaveButton") {
+    state.setClipboardShowSaveButton(next.clipboardShowSaveButton !== false);
+  } else if (extId === "clipboard" && key === "saveDir") {
+    state.setClipboardSaveDir(
+      typeof next.clipboardSaveDir === "string" ? next.clipboardSaveDir : String(value ?? ""),
+    );
   } else if (extId === "audio" && key === "followPlug") {
     state.setAudioFollowPlug(next.audioFollowPlug !== false);
   } else if (extId === "load" && key === "colorApps") {

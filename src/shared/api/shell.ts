@@ -79,6 +79,10 @@ export const shellApi = {
     call<WindowPrefs>("set_clipboard_layout", { value }),
   setClipboardCloseOnPaste: (value: boolean) =>
     call<WindowPrefs>("set_clipboard_close_on_paste", { value }),
+  setClipboardShowSaveButton: (value: boolean) =>
+    call<WindowPrefs>("set_clipboard_show_save_button", { value }),
+  setClipboardSaveDir: (value: string | null) =>
+    call<WindowPrefs>("set_clipboard_save_dir", { value }),
   setWindowSize: (width: number, height: number) =>
     call<WindowPrefs>("set_window_size", { width, height }),
   setWindowPlacement: (position: WindowPosition, monitor: WindowMonitor, margin: number) =>

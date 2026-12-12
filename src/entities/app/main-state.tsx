@@ -62,6 +62,10 @@ export type MainState = {
   setClipboardLayout: Dispatch<SetStateAction<ClipboardLayout>>;
   clipboardCloseOnPaste: boolean;
   setClipboardCloseOnPaste: Dispatch<SetStateAction<boolean>>;
+  clipboardShowSaveButton: boolean;
+  setClipboardShowSaveButton: Dispatch<SetStateAction<boolean>>;
+  clipboardSaveDir: string;
+  setClipboardSaveDir: Dispatch<SetStateAction<string>>;
   audioFollowPlug: boolean;
   setAudioFollowPlug: Dispatch<SetStateAction<boolean>>;
   audioVolumeOsd: boolean;

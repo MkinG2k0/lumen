@@ -99,6 +99,8 @@ export function useAppPrefs(
   const [navHidden, setNavHidden] = useState<Mode[]>(readNavHidden);
   const [clipboardLayout, setClipboardLayout] = useState<ClipboardLayout>(defaultClipboardLayout);
   const [clipboardCloseOnPaste, setClipboardCloseOnPaste] = useState(true);
+  const [clipboardShowSaveButton, setClipboardShowSaveButton] = useState(true);
+  const [clipboardSaveDir, setClipboardSaveDir] = useState("");
   const [audioFollowPlug, setAudioFollowPlug] = useState(true);
   const [audioVolumeOsd, setAudioVolumeOsd] = useState(false);
   const [autostart, setAutostart] = useState(false);
@@ -203,6 +205,8 @@ export function useAppPrefs(
         setClipboardLayout(prefs.clipboardLayout);
       }
       setClipboardCloseOnPaste(prefs.clipboardCloseOnPaste !== false);
+      setClipboardShowSaveButton(prefs.clipboardShowSaveButton !== false);
+      if (typeof prefs.clipboardSaveDir === "string") setClipboardSaveDir(prefs.clipboardSaveDir);
       setAudioFollowPlug(prefs.audioFollowPlug !== false);
       setAudioVolumeOsd(prefs.audioVolumeOsd === true);
       if (prefs.hotkeys && typeof prefs.hotkeys === "object") {
@@ -230,6 +234,8 @@ export function useAppPrefs(
           if (typeof prefs.clipboardLayout === "string" && isClipboardLayout(prefs.clipboardLayout)) {
             setClipboardLayout(prefs.clipboardLayout);
           }
+          setClipboardShowSaveButton(prefs.clipboardShowSaveButton !== false);
+          if (typeof prefs.clipboardSaveDir === "string") setClipboardSaveDir(prefs.clipboardSaveDir);
         })
         .catch(() => undefined);
     };
@@ -298,6 +304,10 @@ export function useAppPrefs(
     setClipboardLayout,
     clipboardCloseOnPaste,
     setClipboardCloseOnPaste,
+    clipboardShowSaveButton,
+    setClipboardShowSaveButton,
+    clipboardSaveDir,
+    setClipboardSaveDir,
     audioFollowPlug,
     setAudioFollowPlug,
     audioVolumeOsd,

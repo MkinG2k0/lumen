@@ -149,6 +149,12 @@ export const featuresApi = {
   pinClip: (id: string) => call<Clip[]>("clipboard_pin", { id }),
   removeClip: (id: string) => call<Clip[]>("clipboard_remove", { id }),
   clearClips: () => call<Clip[]>("clipboard_clear"),
+  clipboardPickDir: () =>
+    desktop() ? call<string | null>("clipboard_pick_dir") : Promise.resolve(null),
+  clipboardSaveToDisk: (id: string, dir: string) =>
+    desktop()
+      ? call<string>("clipboard_save_to_disk", { id, dir })
+      : Promise.resolve(`${dir}\\clip-${id}.txt`),
   writeText: (text: string) =>
     desktop() ? call<void>("clipboard_write", { text }) : navigator.clipboard.writeText(text),
   notes: () => (desktop() ? call<Note[]>("notes_list") : Promise.resolve(sampleNotes)),

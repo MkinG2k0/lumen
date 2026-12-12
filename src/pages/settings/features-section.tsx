@@ -2,13 +2,15 @@ import { useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 
 import { applyFeature, useMainState } from "@entities/app";
-import { featureEntry, FEATURES, isHideableNavMode, modeAllowed } from "@entities/feature";
+import { featureEntry, isHideableNavMode, modeAllowed, visibleFeatures } from "@entities/feature";
 import { featureHotkeys } from "@shared/lib/hotkeys";
 import { isMode, type FeatureId } from "@shared/model/types";
 import { ExpandIcon, FeatureIcon, OpenIcon, SettingsIcon, StoreIcon } from "@shared/ui";
 import { tabPath } from "@app/paths";
 import { rowButtonClass, settingsCardClass, statusBadgeClass } from "./controls";
 import { FeatureSettingsHost } from "./feature-settings-modal";
+
+const VISIBLE_FEATURES = visibleFeatures();
 
 export function FeaturesSection({
   run,
@@ -21,7 +23,7 @@ export function FeaturesSection({
   const [featuresOpen, setFeaturesOpen] = useState(false);
   const [featureSettings, setFeatureSettings] = useState<FeatureId | null>(null);
 
-  const installedList = FEATURES.filter((feature) => state.installedFeatures[feature.id]);
+  const installedList = VISIBLE_FEATURES.filter((feature) => state.installedFeatures[feature.id]);
 
   return (
     <section className={`${settingsCardClass} !p-1.5`}>
@@ -39,7 +41,7 @@ export function FeaturesSection({
         <span className="text-[13px] tracking-tight text-ink">Фичи</span>
         <span className="flex shrink-0 items-center gap-2">
           <span className="text-[11px] text-faint">
-            {installedList.length} / {FEATURES.length}
+            {installedList.length} / {VISIBLE_FEATURES.length}
           </span>
           <ExpandIcon open={featuresOpen} />
         </span>

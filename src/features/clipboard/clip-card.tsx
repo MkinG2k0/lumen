@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from
 import { ExtensionSlot } from "@entities/extension";
 import { ago } from "@shared/lib/format";
 import type { Clip, ClipboardLayout } from "@shared/model/types";
-import { ExpandIcon, PinIcon, TrashIcon } from "@shared/ui";
+import { ExpandIcon, PinIcon, SaveIcon, TrashIcon } from "@shared/ui";
 
 const iconButtonClass =
   "inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted outline-none focus-visible:outline-none hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink";
@@ -16,6 +16,8 @@ export function ClipCard({
   onToggle,
   onPin,
   onRemove,
+  onSave,
+  showSave = true,
   onToast,
   popup = false,
 }: {
@@ -26,6 +28,8 @@ export function ClipCard({
   onToggle: () => void;
   onPin: () => void;
   onRemove: () => void;
+  onSave?: () => void;
+  showSave?: boolean;
   onToast: (text: string) => void;
   popup?: boolean;
 }) {
@@ -134,6 +138,20 @@ export function ClipCard({
             </button>
           )}
           <ExtensionSlot name="clipboard.item.actions" payload={{ clip, onToast }} />
+          {showSave && onSave && (
+            <button
+              type="button"
+              className={iconButtonClass}
+              title="Сохранить на диск"
+              aria-label="Сохранить на диск"
+              onClick={(event) => {
+                stop(event);
+                onSave();
+              }}
+            >
+              <SaveIcon />
+            </button>
+          )}
           <button
             type="button"
             className={iconButtonClass}

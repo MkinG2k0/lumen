@@ -92,6 +92,18 @@ pub fn known(id: &str) -> bool {
     entry(id).is_some()
 }
 
+pub fn is_dev_only_category(category: &str) -> bool {
+    category == "wip"
+}
+
+pub fn is_available_in_build(entry: &FeatureEntry, is_dev: bool) -> bool {
+    is_dev || !is_dev_only_category(&entry.category)
+}
+
+pub fn available_in_current_build(id: &str) -> bool {
+    entry(id).is_some_and(|entry| is_available_in_build(entry, cfg!(debug_assertions)))
+}
+
 pub fn default_on(id: &str) -> bool {
     entry(id).is_some_and(|entry| entry.default)
 }
@@ -157,7 +169,7 @@ pub fn mode_allowed(mode: &str, features: &Features) -> bool {
     }
     let owners: Vec<_> = entries()
         .iter()
-        .filter(|entry| entry.mode == mode)
+        .filter(|entry| entry.mode == mode && is_available_in_build(entry, cfg!(debug_assertions)))
         .collect();
     if owners.is_empty() {
         return false;
@@ -171,6 +183,9 @@ pub fn enabled(app: &tauri::AppHandle, id: &str) -> bool {
 }
 
 pub fn require(state: &AppState, id: &str) -> Result<(), String> {
+    if !available_in_current_build(id) {
+        return Err("Фича доступна только в dev-режиме".into());
+    }
     let prefs = guard(&state.prefs);
     if !prefs.is_installed(id) {
         return Err("Расширение не установлено".into());
@@ -185,8 +200,8 @@ pub fn require(state: &AppState, id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        can_uninstall, default_installed, entries, hotkey, is_public_setting, known, mode_allowed,
-        startup_priority,
+        can_uninstall, default_installed, entries, entry, hotkey, is_available_in_build,
+        is_public_setting, known, mode_allowed, startup_priority,
     };
     use crate::core::models::Features;
 
@@ -242,5 +257,20 @@ mod tests {
         assert_eq!(startup_priority("devices"), 1);
         assert!(startup_priority("devices") < startup_priority("clipboard"));
         assert!(startup_priority("devices") < startup_priority("unknown"));
+    }
+
+    #[test]
+    fn wip_features_are_available_only_in_dev_builds() {
+        let climate = entry("climate").expect("climate");
+        let ups = entry("ups").expect("ups");
+        let clipboard = entry("clipboard").expect("clipboard");
+
+        assert_eq!(climate.category, "wip");
+        assert_eq!(ups.category, "wip");
+        assert!(is_available_in_build(climate, true));
+        assert!(is_available_in_build(ups, true));
+        assert!(!is_available_in_build(climate, false));
+        assert!(!is_available_in_build(ups, false));
+        assert!(is_available_in_build(clipboard, false));
     }
 }

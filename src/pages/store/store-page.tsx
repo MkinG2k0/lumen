@@ -9,11 +9,11 @@ import {
   useMainState,
 } from "@entities/app";
 import {
-  CATALOG,
   FEATURE_CATEGORY_LABELS,
   dependentsOf,
   integratesWith,
   isHideableNavMode,
+  visibleCatalog,
   type FeatureCategory,
   type FeatureEntry,
 } from "@entities/feature";
@@ -37,7 +37,8 @@ const TIER_FILTERS: { id: TierFilter; label: string }[] = [
   { id: "installed", label: "Установлено" },
 ];
 
-const CATEGORIES = Array.from(new Set(CATALOG.map((entry) => entry.category)));
+const VISIBLE_CATALOG = visibleCatalog();
+const CATEGORIES = Array.from(new Set(VISIBLE_CATALOG.map((entry) => entry.category)));
 
 export function StorePage() {
   const state = useMainState();
@@ -49,13 +50,13 @@ export function StorePage() {
   const [error, setError] = useState("");
 
   const installedCount = useMemo(
-    () => CATALOG.filter((entry) => state.installedFeatures[entry.id]).length,
+    () => VISIBLE_CATALOG.filter((entry) => state.installedFeatures[entry.id]).length,
     [state.installedFeatures],
   );
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return CATALOG.filter((entry) => {
+    return VISIBLE_CATALOG.filter((entry) => {
       const installed = Boolean(state.installedFeatures[entry.id]);
       if (tierFilter === "store" && entry.tier !== "store") return false;
       if (tierFilter === "default" && entry.tier !== "default") return false;
@@ -96,7 +97,7 @@ export function StorePage() {
               Магазин расширений
             </h1>
             <p className="m-0 mt-0.5 text-[11px] text-muted">
-              Установлено {installedCount} из {CATALOG.length} · базовый пакет всегда под рукой,
+              Установлено {installedCount} из {VISIBLE_CATALOG.length} · базовый пакет всегда под рукой,
               остальное доустанавливается по необходимости.
             </p>
           </div>

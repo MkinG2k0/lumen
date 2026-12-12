@@ -9,11 +9,27 @@ import { ClipboardView } from "./view";
 type Props = {
   popup?: boolean;
   layout: ClipboardLayout;
+  showSaveButton?: boolean;
+  saveDir?: string;
+  onRememberSaveDir?: (dir: string) => void | Promise<void>;
   onHide?: () => void;
 };
 
-export function ClipboardScreen({ popup = false, layout, onHide }: Props) {
+function savedFileName(path: string): string {
+  const parts = path.split(/[/\\]/);
+  return parts[parts.length - 1] || path;
+}
+
+export function ClipboardScreen({
+  popup = false,
+  layout,
+  showSaveButton = true,
+  saveDir = "",
+  onRememberSaveDir,
+  onHide,
+}: Props) {
   const [clips, setClips] = useState<Clip[]>([]);
+  const [pendingSaveDir, setPendingSaveDir] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -44,12 +60,46 @@ export function ClipboardScreen({ popup = false, layout, onHide }: Props) {
     };
   }, [popup]);
 
+  const handleSave = async (id: string) => {
+    const remembered = saveDir.trim();
+    if (remembered) {
+      try {
+        const savedPath = await api.clipboardSaveToDisk(id, remembered);
+        notify.info(`Сохранено: ${savedFileName(savedPath)}`, undefined, { source: "Буфер" });
+      } catch (reason: unknown) {
+        notify.fromError(reason, "Не удалось сохранить", { source: "Буфер" });
+      }
+      return;
+    }
+    try {
+      const picked = await api.clipboardPickDir();
+      if (!picked) return;
+      const savedPath = await api.clipboardSaveToDisk(id, picked);
+      notify.info(`Сохранено: ${savedFileName(savedPath)}`, undefined, { source: "Буфер" });
+      setPendingSaveDir(picked);
+    } catch (reason: unknown) {
+      notify.fromError(reason, "Не удалось сохранить", { source: "Буфер" });
+    }
+  };
+
   return (
     <ClipboardView
       popup={popup}
       layout={layout}
+      showSaveButton={showSaveButton}
+      pendingSaveDir={pendingSaveDir}
       clips={clips}
       onHide={onHide}
+      onSave={(id) => void handleSave(id)}
+      onConfirmRememberDir={() => {
+        const dir = pendingSaveDir;
+        setPendingSaveDir(null);
+        if (!dir || !onRememberSaveDir) return;
+        void Promise.resolve(onRememberSaveDir(dir)).catch((reason: unknown) => {
+          notify.fromError(reason, "Не удалось запомнить путь", { source: "Буфер" });
+        });
+      }}
+      onDismissRememberDir={() => setPendingSaveDir(null)}
       onCopy={(id) => {
         const action = popup ? api.pasteClip(id) : api.copyClip(id);
         void action.catch((reason: unknown) => {

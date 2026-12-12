@@ -990,15 +990,15 @@ fn clear_stale_state(
     }
     if keys.lwin == WinState::Up
         && keys.rwin == WinState::Up
-        && keys.consumed_vk == Some(vk)
-        && !current_vk_down
+        && keys.consumed_vk.is_some_and(|prev| prev != vk || !current_vk_down)
     {
         keys.consumed_vk = None;
     }
     if keys.inj_lwin == WinState::Up
         && keys.inj_rwin == WinState::Up
-        && keys.inj_consumed_vk == Some(vk)
-        && !current_vk_down
+        && keys
+            .inj_consumed_vk
+            .is_some_and(|prev| prev != vk || !current_vk_down)
     {
         keys.inj_consumed_vk = None;
     }

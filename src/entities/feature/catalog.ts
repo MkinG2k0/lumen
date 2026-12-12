@@ -46,7 +46,29 @@ export const FEATURE_CATEGORY_LABELS: Record<FeatureCategory, string> = {
   ai: "ИИ",
   hardware: "Устройства",
   dev: "Разработка",
+  wip: "В разработке",
 };
+
+export function isDevOnlyCategory(category: FeatureCategory): boolean {
+  return category === "wip";
+}
+
+export function isFeatureVisible(
+  entry: Pick<FeatureEntry, "category">,
+  isDev: boolean = import.meta.env.DEV,
+): boolean {
+  return isDev || !isDevOnlyCategory(entry.category);
+}
+
+export function visibleCatalog(isDev: boolean = import.meta.env.DEV): FeatureEntry[] {
+  return CATALOG.filter((entry) => isFeatureVisible(entry, isDev));
+}
+
+export function visibleFeatures(
+  isDev: boolean = import.meta.env.DEV,
+): { id: FeatureId; label: string }[] {
+  return visibleCatalog(isDev).map((entry) => ({ id: entry.id, label: entry.label }));
+}
 
 export function featureEntry(id: FeatureId): FeatureEntry | undefined {
   return CATALOG.find((entry) => entry.id === id);
@@ -88,10 +110,15 @@ export function resolveInstalledFeatures(
   return base;
 }
 
-export function effectiveFeatures(features: Features, installed: Features): Features {
+export function effectiveFeatures(
+  features: Features,
+  installed: Features,
+  isDev: boolean = import.meta.env.DEV,
+): Features {
   const next = {} as Features;
   for (const entry of CATALOG) {
-    next[entry.id] = Boolean(installed[entry.id] && features[entry.id]);
+    next[entry.id] =
+      isFeatureVisible(entry, isDev) && Boolean(installed[entry.id] && features[entry.id]);
   }
   return next;
 }
@@ -100,7 +127,10 @@ export function dependentsOf(id: FeatureId): FeatureEntry[] {
   return CATALOG.filter((entry) => entry.requires.includes(id));
 }
 
-export function integratesWith(id: FeatureId): FeatureEntry[] {
+export function integratesWith(
+  id: FeatureId,
+  isDev: boolean = import.meta.env.DEV,
+): FeatureEntry[] {
   const entry = featureEntry(id);
   if (!entry) return [];
   const related = new Set<FeatureId>(entry.optionalRequires);
@@ -109,7 +139,9 @@ export function integratesWith(id: FeatureId): FeatureEntry[] {
       related.add(candidate.id);
     }
   }
-  return CATALOG.filter((candidate) => related.has(candidate.id));
+  return CATALOG.filter(
+    (candidate) => related.has(candidate.id) && isFeatureVisible(candidate, isDev),
+  );
 }
 
 export function isPublicSetting(extId: FeatureId, key: string): boolean {
@@ -118,9 +150,13 @@ export function isPublicSetting(extId: FeatureId, key: string): boolean {
 
 const SHELL_MODES = new Set(["home", "store", "settings"]);
 
-export function modeAllowed(mode: string, features: Features): boolean {
+export function modeAllowed(
+  mode: string,
+  features: Features,
+  isDev: boolean = import.meta.env.DEV,
+): boolean {
   if (SHELL_MODES.has(mode)) return true;
-  const owners = CATALOG.filter((entry) => entry.mode === mode);
+  const owners = CATALOG.filter((entry) => entry.mode === mode && isFeatureVisible(entry, isDev));
   if (owners.length === 0) return false;
   return owners.some((entry) => features[entry.id]);
 }

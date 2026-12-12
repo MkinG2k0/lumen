@@ -22,8 +22,8 @@ export function DevicesView({
   if (devices.length === 0) {
     return (
       <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
-        <section className="rounded-[14px] border border-line bg-[color-mix(in_srgb,var(--color-void)_70%,var(--color-surface))] p-3">
-          <p className="m-0 mb-1.5 text-[13px] text-ink">Устройств с зарядом не видно</p>
+        <section className="aw-widget rounded-[18px] border border-line bg-surface p-3.5">
+          <p className="m-0 mb-1.5 text-[13px] font-medium text-ink">Устройств с зарядом не видно</p>
           <p className="m-0 text-[12px] leading-[1.55] text-faint">
             Подключи беспроводную мышь, гарнитуру Logitech или AirPods. Для мышей и гарнитур
             читается HID++/Centurion, для AirPods — BLE-реклама (L / R / кейс).
@@ -69,15 +69,17 @@ function DeviceRow({
   const low = !offline && (device.source === "low" || (percent != null && percent <= 15));
   const tone = offline ? "offline" : low ? "low" : percent != null && percent <= 30 ? "mid" : "ok";
 
+  const kindAccent = deviceKindAccent(device.kind);
+
   return (
     <section
       className={[
-        "animate-[device-in_280ms_cubic-bezier(0.16,1,0.3,1)_both] rounded-[14px] border px-3 pt-3 pb-[11px]",
-        onSelect ? "cursor-pointer" : "",
+        "aw-widget animate-[device-in_280ms_cubic-bezier(0.16,1,0.3,1)_both] rounded-[18px] border px-3.5 pt-3 pb-3",
+        onSelect ? "cursor-pointer transition-[border-color] hover:border-[color-mix(in_srgb,var(--color-ink)_18%,var(--color-line))]" : "",
         offline
           ? "bg-[color-mix(in_srgb,var(--color-void)_70%,var(--color-surface))]"
-          : "bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)]",
-        low ? "border-[color-mix(in_srgb,var(--color-warn)_28%,transparent)]" : "border-line",
+          : "bg-surface",
+        low ? "border-[color-mix(in_srgb,var(--color-warn)_35%,transparent)]" : "border-line",
       ]
         .filter(Boolean)
         .join(" ")}
@@ -85,28 +87,66 @@ function DeviceRow({
       onClick={() => onSelect?.(device.id)}
     >
       <div className="flex items-start gap-2.5">
-        <div className={["inline-flex size-[34px] shrink-0 items-center justify-center rounded-[10px] border bg-gradient-to-b from-soft-btn to-glyph shadow-[inset_0_1px_0_var(--color-sheen)]", tone === "low" ? "border-[color-mix(in_srgb,var(--color-warn)_35%,transparent)] text-warn-soft" : tone === "mid" ? "border-glyph-edge text-mid" : tone === "offline" ? "border-glyph-edge text-faint opacity-[0.85]" : "border-glyph-edge text-muted"].join(" ")} aria-hidden="true">
+        <div
+          className={[
+            "aw-subcard inline-flex size-[36px] shrink-0 items-center justify-center rounded-xl border bg-raised",
+            tone === "low"
+              ? "border-[color-mix(in_srgb,var(--color-warn)_35%,transparent)] text-warn-soft"
+              : tone === "mid"
+                ? "border-line text-mid"
+                : tone === "offline"
+                  ? "border-line text-faint opacity-[0.8]"
+                  : "border-line",
+          ].join(" ")}
+          style={tone === "ok" ? { color: kindAccent } : undefined}
+          aria-hidden="true"
+        >
           <KindIcon kind={device.kind} />
         </div>
         <div className="min-w-0 flex-1">
-          <p className="m-0 text-[13.5px] leading-[1.25] font-[520] tracking-[-0.01em] text-ink truncate">{device.name}</p>
-          <p className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] leading-[1.3] text-faint">
-            <span>{kindLabel(device.kind)}</span>
-            {device.charging && <span className="inline-flex items-center rounded-full bg-[color-mix(in_srgb,var(--color-signal)_14%,transparent)] px-[7px] py-px text-[10px] tracking-[0.01em] text-signal">зарядка</span>}
-            {offline ? (
-              <span className="inline-flex items-center rounded-full bg-[var(--color-hover)] px-[7px] py-px text-[10px] tracking-[0.01em] text-muted">отключено</span>
-            ) : (
-              <span className="text-faint">{sourceLabel(device.source)}</span>
+          <div className="flex items-center gap-1.5">
+            <p className="m-0 truncate text-[13.5px] leading-[1.25] font-medium tracking-[-0.01em] text-ink">
+              {device.name}
+            </p>
+            {onSelect ? (
+              <span className="shrink-0 font-mono text-[11px] text-faint" aria-hidden="true">
+                ›
+              </span>
+            ) : null}
+          </div>
+          <p className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px] leading-[1.3] text-faint">
+            <span className="font-semibold uppercase tracking-[0.05em]">{kindLabel(device.kind)}</span>
+            {device.charging && (
+              <span
+                className="inline-flex items-center rounded-full px-2 py-px font-mono text-[9.5px] font-semibold uppercase"
+                style={{
+                  color: "var(--color-signal)",
+                  background: "color-mix(in srgb, var(--color-signal) 14%, transparent)",
+                }}
+              >
+                зарядка
+              </span>
             )}
-            {low && <span className="inline-flex items-center rounded-full bg-[color-mix(in_srgb,var(--color-warn)_12%,transparent)] px-[7px] py-px text-[10px] tracking-[0.01em] text-warn-soft">низкий заряд</span>}
+            {offline ? (
+              <span className="inline-flex items-center rounded-full bg-[var(--color-hover)] px-2 py-px text-[10px] text-muted">
+                отключено
+              </span>
+            ) : (
+              <span className="text-faint">· {sourceLabel(device.source)}</span>
+            )}
+            {low && (
+              <span className="inline-flex items-center rounded-full bg-[color-mix(in_srgb,var(--color-warn)_14%,transparent)] px-2 py-px font-mono text-[9.5px] font-semibold uppercase text-warn-soft">
+                низкий заряд
+              </span>
+            )}
           </p>
         </div>
         <div className="flex min-h-7 shrink-0 items-start gap-0.5">
           {!parts && (
             <div className="flex min-w-[3.1rem] flex-col items-end gap-1">
-              <p className={["m-0 text-right font-mono text-[22px] font-[420] leading-none tracking-[-0.04em] tabular-nums", tone === "low" ? "text-warn" : tone === "mid" ? "text-mid" : tone === "offline" ? "text-muted" : "text-ink"].join(" ")}>
+              <p className={["m-0 text-right font-mono text-[22px] font-semibold leading-none tracking-[-0.04em] tabular-nums", tone === "low" ? "text-warn" : tone === "mid" ? "text-mid" : tone === "offline" ? "text-muted" : "text-ink"].join(" ")}>
                 {percent == null ? "—" : percent}
-                {percent != null && <span className="ml-[0.5em] text-[11px] font-[450] tracking-normal text-faint">%</span>}
+                {percent != null && <span className="ml-0.5 text-[11px] font-medium tracking-normal text-faint">%</span>}
               </p>
               <ForecastNote text={caption} />
             </div>
@@ -131,7 +171,7 @@ function DeviceRow({
       </div>
 
       {parts ? (
-        <div className="mt-[11px] flex flex-col gap-1.5">
+        <div className="mt-3 flex flex-col gap-1.5">
           <div className="grid grid-cols-3 gap-2">
           {parts.map((part) => {
             const partTone =
@@ -142,22 +182,21 @@ function DeviceRow({
                   : part.percent <= 30
                     ? "mid"
                     : "ok";
+            const fill = meterFill(part.percent, offline, kindAccent);
             return (
-              <div key={part.label} className="min-w-0">
-                <div className="mb-[5px] flex items-baseline justify-between gap-1">
-                  <span className="text-[10px] tracking-[0.02em] text-faint uppercase">{part.label}</span>
-                  <span className={["font-mono text-[11px] tabular-nums", partTone === "low" ? "text-warn" : partTone === "mid" ? "text-mid" : partTone === "offline" ? "text-muted" : "text-ink"].join(" ")}>
-                    {part.percent == null ? "—" : `${part.percent}\u00a0%`}
+              <div key={part.label} className="aw-subcard min-w-0 rounded-xl border border-line/70 bg-raised px-2.5 py-2">
+                <div className="mb-1.5 flex items-baseline justify-between gap-1">
+                  <span className="text-[10px] font-semibold tracking-[0.06em] text-faint uppercase">{part.label}</span>
+                  <span className={["font-mono text-[11.5px] font-semibold tabular-nums", partTone === "low" ? "text-warn" : partTone === "mid" ? "text-mid" : partTone === "offline" ? "text-muted" : "text-ink"].join(" ")}>
+                    {part.percent == null ? "—" : `${part.percent}%`}
                   </span>
                 </div>
-                <div className="meter">
-                  <i
+                <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ background: "var(--aw-track)" }}>
+                  <div
+                    className="h-full rounded-full transition-[width] duration-200"
                     style={{
-                      width:
-                        part.percent == null
-                          ? "0%"
-                          : `max(6px, ${part.percent}%)`,
-                      background: meterFill(part.percent, offline),
+                      width: part.percent == null ? "0%" : `max(6px, ${part.percent}%)`,
+                      background: fill,
                     }}
                   />
                 </div>
@@ -169,11 +208,12 @@ function DeviceRow({
         </div>
       ) : (
         percent != null && (
-          <div className="meter mt-[11px]">
-            <i
+          <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full" style={{ background: "var(--aw-track)" }}>
+            <div
+              className="h-full rounded-full transition-[width] duration-200"
               style={{
                 width: `max(6px, ${percent}%)`,
-                background: meterFill(percent, offline),
+                background: meterFill(percent, offline, kindAccent),
               }}
             />
           </div>
@@ -304,11 +344,27 @@ function sourceLabel(source: string) {
   return "Bluetooth";
 }
 
-function meterFill(percent: number | null, offline: boolean) {
+function deviceKindAccent(kind: string): string {
+  switch (kind) {
+    case "earbuds":
+    case "headset":
+      return "var(--color-signal-2)";
+    case "keyboard":
+    case "gamepad":
+      return "var(--color-signal-3)";
+    case "ups":
+      return "var(--color-signal-5)";
+    case "mouse":
+    default:
+      return "var(--color-signal)";
+  }
+}
+
+function meterFill(percent: number | null, offline: boolean, accent: string) {
   if (offline || percent == null) {
     return "color-mix(in srgb, var(--color-faint) 55%, var(--color-meter))";
   }
   if (percent <= 15) return "var(--color-warn)";
   if (percent <= 30) return "var(--color-mid)";
-  return "linear-gradient(90deg, color-mix(in srgb, var(--color-meter-fill) 72%, var(--color-muted)), var(--color-meter-fill))";
+  return accent;
 }

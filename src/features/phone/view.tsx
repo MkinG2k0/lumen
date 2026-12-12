@@ -74,16 +74,6 @@ function bufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
-function batteryFill(percent: number, charging: boolean, connected: boolean): string {
-  if (!connected) {
-    return "color-mix(in srgb, var(--color-faint) 55%, var(--color-meter))";
-  }
-  if (charging) return "#3c9a62";
-  if (percent <= 15) return "var(--color-warn)";
-  if (percent <= 30) return "var(--color-mid)";
-  return "linear-gradient(90deg, color-mix(in srgb, var(--color-meter-fill) 72%, var(--color-muted)), var(--color-meter-fill))";
-}
-
 function signalQuality(bars: number, enabled: boolean): string {
   if (!enabled || bars <= 0) return "нет сигнала";
   if (bars >= 4) return "отличный сигнал";
@@ -539,16 +529,21 @@ export function PhoneView() {
     }
   };
 
-  const cardSurface =
-    "rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3";
+  const cardSurface = "aw-widget rounded-[18px] border border-line bg-surface p-3";
   const busy = busyAction !== null;
 
   const renderPcFilesSection = () => (
     <section className={cardSurface}>
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="text-[11px] text-faint">Данные на ПК</span>
-          <span className="inline-flex items-center rounded-full bg-[color-mix(in_srgb,var(--color-signal)_14%,transparent)] px-[7px] py-px font-mono text-[10px] text-signal tabular-nums">
+          <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-faint">Данные на ПК</span>
+          <span
+            className="inline-flex items-center rounded-full px-2 py-px font-mono text-[10px] font-semibold tabular-nums"
+            style={{
+              color: "var(--color-signal-2)",
+              background: "color-mix(in srgb, var(--color-signal-2) 14%, transparent)",
+            }}
+          >
             {pcFiles.length}
           </span>
         </div>
@@ -580,7 +575,7 @@ export function PhoneView() {
           {pcFiles.map((file) => (
             <div
               key={file.path}
-              className="flex items-center justify-between gap-2 rounded-xl border border-line bg-panel px-2.5 py-1.5"
+              className="aw-subcard flex items-center justify-between gap-2 rounded-xl border border-line/70 bg-raised px-2.5 py-1.5"
             >
               <div className="flex min-w-0 items-center gap-2">
                 <span className="shrink-0 rounded-md border border-line bg-surface px-1.5 py-0.5 text-[9.5px] font-[500] text-signal">
@@ -730,78 +725,75 @@ export function PhoneView() {
 
   return (
     <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
-      {/* 1. Карточка устройства, батареи и 4 быстрых действий */}
+      {/* 1. Главный виджет телефона: кольцо заряда, статус и 3 кнопки управления */}
       <section className={cardSurface}>
-        <div className="flex items-start justify-between gap-2.5">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <div
-              className={[
-                "inline-flex size-9 shrink-0 items-center justify-center rounded-[10px] border bg-gradient-to-b from-soft-btn to-glyph shadow-[inset_0_1px_0_var(--color-sheen)]",
-                lowBattery
-                  ? "border-[color-mix(in_srgb,var(--color-warn)_35%,transparent)] text-warn-soft"
-                  : "border-glyph-edge text-ink",
-              ].join(" ")}
-              aria-hidden="true"
-            >
-              <PhoneGlyph />
-            </div>
-            <div className="min-w-0">
-              <p className="m-0 truncate text-[14.5px] leading-[1.2] font-[560] tracking-[-0.02em] text-ink">
+        <div className="flex items-center gap-3.5">
+          <BatteryRing
+            percent={live.batteryPercent}
+            charging={live.charging}
+            accent={
+              live.charging
+                ? "var(--color-signal)"
+                : lowBattery
+                  ? "var(--color-warn)"
+                  : midBattery
+                    ? "var(--color-mid)"
+                    : "var(--color-signal-2)"
+            }
+          />
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-2">
+              <p className="m-0 truncate text-[15px] leading-tight font-semibold tracking-[-0.02em] text-ink">
                 {live.deviceName}
               </p>
-              <p className="m-0 mt-1 truncate text-[11.5px] text-muted">
-                Android {live.androidVersion} · {compInfo.host === "127.0.0.1" ? "USB" : "Wi-Fi LAN"}{" "}
-                · {live.latencyMs} мс
-              </p>
-            </div>
-          </div>
-
-          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line bg-panel px-2.5 py-1 text-[11px] font-[500] text-ink">
-            <span className="size-2 shrink-0 rounded-full bg-[#3c9a62]" aria-hidden="true" />
-            Подключён
-          </span>
-        </div>
-
-        <div className="mt-3">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <div className="flex flex-wrap items-baseline gap-2">
-              <span
-                className={`font-mono text-[24px] leading-none font-[460] tracking-[-0.04em] tabular-nums ${batteryToneClass}`}
-              >
-                {live.batteryPercent}
-                <span className="ml-[0.35em] text-[12px] font-[450] tracking-normal text-faint">
-                  %
-                </span>
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line bg-raised px-2 py-0.5 font-mono text-[9.5px] font-medium text-muted">
+                <i
+                  className="size-1.5 rounded-full"
+                  style={{
+                    background: "var(--color-signal)",
+                    boxShadow: "0 0 6px var(--color-signal)",
+                  }}
+                  aria-hidden="true"
+                />
+                {compInfo.host === "127.0.0.1" ? "USB" : "LAN"} · {live.latencyMs}мс
               </span>
+            </div>
+
+            <p className="m-0 mt-1 truncate font-mono text-[11px] text-faint">
+              Android {live.androidVersion}
+              {live.batteryEstimate ? ` · ${live.batteryEstimate}` : ""}
+            </p>
+
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
               {live.charging ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,#3c9a62_16%,transparent)] px-2 py-0.5 text-[10px] font-[500] text-[#52b87b]">
+                <span
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[9.5px] font-semibold uppercase"
+                  style={{
+                    color: "var(--color-signal)",
+                    background: "color-mix(in srgb, var(--color-signal) 15%, transparent)",
+                  }}
+                >
                   <BoltGlyph />
-                  {live.fastCharging ? "Быстрая зарядка" : "Зарядка"}
+                  {live.fastCharging ? "Быстрая" : "Зарядка"}
                 </span>
               ) : null}
               {live.powerSave ? (
-                <span className="inline-flex items-center rounded-full bg-[color-mix(in_srgb,var(--color-mid)_16%,transparent)] px-2 py-0.5 text-[10px] font-[500] text-mid">
-                  Энергосбережение
+                <span className="inline-flex items-center rounded-full bg-[color-mix(in_srgb,var(--color-mid)_16%,transparent)] px-2 py-0.5 font-mono text-[9.5px] font-semibold uppercase text-mid">
+                  Эконом
                 </span>
               ) : null}
               {lowBattery ? (
-                <span className="inline-flex items-center rounded-full bg-[color-mix(in_srgb,var(--color-warn)_14%,transparent)] px-2 py-0.5 text-[10px] font-[500] text-warn-soft">
-                  Низкий заряд
+                <span className="inline-flex items-center rounded-full bg-[color-mix(in_srgb,var(--color-warn)_14%,transparent)] px-2 py-0.5 font-mono text-[9.5px] font-semibold uppercase text-warn-soft">
+                  Низкий
+                </span>
+              ) : null}
+              {!live.charging && !live.powerSave && !lowBattery ? (
+                <span className={`font-mono text-[10.5px] ${batteryToneClass}`}>
+                  От батареи
                 </span>
               ) : null}
             </div>
-            <span className="font-mono text-[11px] text-faint tabular-nums">
-              {live.batteryEstimate}
-            </span>
-          </div>
-
-          <div className="meter mt-2">
-            <i
-              style={{
-                width: `max(6px, ${live.batteryPercent}%)`,
-                background: batteryFill(live.batteryPercent, live.charging, true),
-              }}
-            />
           </div>
         </div>
 
@@ -810,7 +802,7 @@ export function PhoneView() {
             type="button"
             disabled={busy}
             onClick={() => void handleAction("ringer", nextRinger(ringerMode))}
-            className="flex items-center justify-center gap-1 rounded-[10px] border border-line bg-panel px-1.5 py-1.5 text-[11.5px] text-ink hover:bg-[var(--color-hover)]"
+            className="aw-subcard flex items-center justify-center gap-1.5 rounded-xl border border-line/80 bg-raised px-2 py-2 text-[11.5px] font-medium text-ink transition-colors hover:bg-[var(--color-hover)]"
           >
             <RingerGlyph mode={ringerMode} />
             <span className="truncate">{RINGER_LABELS[ringerMode]}</span>
@@ -821,10 +813,19 @@ export function PhoneView() {
             aria-pressed={live.dnd}
             disabled={busy}
             onClick={() => void handleAction("dnd", live.dnd ? "false" : "true")}
-            className={
+            className="aw-subcard flex items-center justify-center gap-1.5 rounded-xl border px-2 py-2 text-[11.5px] font-medium transition-colors"
+            style={
               live.dnd
-                ? "flex items-center justify-center gap-1 rounded-[10px] border border-[color-mix(in_srgb,var(--color-signal)_45%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-signal)_16%,var(--color-panel))] px-1.5 py-1.5 text-[11.5px] font-[500] text-signal"
-                : "flex items-center justify-center gap-1 rounded-[10px] border border-line bg-panel px-1.5 py-1.5 text-[11.5px] text-muted hover:text-ink"
+                ? {
+                    borderColor: "color-mix(in srgb, var(--color-signal-4) 55%, var(--color-line))",
+                    background: "color-mix(in srgb, var(--color-signal-4) 16%, var(--color-raised))",
+                    color: "var(--color-signal-4)",
+                  }
+                : {
+                    borderColor: "var(--color-line)",
+                    background: "var(--color-raised)",
+                    color: "var(--color-muted)",
+                  }
             }
           >
             <MoonGlyph />
@@ -838,8 +839,8 @@ export function PhoneView() {
             onClick={() => void handleAction(live.finding ? "find_stop" : "find_start")}
             className={
               live.finding
-                ? "flex items-center justify-center gap-1 rounded-[10px] border border-[color-mix(in_srgb,var(--color-mid)_45%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-mid)_16%,var(--color-panel))] px-1.5 py-1.5 text-[11.5px] font-[500] text-mid"
-                : "flex items-center justify-center gap-1 rounded-[10px] border border-line bg-panel px-1.5 py-1.5 text-[11.5px] text-muted hover:text-ink"
+                ? "aw-subcard flex items-center justify-center gap-1.5 rounded-xl border border-[color-mix(in_srgb,var(--color-mid)_45%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-mid)_16%,var(--color-raised))] px-2 py-2 text-[11.5px] font-medium text-mid"
+                : "aw-subcard flex items-center justify-center gap-1.5 rounded-xl border border-line/80 bg-raised px-2 py-2 text-[11.5px] font-medium text-muted hover:text-ink"
             }
           >
             <RingSearchGlyph />
@@ -848,14 +849,14 @@ export function PhoneView() {
         </div>
 
         {live.finding ? (
-          <div className="mt-2 flex items-center justify-between gap-2 rounded-[10px] border border-[color-mix(in_srgb,var(--color-mid)_35%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-mid)_12%,var(--color-panel))] px-2.5 py-1.5">
+          <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-[color-mix(in_srgb,var(--color-mid)_35%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-mid)_12%,var(--color-raised))] px-2.5 py-1.5">
             <span className="text-[11.5px] text-ink">
               Телефон подаёт звуковой сигнал на макс. громкости
             </span>
             <button
               type="button"
               onClick={() => void handleAction("find_stop")}
-              className="shrink-0 rounded-md border border-line bg-panel px-2 py-0.5 text-[11px] text-ink hover:bg-[var(--color-hover)]"
+              className="shrink-0 rounded-lg border border-line bg-panel px-2 py-0.5 text-[11px] text-ink hover:bg-[var(--color-hover)]"
             >
               Остановить
             </button>
@@ -865,12 +866,85 @@ export function PhoneView() {
         {error ? <p className="m-0 mt-2 text-[11.5px] text-warn-soft">{error}</p> : null}
       </section>
 
+      {/* 2. Сетка живой телеметрии 2x2 */}
+      <div className="grid grid-cols-2 gap-2">
+        <section className={cardSurface}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-faint">Wi-Fi</span>
+            <span style={{ color: live.wifiEnabled ? "var(--color-signal-2)" : "var(--color-faint)" }}>
+              <WifiGlyph bars={clampBars(live.wifiEnabled ? live.wifiBars : 0)} />
+            </span>
+          </div>
+          <p className="m-0 mt-1.5 truncate text-[13.5px] leading-[1.2] font-semibold text-ink">
+            {live.wifiEnabled ? live.wifiSsid : "Не подключён"}
+          </p>
+          <p className="m-0 mt-1 truncate font-mono text-[10.5px] text-muted tabular-nums">
+            {live.wifiEnabled
+              ? `${live.wifiBand} · ${live.wifiSpeedMbps ?? "—"} Мбит/с`
+              : signalQuality(live.wifiBars, live.wifiEnabled)}
+          </p>
+        </section>
+
+        <section className={cardSurface}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-faint">Сеть</span>
+            <span style={{ color: live.cellularBars > 0 ? "var(--color-signal)" : "var(--color-faint)" }}>
+              <CellGlyph bars={clampBars(live.cellularBars)} />
+            </span>
+          </div>
+          <p className="m-0 mt-1.5 truncate text-[13.5px] leading-[1.2] font-semibold text-ink">
+            {live.cellularCarrier} · {live.cellularType}
+          </p>
+          <p className="m-0 mt-1 truncate font-mono text-[10.5px] text-muted">
+            {signalQuality(live.cellularBars, live.cellularBars > 0)}
+          </p>
+        </section>
+
+        <section className={cardSurface}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-faint">Bluetooth</span>
+            <span style={{ color: live.bluetoothEnabled ? "var(--color-signal-3)" : "var(--color-faint)" }}>
+              <BluetoothGlyph />
+            </span>
+          </div>
+          <p className="m-0 mt-1.5 truncate text-[13.5px] leading-[1.2] font-semibold text-ink">
+            {!live.bluetoothEnabled ? "Выключен" : (live.bluetoothDevice ?? "Вкл · нет устр.")}
+          </p>
+          <p className="m-0 mt-1 truncate font-mono text-[10.5px] text-muted">
+            {live.bluetoothEnabled ? "готов к работе" : "неактивен"}
+          </p>
+        </section>
+
+        <section className={cardSurface}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-faint">Система</span>
+            <span style={{ color: live.screenOn ? "var(--color-signal-5)" : "var(--color-muted)" }}>
+              <DeviceStateGlyph screenOn={live.screenOn} />
+            </span>
+          </div>
+          <p className="m-0 mt-1.5 truncate text-[13.5px] leading-[1.2] font-semibold text-ink">
+            {live.screenOn ? "Экран активен" : "Заблокирован"}
+          </p>
+          <p className="m-0 mt-1 truncate font-mono text-[10.5px] text-muted tabular-nums">
+            АКБ {live.batteryTempC ?? "—"}°C
+          </p>
+        </section>
+      </div>
+
       {/* 2. Галерея медиа и отправка файлов на телефон */}
       <section ref={mediaSectionRef} className={cardSurface}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
-            <span className="text-[11px] text-faint">Медиа с телефона</span>
-            <span className="inline-flex items-center rounded-full bg-[color-mix(in_srgb,var(--color-signal)_14%,transparent)] px-[7px] py-px font-mono text-[10px] text-signal tabular-nums">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-faint">
+              Медиа с телефона
+            </span>
+            <span
+              className="inline-flex items-center rounded-full px-2 py-px font-mono text-[10px] font-semibold tabular-nums"
+              style={{
+                color: "var(--color-signal-2)",
+                background: "color-mix(in srgb, var(--color-signal-2) 14%, transparent)",
+              }}
+            >
               {media.length}
             </span>
             {syncNote ? (
@@ -906,7 +980,7 @@ export function PhoneView() {
           </div>
         </div>
 
-        <div className="mt-2 grid grid-cols-4 gap-1">
+        <div className="mt-2.5 grid grid-cols-4 gap-1 rounded-xl bg-panel p-0.5">
           {MEDIA_FILTERS.map((tab) => {
             const active = mediaFilter === tab.id;
             return (
@@ -920,12 +994,12 @@ export function PhoneView() {
                 }}
                 className={
                   active
-                    ? "flex items-center justify-center gap-1.5 rounded-lg border border-[color-mix(in_srgb,var(--color-signal)_45%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-signal)_16%,var(--color-panel))] px-2 py-1 text-[11px] font-[500] text-signal"
-                    : "flex items-center justify-center gap-1.5 rounded-lg border border-line bg-panel px-2 py-1 text-[11px] text-muted hover:text-ink"
+                    ? "flex items-center justify-center gap-1.5 rounded-[9px] bg-raised px-2 py-1 text-[11px] font-medium text-ink"
+                    : "flex items-center justify-center gap-1.5 rounded-[9px] px-2 py-1 text-[11px] text-muted hover:text-ink"
                 }
               >
                 <span>{tab.label}</span>
-                <span className="font-mono text-[10px] opacity-75 tabular-nums">
+                <span className="font-mono text-[10px] opacity-70 tabular-nums">
                   {filterCount(tab.id)}
                 </span>
               </button>
@@ -976,7 +1050,10 @@ export function PhoneView() {
                           {downloadState.percent > 0 ? `${downloadState.percent}%` : "…"}
                         </span>
                       ) : saved ? (
-                        <span className="rounded-md bg-[#3c9a62]/90 px-1.5 py-0.5 text-[9.5px] leading-none font-[500] text-white">
+                        <span
+                          className="rounded-md px-1.5 py-0.5 text-[9.5px] leading-none font-semibold text-black"
+                          style={{ background: "var(--color-signal)" }}
+                        >
                           На ПК
                         </span>
                       ) : null}
@@ -1056,71 +1133,6 @@ export function PhoneView() {
 
       {/* 4. Данные на ПК (получено с телефона через Поделиться или сохранено) */}
       {renderPcFilesSection()}
-
-      {/* 5. Сетка состояния телефона 2x2 */}
-      <div className="grid grid-cols-2 gap-2">
-        <section className={cardSurface}>
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-faint">Wi-Fi</span>
-            <span className={live.wifiEnabled ? "text-signal" : "text-faint"}>
-              <WifiGlyph bars={clampBars(live.wifiEnabled ? live.wifiBars : 0)} />
-            </span>
-          </div>
-          <p className="m-0 mt-1.5 truncate text-[14px] leading-[1.2] font-[520] text-ink">
-            {live.wifiEnabled ? live.wifiSsid : "Не подключён"}
-          </p>
-          <p className="m-0 mt-1 truncate font-mono text-[11px] text-muted tabular-nums">
-            {live.wifiEnabled
-              ? `${live.wifiBand} · ${live.wifiSpeedMbps ?? "—"} Мбит/с`
-              : signalQuality(live.wifiBars, live.wifiEnabled)}
-          </p>
-        </section>
-
-        <section className={cardSurface}>
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-faint">Сотовая сеть</span>
-            <span className={live.cellularBars > 0 ? "text-signal" : "text-faint"}>
-              <CellGlyph bars={clampBars(live.cellularBars)} />
-            </span>
-          </div>
-          <p className="m-0 mt-1.5 truncate text-[14px] leading-[1.2] font-[520] text-ink">
-            {live.cellularCarrier} · {live.cellularType}
-          </p>
-          <p className="m-0 mt-1 truncate font-mono text-[11px] text-muted">
-            {signalQuality(live.cellularBars, live.cellularBars > 0)}
-          </p>
-        </section>
-
-        <section className={cardSurface}>
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-faint">Bluetooth</span>
-            <span className={live.bluetoothEnabled ? "text-signal" : "text-faint"}>
-              <BluetoothGlyph />
-            </span>
-          </div>
-          <p className="m-0 mt-1.5 truncate text-[14px] leading-[1.2] font-[520] text-ink">
-            {!live.bluetoothEnabled ? "Выключен" : (live.bluetoothDevice ?? "Вкл · нет устр.")}
-          </p>
-          <p className="m-0 mt-1 truncate font-mono text-[11px] text-muted">
-            {live.bluetoothEnabled ? "готов к работе" : "радиомодуль неактивен"}
-          </p>
-        </section>
-
-        <section className={cardSurface}>
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-faint">Система</span>
-            <span className="text-muted">
-              <DeviceStateGlyph screenOn={live.screenOn} />
-            </span>
-          </div>
-          <p className="m-0 mt-1.5 truncate text-[14px] leading-[1.2] font-[520] text-ink">
-            {live.screenOn ? "Экран активен" : "Экран заблокирован"}
-          </p>
-          <p className="m-0 mt-1 truncate font-mono text-[11px] text-muted tabular-nums">
-            АКБ {live.batteryTempC ?? "—"}°C
-          </p>
-        </section>
-      </div>
 
       {/* Модальное окно просмотра, копирования и скачивания оригинала */}
       {previewItem ? (
@@ -1310,6 +1322,77 @@ export function PhoneView() {
           </div>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function BatteryRing({
+  percent,
+  charging,
+  accent,
+  size = 76,
+  stroke = 6.5,
+}: {
+  percent: number;
+  charging: boolean;
+  accent: string;
+  size?: number;
+  stroke?: number;
+}) {
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  const radius = (size - stroke) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const arcFraction = 0.75;
+  const arcLength = circumference * arcFraction;
+  const filledLength = (arcLength * Math.max(clamped, 3)) / 100;
+  const cx = size / 2;
+  const cy = size / 2;
+
+  return (
+    <div
+      className="relative inline-flex shrink-0 items-center justify-center select-none"
+      style={{ width: size, height: size }}
+    >
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="overflow-visible">
+        <g transform={`rotate(135 ${cx} ${cy})`}>
+          <circle
+            cx={cx}
+            cy={cy}
+            r={radius}
+            fill="none"
+            stroke="var(--aw-track)"
+            strokeWidth={stroke}
+            strokeDasharray={`${arcLength} ${circumference}`}
+            strokeLinecap="round"
+          />
+          <circle
+            cx={cx}
+            cy={cy}
+            r={radius}
+            fill="none"
+            stroke={accent}
+            strokeWidth={stroke}
+            strokeDasharray={`${filledLength} ${circumference}`}
+            strokeLinecap="round"
+            style={{
+              transition: "stroke-dasharray 260ms cubic-bezier(0.22, 1, 0.36, 1)",
+            }}
+          />
+        </g>
+      </svg>
+      <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+        <div className="flex items-baseline leading-none">
+          <span className="font-mono text-[21px] font-semibold tracking-[-0.04em] text-ink tabular-nums">
+            {clamped}
+          </span>
+          <span className="ml-0.5 font-mono text-[10px] font-medium text-faint">%</span>
+        </div>
+        {charging ? (
+          <span className="mt-0.5" style={{ color: accent }}>
+            <BoltGlyph />
+          </span>
+        ) : null}
+      </div>
     </div>
   );
 }

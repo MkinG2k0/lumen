@@ -16,7 +16,6 @@ import {
   SettingToggle,
   ghostButtonClass,
   primaryButtonClass,
-  settingsCardClass,
 } from "@pages/settings/controls";
 import { ActionPicker, GestureConstructor, RadialMenuConstructor, WaveformSelect } from "./action-editor";
 import {
@@ -39,9 +38,9 @@ import { MouseStage, type StageTab, type StageTarget } from "./mouse-stage";
 
 function Section({ title, right, children }: { title: string; right?: ReactNode; children: ReactNode }) {
   return (
-    <section className={`${settingsCardClass} flex shrink-0 flex-col gap-2.5`}>
+    <section className="aw-widget flex shrink-0 flex-col gap-2.5 rounded-[18px] border border-line bg-surface p-3">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="m-0 text-[12px] font-medium tracking-tight text-ink">{title}</h3>
+        <h3 className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">{title}</h3>
         {right}
       </div>
       {children}
@@ -315,11 +314,12 @@ function MouseDetail({ info }: { info: PeripheralInfo }) {
 
   return (
     <>
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[12px] border border-line bg-surface px-2.5 py-2">
-        <div className="flex items-center gap-1.5">
+      <div className="aw-widget flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[18px] border border-line bg-surface px-2.5 py-2">
+        <div className="flex items-center gap-0.5 rounded-xl bg-panel p-0.5">
           <button
             type="button"
-            className={tab === "buttons" ? primaryButtonClass : ghostButtonClass}
+            aria-pressed={tab === "buttons"}
+            className="rounded-[9px] px-2.5 py-1 text-[11.5px] font-medium text-muted transition-colors hover:text-ink aria-pressed:bg-raised aria-pressed:text-ink"
             onClick={() => {
               setTab("buttons");
               if (selected.kind !== "button" && selected.kind !== "thumbWheel" && mouseButtons.length > 0) {
@@ -332,7 +332,8 @@ function MouseDetail({ info }: { info: PeripheralInfo }) {
           {showScrollTab && (
             <button
               type="button"
-              className={tab === "scroll" ? primaryButtonClass : ghostButtonClass}
+              aria-pressed={tab === "scroll"}
+              className="rounded-[9px] px-2.5 py-1 text-[11.5px] font-medium text-muted transition-colors hover:text-ink aria-pressed:bg-raised aria-pressed:text-ink"
               onClick={() => {
                 setTab("scroll");
                 if (
@@ -1187,25 +1188,42 @@ export function DeviceDetail({
   onBack: () => void;
 }) {
   const t = info.telemetry;
+  const batPct = t.percent;
+  const batAccent =
+    batPct == null
+      ? "var(--color-muted)"
+      : batPct <= 15
+        ? "var(--color-warn)"
+        : batPct <= 30
+          ? "var(--color-mid)"
+          : "var(--color-signal)";
+
   return (
     <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
-      <div className="flex shrink-0 items-center gap-2">
-        <button type="button" className={ghostButtonClass} onClick={onBack}>
+      <div className="aw-widget flex shrink-0 items-center gap-2.5 rounded-[18px] border border-line bg-surface px-3 py-2.5">
+        <button type="button" className={`${ghostButtonClass} !rounded-xl !px-2.5 !py-1.5`} onClick={onBack}>
           ← Назад
         </button>
         <div className="min-w-0 flex-1">
-          <p className="m-0 truncate text-[14px] font-medium text-ink">{info.name}</p>
-          <p className="m-0 font-mono text-[10px] text-faint">
+          <p className="m-0 truncate text-[14px] font-semibold tracking-tight text-ink">{info.name}</p>
+          <p className="m-0 mt-0.5 truncate font-mono text-[10px] text-faint">
             {info.transport}
             {info.firmware ? ` · ${info.firmware}` : ""}
             {info.capabilities.readOnly ? " · только чтение" : ""}
           </p>
         </div>
-        <span className="font-mono text-[18px] text-ink">
-          {t.percent ?? "—"}
-          {t.percent != null && <span className="text-[11px] text-faint">%</span>}
-          {t.charging && <span className="ml-1 text-[11px] text-signal">⚡</span>}
-        </span>
+        <div className="aw-subcard flex shrink-0 items-center gap-1.5 rounded-xl border border-line/70 bg-raised px-2.5 py-1.5">
+          <i
+            className="size-1.5 rounded-full"
+            style={{ background: batAccent }}
+            aria-hidden="true"
+          />
+          <span className="font-mono text-[14px] font-semibold text-ink tabular-nums">
+            {batPct ?? "—"}
+            {batPct != null && <span className="ml-0.5 text-[10.5px] font-normal text-faint">%</span>}
+          </span>
+          {t.charging && <span className="text-[11px] text-signal">⚡</span>}
+        </div>
       </div>
 
       {info.kind === "mouse" && <MouseDetail info={info} />}

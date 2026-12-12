@@ -445,9 +445,80 @@ pub fn clipboard_clear(
     Ok(sorted(&state.root, &store))
 }
 
+#[tauri::command]
+pub async fn clipboard_pick_dir() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(crate::features::screenshot::pick_folder_dialog_blocking)
+        .await
+        .map_err(|e| format!("Не удалось открыть выбор папки: {e}"))?
+}
+
+fn unique_clip_path(dir: &Path, stem: &str, ext: &str) -> std::path::PathBuf {
+    let first = dir.join(format!("{stem}.{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    for idx in 1..10_000u32 {
+        let candidate = dir.join(format!("{stem}-{idx}.{ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(format!("{stem}-{}.{ext}", now_ms()))
+}
+
+fn save_clip_to_dir(root: &Path, item: &ClipDisk, dir: &Path) -> Result<std::path::PathBuf, String> {
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("Не удалось создать папку {}: {e}", dir.display()))?;
+    let stem = format!("clip-{}", item.created_at.max(0));
+    if item.kind == "image" {
+        let image_name = item
+            .image_file
+            .as_deref()
+            .and_then(safe_basename)
+            .ok_or_else(|| "Файл изображения не найден".to_string())?;
+        let src = root.join("images").join(image_name);
+        let bytes = std::fs::read(&src)
+            .map_err(|e| format!("Не удалось прочитать изображение из буфера: {e}"))?;
+        let dst = unique_clip_path(dir, &stem, "png");
+        std::fs::write(&dst, bytes)
+            .map_err(|e| format!("Не удалось сохранить файл {}: {e}", dst.display()))?;
+        return Ok(dst);
+    }
+    let text = item.text.as_deref().unwrap_or("");
+    let dst = unique_clip_path(dir, &stem, "txt");
+    std::fs::write(&dst, text.as_bytes())
+        .map_err(|e| format!("Не удалось сохранить файл {}: {e}", dst.display()))?;
+    Ok(dst)
+}
+
+#[tauri::command]
+pub fn clipboard_save_to_disk(
+    state: State<'_, AppState>,
+    clips: State<'_, ClipboardState>,
+    id: String,
+    dir: String,
+) -> Result<String, String> {
+    crate::core::catalog::require(&state, "clipboard")?;
+    let trimmed = dir.trim();
+    if trimmed.is_empty() {
+        return Err("Не выбрана папка для сохранения".into());
+    }
+    let item = {
+        let store = guard(&clips.clips);
+        store
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .cloned()
+            .ok_or("Запись буфера не найдена")?
+    };
+    let saved = save_clip_to_dir(&state.root, &item, Path::new(trimmed))?;
+    Ok(saved.to_string_lossy().into_owned())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{load, remember_text, save, sorted, upsert};
+    use super::{load, remember_text, save, save_clip_to_dir, sorted, upsert};
     use crate::core::models::{ClipDisk, ClipStore};
 
     fn text_item(id: &str, text: &str, pinned: bool, at: i64) -> ClipDisk {
@@ -554,6 +625,37 @@ mod tests {
         assert_eq!(loaded.items.len(), 1);
         assert_eq!(loaded.items[0].image_file.as_deref(), Some("ok.png"));
         assert_eq!(loaded.items[0].thumb_file.as_deref(), Some("ok.jpg"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_clip_to_dir_writes_unique_text_and_image_files() {
+        let root = std::env::temp_dir().join(format!("lumen-clip-save-{}", std::process::id()));
+        let out = root.join("out");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("images")).unwrap();
+        std::fs::write(root.join("images").join("img.png"), b"png-bytes").unwrap();
+
+        let txt = text_item("t1", "hello disk", false, 12345);
+        let first_txt = save_clip_to_dir(&root, &txt, &out).unwrap();
+        let second_txt = save_clip_to_dir(&root, &txt, &out).unwrap();
+        assert_ne!(first_txt, second_txt);
+        assert_eq!(std::fs::read_to_string(&first_txt).unwrap(), "hello disk");
+
+        let img = ClipDisk {
+            id: "i1".into(),
+            kind: "image".into(),
+            text: None,
+            image_file: Some("img.png".into()),
+            thumb_file: None,
+            pinned: false,
+            created_at: 67890,
+            hash: "i:1".into(),
+        };
+        let saved_img = save_clip_to_dir(&root, &img, &out).unwrap();
+        assert_eq!(saved_img.extension().and_then(|s| s.to_str()), Some("png"));
+        assert_eq!(std::fs::read(&saved_img).unwrap(), b"png-bytes");
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

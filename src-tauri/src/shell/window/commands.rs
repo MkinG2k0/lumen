@@ -304,6 +304,40 @@ pub fn set_clipboard_close_on_paste(
 }
 
 #[tauri::command]
+pub fn set_clipboard_show_save_button(
+    state: State<'_, AppState>,
+    value: bool,
+) -> Result<WindowPrefs, String> {
+    let mut prefs = guard(&state.prefs);
+    prefs.clipboard_show_save_button = value;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_clipboard_save_dir(
+    state: State<'_, AppState>,
+    value: Option<String>,
+) -> Result<WindowPrefs, String> {
+    let normalized = value
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_default();
+    if !normalized.is_empty() {
+        std::fs::create_dir_all(&normalized)
+            .map_err(|e| format!("Не удалось использовать эту папку: {e}"))?;
+    }
+    let mut prefs = guard(&state.prefs);
+    prefs.clipboard_save_dir = normalized;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
 pub async fn set_window_size(
     app: AppHandle,
     width: f64,

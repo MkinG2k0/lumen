@@ -541,11 +541,13 @@ pub fn gated_mode(action: &str, features: &Features) -> Option<String> {
     if binding.kind != "mode" {
         return None;
     }
-    Some(if features.on(binding.feature) {
-        binding.mode.to_string()
-    } else {
-        "home".to_string()
-    })
+    Some(
+        if catalog::available_in_current_build(binding.feature) && features.on(binding.feature) {
+            binding.mode.to_string()
+        } else {
+            "home".to_string()
+        },
+    )
 }
 
 pub fn action_feature(action: &str) -> Option<&'static str> {

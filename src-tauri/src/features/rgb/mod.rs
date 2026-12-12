@@ -198,6 +198,25 @@ fn build_snapshot(inner: &RgbInner) -> RgbLiveSnapshot {
     }
 }
 
+fn openrgb_maint_interval(
+    connected: bool,
+    warming_up: bool,
+    starting_active: bool,
+    reconnect_backoff: Duration,
+) -> Duration {
+    if connected {
+        if warming_up {
+            Duration::from_secs(3)
+        } else {
+            Duration::from_secs(15)
+        }
+    } else if starting_active {
+        Duration::from_secs(1)
+    } else {
+        reconnect_backoff
+    }
+}
+
 pub fn new_state(root: &Path) -> RgbState {
     let cfg = load_config_file(root);
     let inner = RgbInner {
@@ -321,7 +340,7 @@ pub fn spawn(app: AppHandle) {
                 let main_visible = app
                     .get_webview_window("main")
                     .is_some_and(|w| w.is_visible().unwrap_or(false));
-                let (cfg, rescan, preview_now) = {
+                let (cfg, rescan, starting_active, preview_now) = {
                     let (lock, cvar) = &*pair;
                     let mut inner = guard(lock);
                     if !feature_on || !inner.config.master_enabled {
@@ -344,24 +363,25 @@ pub fn spawn(app: AppHandle) {
                     }
                     let rescan = inner.rescan_requested;
                     inner.rescan_requested = false;
+                    let now_check = Instant::now();
+                    let starting_active = inner
+                        .openrgb_starting_until
+                        .is_some_and(|until| now_check < until);
                     let preview_now =
-                        should_emit_preview(main_visible, inner.last_preview_heartbeat, Instant::now());
-                    (inner.config.clone(), rescan, preview_now)
+                        should_emit_preview(main_visible, inner.last_preview_heartbeat, now_check);
+                    (inner.config.clone(), rescan, starting_active, preview_now)
                 };
 
                 was_active = true;
                 let now = Instant::now();
                 let warming_up = connected_at
                     .is_some_and(|ts| now.duration_since(ts) < Duration::from_secs(35));
-                let maint_interval = if openrgb_client.is_some() {
-                    if warming_up {
-                        Duration::from_secs(3)
-                    } else {
-                        Duration::from_secs(15)
-                    }
-                } else {
-                    reconnect_backoff
-                };
+                let maint_interval = openrgb_maint_interval(
+                    openrgb_client.is_some(),
+                    warming_up,
+                    starting_active,
+                    reconnect_backoff,
+                );
                 let need_maintenance = rescan || now.duration_since(last_maintenance) >= maint_interval;
 
                 if need_maintenance {
@@ -405,7 +425,10 @@ pub fn spawn(app: AppHandle) {
                                 }
                             }
                             Err(err) => {
-                                if cfg.openrgb.auto_launch && !auto_launched_openrgb {
+                                let suppress_err = if starting_active {
+                                    reconnect_backoff = Duration::from_secs(1);
+                                    true
+                                } else if cfg.openrgb.auto_launch && !auto_launched_openrgb {
                                     auto_launched_openrgb = true;
                                     let root_dir = {
                                         let (lock, _) = &*pair;
@@ -417,16 +440,23 @@ pub fn spawn(app: AppHandle) {
                                     ) {
                                         if spawn_openrgb_server(&exe, cfg.openrgb.port).is_ok() {
                                             just_auto_launched = true;
+                                            reconnect_backoff = Duration::from_secs(1);
+                                            true
+                                        } else {
+                                            reconnect_backoff = Duration::from_secs(2);
+                                            false
                                         }
-                                        reconnect_backoff = Duration::from_secs(2);
+                                    } else {
+                                        false
                                     }
                                 } else {
                                     reconnect_backoff = (reconnect_backoff * 2).min(Duration::from_secs(20));
-                                }
+                                    false
+                                };
                                 connected = false;
                                 connected_at = None;
                                 version = None;
-                                error = Some(err);
+                                error = if suppress_err { None } else { Some(err) };
                                 openrgb_client = None;
                             }
                         }
@@ -453,6 +483,9 @@ pub fn spawn(app: AppHandle) {
 
                     let (lock, _) = &*pair;
                     let mut inner = guard(lock);
+                    let state_changed = inner.openrgb_connected != connected
+                        || scanned_devices.is_some()
+                        || rescan;
                     inner.conflicts = found_conflicts;
                     inner.openrgb_connected = connected;
                     if connected {
@@ -474,7 +507,7 @@ pub fn spawn(app: AppHandle) {
                     if ensure_all_placements(&mut inner.config, &all_devs) {
                         let _ = save_config_file(&inner.root, &inner.config);
                     }
-                    if preview_now {
+                    if preview_now || state_changed {
                         let snap = build_snapshot(&inner);
                         drop(inner);
                         let _ = app.emit("rgb-state", snap);
@@ -771,14 +804,22 @@ pub async fn rgb_install_openrgb(app: AppHandle) -> Result<RgbLiveSnapshot, Stri
         let (lock, _) = &*state.inner;
         guard(lock).config.openrgb.port
     };
-    let _ = spawn_openrgb_server(&installed_exe, port);
+    let spawn_res = spawn_openrgb_server(&installed_exe, port);
 
     let snap = {
         let (lock, cvar) = &*state.inner;
         let mut inner = guard(lock);
         inner.config.openrgb.enabled = true;
-        inner.openrgb_starting_until = Some(Instant::now() + Duration::from_secs(30));
-        inner.openrgb_error = None;
+        match spawn_res {
+            Ok(()) => {
+                inner.openrgb_starting_until = Some(Instant::now() + Duration::from_secs(30));
+                inner.openrgb_error = None;
+            }
+            Err(err) => {
+                inner.openrgb_starting_until = None;
+                inner.openrgb_error = Some(err);
+            }
+        }
         inner.rescan_requested = true;
         let _ = save_config_file(&inner.root, &inner.config);
         let snap = build_snapshot(&inner);
@@ -828,5 +869,25 @@ mod tests {
         assert_eq!(loaded.master_brightness, 72);
         assert!(!loaded.placements.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maint_interval_polls_fast_while_openrgb_is_starting() {
+        assert_eq!(
+            openrgb_maint_interval(false, false, true, Duration::from_secs(20)),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            openrgb_maint_interval(false, false, false, Duration::from_secs(20)),
+            Duration::from_secs(20)
+        );
+        assert_eq!(
+            openrgb_maint_interval(true, true, false, Duration::from_secs(20)),
+            Duration::from_secs(3)
+        );
+        assert_eq!(
+            openrgb_maint_interval(true, false, false, Duration::from_secs(20)),
+            Duration::from_secs(15)
+        );
     }
 }

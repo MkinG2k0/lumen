@@ -5,6 +5,8 @@ import {
   applyAudioVolumeOsd,
   applyClipboardCloseOnPaste,
   applyClipboardLayout,
+  applyClipboardSaveDir,
+  applyClipboardShowSaveButton,
   applyHotkey,
   applyLoadColorApps,
   applyObsidianAppendLast,
@@ -32,6 +34,7 @@ import {
 import { CLIPBOARD_LAYOUTS, type FeatureId } from "@shared/model/types";
 import { FeatureIcon } from "@shared/ui";
 import {
+  ghostButtonClass,
   HotkeyField,
   primaryButtonClass,
   rowButtonClass,
@@ -255,6 +258,67 @@ export function FeatureSettingsHost({
                   {state.clipboardCloseOnPaste ? "вкл" : "выкл"}
                 </span>
               </button>
+              <button
+                type="button"
+                className="flex w-full items-center justify-between gap-3 rounded-xl border-0 bg-transparent px-0 py-[9px] text-left transition-[background-color] duration-150 enabled:hover:bg-[var(--color-hover)]"
+                aria-pressed={state.clipboardShowSaveButton}
+                onClick={() =>
+                  runAction(applyClipboardShowSaveButton(state, !state.clipboardShowSaveButton))
+                }
+              >
+                <span className="min-w-0">
+                  <span className="block text-[13px] text-ink">Кнопка сохранения на диск</span>
+                  <span className="mt-1 block text-[12px] leading-relaxed text-faint">
+                    Показывать иконку сохранения записи на диск на карточках буфера.
+                  </span>
+                </span>
+                <span className={statusBadgeClass(state.clipboardShowSaveButton)}>
+                  {state.clipboardShowSaveButton ? "вкл" : "выкл"}
+                </span>
+              </button>
+              <div className="flex flex-col gap-1.5 border-t border-line pt-2.5">
+                <span className="block text-[13px] text-ink">Папка для сохранения</span>
+                <span className="block text-[12px] leading-relaxed text-faint">
+                  {state.clipboardSaveDir.trim() ? (
+                    <span className="font-mono text-[11px] break-all text-muted">
+                      {state.clipboardSaveDir}
+                    </span>
+                  ) : (
+                    "Не задана — спрашивать при каждом сохранении."
+                  )}
+                </span>
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    className={primaryButtonClass}
+                    onClick={() => {
+                      setLocalError("");
+                      void api
+                        .clipboardPickDir()
+                        .then((picked) => {
+                          if (picked) return applyClipboardSaveDir(state, picked);
+                          return undefined;
+                        })
+                        .catch((reason: unknown) => {
+                          setLocalError(
+                            reason instanceof Error ? reason.message : "Не удалось выбрать папку",
+                          );
+                        });
+                    }}
+                  >
+                    Выбрать…
+                  </button>
+                  {state.clipboardSaveDir.trim() ? (
+                    <button
+                      type="button"
+                      className={ghostButtonClass}
+                      onClick={() => runAction(applyClipboardSaveDir(state, null))}
+                    >
+                      Сбросить
+                    </button>
+                  ) : null}
+                </div>
+              </div>
             </div>
           ) : null}
 
