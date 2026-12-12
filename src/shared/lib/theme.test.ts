@@ -193,6 +193,41 @@ describe("subscribeThemeSync", () => {
       writeStoredTheme("liquid-glass");
       restoreThemeOnStartup(false);
       expect(dataset.theme).toBe("liquid-glass");
+
+      writeStoredTheme("apple-widgets");
+      restoreThemeOnStartup(false);
+      expect(dataset.theme).toBe("apple-widgets");
+    });
+  });
+
+  it("derives 5 signal tokens and preserves optional signals in storage", () => {
+    const fallback = deriveThemeVariables(contrast);
+    expect(fallback["--color-signal"]).toBe("#3dcc6a");
+    expect(fallback["--color-signal-2"]).toBe("#3dcc6a");
+    expect(fallback["--color-signal-5"]).toBe("#3dcc6a");
+
+    withMockWindowStorage(({ props }) => {
+      const multi = upsertCustomTheme("Мульти", {
+        ...contrast,
+        signal2: "#64d2ff",
+        signal3: "#bf5af2",
+        signal4: "#5e5ce6",
+        signal5: "#ff9f0a",
+        mid: "#30d158",
+        warn: "#ff453a",
+      })!;
+      expect(multi.signal2).toBe("#64d2ff");
+      expect(multi.signal5).toBe("#ff9f0a");
+      expect(multi.mid).toBe("#30d158");
+      applyCustomTheme(multi, false);
+      expect(props.get("--color-signal-2")).toBe("#64d2ff");
+      expect(props.get("--color-signal-3")).toBe("#bf5af2");
+      expect(props.get("--color-signal-4")).toBe("#5e5ce6");
+      expect(props.get("--color-signal-5")).toBe("#ff9f0a");
+      expect(props.get("--color-mid")).toBe("#30d158");
+      expect(props.get("--color-warn")).toBe("#ff453a");
+      expect(readStoredCustomThemes().find((t) => t.id === multi.id)?.signal3).toBe("#bf5af2");
+      expect(readStoredCustomThemes().find((t) => t.id === multi.id)?.mid).toBe("#30d158");
     });
   });
 });

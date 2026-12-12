@@ -601,6 +601,7 @@ export const UI_THEMES = [
   { id: "plum", label: "Сумерки", hint: "мягкий фиолет" },
   { id: "chalk", label: "Мел", hint: "светлая" },
   { id: "liquid-glass", label: "Liquid Glass", hint: "стекло Apple" },
+  { id: "apple-widgets", label: "Apple Widgets", hint: "виджеты OLED" },
   { id: "windows", label: "Windows 11", hint: "Fluent тёмная" },
 ] as const;
 

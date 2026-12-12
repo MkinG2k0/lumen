@@ -15,6 +15,12 @@ const CUSTOM_VAR_KEYS = [
   "--color-faint",
   "--color-line",
   "--color-signal",
+  "--color-signal-2",
+  "--color-signal-3",
+  "--color-signal-4",
+  "--color-signal-5",
+  "--color-mid",
+  "--color-warn",
   "--color-raised",
   "--color-void",
   "--color-hover",
@@ -33,6 +39,12 @@ export type CustomThemeColors = {
   ink: string;
   line: string;
   signal: string;
+  signal2?: string;
+  signal3?: string;
+  signal4?: string;
+  signal5?: string;
+  mid?: string;
+  warn?: string;
 };
 
 export type CustomTheme = CustomThemeColors & {
@@ -160,20 +172,50 @@ function rgbaFromHex(hex: string, alpha: number): string {
   return `rgba(${c.r},${c.g},${c.b},${alpha})`;
 }
 
+function sanitizeOptionalHex(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || !isHexColor(trimmed)) return undefined;
+  return normalizeHex(trimmed);
+}
+
 function sanitizeColors(colors: CustomThemeColors): CustomThemeColors | null {
   const panel = normalizeHex(colors.panel);
   const ink = normalizeHex(colors.ink);
   const line = normalizeHex(colors.line);
   const signal = normalizeHex(colors.signal);
   if (![panel, ink, line, signal].every(isHexColor)) return null;
-  return { panel, ink, line, signal };
+  const signal2 = sanitizeOptionalHex(colors.signal2);
+  const signal3 = sanitizeOptionalHex(colors.signal3);
+  const signal4 = sanitizeOptionalHex(colors.signal4);
+  const signal5 = sanitizeOptionalHex(colors.signal5);
+  const mid = sanitizeOptionalHex(colors.mid);
+  const warn = sanitizeOptionalHex(colors.warn);
+  return {
+    panel,
+    ink,
+    line,
+    signal,
+    ...(signal2 ? { signal2 } : {}),
+    ...(signal3 ? { signal3 } : {}),
+    ...(signal4 ? { signal4 } : {}),
+    ...(signal5 ? { signal5 } : {}),
+    ...(mid ? { mid } : {}),
+    ...(warn ? { warn } : {}),
+  };
 }
 
 export function deriveThemeVariables(colors: CustomThemeColors): Record<string, string> {
   const base = sanitizeColors(colors);
   if (!base) return {};
   const { panel, ink, line, signal } = base;
+  const signal2 = base.signal2 ?? signal;
+  const signal3 = base.signal3 ?? signal;
+  const signal4 = base.signal4 ?? signal;
+  const signal5 = base.signal5 ?? signal;
   const light = isLightPanel(panel);
+  const mid = base.mid ?? (light ? "#ca8a04" : "#fbbf24");
+  const warn = base.warn ?? (light ? "#dc2626" : "#f87171");
   const step = lineStep(panel, line, ink);
   const surface = mixHex(panel, line, step);
   const raised = mixHex(panel, line, step * 0.42);
@@ -191,6 +233,12 @@ export function deriveThemeVariables(colors: CustomThemeColors): Record<string, 
     "--color-faint": faint,
     "--color-line": line,
     "--color-signal": signal,
+    "--color-signal-2": signal2,
+    "--color-signal-3": signal3,
+    "--color-signal-4": signal4,
+    "--color-signal-5": signal5,
+    "--color-mid": mid,
+    "--color-warn": warn,
     "--color-raised": raised,
     "--color-void": voidColor,
     "--color-hover": rgbaFromHex(signal, light ? 0.12 : 0.16),
@@ -227,6 +275,12 @@ export function readStoredCustomThemes(): CustomTheme[] {
       ink: String(row.ink ?? ""),
       line: String(row.line ?? ""),
       signal: String(row.signal ?? ""),
+      signal2: typeof row.signal2 === "string" ? row.signal2 : undefined,
+      signal3: typeof row.signal3 === "string" ? row.signal3 : undefined,
+      signal4: typeof row.signal4 === "string" ? row.signal4 : undefined,
+      signal5: typeof row.signal5 === "string" ? row.signal5 : undefined,
+      mid: typeof row.mid === "string" ? row.mid : undefined,
+      warn: typeof row.warn === "string" ? row.warn : undefined,
     });
     if (!id.startsWith("custom-") || !name || !colors) continue;
     out.push({ id, name, ...colors });
