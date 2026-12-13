@@ -974,11 +974,11 @@ fn clear_stale_state(
     if is_win || up {
         return;
     }
-    if keys.lwin != WinState::Up && !lwin_down {
+    if matches!(keys.lwin, WinState::Held | WinState::ConsumedFromWin) && !lwin_down {
         keys.lwin = WinState::Up;
         timing.lwin_pending_ms = 0;
     }
-    if keys.rwin != WinState::Up && !rwin_down {
+    if matches!(keys.rwin, WinState::Held | WinState::ConsumedFromWin) && !rwin_down {
         keys.rwin = WinState::Up;
         timing.rwin_pending_ms = 0;
     }
@@ -1997,5 +1997,33 @@ mod tests {
             handle_key_at(&mut s, &mut timing, false, &chords, 0x2C, 0, false, true, false, false, false, false, 2020),
             HookDecision::Swallow
         );
+    }
+
+    #[test]
+    fn swallowed_pending_win_survives_clear_stale_state_for_win_e_chord() {
+        let mut s = KeyState::new();
+        let mut timing = KeyTiming::new();
+
+        // Win down is swallowed when block=true, so GetAsyncKeyState(VK_LWIN) stays false.
+        assert_eq!(
+            handle_key_at(&mut s, &mut timing, true, &[], 0x5B, 0x5B, false, true, false, false, false, false, 1000),
+            HookDecision::Swallow
+        );
+        assert_eq!(s.lwin, WinState::Pending);
+
+        // Next keydown (E) runs clear_stale_state with lwin_down=false before handle_key_at.
+        super::clear_stale_state(&mut s, &mut timing, false, false, 0x45, false, false, true, false);
+        assert_eq!(s.lwin, WinState::Pending);
+        assert_eq!(
+            handle_key_at(&mut s, &mut timing, true, &[], 0x45, 0x12, false, false, false, false, false, false, 1020),
+            HookDecision::StartChord {
+                lwin: true,
+                rwin: false,
+                vk: 0x45,
+                scan: 0x12,
+                extended: false,
+            }
+        );
+        assert_eq!(s.lwin, WinState::Forwarded);
     }
 }

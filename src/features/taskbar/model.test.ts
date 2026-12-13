@@ -175,6 +175,8 @@ const LIVE_SETTINGS: [keyof DockPrefs, DockPrefs[keyof DockPrefs]][] = [
   ["volume", false],
   ["tray", false],
   ["trayHidden", true],
+  ["sensors", true],
+  ["ups", false],
   ["minimizeActive", false],
   ["preview", false],
   ["groupApps", false],

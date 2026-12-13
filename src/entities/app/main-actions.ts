@@ -186,6 +186,33 @@ export async function applyAudioVolumeOsd(state: MainState, value: boolean) {
   state.setAudioVolumeOsd(next.audioVolumeOsd === true);
 }
 
+export async function applyAudioVolumeOsdStyle(
+  state: MainState,
+  value: "bar" | "notch",
+) {
+  if (!desktop()) {
+    state.setAudioVolumeOsdStyle(value);
+    return;
+  }
+  const next = await api.setAudioVolumeOsdStyle(value);
+  state.setAudioVolumeOsdStyle(next.audioVolumeOsdStyle === "notch" ? "notch" : "bar");
+}
+
+export async function applyAudioVolumeOsdSide(
+  state: MainState,
+  value: "left" | "right" | "top" | "bottom",
+) {
+  if (!desktop()) {
+    state.setAudioVolumeOsdSide(value);
+    return;
+  }
+  const next = await api.setAudioVolumeOsdSide(value);
+  const side = next.audioVolumeOsdSide;
+  state.setAudioVolumeOsdSide(
+    side === "right" || side === "top" || side === "bottom" ? side : "left",
+  );
+}
+
 export async function applyLoadColorApps(state: MainState, value: boolean) {
   if (!desktop()) {
     state.setLoadColorApps(value);

@@ -1,9 +1,23 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
+import { api } from "@shared/api";
 import { notify } from "@shared/notifications";
 import type { Clip, ClipboardLayout } from "@shared/model/types";
 import { HideIcon, ReloadButton, TrashIcon } from "@shared/ui";
 import { ClipCard } from "./clip-card";
+
+const CLIP_DEFAULT_W = 360;
+const CLIP_DEFAULT_H = 480;
+const CLIP_EXPANDED_W = 560;
+const CLIP_EXPANDED_H = 640;
+const CLIP_MIN_W = 320;
+const CLIP_MIN_H = 360;
+const CLIP_MAX_W = 960;
+const CLIP_MAX_H = 900;
+
+function clampClipboardDim(value: number, min: number, max: number) {
+  return Math.round(Math.max(min, Math.min(max, value)));
+}
 
 type Props = {
   clips: Clip[];
@@ -40,6 +54,80 @@ export function ClipboardView({
 }: Props) {
   const [query, setQuery] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(
+    () => typeof window !== "undefined" && (window.innerWidth >= 460 || window.innerHeight >= 560),
+  );
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startW: number;
+    startH: number;
+    lastW: number;
+    lastH: number;
+    raf: number | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!popup) return;
+    const onResize = () => {
+      setExpanded(window.innerWidth >= 460 || window.innerHeight >= 560);
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [popup]);
+
+  const togglePopupSize = () => {
+    const targetW = expanded ? CLIP_DEFAULT_W : CLIP_EXPANDED_W;
+    const targetH = expanded ? CLIP_DEFAULT_H : CLIP_EXPANDED_H;
+    void api.setClipboardSize(targetW, targetH);
+  };
+
+  const onResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const target = event.currentTarget;
+    target.setPointerCapture(event.pointerId);
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.screenX,
+      startY: event.screenY,
+      startW: window.innerWidth,
+      startH: window.innerHeight,
+      lastW: window.innerWidth,
+      lastH: window.innerHeight,
+      raf: null,
+    };
+  };
+
+  const onResizePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const nextW = clampClipboardDim(drag.startW + (event.screenX - drag.startX), CLIP_MIN_W, CLIP_MAX_W);
+    const nextH = clampClipboardDim(drag.startH + (event.screenY - drag.startY), CLIP_MIN_H, CLIP_MAX_H);
+    if (nextW === drag.lastW && nextH === drag.lastH) return;
+    drag.lastW = nextW;
+    drag.lastH = nextH;
+    if (drag.raf !== null) return;
+    drag.raf = window.requestAnimationFrame(() => {
+      const current = dragRef.current;
+      if (!current) return;
+      current.raf = null;
+      void api.resizeClipboardWindow(current.lastW, current.lastH);
+    });
+  };
+
+  const finishResizeDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (drag.raf !== null) window.cancelAnimationFrame(drag.raf);
+    dragRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    void api.setClipboardSize(drag.lastW, drag.lastH);
+  };
 
   useEffect(() => {
     if (!pendingSaveDir || !onDismissRememberDir) return;
@@ -71,20 +159,58 @@ export function ClipboardView({
       }
     >
       {popup ? (
-        <header className="flex items-center gap-2 px-3 pt-2.5 pb-1.5">
-          <span className="text-[13px] font-medium tracking-tight text-ink">Буфер обмена</span>
+        <header className="flex items-center gap-1.5 px-3 pt-2.5 pb-1.5">
+          <span className="truncate text-[13px] font-medium tracking-tight text-ink">
+            Буфер обмена
+          </span>
           <button
             type="button"
-            className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-transparent bg-transparent px-3 py-[7px] text-[12px] tracking-[0.01em] text-muted shadow-none transition-[border-color,background-color,color] duration-150 enabled:hover:bg-[var(--color-hover)] enabled:hover:text-ink"
+            className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-[10px] border border-transparent bg-transparent px-2.5 py-[6px] text-[12px] tracking-[0.01em] text-muted shadow-none transition-[border-color,background-color,color] duration-150 enabled:hover:bg-[var(--color-hover)] enabled:hover:text-ink"
             onClick={onClear}
             disabled={clearDisabled}
           >
             Очистить все
           </button>
-          <ReloadButton className="ml-auto" />
+          <button
+            type="button"
+            className="ml-auto inline-flex size-[26px] shrink-0 items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted outline-none focus-visible:outline-none hover:bg-[var(--color-hover)] hover:text-ink"
+            title={expanded ? "Компактный размер" : "Увеличить окно"}
+            aria-label={expanded ? "Компактный размер" : "Увеличить окно"}
+            aria-pressed={expanded}
+            onClick={togglePopupSize}
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              {expanded ? (
+                <>
+                  <path d="M4 14h6v6" />
+                  <path d="M20 10h-6V4" />
+                  <path d="m14 10 7-7" />
+                  <path d="m3 21 7-7" />
+                </>
+              ) : (
+                <>
+                  <path d="M15 3h6v6" />
+                  <path d="M9 21H3v-6" />
+                  <path d="m21 3-7 7" />
+                  <path d="m3 21 7-7" />
+                </>
+              )}
+            </svg>
+          </button>
+          <ReloadButton />
           {onHide && (
             <button
-              className="inline-flex size-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted outline-none focus-visible:outline-none hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
+              className="inline-flex size-[26px] shrink-0 items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted outline-none focus-visible:outline-none hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
               title="Скрыть"
               aria-label="Скрыть"
               onClick={onHide}
@@ -135,10 +261,10 @@ export function ClipboardView({
         className={
           popup
             ? layout === "grid"
-              ? "grid min-h-0 flex-1 grid-cols-2 content-start gap-2 overflow-auto px-2.5 pt-0.5 pb-3"
+              ? "grid min-h-0 flex-1 auto-rows-max grid-cols-[repeat(auto-fill,minmax(160px,1fr))] content-start gap-2 overflow-auto px-2.5 pt-0.5 pb-3"
               : "flex min-h-0 flex-1 flex-col gap-2 overflow-auto px-2.5 pt-0.5 pb-3"
             : layout === "grid"
-              ? "grid grid-cols-2 content-start gap-2"
+              ? "grid auto-rows-max grid-cols-[repeat(auto-fill,minmax(180px,1fr))] content-start gap-2"
               : "flex flex-col gap-2"
         }
       >
@@ -214,6 +340,23 @@ export function ClipboardView({
               </div>
             </div>
           </div>
+        </div>
+      )}
+      {popup && (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          title="Потяните, чтобы изменить размер (двойной клик — сбросить)"
+          className="absolute right-0.5 bottom-0.5 z-20 flex size-4 cursor-nwse-resize touch-none items-end justify-end p-0.5 text-faint/60 transition-colors hover:text-ink"
+          onPointerDown={onResizePointerDown}
+          onPointerMove={onResizePointerMove}
+          onPointerUp={finishResizeDrag}
+          onPointerCancel={finishResizeDrag}
+          onDoubleClick={() => void api.setClipboardSize(CLIP_DEFAULT_W, CLIP_DEFAULT_H)}
+        >
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+            <path d="M9 3 3 9M9 6.5 6.5 9" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+          </svg>
         </div>
       )}
     </div>

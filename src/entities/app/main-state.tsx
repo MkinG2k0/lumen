@@ -10,6 +10,8 @@ import type { UpdaterState } from "@app/hooks/use-updater";
 import type { Hotkeys } from "@shared/lib/hotkeys";
 import type {
   AiConfigStatus,
+  AudioVolumeOsdSide,
+  AudioVolumeOsdStyle,
   ClipboardLayout,
   DockPrefs,
   ExtensionSettingsMap,
@@ -70,6 +72,10 @@ export type MainState = {
   setAudioFollowPlug: Dispatch<SetStateAction<boolean>>;
   audioVolumeOsd: boolean;
   setAudioVolumeOsd: Dispatch<SetStateAction<boolean>>;
+  audioVolumeOsdStyle: AudioVolumeOsdStyle;
+  setAudioVolumeOsdStyle: Dispatch<SetStateAction<AudioVolumeOsdStyle>>;
+  audioVolumeOsdSide: AudioVolumeOsdSide;
+  setAudioVolumeOsdSide: Dispatch<SetStateAction<AudioVolumeOsdSide>>;
   obsidianPath: string;
   setObsidianPath: Dispatch<SetStateAction<string>>;
   obsidianAppendLast: boolean;

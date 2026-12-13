@@ -517,6 +517,53 @@ fn blend_pixel(buf: &mut [u8], width: usize, x: i32, y: i32, r: u8, g: u8, b: u8
     buf[idx + 3] = na;
 }
 
+fn is_light_theme(pal: &Palette) -> bool {
+    pal.bg.0 > 128 && pal.bg.1 > 128 && pal.bg.2 > 128
+}
+
+#[inline]
+fn lerp_rgb(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
+    (
+        lerp_u8(a.0, b.0, t),
+        lerp_u8(a.1, b.1, t),
+        lerp_u8(a.2, b.2, t),
+    )
+}
+
+/// Signed distance to a rounded-corner annular sector (petal) with uniform inter-sector gap.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn petal_sdf(
+    u: f32,
+    v: f32,
+    dist: f32,
+    inner_r: f32,
+    outer_r: f32,
+    sin_a: f32,
+    cos_a: f32,
+    half_gap: f32,
+    cr_in: f32,
+    cr_out: f32,
+    x_ic_p: f32,
+    u_ic: f32,
+    v_ic: f32,
+    x_oc_p: f32,
+    u_oc: f32,
+    v_oc: f32,
+) -> f32 {
+    let x_p = u * cos_a + v * sin_a;
+    if x_p > x_oc_p && (u * v_oc - v * u_oc) < 0.0 {
+        return (u - u_oc).hypot(v - v_oc) - cr_out;
+    }
+    if x_p < x_ic_p && (u * v_ic - v * u_ic) < 0.0 {
+        return (u - u_ic).hypot(v - v_ic) - cr_in;
+    }
+    let d_outer = dist - outer_r;
+    let d_inner = inner_r - dist;
+    let d_side = v * cos_a - u * sin_a + half_gap;
+    d_outer.max(d_inner).max(d_side)
+}
+
 pub fn render_radial_menu(pixels: &mut Vec<u8>, size: i32, spec: &RadialOverlaySpec) {
     if size <= 0 || spec.labels.is_empty() {
         pixels.clear();
@@ -527,103 +574,148 @@ pub fn render_radial_menu(pixels: &mut Vec<u8>, size: i32, spec: &RadialOverlayS
     pixels.fill(0);
 
     let pal = theme_palette(&spec.theme);
+    let light = is_light_theme(&pal);
     let n = spec.labels.len();
     let step = TAU / (n as f32);
+    let half_step = step * 0.5;
+    let (sin_a, cos_a) = half_step.sin_cos();
+
     let cx = size as f32 * 0.5;
     let cy = size as f32 * 0.5;
     let outer_r = f32::from(spec.radius.clamp(90, 240));
-    let inner_r = (outer_r * 0.28).clamp(28.0, 52.0);
-    let shadow_r = outer_r + 12.0;
+    let inner_r = (outer_r * 0.23).clamp(24.0, 40.0);
+    let half_gap = (outer_r * 0.016).clamp(1.8, 3.0);
+    let cr_out = (outer_r * 0.115).clamp(10.0, 22.0);
+    let cr_in_max = ((inner_r * sin_a - half_gap) / (1.0 - sin_a).max(0.15)).max(3.0);
+    let cr_in = (outer_r * 0.052).clamp(4.5, 10.0).min(cr_in_max);
+
+    let r_oc = outer_r - cr_out;
+    let s_oc = cr_out + half_gap;
+    let x_oc_p = (r_oc * r_oc - s_oc * s_oc).max(0.0).sqrt();
+    let u_oc = x_oc_p * cos_a + s_oc * sin_a;
+    let v_oc = x_oc_p * sin_a - s_oc * cos_a;
+
+    let r_ic = inner_r + cr_in;
+    let s_ic = cr_in + half_gap;
+    let x_ic_p = (r_ic * r_ic - s_ic * s_ic).max(0.0).sqrt();
+    let u_ic = x_ic_p * cos_a + s_ic * sin_a;
+    let v_ic = x_ic_p * sin_a - s_ic * cos_a;
+
+    let shadow_spread = 11.0_f32;
+    let max_r = outer_r + shadow_spread + 1.0;
+
+    let inactive_base = if light {
+        pal.surface
+    } else {
+        lerp_rgb(pal.surface, pal.ink, 0.16)
+    };
+    let inactive_outer = if light {
+        lerp_rgb(pal.surface, pal.bg, 0.25)
+    } else {
+        lerp_rgb(inactive_base, pal.ink, 0.06)
+    };
+    let inactive_border = if light {
+        pal.border
+    } else {
+        lerp_rgb(inactive_base, pal.ink, 0.14)
+    };
+
+    let active_inner = if light {
+        pal.accent
+    } else {
+        lerp_rgb(pal.ink, pal.accent, 0.42)
+    };
+    let active_outer = if light {
+        lerp_rgb(pal.accent, pal.ink, 0.18)
+    } else {
+        lerp_rgb(pal.ink, pal.accent, 0.22)
+    };
+    let active_border = if light {
+        pal.ink
+    } else {
+        lerp_rgb(pal.ink, pal.accent, 0.10)
+    };
+
+    let center_r = (inner_r - 2.0).max(16.0);
+    let center_active = spec.active_slot.is_none();
 
     for y in 0..size {
         let dy = y as f32 + 0.5 - cy;
         for x in 0..size {
             let dx = x as f32 + 0.5 - cx;
             let dist = dx.hypot(dy);
-            if dist > shadow_r {
+            if dist > max_r {
                 continue;
             }
 
-            if dist > outer_r + 0.5 {
-                let t = 1.0 - ((dist - outer_r - 0.5) / 11.5).clamp(0.0, 1.0);
-                let shadow_a = (t * t * 72.0).round() as u8;
+            let theta = dx.atan2(-dy).rem_euclid(TAU);
+            let shifted = (theta + half_step).rem_euclid(TAU);
+            let sector = ((shifted / step).floor() as usize) % n;
+            let local_theta = ((shifted.rem_euclid(step)) - half_step).abs();
+            let u = dist * local_theta.cos();
+            let v = dist * local_theta.sin();
+
+            let d_petal = petal_sdf(
+                u, v, dist, inner_r, outer_r, sin_a, cos_a, half_gap, cr_in, cr_out, x_ic_p, u_ic,
+                v_ic, x_oc_p, u_oc, v_oc,
+            );
+
+            if d_petal < 0.5 {
+                let is_active = spec.active_slot == Some(sector);
+                let cov = (0.5 - d_petal).clamp(0.0, 1.0);
+                let radial_t = ((dist - inner_r) / (outer_r - inner_r).max(1.0)).clamp(0.0, 1.0);
+                let rim_t = ((d_petal + 1.25) / 1.25).clamp(0.0, 1.0);
+
+                let (fill, edge_col, base_alpha) = if is_active {
+                    (
+                        lerp_rgb(active_inner, active_outer, radial_t),
+                        active_border,
+                        246.0_f32,
+                    )
+                } else {
+                    (
+                        lerp_rgb(inactive_base, inactive_outer, radial_t),
+                        inactive_border,
+                        232.0_f32,
+                    )
+                };
+
+                let col = lerp_rgb(fill, edge_col, rim_t * 0.55);
+                let a = (base_alpha * cov).round() as u8;
+                if a > 0 {
+                    let off = (y as usize * stride + x as usize) * 4;
+                    pixels[off..off + 4].copy_from_slice(&premultiply(col.0, col.1, col.2, a));
+                }
+            } else if d_petal < shadow_spread {
+                let t = 1.0 - (d_petal / shadow_spread).clamp(0.0, 1.0);
+                let shadow_a = (t * t * 66.0).round() as u8;
                 if shadow_a > 0 {
                     let off = (y as usize * stride + x as usize) * 4;
                     pixels[off..off + 4].copy_from_slice(&premultiply(0, 0, 0, shadow_a));
                 }
-                continue;
             }
 
-            if dist < inner_r {
-                let center_active = spec.active_slot.is_none();
-                let cov = (inner_r - dist + 0.5).clamp(0.0, 1.0);
-                let border_t = if dist > inner_r - 1.8 {
-                    (dist - (inner_r - 1.8)) / 1.8
-                } else {
-                    0.0
-                };
-                let fill = if center_active {
-                    (
-                        lerp_u8(pal.bg.0, pal.accent.0, 0.14),
-                        lerp_u8(pal.bg.1, pal.accent.1, 0.14),
-                        lerp_u8(pal.bg.2, pal.accent.2, 0.14),
-                    )
+            if dist < center_r + 1.5 {
+                let cov = ((center_r + 1.5 - dist) / 2.5).clamp(0.0, 1.0);
+                let center_col = if center_active {
+                    lerp_rgb(pal.bg, pal.accent, 0.14)
                 } else {
                     pal.bg
                 };
-                let edge_col = if center_active { pal.accent } else { pal.border };
-                let r = lerp_u8(fill.0, edge_col.0, border_t);
-                let g = lerp_u8(fill.1, edge_col.1, border_t);
-                let b = lerp_u8(fill.2, edge_col.2, border_t);
-                let a = (240.0 * cov).round() as u8;
+                let center_alpha = if center_active { 222.0 } else { 196.0 };
+                let a = (center_alpha * cov).round() as u8;
                 if a > 0 {
-                    let off = (y as usize * stride + x as usize) * 4;
-                    pixels[off..off + 4].copy_from_slice(&premultiply(r, g, b, a));
+                    blend_pixel(
+                        pixels,
+                        stride,
+                        x,
+                        y,
+                        center_col.0,
+                        center_col.1,
+                        center_col.2,
+                        a,
+                    );
                 }
-                continue;
-            }
-
-            let outer_cov = (outer_r + 0.5 - dist).clamp(0.0, 1.0);
-            let inner_cov = (dist - inner_r + 0.5).clamp(0.0, 1.0);
-            let cov = outer_cov.min(inner_cov);
-
-            let theta = dx.atan2(-dy).rem_euclid(TAU);
-            let sector = (((theta + step * 0.5) / step).floor() as usize) % n;
-            let is_active = spec.active_slot == Some(sector);
-
-            let phase = (theta + step * 0.5).rem_euclid(step);
-            let ang_edge = phase.min(step - phase);
-            let line_dist = ang_edge * dist;
-            let sep_t = (1.0 - (line_dist / 1.15)).clamp(0.0, 1.0);
-
-            let outer_border_t = ((dist - (outer_r - 1.6)) / 1.6).clamp(0.0, 1.0);
-            let inner_border_t = ((inner_r + 1.5 - dist) / 1.5).clamp(0.0, 1.0);
-            let ring_border_t = outer_border_t.max(inner_border_t);
-
-            let sector_col = if is_active {
-                (
-                    lerp_u8(pal.surface.0, pal.accent.0, 0.28),
-                    lerp_u8(pal.surface.1, pal.accent.1, 0.28),
-                    lerp_u8(pal.surface.2, pal.accent.2, 0.28),
-                )
-            } else {
-                pal.surface
-            };
-            let sector_alpha = if is_active { 244.0 } else { 226.0 };
-
-            let mut r = lerp_u8(sector_col.0, pal.border.0, sep_t * 0.85);
-            let mut g = lerp_u8(sector_col.1, pal.border.1, sep_t * 0.85);
-            let mut b = lerp_u8(sector_col.2, pal.border.2, sep_t * 0.85);
-
-            let ring_edge_col = if is_active { pal.accent } else { pal.border };
-            r = lerp_u8(r, ring_edge_col.0, ring_border_t);
-            g = lerp_u8(g, ring_edge_col.1, ring_border_t);
-            b = lerp_u8(b, ring_edge_col.2, ring_border_t);
-
-            let a = (sector_alpha * cov).round() as u8;
-            if a > 0 {
-                let off = (y as usize * stride + x as usize) * 4;
-                pixels[off..off + 4].copy_from_slice(&premultiply(r, g, b, a));
             }
         }
     }
@@ -634,45 +726,51 @@ pub fn render_radial_menu(pixels: &mut Vec<u8>, size: i32, spec: &RadialOverlayS
     let mut vx = spec.vector.0 as f32 * scale;
     let mut vy = spec.vector.1 as f32 * scale;
     let vlen = vx.hypot(vy);
-    let max_dot_r = outer_r - 8.0;
+    let max_dot_r = outer_r - 10.0;
     if vlen > max_dot_r && vlen > 0.001 {
         vx *= max_dot_r / vlen;
         vy *= max_dot_r / vlen;
     }
+    let dot_col = if spec.active_slot.is_some() && !light {
+        pal.bg
+    } else {
+        pal.accent
+    };
     draw_disc(
         pixels,
         size,
         cx + vx,
         cy + vy,
-        4.2,
-        pal.accent.0,
-        pal.accent.1,
-        pal.accent.2,
-        235,
+        3.8,
+        dot_col.0,
+        dot_col.1,
+        dot_col.2,
+        220,
     );
 
     // Center label.
     if !spec.center_label.trim().is_empty() {
-        let col = if spec.active_slot.is_none() {
-            pal.ink
-        } else {
-            pal.muted
-        };
+        let col = if center_active { pal.ink } else { pal.muted };
         draw_centered_text(pixels, size, cx, cy, 10.5, col, &spec.center_label, 9);
     }
 
     // Sector labels.
-    let mid_r = (inner_r + outer_r) * 0.53;
+    let mid_r = inner_r + (outer_r - inner_r) * 0.56;
     let font_px = if n >= 8 { 11.0 } else { 12.0 };
     let max_chars = if n >= 8 { 11 } else { 13 };
+    let inactive_text = if light {
+        pal.ink
+    } else {
+        lerp_rgb(pal.muted, pal.ink, 0.72)
+    };
     for (idx, label) in spec.labels.iter().enumerate() {
         let angle = (idx as f32) * step;
         let lx = cx + angle.sin() * mid_r;
         let ly = cy - angle.cos() * mid_r;
         let col = if spec.active_slot == Some(idx) {
-            pal.ink
+            pal.bg
         } else {
-            pal.muted
+            inactive_text
         };
         draw_centered_text(pixels, size, lx, ly, font_px, col, label, max_chars);
     }

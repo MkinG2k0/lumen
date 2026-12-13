@@ -12,6 +12,10 @@ pub(crate) const MAX_H: f64 = 1200.0;
 /// Компактный буфер как Win+V — отдельное окно, не main.
 pub(crate) const CLIP_W: f64 = 360.0;
 pub(crate) const CLIP_H: f64 = 480.0;
+pub(crate) const CLIP_MIN_W: f64 = 320.0;
+pub(crate) const CLIP_MIN_H: f64 = 360.0;
+pub(crate) const CLIP_MAX_W: f64 = 960.0;
+pub(crate) const CLIP_MAX_H: f64 = 900.0;
 pub(crate) const AUDIO_W: f64 = 380.0;
 pub(crate) const AUDIO_H: f64 = 480.0;
 pub(crate) const INPUT_GAP: f64 = 10.0;
@@ -20,8 +24,22 @@ pub fn clamp_size(width: f64, height: f64) -> (f64, f64) {
     (width.clamp(MIN_W, MAX_W), height.clamp(MIN_H, MAX_H))
 }
 
+pub fn clamp_clipboard_size(width: f64, height: f64) -> (f64, f64) {
+    (
+        width.clamp(CLIP_MIN_W, CLIP_MAX_W),
+        height.clamp(CLIP_MIN_H, CLIP_MAX_H),
+    )
+}
+
 pub fn prefs_size(prefs: &WindowPrefs) -> (f64, f64) {
     clamp_size(prefs.w.unwrap_or(DEFAULT_W), prefs.h.unwrap_or(DEFAULT_H))
+}
+
+pub fn clipboard_prefs_size(prefs: &WindowPrefs) -> (f64, f64) {
+    clamp_clipboard_size(
+        prefs.clipboard_w.unwrap_or(CLIP_W),
+        prefs.clipboard_h.unwrap_or(CLIP_H),
+    )
 }
 
 /// Куда ставить main при `open` — без HWND, чтобы фиксировать контракт тестами.
@@ -214,7 +232,11 @@ pub fn near_cursor(
 
 pub fn window_fixed_size(window: &WebviewWindow) -> (f64, f64) {
     if window.label() == "clipboard" {
-        return (CLIP_W, CLIP_H);
+        return window
+            .app_handle()
+            .try_state::<AppState>()
+            .map(|state| clipboard_prefs_size(&guard(&state.prefs)))
+            .unwrap_or((CLIP_W, CLIP_H));
     }
     if window.label() == "audio" {
         return (AUDIO_W, AUDIO_H);

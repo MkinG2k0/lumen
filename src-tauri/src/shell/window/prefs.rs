@@ -5,7 +5,8 @@ use tauri::WebviewWindow;
 use super::geometry::prefs_size;
 use crate::core::debug;
 use crate::core::models::{
-    clamp_window_margin, normalize_clipboard_layout, normalize_theme, normalize_window_monitor,
+    clamp_window_margin, normalize_audio_volume_osd_side, normalize_audio_volume_osd_style,
+    normalize_clipboard_layout, normalize_theme, normalize_window_monitor,
     normalize_window_position, WindowPrefs,
 };
 use crate::shell::hotkeys;
@@ -99,6 +100,8 @@ pub fn load_prefs(root: &Path) -> WindowPrefs {
     let (width, height) = prefs_size(&prefs);
     let theme = normalize_theme(&prefs.theme);
     let clipboard_layout = normalize_clipboard_layout(&prefs.clipboard_layout);
+    let audio_volume_osd_style = normalize_audio_volume_osd_style(&prefs.audio_volume_osd_style);
+    let audio_volume_osd_side = normalize_audio_volume_osd_side(&prefs.audio_volume_osd_side);
     let window_position = normalize_window_position(&prefs.window_position);
     let window_monitor = normalize_window_monitor(&prefs.window_monitor);
     let window_margin = clamp_window_margin(prefs.window_margin);
@@ -111,6 +114,8 @@ pub fn load_prefs(root: &Path) -> WindowPrefs {
         || prefs.h != Some(height)
         || prefs.theme != theme
         || prefs.clipboard_layout != clipboard_layout
+        || prefs.audio_volume_osd_style != audio_volume_osd_style
+        || prefs.audio_volume_osd_side != audio_volume_osd_side
         || prefs.window_position != window_position
         || prefs.window_monitor != window_monitor
         || prefs.window_margin != window_margin
@@ -119,6 +124,8 @@ pub fn load_prefs(root: &Path) -> WindowPrefs {
     prefs.h = Some(height);
     prefs.theme = theme;
     prefs.clipboard_layout = clipboard_layout;
+    prefs.audio_volume_osd_style = audio_volume_osd_style;
+    prefs.audio_volume_osd_side = audio_volume_osd_side;
     prefs.window_position = window_position;
     prefs.window_monitor = window_monitor;
     prefs.window_margin = window_margin;

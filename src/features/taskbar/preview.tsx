@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
 import { DockBar } from "./bar";
+import { DockSensorsBar } from "./sensors-bar";
 import {
   edgeIsSide,
   type DockEdge,
@@ -85,6 +86,9 @@ export function EdgePreview({
             transformOrigin: pairOrigin(dock.appsEdge),
           }}
         >
+          {dock.sensors ? (
+            <DockSensorsBar prefs={dock} side={side} interactive={false} />
+          ) : null}
           <DockBar
             prefs={dock}
             snapshot={snap}

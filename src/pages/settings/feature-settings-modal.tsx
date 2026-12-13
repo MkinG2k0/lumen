@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 import {
   applyAudioFollowPlug,
   applyAudioVolumeOsd,
+  applyAudioVolumeOsdSide,
+  applyAudioVolumeOsdStyle,
   applyClipboardCloseOnPaste,
   applyClipboardLayout,
   applyClipboardSaveDir,
@@ -21,6 +23,7 @@ import { CaptureSettingsFields } from "@features/capture";
 import { MediaSettingsFields } from "@features/media";
 import { PhoneSettingsFields } from "@features/phone";
 import { PrayerSettingsFields } from "@features/prayer";
+import { SensorsSettingsFields } from "@features/sensors";
 import { ZonesSettingsFields } from "@features/zones";
 import { api } from "@shared/api";
 import {
@@ -350,13 +353,79 @@ export function FeatureSettingsHost({
                 <span className="min-w-0">
                   <span className="block text-[13px] text-ink">Своя полоска громкости</span>
                   <span className="mt-1 block text-[12px] leading-relaxed text-faint">
-                    Заменяет системный индикатор громкости Windows на полоску в стиле Lumen.
+                    Заменяет системный индикатор громкости Windows на оверлей Lumen.
                   </span>
                 </span>
                 <span className={statusBadgeClass(state.audioVolumeOsd)}>
                   {state.audioVolumeOsd ? "вкл" : "выкл"}
                 </span>
               </button>
+
+              {state.audioVolumeOsd ? (
+                <div className="flex flex-col gap-3 px-3 pt-1 pb-2">
+                  <div className="flex flex-col gap-1.5">
+                    <span className="block text-[12px] text-muted">Вид индикатора</span>
+                    <div
+                      className="inline-flex w-fit gap-0.5 rounded-[10px] bg-surface p-0.5"
+                      role="group"
+                      aria-label="Вид индикатора громкости"
+                    >
+                      {(
+                        [
+                          { id: "bar", label: "Полоска" },
+                          { id: "notch", label: "Вырез у края" },
+                        ] as const
+                      ).map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className="rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-[12px] text-muted aria-pressed:bg-raised aria-pressed:text-ink"
+                          aria-pressed={state.audioVolumeOsdStyle === item.id}
+                          onClick={() => {
+                            if (state.audioVolumeOsdStyle === item.id) return;
+                            runAction(applyAudioVolumeOsdStyle(state, item.id));
+                          }}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {state.audioVolumeOsdStyle === "notch" ? (
+                    <div className="flex flex-col gap-1.5">
+                      <span className="block text-[12px] text-muted">Сторона экрана</span>
+                      <div
+                        className="inline-flex w-fit gap-0.5 rounded-[10px] bg-surface p-0.5"
+                        role="group"
+                        aria-label="Сторона экрана"
+                      >
+                        {(
+                          [
+                            { id: "left", label: "Слева" },
+                            { id: "right", label: "Справа" },
+                            { id: "top", label: "Сверху" },
+                            { id: "bottom", label: "Снизу" },
+                          ] as const
+                        ).map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className="rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-[12px] text-muted aria-pressed:bg-raised aria-pressed:text-ink"
+                            aria-pressed={state.audioVolumeOsdSide === item.id}
+                            onClick={() => {
+                              if (state.audioVolumeOsdSide === item.id) return;
+                              runAction(applyAudioVolumeOsdSide(state, item.id));
+                            }}
+                          >
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -544,6 +613,12 @@ export function FeatureSettingsHost({
           {featureId === "prayer" ? (
             <div className="border-t border-line pt-3">
               <PrayerSettingsFields />
+            </div>
+          ) : null}
+
+          {featureId === "sensors" ? (
+            <div className="border-t border-line pt-3">
+              <SensorsSettingsFields />
             </div>
           ) : null}
         </div>

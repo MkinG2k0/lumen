@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 const DRGB_MODE: u8 = 2;
 const DNRGB_MODE: u8 = 4;
 const DRGB_MAX_LEDS: usize = 490;
 const DNRGB_CHUNK_LEDS: usize = 489;
+const FAILED_RESOLVE_RETRY: Duration = Duration::from_secs(5);
 
 pub fn encode_wled_packets(leds: &[[u8; 3]], timeout_secs: u8) -> Vec<Vec<u8>> {
     if leds.is_empty() {
@@ -41,9 +43,14 @@ pub fn encode_wled_packets(leds: &[[u8; 3]], timeout_secs: u8) -> Vec<Vec<u8>> {
     out
 }
 
+enum CachedAddr {
+    Resolved(SocketAddr),
+    Failed(Instant),
+}
+
 pub struct WledSender {
     socket: Option<UdpSocket>,
-    addr_cache: Mutex<HashMap<(String, u16), Option<SocketAddr>>>,
+    addr_cache: Mutex<HashMap<(String, u16), CachedAddr>>,
 }
 
 impl WledSender {
@@ -66,9 +73,14 @@ impl WledSender {
 
     fn resolve(&self, host: &str, port: u16) -> Option<SocketAddr> {
         let key = (host.to_string(), port);
+        let now = Instant::now();
         if let Ok(cache) = self.addr_cache.lock() {
-            if let Some(cached) = cache.get(&key) {
-                return *cached;
+            match cache.get(&key) {
+                Some(CachedAddr::Resolved(addr)) => return Some(*addr),
+                Some(CachedAddr::Failed(ts)) if now.duration_since(*ts) < FAILED_RESOLVE_RETRY => {
+                    return None;
+                }
+                _ => {}
             }
         }
         let resolved = format!("{host}:{port}")
@@ -76,7 +88,11 @@ impl WledSender {
             .ok()
             .and_then(|mut it| it.next());
         if let Ok(mut cache) = self.addr_cache.lock() {
-            cache.insert(key, resolved);
+            let entry = match resolved {
+                Some(addr) => CachedAddr::Resolved(addr),
+                None => CachedAddr::Failed(now),
+            };
+            cache.insert(key, entry);
         }
         resolved
     }
@@ -112,5 +128,14 @@ mod tests {
         assert_eq!(chunked[0][0], 4);
         assert_eq!(u16::from_be_bytes([chunked[0][2], chunked[0][3]]), 0);
         assert_eq!(u16::from_be_bytes([chunked[1][2], chunked[1][3]]), 489);
+    }
+
+    #[test]
+    fn failed_resolve_is_not_cached_as_resolved() {
+        let sender = WledSender::new();
+        assert!(sender.resolve("nonexistent.invalid.local", 21324).is_none());
+        let cache = sender.addr_cache.lock().unwrap();
+        let entry = cache.get(&("nonexistent.invalid.local".to_string(), 21324));
+        assert!(matches!(entry, Some(CachedAddr::Failed(_))));
     }
 }

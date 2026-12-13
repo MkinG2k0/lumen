@@ -634,6 +634,7 @@ pub(crate) fn open_with_options(app: &AppHandle, focus_search: bool) -> bool {
                 &super::DockLive {
                     taskbar_shown: crate::shell::effective_taskbar_shown(&prefs),
                     dock: prefs.dock.clone(),
+                    sensors_enabled: prefs.features.on("sensors"),
                 },
             );
         }
@@ -710,6 +711,7 @@ pub(crate) fn sync_prefs(app: &AppHandle, prefs: &WindowPrefs) {
             &super::DockLive {
                 taskbar_shown: crate::shell::effective_taskbar_shown(prefs),
                 dock: prefs.dock.clone(),
+                sensors_enabled: prefs.features.on("sensors"),
             },
         );
     }

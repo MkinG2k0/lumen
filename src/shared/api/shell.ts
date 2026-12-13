@@ -1,3 +1,4 @@
+import { LogicalSize } from "@tauri-apps/api/dpi";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import type {
@@ -55,6 +56,10 @@ export const shellApi = {
   openAudioPopup: () => (desktop() ? call<void>("open_audio_popup") : Promise.resolve()),
   setAudioFollowPlug: (value: boolean) => call<WindowPrefs>("set_audio_follow_plug", { value }),
   setAudioVolumeOsd: (value: boolean) => call<WindowPrefs>("set_audio_volume_osd", { value }),
+  setAudioVolumeOsdStyle: (value: "bar" | "notch") =>
+    call<WindowPrefs>("set_audio_volume_osd_style", { value }),
+  setAudioVolumeOsdSide: (value: "left" | "right" | "top" | "bottom") =>
+    call<WindowPrefs>("set_audio_volume_osd_side", { value }),
   volumeOsdHover: (hovered: boolean) =>
     desktop() ? call<void>("volume_osd_hover", { hovered }) : Promise.resolve(),
   volumeOsdSetLevel: (level: number, kind?: "volume" | "mic") =>
@@ -83,6 +88,12 @@ export const shellApi = {
     call<WindowPrefs>("set_clipboard_show_save_button", { value }),
   setClipboardSaveDir: (value: string | null) =>
     call<WindowPrefs>("set_clipboard_save_dir", { value }),
+  resizeClipboardWindow: (width: number, height: number) =>
+    desktop() ? getCurrentWindow().setSize(new LogicalSize(width, height)) : Promise.resolve(),
+  setClipboardSize: (width: number, height: number) =>
+    desktop()
+      ? call<WindowPrefs>("set_clipboard_size", { width, height })
+      : Promise.resolve(patchSampleWindowPrefs({ clipboardW: width, clipboardH: height })),
   setWindowSize: (width: number, height: number) =>
     call<WindowPrefs>("set_window_size", { width, height }),
   setWindowPlacement: (position: WindowPosition, monitor: WindowMonitor, margin: number) =>

@@ -16,6 +16,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::core::debug;
 use crate::core::models::now_ms;
 use crate::core::state::{guard, AppState, StatsState};
 use crate::features::rgb::conflicts::detect_rgb_conflicts;
@@ -27,7 +28,8 @@ use crate::features::rgb::model::{
     CANVAS_W, FRAME_H, FRAME_W,
 };
 use crate::features::rgb::openrgb::{
-    find_openrgb_exe, install_openrgb_portable, spawn_openrgb_server, OpenRgbClient,
+    find_openrgb_exe, install_openrgb_portable, is_openrgb_process_running, spawn_openrgb_server,
+    OpenRgbClient,
 };
 use crate::features::rgb::wled::WledSender;
 use crate::features::system::hwmon::HwMonState;
@@ -35,6 +37,24 @@ use crate::features::system::hwmon::HwMonState;
 const RGB_FILE: &str = "rgb.json";
 const PREVIEW_TTL: Duration = Duration::from_millis(3000);
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(50);
+const OPENRGB_STARTING_GRACE: Duration = Duration::from_secs(45);
+const OPENRGB_WARMUP_DURATION: Duration = Duration::from_secs(45);
+const OPENRGB_AUTO_LAUNCH_COOLDOWN: Duration = Duration::from_secs(30);
+const OPENRGB_MAX_AUTO_LAUNCH_ATTEMPTS: u32 = 3;
+
+pub(crate) fn should_attempt_auto_launch(
+    auto_launch_enabled: bool,
+    starting_active: bool,
+    attempts: u32,
+    last_attempt: Option<Instant>,
+    now: Instant,
+) -> bool {
+    auto_launch_enabled
+        && !starting_active
+        && attempts < OPENRGB_MAX_AUTO_LAUNCH_ATTEMPTS
+        && last_attempt
+            .is_none_or(|ts| now.duration_since(ts) >= OPENRGB_AUTO_LAUNCH_COOLDOWN)
+}
 
 struct RgbInner {
     root: PathBuf,
@@ -330,10 +350,13 @@ pub fn spawn(app: AppHandle) {
             let mut last_tick = start_instant;
             let mut last_preview_emit = start_instant - PREVIEW_INTERVAL;
             let mut last_maintenance = start_instant - Duration::from_secs(60);
+            let mut last_static_refresh = start_instant;
             let mut connected_at: Option<Instant> = None;
-            let mut auto_launched_openrgb = false;
+            let mut last_auto_launch: Option<Instant> = None;
+            let mut auto_launch_attempts: u32 = 0;
             let mut reconnect_backoff = Duration::from_secs(2);
             let mut was_active = false;
+            let mut logged_active = false;
 
             while !stop.load(Ordering::Relaxed) {
                 let feature_on = crate::core::catalog::enabled(&app, "rgb");
@@ -373,9 +396,25 @@ pub fn spawn(app: AppHandle) {
                 };
 
                 was_active = true;
+                if !logged_active {
+                    logged_active = true;
+                    debug::note(
+                        "info",
+                        format!(
+                            "rgb: старт движка (openrgb={}, auto_launch={}, wled={})",
+                            cfg.openrgb.enabled,
+                            cfg.openrgb.auto_launch,
+                            cfg.wled.len()
+                        ),
+                    );
+                }
                 let now = Instant::now();
                 let warming_up = connected_at
-                    .is_some_and(|ts| now.duration_since(ts) < Duration::from_secs(35));
+                    .is_some_and(|ts| now.duration_since(ts) < OPENRGB_WARMUP_DURATION);
+                if warming_up && now.duration_since(last_static_refresh) >= Duration::from_secs(5) {
+                    last_static_refresh = now;
+                    prev_sent.clear();
+                }
                 let maint_interval = openrgb_maint_interval(
                     openrgb_client.is_some(),
                     warming_up,
@@ -388,6 +427,7 @@ pub fn spawn(app: AppHandle) {
                     last_maintenance = now;
                     if rescan {
                         wled_sender.clear_cache();
+                        prev_sent.clear();
                         reconnect_backoff = Duration::from_secs(5);
                     }
                     let found_conflicts = detect_rgb_conflicts();
@@ -409,8 +449,30 @@ pub fn spawn(app: AppHandle) {
                                 version = Some(cli.protocol_version());
                                 match cli.enumerate_devices(&cfg.openrgb.zone_sizes) {
                                     Ok(devs) => {
+                                        let summary: Vec<String> = devs
+                                            .iter()
+                                            .map(|(_, d)| {
+                                                format!(
+                                                    "{}[{} leds, direct={}]",
+                                                    d.name,
+                                                    d.leds.len(),
+                                                    d.has_direct_mode
+                                                )
+                                            })
+                                            .collect();
+                                        debug::note(
+                                            "info",
+                                            format!(
+                                                "rgb: OpenRGB подключён, устройств {}: {}",
+                                                devs.len(),
+                                                summary.join(", ")
+                                            ),
+                                        );
                                         connected = true;
                                         connected_at.get_or_insert(now);
+                                        auto_launch_attempts = 0;
+                                        prev_sent.clear();
+                                        last_static_refresh = now;
                                         scanned_devices = Some(devs);
                                         openrgb_client = Some(cli);
                                         reconnect_backoff = Duration::from_secs(2);
@@ -418,9 +480,16 @@ pub fn spawn(app: AppHandle) {
                                     Err(err) => {
                                         connected = false;
                                         connected_at = None;
-                                        error = Some(err);
+                                        if starting_active {
+                                            error = None;
+                                            reconnect_backoff = Duration::from_secs(1);
+                                        } else {
+                                            debug::note("warn", format!("rgb: OpenRGB enumerate: {err}"));
+                                            error = Some(err);
+                                            reconnect_backoff =
+                                                (reconnect_backoff * 2).min(Duration::from_secs(20));
+                                        }
                                         openrgb_client = None;
-                                        reconnect_backoff = (reconnect_backoff * 2).min(Duration::from_secs(20));
                                     }
                                 }
                             }
@@ -428,26 +497,59 @@ pub fn spawn(app: AppHandle) {
                                 let suppress_err = if starting_active {
                                     reconnect_backoff = Duration::from_secs(1);
                                     true
-                                } else if cfg.openrgb.auto_launch && !auto_launched_openrgb {
-                                    auto_launched_openrgb = true;
-                                    let root_dir = {
-                                        let (lock, _) = &*pair;
-                                        guard(lock).root.clone()
-                                    };
-                                    if let Some(exe) = find_openrgb_exe(
-                                        Some(&root_dir),
-                                        cfg.openrgb.exe_path.as_deref(),
-                                    ) {
-                                        if spawn_openrgb_server(&exe, cfg.openrgb.port).is_ok() {
-                                            just_auto_launched = true;
-                                            reconnect_backoff = Duration::from_secs(1);
-                                            true
+                                } else if should_attempt_auto_launch(
+                                    cfg.openrgb.auto_launch,
+                                    starting_active,
+                                    auto_launch_attempts,
+                                    last_auto_launch,
+                                    now,
+                                ) {
+                                    last_auto_launch = Some(now);
+                                    if is_openrgb_process_running() {
+                                        debug::note(
+                                            "info",
+                                            "rgb: OpenRGB уже запущен, ждём SDK-порт",
+                                        );
+                                        just_auto_launched = true;
+                                        reconnect_backoff = Duration::from_secs(1);
+                                        true
+                                    } else {
+                                        auto_launch_attempts += 1;
+                                        let root_dir = {
+                                            let (lock, _) = &*pair;
+                                            guard(lock).root.clone()
+                                        };
+                                        if let Some(exe) = find_openrgb_exe(
+                                            Some(&root_dir),
+                                            cfg.openrgb.exe_path.as_deref(),
+                                        ) {
+                                            match spawn_openrgb_server(&exe, cfg.openrgb.port) {
+                                                Ok(()) => {
+                                                    debug::note(
+                                                        "info",
+                                                        format!(
+                                                            "rgb: автозапуск OpenRGB #{} ({})",
+                                                            auto_launch_attempts,
+                                                            exe.display()
+                                                        ),
+                                                    );
+                                                    just_auto_launched = true;
+                                                    reconnect_backoff = Duration::from_secs(1);
+                                                    true
+                                                }
+                                                Err(launch_err) => {
+                                                    debug::note(
+                                                        "warn",
+                                                        format!("rgb: ошибка запуска OpenRGB: {launch_err}"),
+                                                    );
+                                                    reconnect_backoff = Duration::from_secs(2);
+                                                    false
+                                                }
+                                            }
                                         } else {
-                                            reconnect_backoff = Duration::from_secs(2);
+                                            debug::note("warn", "rgb: OpenRGB.exe не найден");
                                             false
                                         }
-                                    } else {
-                                        false
                                     }
                                 } else {
                                     reconnect_backoff = (reconnect_backoff * 2).min(Duration::from_secs(20));
@@ -467,12 +569,18 @@ pub fn spawn(app: AppHandle) {
                         };
                         match cli.controller_count() {
                             Ok(cnt) if cnt != known_count => {
+                                debug::note(
+                                    "info",
+                                    format!("rgb: изменилось число контроллеров OpenRGB {known_count} -> {cnt}"),
+                                );
                                 if let Ok(devs) = cli.enumerate_devices(&cfg.openrgb.zone_sizes) {
+                                    prev_sent.clear();
                                     scanned_devices = Some(devs);
                                 }
                             }
                             Ok(_) => {}
                             Err(err) => {
+                                debug::note("warn", format!("rgb: потеряна связь с OpenRGB: {err}"));
                                 connected = false;
                                 connected_at = None;
                                 error = Some(err);
@@ -491,7 +599,7 @@ pub fn spawn(app: AppHandle) {
                     if connected {
                         inner.openrgb_starting_until = None;
                     } else if just_auto_launched {
-                        inner.openrgb_starting_until = Some(now + Duration::from_secs(30));
+                        inner.openrgb_starting_until = Some(now + OPENRGB_STARTING_GRACE);
                     } else if inner
                         .openrgb_starting_until
                         .is_some_and(|until| now >= until)
@@ -778,7 +886,7 @@ pub fn rgb_launch_openrgb(
     let snap = {
         let mut inner = guard(lock);
         inner.config.openrgb.enabled = true;
-        inner.openrgb_starting_until = Some(Instant::now() + Duration::from_secs(30));
+        inner.openrgb_starting_until = Some(Instant::now() + OPENRGB_STARTING_GRACE);
         inner.openrgb_error = None;
         inner.rescan_requested = true;
         let _ = save_config_file(&app_state.root, &inner.config);
@@ -812,7 +920,7 @@ pub async fn rgb_install_openrgb(app: AppHandle) -> Result<RgbLiveSnapshot, Stri
         inner.config.openrgb.enabled = true;
         match spawn_res {
             Ok(()) => {
-                inner.openrgb_starting_until = Some(Instant::now() + Duration::from_secs(30));
+                inner.openrgb_starting_until = Some(Instant::now() + OPENRGB_STARTING_GRACE);
                 inner.openrgb_error = None;
             }
             Err(err) => {
@@ -889,5 +997,34 @@ mod tests {
             openrgb_maint_interval(true, false, false, Duration::from_secs(20)),
             Duration::from_secs(15)
         );
+    }
+
+    #[test]
+    fn auto_launch_respects_cooldown_and_max_attempts() {
+        let now = Instant::now();
+        assert!(should_attempt_auto_launch(true, false, 0, None, now));
+        assert!(!should_attempt_auto_launch(false, false, 0, None, now));
+        assert!(!should_attempt_auto_launch(true, true, 0, None, now));
+        assert!(!should_attempt_auto_launch(
+            true,
+            false,
+            1,
+            Some(now - Duration::from_secs(10)),
+            now
+        ));
+        assert!(should_attempt_auto_launch(
+            true,
+            false,
+            1,
+            Some(now - Duration::from_secs(31)),
+            now
+        ));
+        assert!(!should_attempt_auto_launch(
+            true,
+            false,
+            OPENRGB_MAX_AUTO_LAUNCH_ATTEMPTS,
+            Some(now - Duration::from_secs(60)),
+            now
+        ));
     }
 }

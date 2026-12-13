@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 
-import { StartMenuCustomizeView, type StartMenuPrefs } from "@features/start-menu";
+import { StartMenuCustomizeView, clampStartMenu, type StartMenuPrefs } from "@features/start-menu";
 import { api, desktop } from "@shared/api";
 import { EdgePick, Flag, Pick, PlacePick, Slider, ToggleRow, dockCardClass } from "./controls";
+import { DockFeaturesSection } from "./features-section";
 import { SAMPLE_DOCK, clampDock, type DockPrefs, type DockSnapshot } from "./model";
 import { EdgePreview } from "./preview";
 import { DockThemeSection } from "./theme-section";
@@ -324,6 +325,13 @@ export function TaskbarView({
           onToggle={() => set({ trayHidden: !dock.trayHidden })}
         />
       </section>
+
+      <DockFeaturesSection
+        dock={dock}
+        startMenu={startMenu}
+        onDockPatch={set}
+        onStartMenuPatch={(patch) => onStartMenu(clampStartMenu({ ...startMenu, ...patch }))}
+      />
 
       <section className={dockCardClass}>
         <p className="px-2.5 pt-1.5 pb-0.5 text-[11px] tracking-[0.01em] text-muted">поведение</p>

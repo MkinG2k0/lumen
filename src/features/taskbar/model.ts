@@ -45,6 +45,8 @@ export function defaultDock(): DockPrefs {
     volume: true,
     tray: true,
     trayHidden: false,
+    sensors: false,
+    ups: true,
     minimizeActive: true,
     preview: true,
     groupApps: true,
@@ -91,6 +93,8 @@ export function clampDock(value: Partial<DockPrefs>): DockPrefs {
   next.gap = clamp(Math.round(Number.isFinite(next.gap) ? next.gap : 2), 0, 200);
   next.labelLen = clamp(Math.round(Number.isFinite(next.labelLen) ? next.labelLen : 18), 1, 200);
   next.autoHide = Boolean(next.autoHide);
+  next.sensors = Boolean(next.sensors);
+  next.ups = next.ups !== false;
   next.preview = Boolean(next.preview);
   next.groupApps = Boolean(next.groupApps);
   next.showMs = clamp(Math.round(Number.isFinite(next.showMs) ? next.showMs : 200), 0, 10000);

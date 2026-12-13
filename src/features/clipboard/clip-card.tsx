@@ -63,6 +63,9 @@ export function ClipCard({
     onPaste();
   };
 
+  const timeLabel = ago(clip.createdAt);
+  const isJustNow = timeLabel === "только что";
+
   return (
     <article
       className={[
@@ -71,7 +74,7 @@ export function ClipCard({
         "hover:bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-panel)]",
         "focus-visible:bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-panel)]",
         layout === "grid"
-          ? "flex min-w-0 flex-col px-2.5 pt-2.5 pb-1.5"
+          ? "flex min-w-0 flex-col px-2 pt-2.5 pb-1.5"
           : popup
             ? "px-3 pt-2.5 pb-2"
             : "px-3 pt-3 pb-2",
@@ -118,11 +121,33 @@ export function ClipCard({
       )}
       <div
         className={
-          layout === "grid" ? "mt-auto flex items-center gap-1 pt-1.5" : "mt-2 flex items-center gap-1"
+          layout === "grid"
+            ? "mt-auto flex min-w-0 items-center gap-1 pt-1.5"
+            : "mt-2 flex min-w-0 items-center gap-1"
         }
       >
-        <span className="font-mono text-[11px] text-faint">{ago(clip.createdAt)}</span>
-        <span className="ml-auto flex items-center">
+        {isJustNow ? (
+          <span
+            className="inline-flex size-3.5 shrink-0 items-center justify-center text-faint"
+            title="только что"
+            aria-label="только что"
+          >
+            <svg className="size-1.5 fill-current" viewBox="0 0 8 8" aria-hidden="true">
+              <circle cx="4" cy="4" r="4" />
+            </svg>
+          </span>
+        ) : (
+          <span className="shrink-0 whitespace-nowrap font-mono text-[10.5px] leading-none text-faint">
+            {timeLabel}
+          </span>
+        )}
+        <span
+          className={
+            layout === "grid"
+              ? "ml-auto flex shrink-0 items-center [&_button]:size-[21px] [&_svg]:size-3.5"
+              : "ml-auto flex shrink-0 items-center"
+          }
+        >
           {showExpand && (
             <button
               type="button"

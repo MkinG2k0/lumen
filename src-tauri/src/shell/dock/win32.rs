@@ -40,11 +40,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::layout::{
     bar_place, dock_applied_rect, dock_beside, dock_bounds, dock_ease, dock_edge_span,
     dock_iconic_park, dock_margin_px, dock_peek_px, dock_reveal_rect, dock_visible, edge_from,
-    parse_edge, parse_place, point_in_rect, DockEdge,
+    parse_edge, parse_place, point_in_rect, sensors_place, DockEdge,
 };
 use super::{
-    hwnd_labels, place_seqs, placed_get, placed_map, placed_set, Bounds, Placed, APPS_LABEL,
-    DOCK_HWND, EPOCH, RESTORING, REVEALED, SHOWN, SLIDE_GEN, TOOLS_LABEL,
+    hwnd_labels, place_seqs, placed_get, placed_map, placed_set, sensors_dock_visible, Bounds,
+    Placed, APPS_LABEL, DOCK_HWND, EPOCH, RESTORING, REVEALED, SENSORS_LABEL, SHOWN, SLIDE_GEN,
+    TOOLS_LABEL,
 };
 use crate::core::models::DockPrefs;
 use crate::core::state::{guard, AppState};
@@ -85,6 +86,8 @@ pub(crate) fn remembered_size(label: &str, fallback_h: u32) -> (f64, f64) {
         .map(|slot| (slot.logical_w, slot.logical_h))
         .unwrap_or(if label == TOOLS_LABEL {
             (280.0, fallback_h as f64)
+        } else if label == SENSORS_LABEL {
+            (380.0, fallback_h as f64)
         } else {
             (720.0, fallback_h as f64)
         })
@@ -130,13 +133,19 @@ pub(crate) fn place_dock(
     );
     let apps_slot = placed_get(APPS_LABEL);
     let mut edge = edge;
-    if label == TOOLS_LABEL {
+    let is_companion = label == TOOLS_LABEL || label == SENSORS_LABEL;
+    if is_companion {
         if let Some(apps) = apps_slot {
             let gap = (8.0 * scale).round().max(4.0) as i32;
+            let place = if label == SENSORS_LABEL {
+                sensors_place(edge_from(apps.edge), parse_place(&prefs.tools_place))
+            } else {
+                parse_place(&prefs.tools_place)
+            };
             let (bx, by) = dock_beside(
                 (apps.rest_x, apps.rest_y, apps.rest_w, apps.rest_h),
                 (w, h),
-                parse_place(&prefs.tools_place),
+                place,
                 gap,
             );
             x = bx;
@@ -147,7 +156,7 @@ pub(crate) fn place_dock(
     let margin_px = dock_margin_px(prefs.margin, scale, edge, size.width, size.height, w, h);
     let peek_px = dock_peek_px(prefs.peek, scale);
     let revealed = !prefs.auto_hide || REVEALED.load(Ordering::SeqCst);
-    let (applied_x, applied_y, applied_w, applied_h) = if label == TOOLS_LABEL {
+    let (applied_x, applied_y, applied_w, applied_h) = if is_companion {
         if let Some(apps) = placed_get(APPS_LABEL) {
             follow_apps(&apps, (x, y, w, h), prefs.auto_hide, revealed)
         } else {
@@ -194,48 +203,60 @@ pub(crate) fn place_dock(
     }
     apply_bounds(window, placed.bounds);
     if label == APPS_LABEL {
-        stick_tools(window, &placed, prefs, scale);
+        stick_companion(window, TOOLS_LABEL, &placed, prefs, scale);
+        stick_companion(window, SENSORS_LABEL, &placed, prefs, scale);
     }
     Some(logical)
 }
 
-fn stick_tools(window: &tauri::WebviewWindow, apps: &Placed, prefs: &DockPrefs, scale: f64) {
-    let Some(mut tools) = placed_get(TOOLS_LABEL) else {
+fn stick_companion(
+    window: &tauri::WebviewWindow,
+    companion_label: &str,
+    apps: &Placed,
+    prefs: &DockPrefs,
+    scale: f64,
+) {
+    let Some(mut comp) = placed_get(companion_label) else {
         return;
     };
     let gap = (8.0 * scale).round().max(4.0) as i32;
+    let place = if companion_label == SENSORS_LABEL {
+        sensors_place(edge_from(apps.edge), parse_place(&prefs.tools_place))
+    } else {
+        parse_place(&prefs.tools_place)
+    };
     let (x, y) = dock_beside(
         (apps.rest_x, apps.rest_y, apps.rest_w, apps.rest_h),
-        (tools.rest_w, tools.rest_h),
-        parse_place(&prefs.tools_place),
+        (comp.rest_w, comp.rest_h),
+        place,
         gap,
     );
-    tools.scale = scale;
-    tools.rest_x = x;
-    tools.rest_y = y;
-    tools.mon_x = apps.mon_x;
-    tools.mon_y = apps.mon_y;
-    tools.mon_w = apps.mon_w;
-    tools.mon_h = apps.mon_h;
-    tools.zone_px = apps.zone_px;
-    tools.zone_width_pct = apps.zone_width_pct;
-    tools.edge = apps.edge;
+    comp.scale = scale;
+    comp.rest_x = x;
+    comp.rest_y = y;
+    comp.mon_x = apps.mon_x;
+    comp.mon_y = apps.mon_y;
+    comp.mon_w = apps.mon_w;
+    comp.mon_h = apps.mon_h;
+    comp.zone_px = apps.zone_px;
+    comp.zone_width_pct = apps.zone_width_pct;
+    comp.edge = apps.edge;
     let revealed = !prefs.auto_hide || REVEALED.load(Ordering::SeqCst);
     let (ax, ay, aw, ah) = follow_apps(
         apps,
-        (x, y, tools.rest_w, tools.rest_h),
+        (x, y, comp.rest_w, comp.rest_h),
         prefs.auto_hide,
         revealed,
     );
-    tools.bounds = Bounds {
+    comp.bounds = Bounds {
         x: ax,
         y: ay,
         w: aw,
         h: ah,
     };
-    placed_set(TOOLS_LABEL, tools);
-    if let Some(tools_window) = window.app_handle().get_webview_window(TOOLS_LABEL) {
-        apply_bounds(&tools_window, tools.bounds);
+    placed_set(companion_label, comp);
+    if let Some(comp_window) = window.app_handle().get_webview_window(companion_label) {
+        apply_bounds(&comp_window, comp.bounds);
     }
 }
 
@@ -538,6 +559,29 @@ pub(crate) async fn reveal_preview_spec(
             parse_place(&prefs_fallback.tools_place),
             gap,
         );
+        let mut rects = vec![(ax, ay, aw, ah), (bx, by, tw, th)];
+        if prefs_fallback.sensors {
+            let (sensors_w, _) = remembered_size(SENSORS_LABEL, prefs_fallback.height);
+            let (_, _, sw, sh, _) = dock_bounds(
+                pos.x,
+                pos.y,
+                size.width,
+                size.height,
+                scale,
+                sensors_w,
+                h_logical,
+                prefs_fallback.margin,
+                edge,
+                false,
+            );
+            let (sx, sy) = dock_beside(
+                (ax, ay, aw, ah),
+                (sw, sh),
+                sensors_place(edge, parse_place(&prefs_fallback.tools_place)),
+                gap,
+            );
+            rects.push((sx, sy, sw, sh));
+        }
         let mon_w = size.width.max(1) as i32;
         let mon_h = size.height.max(1) as i32;
         let (span_start, span_len) = dock_edge_span(
@@ -546,7 +590,7 @@ pub(crate) async fn reveal_preview_spec(
             pos.y,
             mon_w,
             mon_h,
-            &[(ax, ay, aw, ah), (bx, by, tw, th)],
+            &rects,
         )?;
         let span = mon_h.max(mon_w).max(1) as f64;
         let zone_px = (reveal_zone as f64 * scale).round().clamp(1.0, span) as i32;
@@ -1232,7 +1276,13 @@ pub(crate) fn settle(app: AppHandle, epoch: u64) {
 }
 
 fn snap_back(app: &AppHandle) {
-    for label in [APPS_LABEL, TOOLS_LABEL] {
+    let allow_sensors = app
+        .try_state::<AppState>()
+        .is_some_and(|state| sensors_dock_visible(&guard(&state.prefs)));
+    for label in [APPS_LABEL, TOOLS_LABEL, SENSORS_LABEL] {
+        if label == SENSORS_LABEL && !allow_sensors {
+            continue;
+        }
         let Some(window) = app.get_webview_window(label) else {
             continue;
         };
@@ -1254,7 +1304,7 @@ pub(crate) fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) 
     let gen = SLIDE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let mut motions = Vec::new();
     let mut hide_at_end = auto_hide && !open;
-    for label in [APPS_LABEL, TOOLS_LABEL] {
+    for label in [APPS_LABEL, TOOLS_LABEL, SENSORS_LABEL] {
         let Some(window) = app.get_webview_window(label) else {
             continue;
         };
@@ -1265,7 +1315,8 @@ pub(crate) fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) 
             hide_at_end = false;
         }
         let revealed = !auto_hide || open;
-        let (to_x, to_y, _, _) = match (label == TOOLS_LABEL, placed_get(APPS_LABEL)) {
+        let is_companion = label == TOOLS_LABEL || label == SENSORS_LABEL;
+        let (to_x, to_y, _, _) = match (is_companion, placed_get(APPS_LABEL)) {
             (true, Some(apps)) => follow_apps(
                 &apps,
                 (slot.rest_x, slot.rest_y, slot.rest_w, slot.rest_h),
@@ -1366,7 +1417,7 @@ pub(crate) fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) 
 }
 
 fn hide_dock_windows(app: &AppHandle) {
-    for label in [APPS_LABEL, TOOLS_LABEL] {
+    for label in [APPS_LABEL, TOOLS_LABEL, SENSORS_LABEL] {
         if let Some(window) = app.get_webview_window(label) {
             if let Ok(foreign) = window.hwnd() {
                 hide_dock_hwnd(HWND(foreign.0));

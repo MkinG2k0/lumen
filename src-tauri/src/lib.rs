@@ -228,13 +228,18 @@ pub fn run() {
                         api.prevent_close();
                         window::hide_clipboard(&handle);
                     }
+                    WindowEvent::Resized(_) => {
+                        if let Some(win) = handle.get_webview_window("clipboard") {
+                            window::fit_shape(&win, true);
+                        }
+                    }
                     // Фокус не забираем, иначе пропадает выделение в поле.
                     // Закрытие — клик снаружи и Alt+V, не blur.
                     _ => {}
                 });
             }
 
-            for label in ["dock", "dock-tools", "dock-flyout", "start-menu"] {
+            for label in ["dock", "dock-tools", "dock-sensors", "dock-flyout", "start-menu"] {
                 let Some(dock) = app.get_webview_window(label) else {
                     continue;
                 };
@@ -481,6 +486,8 @@ pub fn run() {
             media::media_set_muted,
             shell::window::commands::set_audio_follow_plug,
             shell::window::commands::set_audio_volume_osd,
+            shell::window::commands::set_audio_volume_osd_style,
+            shell::window::commands::set_audio_volume_osd_side,
             audio::volume_osd::volume_osd_hover,
             audio::volume_osd::volume_osd_set_level,
             audio::volume_osd::volume_osd_toggle_mute,
@@ -497,6 +504,7 @@ pub fn run() {
             shell::window::commands::set_clipboard_close_on_paste,
             shell::window::commands::set_clipboard_show_save_button,
             shell::window::commands::set_clipboard_save_dir,
+            shell::window::commands::set_clipboard_size,
             shell::window::commands::set_window_size,
             shell::window::commands::set_window_placement,
             shell::notify::notify_show,

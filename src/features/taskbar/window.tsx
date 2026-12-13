@@ -8,15 +8,25 @@ import type {
   DockFlyoutEvent,
   DockFlyoutKind,
   DockTrayDragEvent,
+  HwMonSnapshot,
   PrayerStatus,
   UpsStatus,
 } from "@shared/model/types";
 import { appOrderKey, reorderAppsByKeys } from "./apps-dnd";
 import { DockBar, type DockTrayDragState } from "./bar";
+import { DockSensorsBar } from "./sensors-bar";
+import {
+  EMPTY_DOCK_LOAD_HISTORY,
+  appendDockLoadHistory,
+  extractDockLoadSummary,
+  type DockLoadHistory,
+  type DockLoadMetric,
+} from "./sensors-summary";
 import { CALENDAR_FLYOUT_DEFAULT_HEIGHT, CALENDAR_FLYOUT_WIDTH } from "./flyout/calendar-flyout";
 import { LANG_FLYOUT_WIDTH, langFlyoutHeight } from "./flyout/lang-flyout";
 import { PRAYER_FLYOUT_HEIGHT, PRAYER_FLYOUT_WIDTH } from "./flyout/prayer-flyout";
 import { QUICK_FLYOUT_DEFAULT_HEIGHT, QUICK_FLYOUT_WIDTH } from "./flyout/quick-flyout";
+import { SENSORS_FLYOUT_DEFAULT_HEIGHT, SENSORS_FLYOUT_WIDTH } from "./flyout/sensors-flyout";
 import { trayFlyoutSize } from "./flyout/tray-flyout";
 import { UPS_FLYOUT_HEIGHT, UPS_FLYOUT_WIDTH } from "./flyout/ups-flyout";
 import { SAMPLE_DOCK, clampDock, defaultDock, dockPrefsKey, edgeIsSide, type DockLive, type DockPrefs, type DockSnapshot } from "./model";
@@ -35,23 +45,31 @@ export function DockScreen() {
 }
 
 function LiveDock() {
-  const role = getCurrentWindow().label === "dock-tools" ? "tools" : "apps";
+  const winLabel = getCurrentWindow().label;
+  const role: "apps" | "tools" | "sensors" =
+    winLabel === "dock-tools" ? "tools" : winLabel === "dock-sensors" ? "sensors" : "apps";
   const barRef = useRef<HTMLDivElement>(null);
   const appsRef = useRef<HTMLDivElement>(null);
   const trayRef = useRef<HTMLDivElement>(null);
   const chevronRef = useRef<HTMLButtonElement>(null);
   const [prefs, setPrefs] = useState<DockPrefs>(defaultDock);
   const [shown, setShown] = useState(true);
+  const [sensorsEnabled, setSensorsEnabled] = useState(false);
   const [snap, setSnap] = useState<DockSnapshot>(SAMPLE_DOCK);
   const [hidden, setHidden] = useState(false);
   const [activeFlyout, setActiveFlyout] = useState<DockFlyoutKind | null>(null);
   const [ups, setUps] = useState<UpsStatus | null>(null);
   const [prayer, setPrayer] = useState<PrayerStatus | null>(null);
+  const [loadState, setLoadState] = useState<{
+    metrics: DockLoadMetric[];
+    history: DockLoadHistory;
+  }>({ metrics: [], history: EMPTY_DOCK_LOAD_HISTORY });
   const [trayDrag, setTrayDrag] = useState<DockTrayDragState | null>(null);
   const [draggingAppKey, setDraggingAppKey] = useState<string | null>(null);
 
   const prefsRef = useRef(prefs);
   const shownRef = useRef(shown);
+  const sensorsEnabledRef = useRef(sensorsEnabled);
   const snapRef = useRef(snap);
   const activeFlyoutRef = useRef(activeFlyout);
   const chevronOpenTimerRef = useRef<number | null>(null);
@@ -64,6 +82,7 @@ function LiveDock() {
   const tickRef = useRef<(() => void) | null>(null);
   prefsRef.current = prefs;
   shownRef.current = shown;
+  sensorsEnabledRef.current = sensorsEnabled;
   snapRef.current = snap;
   activeFlyoutRef.current = activeFlyout;
 
@@ -126,19 +145,65 @@ function LiveDock() {
   }, [role]);
 
   useEffect(() => {
+    if (role !== "sensors") return;
+    if (!prefs.sensors || !sensorsEnabled) return;
+    let stop = false;
+    let lastTickAt = 0;
+    const ingest = (hw: HwMonSnapshot) => {
+      lastTickAt = Date.now();
+      const metrics = extractDockLoadSummary(hw);
+      setLoadState((prev) => ({
+        metrics,
+        history: appendDockLoadHistory(prev.history, metrics),
+      }));
+    };
+    const pull = () => {
+      void api
+        .hwmonSnapshot()
+        .then((hw) => {
+          if (!stop) ingest(hw);
+        })
+        .catch(() => undefined);
+    };
+    pull();
+    const unlisten = desktop()
+      ? listen<HwMonSnapshot>("hwmon-tick", (event) => {
+          if (!stop && event.payload) ingest(event.payload);
+        })
+      : null;
+    const fallbackId = desktop()
+      ? window.setInterval(() => {
+          if (!stop && Date.now() - lastTickAt > 1800) {
+            pull();
+          }
+        }, 1500)
+      : null;
+    return () => {
+      stop = true;
+      if (fallbackId !== null) window.clearInterval(fallbackId);
+      if (unlisten) void unlisten.then((stopListen) => stopListen());
+    };
+  }, [role, prefs.sensors, sensorsEnabled]);
+
+  useEffect(() => {
     let stop = false;
     const pull = () => {
       void api.dockBoot().then((live) => {
         if (stop) return;
         const next = clampDock(live.dock);
-        if (dockPrefsKey(next) !== dockPrefsKey(prefsRef.current) || live.taskbarShown !== shownRef.current) {
-          applyLive(live, setPrefs, setShown);
+        const nextSensorsEnabled = live.sensorsEnabled ?? false;
+        if (
+          dockPrefsKey(next) !== dockPrefsKey(prefsRef.current) ||
+          live.taskbarShown !== shownRef.current ||
+          nextSensorsEnabled !== sensorsEnabledRef.current
+        ) {
+          applyLive(live, setPrefs, setShown, setSensorsEnabled);
         }
       }).catch(() => undefined);
     };
     pull();
     const unlisten = listen<DockLive>("dock-prefs", (event) => {
-      if (!stop) applyLive(event.payload, setPrefs, setShown);
+      if (!stop) applyLive(event.payload, setPrefs, setShown, setSensorsEnabled);
     });
     const unlistenFlyout = listen<DockFlyoutEvent>("dock-flyout", (event) => {
       if (!stop) setActiveFlyout(event.payload.kind);
@@ -269,7 +334,11 @@ function LiveDock() {
   }, [role]);
 
   const cover = snap.fullscreen && !prefs.overFullscreen;
-  const visible = !shown && prefs.enabled && !cover;
+  const visible =
+    !shown &&
+    prefs.enabled &&
+    !cover &&
+    (role !== "sensors" || (prefs.sensors && sensorsEnabled));
   const placeSeq = useRef(Date.now());
   const hoverOpenTimer = useRef<number | null>(null);
   const hoverOffTimer = useRef<number | null>(null);
@@ -323,12 +392,17 @@ function LiveDock() {
     prefs.volume,
     prefs.tray,
     prefs.trayHidden,
+    prefs.sensors,
+    prefs.ups,
     prefs.groupApps,
     prefs.monitor,
     hidden,
     snap.lang,
-    ups ? `${ups.charge}:${ups.onBattery ? 1 : 0}` : "",
+    prefs.ups && ups ? `${ups.charge}:${ups.onBattery ? 1 : 0}` : "",
     prayer && prayer.showInToolbar && prayer.nextPrayer ? prayer.nextTime : "",
+    role === "sensors"
+      ? loadState.metrics.map((m) => `${m.id}:${m.primary.length}:${m.subline.length}`).join(",")
+      : "",
     [...snap.apps.map((app) => `${app.hwnd}:${app.windows?.length ?? 0}`)].sort().join("|"),
     snap.tray.map((icon) => `${icon.id}:${icon.hidden ? 1 : 0}`).join("|"),
   ].join("~");
@@ -434,6 +508,44 @@ function LiveDock() {
       style={{ opacity: visible ? 1 : 0 }}
       onContextMenu={(event) => event.preventDefault()}
     >
+      {role === "sensors" ? (
+        <DockSensorsBar
+          barRef={barRef}
+          prefs={prefs}
+          metrics={loadState.metrics.length > 0 ? loadState.metrics : undefined}
+          history={loadState.metrics.length > 0 ? loadState.history : undefined}
+          side={edgeIsSide(prefs.appsEdge)}
+          isOpen={
+            activeFlyout === "sensors" ||
+            (typeof activeFlyout === "string" && activeFlyout.startsWith("sensors:"))
+          }
+          activeMetric={
+            activeFlyout === "sensors:cpu"
+              ? "cpu"
+              : activeFlyout === "sensors:ram"
+                ? "ram"
+                : activeFlyout === "sensors:disk"
+                  ? "disk"
+                  : activeFlyout === "sensors:net"
+                    ? "net"
+                    : activeFlyout === "sensors:gpu"
+                      ? "gpu"
+                      : null
+          }
+          onOpenMetric={(metricId) => {
+            const measured = Math.round(barRef.current?.getBoundingClientRect().width ?? 0);
+            const width =
+              !edgeIsSide(prefs.appsEdge) && measured >= 160 ? measured : SENSORS_FLYOUT_WIDTH;
+            void api.dockFlyoutToggle(
+              `sensors:${metricId}`,
+              width,
+              SENSORS_FLYOUT_DEFAULT_HEIGHT,
+              "center",
+            );
+          }}
+          interactive
+        />
+      ) : (
       <DockBar
         barRef={barRef}
         appsRef={role === "apps" ? appsRef : undefined}
@@ -478,7 +590,7 @@ function LiveDock() {
             })
             .catch(() => undefined);
         }}
-        ups={role === "tools" ? ups : null}
+        ups={role === "tools" && prefs.ups ? ups : null}
         onOpenUps={() => {
           void api.dockFlyoutToggle("ups", UPS_FLYOUT_WIDTH, UPS_FLYOUT_HEIGHT, "right");
         }}
@@ -575,6 +687,7 @@ function LiveDock() {
           suppressTrayClickUntilRef.current = Date.now() + 350;
         }}
       />
+      )}
     </div>
   );
 }
@@ -583,8 +696,10 @@ function applyLive(
   live: DockLive,
   setPrefs: (prefs: DockPrefs) => void,
   setShown: (shown: boolean) => void,
+  setSensorsEnabled: (enabled: boolean) => void,
 ) {
   setShown(live.taskbarShown);
+  setSensorsEnabled(live.sensorsEnabled ?? false);
   setPrefs(clampDock(live.dock));
 }
 

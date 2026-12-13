@@ -56,7 +56,10 @@ const dockWin =
   !screenshotWin &&
   !startMenuWin &&
   !dockFlyoutWin &&
-  (params.get("dock") === "1" || dockLabel === "dock" || dockLabel === "dock-tools");
+  (params.get("dock") === "1" ||
+    dockLabel === "dock" ||
+    dockLabel === "dock-tools" ||
+    dockLabel === "dock-sensors");
 if (
   !desktop() &&
   !browserStudio &&

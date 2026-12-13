@@ -30,8 +30,9 @@ use super::win32::{
 };
 use super::windows::{app_order_key, apply_order, list_windows, reorder_app_order};
 use super::{
-    app_slot, flyout, sync, tray_slot, AppTarget, DockAppMenuInfo, DockLive, DockSnapshot,
-    APPS_LABEL, APP_DRAGGING, FLYOUT_LABEL, ORDER, REVEALED, SHOWN, TOOLS_LABEL,
+    app_slot, flyout, sensors_dock_visible, sync, tray_slot, AppTarget, DockAppMenuInfo, DockLive,
+    DockSnapshot, APPS_LABEL, APP_DRAGGING, FLYOUT_LABEL, ORDER, REVEALED, SENSORS_LABEL, SHOWN,
+    TOOLS_LABEL,
 };
 use crate::core::models::{DockCustomPin, DockPrefs, WindowPrefs};
 use crate::core::state::{guard, AppState};
@@ -48,6 +49,7 @@ pub fn dock_boot(state: State<'_, AppState>) -> DockLive {
     DockLive {
         taskbar_shown: crate::shell::effective_taskbar_shown(&prefs),
         dock: prefs.dock.clone(),
+        sensors_enabled: prefs.features.on("sensors"),
     }
 }
 
@@ -66,10 +68,18 @@ pub async fn dock_place(
             return remembered_logical(&label);
         }
         let state = handle.state::<AppState>();
-        let prefs = guard(&state.prefs).dock.clone();
+        let (prefs, allow_sensors) = {
+            let guard_prefs = guard(&state.prefs);
+            (guard_prefs.dock.clone(), sensors_dock_visible(&guard_prefs))
+        };
         let Some(window) = handle.get_webview_window(&label) else {
             return 0.0;
         };
+        if label == SENSORS_LABEL && !allow_sensors {
+            super::placed_remove(SENSORS_LABEL);
+            let _ = window.hide();
+            return 0.0;
+        }
         // Высоту берём из сохранённых настроек: замер окна часто ещё старый и откатывал ползунок.
         let height = prefer_saved_height(prefs.height, height);
         let Some(logical) = place_dock(&window, &prefs, width, height) else {

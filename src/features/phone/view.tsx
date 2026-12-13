@@ -4,11 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { useMainState } from "@entities/app";
 import { api, desktop } from "@shared/api";
 import type {
-  CompanionInfo,
-  CompanionLiveStatus,
   CompanionMediaItem,
   DiscoveredCompanion,
-  PcReceivedFile,
 } from "@shared/model/types";
 import {
   MEDIA_PAGE_SIZE,
@@ -17,7 +14,26 @@ import {
   sliceMediaPage,
 } from "./media-pagination";
 import { formatDuration, type MediaFilter, type RingerMode } from "./mocks";
-import { enqueueThumbLoad, onPhoneChanged } from "./phone-prefs";
+import {
+  applyPhoneCompInfo,
+  applyPhoneDiscovered,
+  applyPhoneLive,
+  applyPhonePcFiles,
+  getCachedPhoneLargeThumb,
+  getCachedPhoneThumb,
+  getPhoneSnapshot,
+  loadPhoneLargeThumb,
+  loadPhoneThumb,
+  markPhoneViewMediaDirty,
+  refreshPhoneCache,
+  refreshPhoneMedia,
+  refreshPhonePcFiles,
+  refreshPhoneStatus,
+  setPhoneViewFilter,
+  setPhoneViewPage,
+  subscribePhoneCache,
+} from "./phone-cache";
+import { onPhoneChanged } from "./phone-prefs";
 
 const RINGER_LABELS: Record<RingerMode, string> = {
   sound: "Звук",
@@ -99,10 +115,16 @@ function pcFileKindBadge(kind: string): string {
 
 function MediaThumb({ id, alt }: { id: string; alt: string }) {
   const holderRef = useRef<HTMLDivElement | null>(null);
-  const [visible, setVisible] = useState(false);
-  const [src, setSrc] = useState<string | null>(null);
+  const [src, setSrc] = useState<string | null>(() => getCachedPhoneThumb(id));
+  const [visible, setVisible] = useState(() => getCachedPhoneThumb(id) !== null);
 
   useEffect(() => {
+    const cached = getCachedPhoneThumb(id);
+    if (cached) {
+      setSrc(cached);
+      setVisible(true);
+      return;
+    }
     setSrc(null);
     setVisible(false);
     const el = holderRef.current;
@@ -129,17 +151,15 @@ function MediaThumb({ id, alt }: { id: string; alt: string }) {
   }, [id]);
 
   useEffect(() => {
-    if (!visible) return;
-    const controller = new AbortController();
-    void enqueueThumbLoad(() => api.phoneCompanionThumb(id, 360), controller.signal)
-      .then((url) => {
-        if (!controller.signal.aborted && url) setSrc(url);
-      })
-      .catch(() => {});
+    if (!visible || src) return;
+    let active = true;
+    void loadPhoneThumb(id).then((url) => {
+      if (active && url) setSrc(url);
+    });
     return () => {
-      controller.abort();
+      active = false;
     };
-  }, [id, visible]);
+  }, [id, visible, src]);
 
   return (
     <div ref={holderRef} className="size-full">
@@ -155,20 +175,16 @@ function MediaThumb({ id, alt }: { id: string; alt: string }) {
 export function PhoneView() {
   const mainState = useMainState();
 
-  const [compInfo, setCompInfo] = useState<CompanionInfo | null>(null);
-  const [live, setLive] = useState<CompanionLiveStatus | null>(null);
-
-  const [media, setMedia] = useState<CompanionMediaItem[]>([]);
-  const [mediaPage, setMediaPage] = useState(1);
-  const [mediaFilter, setMediaFilter] = useState<MediaFilter>("all");
-  const [thumbsLarge, setThumbsLarge] = useState<Record<string, string>>({});
+  const [snapshot, setSnapshot] = useState(getPhoneSnapshot);
+  const { compInfo, live, media, pcFiles, mediaFilter, mediaPage } = snapshot;
+  const [largeSrc, setLargeSrc] = useState<string | null>(null);
   const [savedPaths, setSavedPaths] = useState<Record<string, string>>({});
-  const [pcFiles, setPcFiles] = useState<PcReceivedFile[]>([]);
   const mediaSectionRef = useRef<HTMLElement | null>(null);
 
   const [pairCode, setPairCode] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const error = localError ?? snapshot.error;
   const [syncNote, setSyncNote] = useState("");
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [previewFeedback, setPreviewFeedback] = useState("");
@@ -184,53 +200,34 @@ export function PhoneView() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const loadPcFiles = useCallback(async () => {
-    if (!desktop()) return;
-    try {
-      const files = await api.phoneCompanionPcFiles();
-      setPcFiles(files);
-    } catch {
-      // Игнорируем временную ошибку чтения папки
-    }
+  useEffect(() => {
+    setSnapshot(getPhoneSnapshot());
+    return subscribePhoneCache(() => {
+      setSnapshot(getPhoneSnapshot());
+    });
   }, []);
 
-  const loadLiveAndMedia = useCallback(async () => {
+  const loadPcFiles = useCallback(async (force = true) => {
     if (!desktop()) return;
-    try {
-      const st = await api.phoneCompanionStatus();
-      setLive(st);
-      setError(null);
-      const items = await api.phoneCompanionMedia(0);
-      setMedia(items);
-    } catch (err) {
-      setLive(null);
-      setError(err instanceof Error ? err.message : "Телефон не отвечает");
-    }
+    await refreshPhonePcFiles(force);
   }, []);
 
-  const loadAll = useCallback(async () => {
-    try {
-      void loadPcFiles();
-      const cInfo = await api.phoneCompanionInfo();
-      setCompInfo(cInfo);
-      if (cInfo.paired) {
-        await loadLiveAndMedia();
-      } else {
-        setLive(null);
-        setMedia([]);
-      }
-    } catch {
-      // Оставляем прежнее состояние
-    }
-  }, [loadLiveAndMedia, loadPcFiles]);
+  const loadAll = useCallback(async (force = false) => {
+    setLocalError(null);
+    await refreshPhoneCache(
+      force
+        ? { forceInfo: true, forceStatus: true, forceMedia: true, forcePcFiles: true }
+        : undefined,
+    );
+  }, []);
 
   useEffect(() => {
-    void loadAll();
+    void loadAll(false);
   }, [loadAll]);
 
   useEffect(() => {
     return onPhoneChanged(() => {
-      void loadAll();
+      void loadAll(true);
     });
   }, [loadAll]);
 
@@ -243,15 +240,14 @@ export function PhoneView() {
     let unlistenDlProgress: (() => void) | null = null;
 
     void listen<DiscoveredCompanion[]>("phone:companion-discovered", (event) => {
-      if (!active) return;
-      setCompInfo((prev) => (prev ? { ...prev, discovered: event.payload } : prev));
+      if (active) applyPhoneDiscovered(event.payload);
     }).then((fn) => {
       if (active) unlistenDisc = fn;
       else fn();
     });
 
     void listen("phone:pc-files-changed", () => {
-      if (active) void loadPcFiles();
+      if (active) void refreshPhonePcFiles(true);
     }).then((fn) => {
       if (active) unlistenPcFiles = fn;
       else fn();
@@ -259,12 +255,8 @@ export function PhoneView() {
 
     void listen("phone:media-changed", () => {
       if (!active) return;
-      void api
-        .phoneCompanionMedia(0)
-        .then((items) => {
-          if (active) setMedia(items);
-        })
-        .catch(() => {});
+      markPhoneViewMediaDirty();
+      void refreshPhoneMedia(true);
     }).then((fn) => {
       if (active) unlistenMediaChanged = fn;
       else fn();
@@ -302,9 +294,9 @@ export function PhoneView() {
       unlistenMediaChanged?.();
       unlistenDlProgress?.();
     };
-  }, [loadPcFiles]);
+  }, []);
 
-  // Фоновый опрос живой телеметрии каждые 5 секунд + дозагрузка медиа при возврате в окно
+  // Фоновый опрос живой телеметрии каждые 5 секунд + дозагрузка при возврате в окно (с учётом TTL кэша)
   useEffect(() => {
     if (!desktop() || !compInfo?.paired) return;
     let lastFocusPull = 0;
@@ -313,24 +305,13 @@ export function PhoneView() {
       const now = Date.now();
       if (now - lastFocusPull < 3000) return;
       lastFocusPull = now;
-      void api
-        .phoneCompanionMedia(0)
-        .then((items) => setMedia(items))
-        .catch(() => {});
+      void refreshPhoneCache();
     };
     window.addEventListener("focus", pullOnFocus);
     document.addEventListener("visibilitychange", pullOnFocus);
 
     const id = window.setInterval(() => {
-      void api
-        .phoneCompanionStatus()
-        .then((st) => {
-          setLive(st);
-          setError(null);
-        })
-        .catch(() => {
-          setLive(null);
-        });
+      void refreshPhoneStatus();
     }, 5000);
     return () => {
       window.clearInterval(id);
@@ -358,7 +339,7 @@ export function PhoneView() {
       const next = filteredMedia[nextIdx];
       if (!next) return;
       setPreviewId(next.id);
-      setMediaPage(Math.floor(nextIdx / MEDIA_PAGE_SIZE) + 1);
+      setPhoneViewPage(Math.floor(nextIdx / MEDIA_PAGE_SIZE) + 1);
       setPreviewFeedback("");
     },
     [filteredMedia, previewIndex],
@@ -383,13 +364,21 @@ export function PhoneView() {
   }, [previewItem, stepPreview]);
 
   useEffect(() => {
-    if (!previewItem || !desktop() || thumbsLarge[previewItem.id]) return;
-    void enqueueThumbLoad(() => api.phoneCompanionThumb(previewItem.id, 720))
-      .then((url) => {
-        setThumbsLarge((prev) => ({ ...prev, [previewItem.id]: url }));
-      })
-      .catch(() => {});
-  }, [previewItem, thumbsLarge]);
+    if (!previewItem) {
+      setLargeSrc(null);
+      return;
+    }
+    const cached = getCachedPhoneLargeThumb(previewItem.id);
+    setLargeSrc(cached);
+    if (cached || !desktop()) return;
+    let active = true;
+    void loadPhoneLargeThumb(previewItem.id).then((url) => {
+      if (active && url) setLargeSrc(url);
+    });
+    return () => {
+      active = false;
+    };
+  }, [previewItem]);
 
   useEffect(() => {
     setPreviewVideoUrl(null);
@@ -413,13 +402,13 @@ export function PhoneView() {
 
   useEffect(() => {
     if (mediaPage > pageData.totalPages) {
-      setMediaPage(pageData.totalPages);
+      setPhoneViewPage(pageData.totalPages);
     }
   }, [mediaPage, pageData.totalPages]);
 
   const goToPage = useCallback(
     (target: number) => {
-      setMediaPage(clampPage(target, pageData.totalPages));
+      setPhoneViewPage(clampPage(target, pageData.totalPages));
       const section = mediaSectionRef.current;
       if (section && section.getBoundingClientRect().top < 0) {
         section.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -430,14 +419,14 @@ export function PhoneView() {
 
   const handleQuickPair = async (dev: DiscoveredCompanion) => {
     setBusyAction("pair");
-    setError(null);
+    setLocalError(null);
     try {
       const next = await api.phoneCompanionPair(dev.host, pairCode, dev.port);
-      setCompInfo(next);
+      applyPhoneCompInfo(next);
       setPairCode("");
-      await loadLiveAndMedia();
+      await refreshPhoneCache({ forceStatus: true, forceMedia: true });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось привязать телефон");
+      setLocalError(err instanceof Error ? err.message : "Не удалось привязать телефон");
     } finally {
       setBusyAction(null);
     }
@@ -445,12 +434,12 @@ export function PhoneView() {
 
   const handleAction = async (action: string, value?: string) => {
     setBusyAction(`act:${action}`);
-    setError(null);
+    setLocalError(null);
     try {
       const next = await api.phoneCompanionAction(action, value);
-      setLive(next);
+      applyPhoneLive(next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Ошибка команды");
+      setLocalError(err instanceof Error ? err.message : "Ошибка команды");
     } finally {
       setBusyAction(null);
     }
@@ -459,7 +448,7 @@ export function PhoneView() {
   const handleUploadFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     setBusyAction("upload");
-    setError(null);
+    setLocalError(null);
     try {
       let count = 0;
       for (const file of Array.from(files)) {
@@ -473,7 +462,7 @@ export function PhoneView() {
       }
       setSyncNote(`Отправлено на телефон: ${count}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось отправить файл");
+      setLocalError(err instanceof Error ? err.message : "Не удалось отправить файл");
     } finally {
       setBusyAction(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
@@ -494,7 +483,7 @@ export function PhoneView() {
       const path = await api.phoneCompanionDownload(item.id, item.filename, openAfter);
       setSavedPaths((prev) => ({ ...prev, [item.id]: path }));
       setPreviewFeedback(`Сохранено: ${path}`);
-      void loadPcFiles();
+      void loadPcFiles(true);
     } catch (err) {
       setPreviewFeedback(err instanceof Error ? err.message : "Ошибка скачивания");
     } finally {
@@ -516,16 +505,16 @@ export function PhoneView() {
     try {
       await api.phoneCompanionOpenPcFile(path, reveal);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось открыть файл");
+      setLocalError(err instanceof Error ? err.message : "Не удалось открыть файл");
     }
   };
 
   const handleDeletePcFile = async (path: string) => {
     try {
       const next = await api.phoneCompanionDeletePcFile(path);
-      setPcFiles(next);
+      applyPhonePcFiles(next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось удалить файл");
+      setLocalError(err instanceof Error ? err.message : "Не удалось удалить файл");
     }
   };
 
@@ -697,7 +686,7 @@ export function PhoneView() {
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void loadAll()}
+                onClick={() => void loadAll(true)}
                 className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-[11.5px] text-muted hover:text-ink"
               >
                 Повторить
@@ -971,7 +960,11 @@ export function PhoneView() {
             <button
               type="button"
               disabled={busy}
-              onClick={() => void loadLiveAndMedia().then(() => setSyncNote("Обновлено"))}
+              onClick={() =>
+                void refreshPhoneCache({ forceStatus: true, forceMedia: true }).then(() =>
+                  setSyncNote("Обновлено"),
+                )
+              }
               className="inline-flex items-center gap-1 rounded-full border border-line bg-panel px-2 py-0.5 text-[10.5px] text-muted hover:text-ink"
             >
               <RefreshGlyph />
@@ -989,8 +982,7 @@ export function PhoneView() {
                 type="button"
                 aria-pressed={active}
                 onClick={() => {
-                  setMediaFilter(tab.id);
-                  setMediaPage(1);
+                  setPhoneViewFilter(tab.id);
                 }}
                 className={
                   active
@@ -1201,7 +1193,7 @@ export function PhoneView() {
                     <video
                       key={previewItem.id}
                       src={previewVideoUrl}
-                      poster={thumbsLarge[previewItem.id]}
+                      poster={largeSrc ?? undefined}
                       controls
                       autoPlay
                       playsInline
@@ -1209,9 +1201,9 @@ export function PhoneView() {
                     />
                   ) : (
                     <>
-                      {thumbsLarge[previewItem.id] ? (
+                      {largeSrc ? (
                         <img
-                          src={thumbsLarge[previewItem.id]}
+                          src={largeSrc}
                           alt={previewItem.filename}
                           className="size-full object-contain"
                         />
@@ -1223,9 +1215,9 @@ export function PhoneView() {
                       </div>
                     </>
                   )
-                ) : thumbsLarge[previewItem.id] ? (
+                ) : largeSrc ? (
                   <img
-                    src={thumbsLarge[previewItem.id]}
+                    src={largeSrc}
                     alt={previewItem.filename}
                     className="size-full object-contain"
                   />

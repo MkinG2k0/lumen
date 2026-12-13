@@ -26,7 +26,7 @@ pub(crate) fn edge_from(code: u8) -> DockEdge {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ToolsPlace {
     Right,
     Left,
@@ -40,6 +40,27 @@ pub(crate) fn parse_place(value: &str) -> ToolsPlace {
         "above" => ToolsPlace::Above,
         "below" => ToolsPlace::Below,
         _ => ToolsPlace::Right,
+    }
+}
+
+/// Панель нагрузки ПК стоит слева от тулбара приложений (или сверху для бокового тулбара),
+/// не перекрываясь с панелью значков.
+pub(crate) fn sensors_place(edge: DockEdge, tools: ToolsPlace) -> ToolsPlace {
+    match edge {
+        DockEdge::Left | DockEdge::Right => {
+            if tools == ToolsPlace::Above {
+                ToolsPlace::Below
+            } else {
+                ToolsPlace::Above
+            }
+        }
+        DockEdge::Bottom | DockEdge::Top => {
+            if tools == ToolsPlace::Left {
+                ToolsPlace::Right
+            } else {
+                ToolsPlace::Left
+            }
+        }
     }
 }
 
@@ -533,6 +554,26 @@ mod tests {
         let (x, y, w, h, _) =
             dock_bounds(-1920, 0, 1920, 1080, 1.0, 720.0, 52.0, 8, DockEdge::Bottom, false);
         assert_eq!((x, y, w, h), (-1320, 1020, 720, 52));
+    }
+
+    #[test]
+    fn sensors_pill_sits_opposite_tools_on_the_left() {
+        assert_eq!(
+            super::sensors_place(DockEdge::Bottom, ToolsPlace::Right),
+            ToolsPlace::Left
+        );
+        assert_eq!(
+            super::sensors_place(DockEdge::Bottom, ToolsPlace::Left),
+            ToolsPlace::Right
+        );
+        assert_eq!(
+            super::sensors_place(DockEdge::Left, ToolsPlace::Below),
+            ToolsPlace::Above
+        );
+        assert_eq!(
+            super::sensors_place(DockEdge::Right, ToolsPlace::Above),
+            ToolsPlace::Below
+        );
     }
 
     #[test]

@@ -54,12 +54,12 @@ impl OpenRgbClient {
             .next()
             .ok_or_else(|| format!("Не удалось разрешить адрес OpenRGB ({addr_str})"))?;
 
-        let timeout_ms = if addr.ip().is_loopback() { 150 } else { 400 };
+        let timeout_ms = if addr.ip().is_loopback() { 400 } else { 800 };
         let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms))
             .map_err(|e| format!("OpenRGB SDK недоступен на {addr_str}: {e}"))?;
         let _ = stream.set_nodelay(true);
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
-        let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(2500)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(1500)));
 
         let mut client = Self {
             stream,
@@ -144,7 +144,7 @@ impl OpenRgbClient {
             }
 
             if resized {
-                std::thread::sleep(Duration::from_millis(80));
+                std::thread::sleep(Duration::from_millis(120));
                 if self
                     .send_packet(
                         idx,
@@ -167,6 +167,7 @@ impl OpenRgbClient {
             if let Some(dm) = direct_mode {
                 let pkt = build_update_mode_packet(idx, dm.index, &dm.raw_mode_bytes);
                 let _ = self.stream.write_all(&pkt);
+                let _ = self.stream.flush();
             }
             out.push((idx, device));
         }
@@ -588,6 +589,18 @@ pub fn find_openrgb_exe(root: Option<&Path>, custom: Option<&str>) -> Option<Pat
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub fn is_openrgb_process_running() -> bool {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        true,
+        sysinfo::ProcessRefreshKind::nothing(),
+    );
+    sys.processes()
+        .values()
+        .any(|p| p.name().to_string_lossy().eq_ignore_ascii_case("openrgb.exe"))
 }
 
 pub fn spawn_openrgb_server(exe: &Path, port: u16) -> Result<(), String> {

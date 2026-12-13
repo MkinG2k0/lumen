@@ -34,6 +34,8 @@ import {
   isWindowMonitor,
   isWindowPosition,
   readUpsLink,
+  type AudioVolumeOsdSide,
+  type AudioVolumeOsdStyle,
   type ClipboardLayout,
   type DockPrefs,
   type ExtensionSettingsMap,
@@ -103,6 +105,8 @@ export function useAppPrefs(
   const [clipboardSaveDir, setClipboardSaveDir] = useState("");
   const [audioFollowPlug, setAudioFollowPlug] = useState(true);
   const [audioVolumeOsd, setAudioVolumeOsd] = useState(false);
+  const [audioVolumeOsdStyle, setAudioVolumeOsdStyle] = useState<AudioVolumeOsdStyle>("bar");
+  const [audioVolumeOsdSide, setAudioVolumeOsdSide] = useState<AudioVolumeOsdSide>("left");
   const [autostart, setAutostart] = useState(false);
   const [windowWidth, setWindowWidth] = useState(540);
   const [windowHeight, setWindowHeight] = useState(800);
@@ -209,6 +213,14 @@ export function useAppPrefs(
       if (typeof prefs.clipboardSaveDir === "string") setClipboardSaveDir(prefs.clipboardSaveDir);
       setAudioFollowPlug(prefs.audioFollowPlug !== false);
       setAudioVolumeOsd(prefs.audioVolumeOsd === true);
+      setAudioVolumeOsdStyle(prefs.audioVolumeOsdStyle === "notch" ? "notch" : "bar");
+      setAudioVolumeOsdSide(
+        prefs.audioVolumeOsdSide === "right" ||
+          prefs.audioVolumeOsdSide === "top" ||
+          prefs.audioVolumeOsdSide === "bottom"
+          ? prefs.audioVolumeOsdSide
+          : "left",
+      );
       if (prefs.hotkeys && typeof prefs.hotkeys === "object") {
         setHotkeys(prefs.hotkeys as Hotkeys);
       }
@@ -312,6 +324,10 @@ export function useAppPrefs(
     setAudioFollowPlug,
     audioVolumeOsd,
     setAudioVolumeOsd,
+    audioVolumeOsdStyle,
+    setAudioVolumeOsdStyle,
+    audioVolumeOsdSide,
+    setAudioVolumeOsdSide,
     autostart,
     setAutostart,
     windowWidth,

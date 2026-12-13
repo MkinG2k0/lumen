@@ -30,12 +30,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{wasapi, with_audio};
+use crate::core::models::{normalize_audio_volume_osd_side, normalize_audio_volume_osd_style};
+use crate::core::state::{guard, AppState};
 use crate::shell::window::{hide_popup_window, place_overlay, show_overlay_window};
 
 pub const VOLUME_OSD_WINDOW_LABEL: &str = "volume-osd";
 pub const VOLUME_OSD_EVENT: &str = "volume-osd-show";
 pub const VOLUME_OSD_W: f64 = 256.0;
 pub const VOLUME_OSD_H: f64 = 56.0;
+pub const NOTCH_OSD_W: f64 = 56.0;
+pub const NOTCH_OSD_H: f64 = 220.0;
 
 const VOLUME_STEP: i8 = 2;
 const HIDE_DELAY_MS: u32 = 1800;
@@ -66,6 +70,8 @@ struct VolumeOsdPayload {
     fresh: bool,
     kind: String,
     label: String,
+    style: String,
+    side: String,
 }
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -75,6 +81,35 @@ static OSD_HOVERED: AtomicBool = AtomicBool::new(false);
 static MAIN_SUBCLASSED: AtomicBool = AtomicBool::new(false);
 static LIFECYCLE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static ACTION_TX: OnceLock<Mutex<Option<Sender<VolumeAction>>>> = OnceLock::new();
+static LAST_LAYOUT: OnceLock<Mutex<Option<(String, String)>>> = OnceLock::new();
+
+fn last_layout() -> &'static Mutex<Option<(String, String)>> {
+    LAST_LAYOUT.get_or_init(|| Mutex::new(None))
+}
+
+fn osd_appearance(app: &AppHandle) -> (String, String) {
+    if let Some(state) = app.try_state::<AppState>() {
+        let prefs = guard(&state.prefs);
+        return (
+            normalize_audio_volume_osd_style(&prefs.audio_volume_osd_style),
+            normalize_audio_volume_osd_side(&prefs.audio_volume_osd_side),
+        );
+    }
+    ("bar".into(), "left".into())
+}
+
+fn osd_layout(style: &str, side: &str) -> (f64, f64, &'static str, u32) {
+    if style == "notch" {
+        match side {
+            "right" => (NOTCH_OSD_W, NOTCH_OSD_H, "center-right", 0),
+            "top" => (NOTCH_OSD_H, NOTCH_OSD_W, "top-center", 0),
+            "bottom" => (NOTCH_OSD_H, NOTCH_OSD_W, "bottom-center", 0),
+            _ => (NOTCH_OSD_W, NOTCH_OSD_H, "center-left", 0),
+        }
+    } else {
+        (VOLUME_OSD_W, VOLUME_OSD_H, "bottom-center", BOTTOM_MARGIN)
+    }
+}
 
 fn lifecycle_lock() -> &'static Mutex<()> {
     LIFECYCLE_LOCK.get_or_init(|| Mutex::new(()))
@@ -315,12 +350,25 @@ fn present(app: &AppHandle, volume: u8, muted: bool) {
     present_kind(app, volume, muted, "volume", "");
 }
 
+pub fn preview(app: &AppHandle) {
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let (volume, muted) = with_audio(|| -> Result<(u8, bool), String> {
+            let dev = wasapi::default_render()?;
+            Ok(wasapi::master_level(&dev))
+        })
+        .unwrap_or((50, false));
+        present(&handle, volume, muted);
+    });
+}
+
 pub fn present_mic(app: &AppHandle, volume: u8, muted: bool) {
     present_kind(app, volume, muted, "mic", "Микрофон");
 }
 
 fn present_kind(app: &AppHandle, volume: u8, muted: bool, kind: &str, label: &str) {
     let gen = OSD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let (style, side) = osd_appearance(app);
     let handle = app.clone();
     let kind = kind.to_string();
     let label = label.to_string();
@@ -329,35 +377,35 @@ fn present_kind(app: &AppHandle, volume: u8, muted: bool, kind: &str, label: &st
             return;
         };
         let already_visible = window.is_visible().unwrap_or(false);
+        let layout_changed = {
+            let mut slot = last_layout()
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            let next = Some((style.clone(), side.clone()));
+            let changed = *slot != next;
+            *slot = next;
+            changed
+        };
+        let (width, height, position, margin) = osd_layout(&style, &side);
         let payload = VolumeOsdPayload {
             id: gen,
             volume,
             muted,
-            fresh: !already_visible,
+            fresh: !already_visible || layout_changed,
             kind,
             label,
+            style,
+            side,
         };
         let _ = handle.emit_to(VOLUME_OSD_WINDOW_LABEL, VOLUME_OSD_EVENT, &payload);
-        if !already_visible {
+        if !already_visible || layout_changed {
             OSD_HOVERED.store(false, Ordering::SeqCst);
-            let _ = window.set_size(LogicalSize::new(VOLUME_OSD_W, VOLUME_OSD_H));
-            place_overlay(
-                &window,
-                VOLUME_OSD_W,
-                VOLUME_OSD_H,
-                "bottom-center",
-                "primary",
-                BOTTOM_MARGIN,
-            );
-            show_overlay_window(&window);
-            place_overlay(
-                &window,
-                VOLUME_OSD_W,
-                VOLUME_OSD_H,
-                "bottom-center",
-                "primary",
-                BOTTOM_MARGIN,
-            );
+            let _ = window.set_size(LogicalSize::new(width, height));
+            place_overlay(&window, width, height, position, "primary", margin);
+            if !already_visible {
+                show_overlay_window(&window);
+            }
+            place_overlay(&window, width, height, position, "primary", margin);
         } else if let Ok(foreign) = window.hwnd() {
             unsafe {
                 let _ = SetWindowPos(
@@ -422,6 +470,7 @@ pub async fn volume_osd_set_level(
             with_audio(|| wasapi::write_level("master", clamped))?;
         }
         let gen = OSD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let (style, side) = osd_appearance(&handle);
         let payload = VolumeOsdPayload {
             id: gen,
             volume: clamped,
@@ -429,6 +478,8 @@ pub async fn volume_osd_set_level(
             fresh: false,
             kind: if is_mic { "mic".into() } else { "volume".into() },
             label: if is_mic { "Микрофон".into() } else { String::new() },
+            style,
+            side,
         };
         let _ = handle.emit_to(VOLUME_OSD_WINDOW_LABEL, VOLUME_OSD_EVENT, &payload);
         let _ = handle.emit("audio-changed", ());
@@ -453,6 +504,7 @@ pub async fn volume_osd_toggle_mute(
             with_audio(wasapi::toggle_master_mute)?
         };
         let gen = OSD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let (style, side) = osd_appearance(&handle);
         let payload = VolumeOsdPayload {
             id: gen,
             volume,
@@ -460,6 +512,8 @@ pub async fn volume_osd_toggle_mute(
             fresh: false,
             kind: if is_mic { "mic".into() } else { "volume".into() },
             label: if is_mic { "Микрофон".into() } else { String::new() },
+            style,
+            side,
         };
         let _ = handle.emit_to(VOLUME_OSD_WINDOW_LABEL, VOLUME_OSD_EVENT, &payload);
         let _ = handle.emit("audio-changed", ());

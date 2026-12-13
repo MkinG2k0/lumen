@@ -152,6 +152,8 @@ export type DockPrefs = {
   volume: boolean;
   tray: boolean;
   trayHidden: boolean;
+  sensors: boolean;
+  ups: boolean;
   minimizeActive: boolean;
   preview: boolean;
   groupApps: boolean;
@@ -210,9 +212,23 @@ export type DockSnapshot = {
 export type DockLive = {
   taskbarShown: boolean;
   dock: DockPrefs;
+  sensorsEnabled?: boolean;
 };
 
-export type DockFlyoutKind = "lang" | "tray" | "calendar" | "quick" | "ups" | "prayer" | "app-menu";
+export type DockFlyoutKind =
+  | "lang"
+  | "tray"
+  | "calendar"
+  | "quick"
+  | "ups"
+  | "prayer"
+  | "sensors"
+  | "sensors:cpu"
+  | "sensors:ram"
+  | "sensors:disk"
+  | "sensors:net"
+  | "sensors:gpu"
+  | "app-menu";
 
 export type DockAppMenuAction =
   | "open"
@@ -295,6 +311,7 @@ export type UpsStatus = {
 export type DockFlyoutEvent = {
   kind: DockFlyoutKind | null;
   seq: number;
+  width?: number | null;
 };
 
 export type DockTrayDragEvent = {
@@ -928,6 +945,9 @@ export function clampNotificationPrefs(
   };
 }
 
+export type AudioVolumeOsdStyle = "bar" | "notch";
+export type AudioVolumeOsdSide = "left" | "right" | "top" | "bottom";
+
 export type WindowPrefs = {
   closeOutside: boolean;
   pinned: boolean;
@@ -964,10 +984,17 @@ export type WindowPrefs = {
   clipboardShowSaveButton?: boolean;
   /** Запомненная папка для сохранения записей буфера на диск. */
   clipboardSaveDir?: string;
+  /** Сохранённый размер попапа буфера (ширина/высота в логических пикселях). */
+  clipboardW?: number | null;
+  clipboardH?: number | null;
   /** Новое устройство сразу становится выходом. Нет поля = вкл. */
   audioFollowPlug?: boolean;
   /** Заменять системную полоску громкости Windows на оверлей Lumen. Нет поля = выкл. */
   audioVolumeOsd?: boolean;
+  /** Стиль индикатора громкости: "bar" (полоска снизу) или "notch" (вырез у края экрана). */
+  audioVolumeOsdStyle?: AudioVolumeOsdStyle;
+  /** Сторона экрана для стиля "notch": "left" или "right". */
+  audioVolumeOsdSide?: AudioVolumeOsdSide;
   /** actionId → "ctrl+shift+t" или "" (выкл). Отсутствует = дефолт. */
   hotkeys?: Record<string, string>;
   /** false — показать приветствие. Нет поля у старых prefs = уже видели. */

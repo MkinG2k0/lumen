@@ -193,6 +193,28 @@ pub fn normalize_clipboard_layout(value: &str) -> String {
     }
 }
 
+fn default_audio_volume_osd_style() -> String {
+    "bar".into()
+}
+
+pub fn normalize_audio_volume_osd_style(value: &str) -> String {
+    match value {
+        "bar" | "notch" => value.to_string(),
+        _ => default_audio_volume_osd_style(),
+    }
+}
+
+fn default_audio_volume_osd_side() -> String {
+    "left".into()
+}
+
+pub fn normalize_audio_volume_osd_side(value: &str) -> String {
+    match value {
+        "left" | "right" | "top" | "bottom" => value.to_string(),
+        _ => default_audio_volume_osd_side(),
+    }
+}
+
 fn default_window_position() -> String {
     "top-center".into()
 }
@@ -337,6 +359,12 @@ pub struct DockPrefs {
     pub volume: bool,
     pub tray: bool,
     pub tray_hidden: bool,
+    /// Панель нагрузки ПК (CPU, память, диск, сеть, GPU) слева от тулбара приложений.
+    #[serde(default)]
+    pub sensors: bool,
+    /// Индикатор ИБП рядом с часами, когда расширение «ИБП» активно.
+    #[serde(default = "default_true")]
+    pub ups: bool,
     pub minimize_active: bool,
     #[serde(default = "default_true")]
     pub preview: bool,
@@ -400,6 +428,8 @@ impl Default for DockPrefs {
             volume: true,
             tray: true,
             tray_hidden: false,
+            sensors: false,
+            ups: true,
             minimize_active: true,
             preview: true,
             group_apps: true,
@@ -1062,6 +1092,10 @@ pub struct WindowPrefs {
     pub y: Option<f64>,
     pub w: Option<f64>,
     pub h: Option<f64>,
+    #[serde(default)]
+    pub clipboard_w: Option<f64>,
+    #[serde(default)]
+    pub clipboard_h: Option<f64>,
     #[serde(default = "default_window_position")]
     pub window_position: String,
     #[serde(default = "default_window_monitor")]
@@ -1114,6 +1148,12 @@ pub struct WindowPrefs {
     /// Заменяет системную полоску громкости Windows на оверлей Lumen. По умолчанию выкл.
     #[serde(default)]
     pub audio_volume_osd: bool,
+    /// Стиль индикатора громкости: `"bar"` (полоска снизу) или `"notch"` (вырез у края экрана).
+    #[serde(default = "default_audio_volume_osd_style")]
+    pub audio_volume_osd_style: String,
+    /// Сторона экрана для стиля `"notch"`: `"left"` или `"right"`.
+    #[serde(default = "default_audio_volume_osd_side")]
+    pub audio_volume_osd_side: String,
     /// Горячие клавиши: actionId → "ctrl+shift+t" или "" (выкл). Нет ключа = дефолт.
     #[serde(default)]
     pub hotkeys: std::collections::HashMap<String, String>,
@@ -1175,6 +1215,8 @@ impl Default for WindowPrefs {
             y: None,
             w: None,
             h: None,
+            clipboard_w: None,
+            clipboard_h: None,
             window_position: default_window_position(),
             window_monitor: default_window_monitor(),
             window_margin: default_window_margin(),
@@ -1195,6 +1237,8 @@ impl Default for WindowPrefs {
             clipboard_save_dir: String::new(),
             audio_follow_plug: true,
             audio_volume_osd: false,
+            audio_volume_osd_style: default_audio_volume_osd_style(),
+            audio_volume_osd_side: default_audio_volume_osd_side(),
             hotkeys: std::collections::HashMap::new(),
             panel_ignored_ports: Vec::new(),
             ups: UpsLink::default(),

@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::layout::{edge_from, DockEdge};
 use super::win32::{dock_monitor, present_without_focus, strip_chrome, window_rect};
-use super::{placed_get, DockLive, APPS_LABEL, FLYOUT_LABEL, TOOLS_LABEL};
+use super::{placed_get, DockLive, APPS_LABEL, FLYOUT_LABEL, SENSORS_LABEL, TOOLS_LABEL};
 use crate::core::state::{guard, AppState};
 
 pub(crate) const FLYOUT_PAD: f64 = 12.0;
@@ -30,6 +30,7 @@ const FLYOUT_GAP: f64 = 8.0;
 pub struct DockFlyoutEvent {
     pub kind: Option<String>,
     pub seq: u64,
+    pub width: Option<f64>,
 }
 
 #[derive(Clone)]
@@ -119,8 +120,18 @@ fn capture_foreground() {
 
 fn emit_flyout_state(app: &AppHandle, kind: Option<String>) -> u64 {
     let seq = FLYOUT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    let payload = DockFlyoutEvent { kind, seq };
-    for label in [FLYOUT_LABEL, TOOLS_LABEL] {
+    let width = if kind.is_some() {
+        Some(
+            FLYOUT_META
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .width,
+        )
+    } else {
+        None
+    };
+    let payload = DockFlyoutEvent { kind, seq, width };
+    for label in [FLYOUT_LABEL, TOOLS_LABEL, SENSORS_LABEL] {
         if let Some(win) = app.get_webview_window(label) {
             let _ = win.emit("dock-flyout", &payload);
         }
@@ -399,10 +410,16 @@ fn watch_flyout_dismiss(app: AppHandle) {
         .and_then(|w| w.hwnd().ok())
         .map(|h| h.0 as isize)
         .unwrap_or(0);
+    let sensors_raw = app
+        .get_webview_window(SENSORS_LABEL)
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| h.0 as isize)
+        .unwrap_or(0);
     std::thread::spawn(move || {
         let flyout_hwnd = HWND(flyout_raw as *mut std::ffi::c_void);
         let tools_hwnd = (tools_raw != 0).then_some(HWND(tools_raw as *mut std::ffi::c_void));
         let apps_hwnd = (apps_raw != 0).then_some(HWND(apps_raw as *mut std::ffi::c_void));
+        let sensors_hwnd = (sensors_raw != 0).then_some(HWND(sensors_raw as *mut std::ffi::c_void));
         let mut was_left = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
         let mut was_right = unsafe { GetAsyncKeyState(i32::from(VK_RBUTTON.0)) } < 0;
         let mut was_esc = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } < 0;
@@ -445,9 +462,17 @@ fn watch_flyout_dismiss(app: AppHandle) {
             }
             let in_tools = tools_hwnd.is_some_and(|hwnd| point_in_hwnd(hwnd, pt));
             let in_apps = apps_hwnd.is_some_and(|hwnd| point_in_hwnd(hwnd, pt));
+            let in_sensors = sensors_hwnd.is_some_and(|hwnd| point_in_hwnd(hwnd, pt));
             let current_kind = open_kind();
             if current_kind.as_deref() == Some("app-menu") {
                 if right_pressed && in_apps {
+                    continue;
+                }
+            } else if current_kind
+                .as_deref()
+                .is_some_and(|k| k == "sensors" || k.starts_with("sensors:"))
+            {
+                if in_sensors {
                     continue;
                 }
             } else if in_tools {
@@ -486,6 +511,7 @@ fn show_flyout_with_meta(handle: &AppHandle, kind: String, meta: FlyoutMeta) {
         DockLive {
             taskbar_shown: crate::shell::effective_taskbar_shown(&prefs),
             dock: prefs.dock.clone(),
+            sensors_enabled: prefs.features.on("sensors"),
         }
     });
     if let Some(live) = live {
@@ -576,6 +602,11 @@ pub async fn dock_flyout_toggle(
             close(&handle);
             return false;
         }
+        let anchor_label = if kind == "sensors" || kind.starts_with("sensors:") {
+            SENSORS_LABEL
+        } else {
+            TOOLS_LABEL
+        };
         show_flyout_with_meta(
             &handle,
             kind,
@@ -583,7 +614,7 @@ pub async fn dock_flyout_toggle(
                 width,
                 height,
                 align: align.unwrap_or_else(|| "right".into()),
-                anchor_label: TOOLS_LABEL,
+                anchor_label,
                 anchor_point: None,
             },
         );

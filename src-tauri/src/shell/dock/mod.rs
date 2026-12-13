@@ -108,6 +108,7 @@ pub struct DockSnapshot {
 pub struct DockLive {
     pub(crate) taskbar_shown: bool,
     pub(crate) dock: DockPrefs,
+    pub(crate) sensors_enabled: bool,
 }
 
 pub(crate) static ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -122,6 +123,7 @@ pub(crate) static APP_DRAGGING: AtomicBool = AtomicBool::new(false);
 
 pub(crate) const APPS_LABEL: &str = "dock";
 pub(crate) const TOOLS_LABEL: &str = "dock-tools";
+pub(crate) const SENSORS_LABEL: &str = "dock-sensors";
 pub(crate) const FLYOUT_LABEL: &str = "dock-flyout";
 pub(crate) const START_LABEL: &str = "start-menu";
 
@@ -183,6 +185,20 @@ pub(crate) fn placed_set(label: &str, slot: Placed) {
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .insert(label.to_string(), slot);
+}
+
+pub(crate) fn placed_remove(label: &str) {
+    placed_map()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .remove(label);
+}
+
+pub(crate) fn sensors_dock_visible(prefs: &WindowPrefs) -> bool {
+    let taskbar_shown = crate::shell::effective_taskbar_shown(prefs);
+    dock_visible(taskbar_shown, prefs.dock.enabled)
+        && prefs.dock.sensors
+        && prefs.features.on("sensors")
 }
 
 pub(crate) fn icon_cache() -> &'static Mutex<HashMap<String, String>> {
@@ -248,6 +264,7 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
         tray::stop();
         flyout::close_immediate(app);
     }
+    let show_sensors = show && prefs.dock.sensors && prefs.features.on("sensors");
     for label in [APPS_LABEL, TOOLS_LABEL] {
         let Some(window) = app.get_webview_window(label) else {
             continue;
@@ -259,6 +276,18 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
                 show_placed(app, &window);
             }
         } else {
+            let _ = window.hide();
+        }
+    }
+    if let Some(window) = app.get_webview_window(SENSORS_LABEL) {
+        if show_sensors {
+            let (width, _) = remembered_size(SENSORS_LABEL, prefs.dock.height);
+            let height = prefs.dock.height as f64;
+            if place_dock(&window, &prefs.dock, width, height).is_some() {
+                show_placed(app, &window);
+            }
+        } else {
+            placed_remove(SENSORS_LABEL);
             let _ = window.hide();
         }
     }
@@ -276,9 +305,10 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
     let live = DockLive {
         taskbar_shown,
         dock: prefs.dock.clone(),
+        sensors_enabled: prefs.features.on("sensors"),
     };
     let _ = app.emit("dock-prefs", &live);
-    for label in [APPS_LABEL, TOOLS_LABEL, FLYOUT_LABEL, START_LABEL] {
+    for label in [APPS_LABEL, TOOLS_LABEL, SENSORS_LABEL, FLYOUT_LABEL, START_LABEL] {
         if let Some(dock) = app.get_webview_window(label) {
             let _ = dock.emit("dock-prefs", &live);
         }

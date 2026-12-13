@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewWindow};
 
-use super::geometry::{clamp_size, prefs_size};
+use super::geometry::{clamp_clipboard_size, clamp_size, prefs_size};
 use super::lifecycle::{
     arm_dismiss, hide_audio, hide_clipboard, hide_main, hide_studio, is_known_mode, open,
     open_audio, open_clipboard, reload_labeled,
@@ -13,7 +13,8 @@ use super::prefs::{apply_geometry, read_geometry, write_prefs};
 use super::win32::{capture_open, clamp_on_screen, fit_shape, place, place_on_current_monitor};
 use crate::core::debug;
 use crate::core::models::{
-    clamp_window_margin, normalize_clipboard_layout, normalize_theme, normalize_window_monitor,
+    clamp_window_margin, normalize_audio_volume_osd_side, normalize_audio_volume_osd_style,
+    normalize_clipboard_layout, normalize_theme, normalize_window_monitor,
     normalize_window_position, AppStatus, Features, UpsLink, WindowPrefs,
 };
 use crate::core::state::{guard, AppState, PanelState};
@@ -128,6 +129,46 @@ pub fn set_audio_volume_osd(
     drop(prefs);
     crate::features::audio::volume_osd::set_enabled(&app, value);
     let _ = app.emit("audio-volume-osd", value);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_audio_volume_osd_style(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    value: String,
+) -> Result<WindowPrefs, String> {
+    let normalized = normalize_audio_volume_osd_style(&value);
+    let mut prefs = guard(&state.prefs);
+    prefs.audio_volume_osd_style = normalized.clone();
+    let enabled = prefs.audio_volume_osd;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    drop(prefs);
+    let _ = app.emit("audio-volume-osd-style", &normalized);
+    if enabled {
+        crate::features::audio::volume_osd::preview(&app);
+    }
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn set_audio_volume_osd_side(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    value: String,
+) -> Result<WindowPrefs, String> {
+    let normalized = normalize_audio_volume_osd_side(&value);
+    let mut prefs = guard(&state.prefs);
+    prefs.audio_volume_osd_side = normalized.clone();
+    let enabled = prefs.audio_volume_osd;
+    let snapshot = prefs.clone();
+    write_prefs(&state.root, &snapshot)?;
+    drop(prefs);
+    let _ = app.emit("audio-volume-osd-side", &normalized);
+    if enabled {
+        crate::features::audio::volume_osd::preview(&app);
+    }
     Ok(snapshot)
 }
 
@@ -390,6 +431,33 @@ pub async fn set_window_size(
 }
 
 #[tauri::command]
+pub async fn set_clipboard_size(
+    app: AppHandle,
+    width: f64,
+    height: f64,
+) -> Result<WindowPrefs, String> {
+    let (width, height) = clamp_clipboard_size(width, height);
+    let (root, snapshot) = {
+        let state = app.state::<AppState>();
+        let mut prefs = guard(&state.prefs);
+        prefs.clipboard_w = Some(width);
+        prefs.clipboard_h = Some(height);
+        (state.root.clone(), prefs.clone())
+    };
+    let handle = app.clone();
+    crate::shell::run_on_main(&app, move || {
+        if let Some(window) = handle.get_webview_window("clipboard") {
+            let _ = window.set_size(LogicalSize::new(width, height));
+            fit_shape(&window, true);
+        }
+    })
+    .await?;
+    let snap_for_disk = snapshot.clone();
+    crate::shell::off_ui(move || write_prefs(&root, &snap_for_disk)).await??;
+    Ok(snapshot)
+}
+
+#[tauri::command]
 pub async fn set_window_placement(
     app: AppHandle,
     position: String,
@@ -495,6 +563,13 @@ fn sync_feature_side_effects(
             if !block_menu {
                 dock::start_menu::hide_immediate(&handle);
             }
+        });
+    }
+    if id == Some("sensors") {
+        let handle = app.clone();
+        let snap = snapshot.clone();
+        let _ = app.run_on_main_thread(move || {
+            dock::sync(&handle, &snap);
         });
     }
     if (id.is_none() || id == Some("translate")) && !snapshot.features.on("translate") {

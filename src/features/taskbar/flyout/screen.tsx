@@ -13,7 +13,30 @@ import { QuickFlyout } from "./quick-flyout";
 import { TrayFlyout } from "./tray-flyout";
 import { UpsFlyout } from "./ups-flyout";
 import { PrayerFlyout } from "./prayer-flyout";
+import { SensorsFlyout } from "./sensors-flyout";
+import type { DockLoadMetricId } from "../sensors-summary";
 import "./flyout.css";
+
+function sensorsMetricFromKind(kind: DockFlyoutKind): DockLoadMetricId | null {
+  switch (kind) {
+    case "sensors:cpu":
+      return "cpu";
+    case "sensors:ram":
+      return "ram";
+    case "sensors:disk":
+      return "disk";
+    case "sensors:net":
+      return "net";
+    case "sensors:gpu":
+      return "gpu";
+    default:
+      return null;
+  }
+}
+
+function isSensorsKind(kind: DockFlyoutKind): boolean {
+  return kind === "sensors" || sensorsMetricFromKind(kind) !== null;
+}
 
 function previewKindFromUrl(): DockFlyoutKind | null {
   const raw = new URLSearchParams(window.location.search).get("kind");
@@ -24,6 +47,12 @@ function previewKindFromUrl(): DockFlyoutKind | null {
     raw === "quick" ||
     raw === "ups" ||
     raw === "prayer" ||
+    raw === "sensors" ||
+    raw === "sensors:cpu" ||
+    raw === "sensors:ram" ||
+    raw === "sensors:disk" ||
+    raw === "sensors:net" ||
+    raw === "sensors:gpu" ||
     raw === "app-menu"
   ) {
     return raw;
@@ -34,6 +63,7 @@ function previewKindFromUrl(): DockFlyoutKind | null {
 type RenderedFlyout = {
   kind: DockFlyoutKind;
   seq: number;
+  width?: number | null;
 };
 
 export function DockFlyoutScreen() {
@@ -95,10 +125,11 @@ export function DockFlyoutScreen() {
       if (stop) return;
       const nextKind = event.payload.kind;
       const nextSeq = event.payload.seq;
+      const nextWidth = event.payload.width;
       if (nextKind) {
         clearCloseTimer();
         setClosing(false);
-        setRendered({ kind: nextKind, seq: nextSeq });
+        setRendered({ kind: nextKind, seq: nextSeq, width: nextWidth });
       } else {
         setRendered((cur) => {
           if (!cur) return null;
@@ -128,6 +159,9 @@ export function DockFlyoutScreen() {
 
   const style = deriveDockThemeVars(prefs) as CSSProperties;
 
+  const sensorsOpen = isSensorsKind(rendered.kind);
+  const animKey = sensorsOpen ? "sensors" : `${rendered.kind}-${rendered.seq}`;
+
   return (
     <div
       className="flyout-stage"
@@ -136,7 +170,7 @@ export function DockFlyoutScreen() {
       onContextMenu={(event) => event.preventDefault()}
     >
       <div
-        key={`${rendered.kind}-${rendered.seq}`}
+        key={animKey}
         className={`flyout-anim${closing ? " is-closing" : ""}`}
       >
         {rendered.kind === "lang" ? <LangFlyout seq={rendered.seq} /> : null}
@@ -145,6 +179,13 @@ export function DockFlyoutScreen() {
         {rendered.kind === "quick" ? <QuickFlyout seq={rendered.seq} /> : null}
         {rendered.kind === "ups" ? <UpsFlyout seq={rendered.seq} /> : null}
         {rendered.kind === "prayer" ? <PrayerFlyout seq={rendered.seq} /> : null}
+        {sensorsOpen ? (
+          <SensorsFlyout
+            seq={rendered.seq}
+            metricId={sensorsMetricFromKind(rendered.kind)}
+            width={rendered.width}
+          />
+        ) : null}
         {rendered.kind === "app-menu" ? <AppMenuFlyout seq={rendered.seq} /> : null}
       </div>
     </div>
