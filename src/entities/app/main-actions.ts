@@ -4,7 +4,10 @@ import {
   effectiveFeatures,
   featureEntry,
   resolveInstalledFeatures,
+  toggleHubHidden,
   toggleNavHidden,
+  writeHubHideToolbar,
+  writeHubHidden,
   writeNavHidden,
   writeNavOrder,
 } from "@entities/feature";
@@ -472,6 +475,22 @@ export function toggleNavVisibility(state: MainState, id: Mode): boolean {
   const next = toggleNavHidden(state.navHidden, id);
   applyNavHidden(state, next);
   return next.includes(id);
+}
+
+export function applyHubHidden(state: MainState, hidden: MainState["hubHidden"]) {
+  writeHubHidden(hidden);
+  state.setHubHidden(hidden);
+}
+
+export function toggleHubVisibility(state: MainState, id: FeatureId): boolean {
+  const next = toggleHubHidden(state.hubHidden, id);
+  applyHubHidden(state, next);
+  return next.includes(id);
+}
+
+export function applyHubHideToolbar(state: MainState, value: boolean) {
+  writeHubHideToolbar(value);
+  state.setHubHideToolbar(value);
 }
 
 export async function saveAi(state: MainState, apiKey: string, endpoint: string, model?: string) {

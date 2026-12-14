@@ -44,8 +44,8 @@ use super::layout::{
 };
 use super::{
     hwnd_labels, place_seqs, placed_get, placed_map, placed_set, sensors_dock_visible, Bounds,
-    Placed, APPS_LABEL, DOCK_HWND, EPOCH, RESTORING, REVEALED, SENSORS_LABEL, SHOWN, SLIDE_GEN,
-    TOOLS_LABEL,
+    Placed, APPS_LABEL, DOCK_HWND, EPOCH, HIDE_GEN, RESTORING, REVEALED, SENSORS_LABEL, SHOWN,
+    SLIDE_GEN, TOOLS_LABEL,
 };
 use crate::core::models::DockPrefs;
 use crate::core::state::{guard, AppState};
@@ -64,6 +64,27 @@ fn hide_dock_hwnd(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
+    INTENTIONAL_HIDE.store(false, Ordering::SeqCst);
+}
+
+pub(crate) fn hide_dock_window(window: &tauri::WebviewWindow) {
+    let label = window.label();
+    {
+        let mut map = hwnd_labels()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if let Ok(foreign) = window.hwnd() {
+            map.remove(&(foreign.0 as isize));
+        }
+        map.retain(|_, v| v != label);
+    }
+    INTENTIONAL_HIDE.store(true, Ordering::SeqCst);
+    if let Ok(foreign) = window.hwnd() {
+        unsafe {
+            let _ = ShowWindow(HWND(foreign.0), SW_HIDE);
+        }
+    }
+    let _ = window.hide();
     INTENTIONAL_HIDE.store(false, Ordering::SeqCst);
 }
 
@@ -262,7 +283,9 @@ pub(crate) fn place_dock(
     if unchanged && prefs.auto_hide {
         return Some(logical);
     }
-    SLIDE_GEN.fetch_add(1, Ordering::SeqCst);
+    if !is_notch {
+        SLIDE_GEN.fetch_add(1, Ordering::SeqCst);
+    }
     placed_set(&label, placed);
     if let Ok(foreign) = window.hwnd() {
         hwnd_labels()
@@ -1172,17 +1195,28 @@ fn buried_under_desktop(hwnd: HWND) -> bool {
     false
 }
 
-fn hwnd_hidden_parked(raw: isize, auto_hide: bool) -> bool {
-    if !auto_hide || REVEALED.load(Ordering::SeqCst) {
+#[allow(clippy::too_many_arguments)]
+fn should_restore_dock_slot(
+    slot: Option<Placed>,
+    auto_hide: bool,
+    revealed: bool,
+    iconic: bool,
+    parked: bool,
+    visible: bool,
+    topmost: bool,
+    buried: bool,
+) -> bool {
+    let Some(slot) = slot else {
+        return false;
+    };
+    if iconic || parked {
+        return true;
+    }
+    let hidden_parked = auto_hide && !revealed && slot.peek_px == 0;
+    if hidden_parked {
         return false;
     }
-    let label = hwnd_labels()
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .get(&raw)
-        .cloned()
-        .unwrap_or_else(|| APPS_LABEL.to_string());
-    placed_get(&label).is_some_and(|slot| slot.peek_px == 0)
+    !visible || !topmost || buried
 }
 
 fn dock_hwnd_needs_restore(auto_hide: bool) -> bool {
@@ -1202,31 +1236,40 @@ fn hwnd_needs_restore(raw: isize, auto_hide: bool) -> bool {
     if raw == 0 {
         return false;
     }
+    let label = hwnd_labels()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .get(&raw)
+        .cloned();
+    let Some(slot) = label.as_deref().and_then(placed_get) else {
+        return false;
+    };
     let hwnd = HWND(raw as *mut std::ffi::c_void);
     unsafe {
         if !IsWindow(Some(hwnd)).as_bool() {
             return false;
         }
-        if IsIconic(hwnd).as_bool() {
-            return true;
-        }
+        let iconic = IsIconic(hwnd).as_bool();
         let mut rect = RECT::default();
-        if window_rect(hwnd, &mut rect).is_ok() && dock_iconic_park(rect.left, rect.top) {
-            return true;
-        }
-        if !hwnd_hidden_parked(raw, auto_hide) {
-            if !IsWindowVisible(hwnd).as_bool() {
-                return true;
-            }
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            if (ex & WS_EX_TOPMOST.0) == 0 {
-                return true;
-            }
-            if buried_under_desktop(hwnd) {
-                return true;
-            }
-        }
-        false
+        let parked = window_rect(hwnd, &mut rect).is_ok() && dock_iconic_park(rect.left, rect.top);
+        let visible = IsWindowVisible(hwnd).as_bool();
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let topmost = (ex & WS_EX_TOPMOST.0) != 0;
+        let buried = if visible && topmost {
+            buried_under_desktop(hwnd)
+        } else {
+            false
+        };
+        should_restore_dock_slot(
+            Some(slot),
+            auto_hide,
+            REVEALED.load(Ordering::SeqCst),
+            iconic,
+            parked,
+            visible,
+            topmost,
+            buried,
+        )
     }
 }
 
@@ -1243,6 +1286,14 @@ fn pull_dock_back(auto_hide: bool) {
 }
 
 fn pull_dock_hwnd(hwnd: HWND, auto_hide: bool) {
+    let label = hwnd_labels()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .get(&(hwnd.0 as isize))
+        .cloned();
+    let Some(slot) = label.as_deref().and_then(placed_get) else {
+        return;
+    };
     let iconic = unsafe { IsWindow(Some(hwnd)).as_bool() && IsIconic(hwnd).as_bool() };
     let mut rect = RECT::default();
     let parked = window_rect(hwnd, &mut rect).is_ok() && dock_iconic_park(rect.left, rect.top);
@@ -1254,28 +1305,20 @@ fn pull_dock_hwnd(hwnd: HWND, auto_hide: bool) {
         return;
     }
     if iconic || parked {
-        let label = hwnd_labels()
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .get(&(hwnd.0 as isize))
-            .cloned()
-            .unwrap_or_else(|| APPS_LABEL.to_string());
-        let bounds = placed_get(&label).map(|slot| slot.bounds);
-        if let Some(bounds) = bounds {
-            unsafe {
-                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                let _ = SetWindowPos(
-                    hwnd,
-                    Some(HWND_TOPMOST),
-                    bounds.x,
-                    bounds.y,
-                    bounds.w.max(1),
-                    bounds.h.max(1),
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-            }
-            strip_chrome(hwnd);
+        let bounds = slot.bounds;
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                bounds.x,
+                bounds.y,
+                bounds.w.max(1),
+                bounds.h.max(1),
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
         }
+        strip_chrome(hwnd);
     } else {
         unsafe {
             let _ = SetWindowPos(
@@ -1425,6 +1468,7 @@ pub(crate) fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) 
         return;
     }
     let gen = SLIDE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let hide_gen = HIDE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let is_notch = app
         .try_state::<AppState>()
         .is_some_and(|state| guard(&state.prefs).dock.is_notch());
@@ -1526,12 +1570,16 @@ pub(crate) fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) 
                 let hide_app = app.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(u64::from(ms) + 25));
-                    if SLIDE_GEN.load(Ordering::SeqCst) != gen {
+                    if HIDE_GEN.load(Ordering::SeqCst) != hide_gen
+                        || REVEALED.load(Ordering::SeqCst)
+                    {
                         return;
                     }
                     let target = hide_app.clone();
                     let _ = hide_app.run_on_main_thread(move || {
-                        if SLIDE_GEN.load(Ordering::SeqCst) == gen {
+                        if HIDE_GEN.load(Ordering::SeqCst) == hide_gen
+                            && !REVEALED.load(Ordering::SeqCst)
+                        {
                             hide_dock_windows(&target);
                         }
                     });
@@ -1637,7 +1685,7 @@ pub(crate) fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) 
     let hide_fading_at_end = auto_hide && !open && !fading_mods.is_empty();
     if motions.is_empty() {
         if hide_fading_at_end {
-            schedule_hide_module_windows(app, fading_mods, ms, gen);
+            schedule_hide_module_windows(app, fading_mods, ms, hide_gen);
         }
         return;
     }
@@ -1661,7 +1709,7 @@ pub(crate) fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) 
             hide_module_windows_for(app, &sliding_mods);
         }
         if hide_fading_at_end {
-            schedule_hide_module_windows(app, fading_mods, ms, gen);
+            schedule_hide_module_windows(app, fading_mods, ms, hide_gen);
         }
         return;
     }
@@ -1671,6 +1719,33 @@ pub(crate) fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) 
         let dur = (ms as f64).max(1.0);
         loop {
             if SLIDE_GEN.load(Ordering::SeqCst) != gen {
+                if (hide_at_end || hide_fading_at_end)
+                    && HIDE_GEN.load(Ordering::SeqCst) == hide_gen
+                    && !REVEALED.load(Ordering::SeqCst)
+                {
+                    let elapsed = start.elapsed();
+                    let target_dur = Duration::from_millis(u64::from(ms) + 25);
+                    if elapsed < target_dur {
+                        std::thread::sleep(target_dur - elapsed);
+                    }
+                    if HIDE_GEN.load(Ordering::SeqCst) == hide_gen
+                        && !REVEALED.load(Ordering::SeqCst)
+                    {
+                        let step = app.clone();
+                        let fading_done = fading_mods.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            if HIDE_GEN.load(Ordering::SeqCst) == hide_gen
+                                && !REVEALED.load(Ordering::SeqCst)
+                            {
+                                if hide_at_end {
+                                    hide_dock_windows(&step);
+                                } else if hide_fading_at_end {
+                                    hide_module_windows_for(&step, &fading_done);
+                                }
+                            }
+                        });
+                    }
+                }
                 return;
             }
             let t = (start.elapsed().as_secs_f64() * 1000.0 / dur).clamp(0.0, 1.0);
@@ -1709,7 +1784,7 @@ pub(crate) fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) 
     });
 }
 
-fn schedule_hide_module_windows(app: &AppHandle, labels: Vec<String>, ms: u32, gen: u64) {
+fn schedule_hide_module_windows(app: &AppHandle, labels: Vec<String>, ms: u32, hide_gen: u64) {
     if labels.is_empty() {
         return;
     }
@@ -1720,12 +1795,12 @@ fn schedule_hide_module_windows(app: &AppHandle, labels: Vec<String>, ms: u32, g
     let hide_app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(u64::from(ms) + 25));
-        if SLIDE_GEN.load(Ordering::SeqCst) != gen {
+        if HIDE_GEN.load(Ordering::SeqCst) != hide_gen || REVEALED.load(Ordering::SeqCst) {
             return;
         }
         let target = hide_app.clone();
         let _ = hide_app.run_on_main_thread(move || {
-            if SLIDE_GEN.load(Ordering::SeqCst) == gen {
+            if HIDE_GEN.load(Ordering::SeqCst) == hide_gen && !REVEALED.load(Ordering::SeqCst) {
                 hide_module_windows_for(&target, &labels);
             }
         });
@@ -2065,6 +2140,46 @@ pub(crate) fn focus_window(target: HWND) {
     }
 }
 
+pub(crate) fn foreground_tray_window(target: HWND) -> bool {
+    unsafe {
+        if SetForegroundWindow(target).as_bool() && GetForegroundWindow() == target {
+            return true;
+        }
+        let current = GetCurrentThreadId();
+        let foreground = GetForegroundWindow();
+        let foreground_thread = if !foreground.0.is_null() {
+            GetWindowThreadProcessId(foreground, None)
+        } else {
+            0
+        };
+        let target_thread = GetWindowThreadProcessId(target, None);
+        let attached_fg = foreground_thread != 0
+            && foreground_thread != current
+            && AttachThreadInput(current, foreground_thread, true).as_bool();
+        let attached_target = target_thread != 0
+            && target_thread != current
+            && target_thread != foreground_thread
+            && AttachThreadInput(current, target_thread, true).as_bool();
+
+        let mut ok = SetForegroundWindow(target).as_bool() && GetForegroundWindow() == target;
+        if !ok {
+            let alt_down = alt_key(false);
+            let _ = SendInput(&[alt_down], std::mem::size_of::<INPUT>() as i32);
+            ok = SetForegroundWindow(target).as_bool() && GetForegroundWindow() == target;
+            let alt_up = alt_key(true);
+            let _ = SendInput(&[alt_up], std::mem::size_of::<INPUT>() as i32);
+        }
+
+        if attached_target {
+            let _ = AttachThreadInput(current, target_thread, false);
+        }
+        if attached_fg {
+            let _ = AttachThreadInput(current, foreground_thread, false);
+        }
+        ok
+    }
+}
+
 pub(crate) fn alt_key(up: bool) -> INPUT {
     key(VK_MENU, up)
 }
@@ -2115,7 +2230,85 @@ pub(crate) fn send_timeout(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_desktop_cover_class, is_desktop_or_shell_class, lang_name};
+    use super::{
+        is_desktop_cover_class, is_desktop_or_shell_class, lang_name, should_restore_dock_slot,
+    };
+    use crate::shell::dock::{Bounds, Placed};
+
+    fn sample_slot(peek_px: i32) -> Placed {
+        Placed {
+            scale: 1.0,
+            logical_w: 320.0,
+            logical_h: 520.0,
+            rest_x: 40,
+            rest_y: 80,
+            rest_w: 320,
+            rest_h: 520,
+            margin_px: 10,
+            peek_px,
+            mon_x: 0,
+            mon_y: 0,
+            mon_w: 1920,
+            mon_h: 1080,
+            zone_px: 24,
+            zone_width_pct: 100,
+            edge: 0,
+            bounds: Bounds {
+                x: 40,
+                y: 80,
+                w: 320,
+                h: 520,
+            },
+        }
+    }
+
+    #[test]
+    fn unplaced_or_stale_dock_window_is_never_restored() {
+        assert!(!should_restore_dock_slot(
+            None, false, true, false, false, false, false, true
+        ));
+        assert!(!should_restore_dock_slot(
+            None, true, false, true, true, false, false, true
+        ));
+    }
+
+    #[test]
+    fn hidden_parked_module_is_not_restored_while_auto_hidden() {
+        let fading_card = sample_slot(0);
+        assert!(!should_restore_dock_slot(
+            Some(fading_card),
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+        ));
+        // When revealed, a hidden window must be restored.
+        assert!(should_restore_dock_slot(
+            Some(fading_card),
+            true,
+            true,
+            false,
+            false,
+            false,
+            true,
+            false
+        ));
+        // When peeking (peek_px > 0), a hidden window must be restored.
+        let peeking_bar = sample_slot(4);
+        assert!(should_restore_dock_slot(
+            Some(peeking_bar),
+            true,
+            false,
+            false,
+            false,
+            false,
+            true,
+            false
+        ));
+    }
 
     #[test]
     fn russian_layout_is_cyrillic_label() {

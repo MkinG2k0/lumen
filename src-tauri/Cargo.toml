@@ -1,6 +1,6 @@
 [package]
 name = "lumen"
-version = "0.16.0"
+version = "0.17.0"
 description = "Lumen work overlay"
 edition = "2021"
 rust-version = "1.77"
@@ -40,7 +40,11 @@ windows = { version = "0.61", features = [
   "Devices_Radios",
   "Devices_Bluetooth_Advertisement",
   "Win32_Foundation",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
   "Win32_Graphics_Dwm",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",

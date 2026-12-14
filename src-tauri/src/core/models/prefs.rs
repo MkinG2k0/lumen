@@ -1110,6 +1110,63 @@ impl PrayerPrefs {
     }
 }
 
+fn default_weather_unit() -> String {
+    "c".into()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WeatherPrefs {
+    #[serde(default)]
+    pub city: String,
+    #[serde(default)]
+    pub country: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    #[serde(default)]
+    pub timezone: String,
+    #[serde(default = "default_weather_unit")]
+    pub unit: String,
+    #[serde(default = "default_true")]
+    pub show_in_toolbar: bool,
+}
+
+impl Default for WeatherPrefs {
+    fn default() -> Self {
+        Self {
+            city: String::new(),
+            country: String::new(),
+            lat: None,
+            lon: None,
+            timezone: String::new(),
+            unit: default_weather_unit(),
+            show_in_toolbar: true,
+        }
+    }
+}
+
+impl WeatherPrefs {
+    pub fn clamped(mut self) -> Self {
+        self.city = self.city.trim().chars().take(80).collect();
+        self.country = self.country.trim().chars().take(60).collect();
+        self.lat = self
+            .lat
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(-90.0, 90.0));
+        self.lon = self
+            .lon
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(-180.0, 180.0));
+        self.timezone = self.timezone.trim().chars().take(64).collect();
+        self.unit = if self.unit == "f" {
+            "f".into()
+        } else {
+            "c".into()
+        };
+        self
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WindowPrefs {
@@ -1238,6 +1295,9 @@ pub struct WindowPrefs {
     /// Настройки времени намаза и приоритетных напоминаний.
     #[serde(default)]
     pub prayer: PrayerPrefs,
+    /// Настройки фичи «Погода».
+    #[serde(default)]
+    pub weather: WeatherPrefs,
 }
 
 impl Default for WindowPrefs {
@@ -1293,6 +1353,7 @@ impl Default for WindowPrefs {
             screenshot_dir: String::new(),
             notifications: NotificationPrefs::default(),
             prayer: PrayerPrefs::default(),
+            weather: WeatherPrefs::default(),
         }
     }
 }

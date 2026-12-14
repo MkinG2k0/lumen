@@ -51,8 +51,14 @@ const FansScreen = lazy(() =>
 const RgbScreen = lazy(() =>
   import("@features/rgb").then((m) => ({ default: m.RgbScreen })),
 );
+const AmbilightScreen = lazy(() =>
+  import("@features/ambilight").then((m) => ({ default: m.AmbilightScreen })),
+);
 const HudScreen = lazy(() =>
   import("@features/hud").then((m) => ({ default: m.HudScreen })),
+);
+const HubScreen = lazy(() =>
+  import("@features/hub").then((m) => ({ default: m.HubScreen })),
 );
 const NotesScreen = lazy(() =>
   import("@features/notes").then((m) => ({ default: m.NotesScreen })),
@@ -68,6 +74,9 @@ const PhoneScreen = lazy(() =>
 );
 const PrayerScreen = lazy(() =>
   import("@features/prayer").then((m) => ({ default: m.PrayerScreen })),
+);
+const WeatherScreen = lazy(() =>
+  import("@features/weather").then((m) => ({ default: m.WeatherScreen })),
 );
 const TaskbarTab = lazy(() =>
   import("./taskbar-tab").then((m) => ({ default: m.TaskbarTab })),
@@ -90,6 +99,7 @@ const StorePage = lazy(() =>
 
 const tabs: Record<Mode, ReactElement> = {
   home: <HomeTab />,
+  hub: <HubScreen />,
   clipboard: <ClipboardTab />,
   audio: <AudioTab />,
   media: <MediaTab />,
@@ -97,11 +107,13 @@ const tabs: Record<Mode, ReactElement> = {
   sensors: <SensorsTab />,
   fans: <FansTab />,
   rgb: <RgbTab />,
+  ambilight: <AmbilightScreen />,
   hud: <HudTab />,
   devices: <DevicesTab />,
   ups: <UpsTab />,
   climate: <ClimateTab />,
   prayer: <PrayerScreen />,
+  weather: <WeatherScreen />,
   phone: <PhoneTab />,
   dispatcher: <DispatcherTab />,
   translate: <TranslateTab />,

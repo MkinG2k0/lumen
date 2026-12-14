@@ -12,7 +12,7 @@ use core::state::{
     guard, AppState, CaptureState, ChatState, ClipboardState, NotesState,
     PanelState, StatsState,
 };
-use features::{audio, clipboard, devices, media, phone_companion, prayer, rgb, screenshot, ups, zones};
+use features::{ambilight, audio, clipboard, devices, media, phone_companion, prayer, rgb, screenshot, ups, weather, zones};
 use features::ai::{chat, config as ai};
 use features::notes::{obsidian, vault};
 use features::panel::{bambu, layout as panel_layout, profiles as panel_profiles, serial as panel, stream as panel_stream};
@@ -33,9 +33,11 @@ fn spawn_remaining_features(app: &tauri::AppHandle) {
         ("sensors", hwmon::spawn),
         ("fans", fans::spawn),
         ("rgb", rgb::spawn),
+        ("ambilight", ambilight::spawn),
         ("hud", hud::spawn),
         ("ups", ups::spawn),
         ("prayer", prayer::spawn),
+        ("weather", weather::spawn),
         ("panel", |handle| {
             panel::spawn(handle.clone());
             bambu::spawn(handle.clone());
@@ -125,9 +127,11 @@ pub fn run() {
         .manage(hwmon::HwMonState::default())
         .manage(fans::new_state(&root))
         .manage(rgb::new_state(&root))
+        .manage(ambilight::new_state(&root))
         .manage(hud::new_state(&root))
         .manage(ups::UpsState::default())
         .manage(prayer::PrayerState::default())
+        .manage(weather::WeatherState::default())
         .manage(phone_companion::new_state(&root))
         .manage(PanelState {
             layout: Mutex::new(panel),
@@ -392,6 +396,13 @@ pub fn run() {
             rgb::rgb_launch_openrgb,
             rgb::rgb_install_openrgb,
             rgb::rgb_preview_heartbeat,
+            ambilight::ambilight_snapshot,
+            ambilight::ambilight_save_config,
+            ambilight::ambilight_set_enabled,
+            ambilight::ambilight_list_ports,
+            ambilight::ambilight_import_rambibox,
+            ambilight::ambilight_preview_heartbeat,
+            ambilight::ambilight_blackout,
             hud::hud_config,
             hud::hud_save_config,
             hud::hud_telemetry,
@@ -416,6 +427,12 @@ pub fn run() {
             prayer::set_prayer_prefs,
             prayer::prayer_detect_geo,
             prayer::prayer_test_notify,
+            weather::weather_status,
+            weather::weather_refresh,
+            weather::weather_prefs,
+            weather::set_weather_prefs,
+            weather::weather_search_city,
+            weather::weather_detect_geo,
             phone_companion::phone_companion_info,
             phone_companion::phone_companion_pair,
             phone_companion::phone_companion_unpair,

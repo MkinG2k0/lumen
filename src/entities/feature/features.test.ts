@@ -18,15 +18,19 @@ import {
 } from "./catalog";
 import {
   defaultNavOrder,
+  isHideableHubFeature,
   isHideableNavMode,
   reorderNav,
+  sanitizeHubHidden,
   sanitizeNavHidden,
+  toggleHubHidden,
   toggleNavHidden,
   visibleNav,
 } from "./nav";
 
 const modes: Mode[] = [
   "home",
+  "hub",
   "clipboard",
   "audio",
   "media",
@@ -34,11 +38,13 @@ const modes: Mode[] = [
   "sensors",
   "fans",
   "rgb",
+  "ambilight",
   "hud",
   "devices",
   "ups",
   "climate",
   "prayer",
+  "weather",
   "phone",
   "dispatcher",
   "translate",
@@ -171,7 +177,7 @@ describe("features", () => {
   });
 
   it("exposes integrations and publicSettings metadata", () => {
-    expect(CATALOG.length).toBe(25);
+    expect(CATALOG.length).toBe(28);
     expect(integratesWith("clipboard").map((item) => item.id)).toContain("obsidian");
     expect(integratesWith("rgb").map((item) => item.id)).toEqual(
       expect.arrayContaining(["load", "sensors"]),
@@ -211,6 +217,20 @@ describe("features", () => {
       sanitizeNavHidden(["clipboard", "settings", "home", "store", "clipboard", "unknown", 123]),
     ).toEqual(["clipboard"]);
     expect(sanitizeNavHidden("not-an-array")).toEqual([]);
+  });
+
+  it("toggles and sanitizes hubHidden features safely", () => {
+    expect(isHideableHubFeature("clipboard")).toBe(true);
+    expect(isHideableHubFeature("hub")).toBe(false);
+    expect(isHideableHubFeature("unknown")).toBe(false);
+
+    const added = toggleHubHidden([], "clipboard");
+    expect(added).toEqual(["clipboard"]);
+    expect(toggleHubHidden(added, "clipboard")).toEqual([]);
+    expect(toggleHubHidden(added, "hub")).toEqual(["clipboard"]);
+
+    expect(sanitizeHubHidden(["clipboard", "hub", "clipboard", "nope", 42])).toEqual(["clipboard"]);
+    expect(sanitizeHubHidden(null)).toEqual([]);
   });
 
   it("hides wip features in release builds while keeping them visible in dev", () => {

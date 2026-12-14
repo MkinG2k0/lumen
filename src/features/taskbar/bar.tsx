@@ -11,6 +11,7 @@ import {
 import { Reorder } from "motion/react";
 
 import { formatRemaining, PRAYER_LABELS } from "@features/prayer";
+import { formatRainChance, formatTemp, WeatherIcon, wmoMeta } from "@features/weather";
 import type {
   DockApp,
   DockFlyoutKind,
@@ -20,6 +21,7 @@ import type {
   ShellBlock,
   ShellLayout,
   UpsStatus,
+  WeatherStatus,
 } from "@shared/model/types";
 import { APP_REORDER_SPRING, appOrderKey } from "./apps-dnd";
 import { DockNotchBody, type DockNotchJoin } from "./dock-notch";
@@ -80,6 +82,8 @@ type Props = {
   onOpenUps?: () => void;
   prayer?: PrayerStatus | null;
   onOpenPrayer?: () => void;
+  weather?: WeatherStatus | null;
+  onOpenWeather?: () => void;
   shellLayout?: ShellLayout | null;
   startMenuOpen?: boolean;
   showAllBlocks?: boolean;
@@ -130,6 +134,8 @@ export function DockBar({
   onOpenUps,
   prayer = null,
   onOpenPrayer,
+  weather = null,
+  onOpenWeather,
   shellLayout = null,
   startMenuOpen = false,
   showAllBlocks = false,
@@ -466,6 +472,34 @@ export function DockBar({
             {showIcon ? <PrayerMark /> : null}
             {showName ? <span className="text-[11px] opacity-80">{nextName}</span> : null}
             <b>{showRem ? remText : nextTime}</b>
+          </button>,
+        );
+      }
+      case "weather": {
+        const showIcon = block.settings.showIcon !== false;
+        const showRain = Boolean(block.settings.showRainChance);
+        const showCity = Boolean(block.settings.showCity);
+        if (interactive && !weather) return null;
+        const unit = weather?.unit === "f" ? "f" : "c";
+        const tempText = weather ? formatTemp(weather.current.temp, unit) : "14°";
+        const rainText = weather ? formatRainChance(weather.current.rainChance) : "45%";
+        const cityText = weather?.place || "Москва";
+        const meta = weather
+          ? wmoMeta(weather.current.weatherCode, weather.current.isDay)
+          : wmoMeta(2, true);
+        return wrap(
+          <button
+            type="button"
+            className={`dock-prayer${activeFlyout === "weather" ? " is-open" : ""}`}
+            title={`${cityText}: ${tempText} · ${meta.label} · Дождь ${rainText}`}
+            aria-label={`Погода в ${cityText}: ${tempText}, ${meta.label}`}
+            aria-pressed={activeFlyout === "weather"}
+            onClick={interactive ? onOpenWeather : undefined}
+          >
+            {showIcon ? <WeatherIcon kind={meta.icon} className="h-4 w-4 shrink-0" /> : null}
+            {showCity ? <span className="max-w-[72px] truncate text-[11px] opacity-80">{cityText}</span> : null}
+            <b>{tempText}</b>
+            {showRain ? <span className="text-[10.5px] opacity-75">{rainText}</span> : null}
           </button>,
         );
       }
@@ -868,6 +902,22 @@ export function DockBar({
               >
                 <PrayerMark />
                 <b>{prayer.nextTime}</b>
+              </button>
+            ) : null}
+            {weather && weather.showInToolbar ? (
+              <button
+                type="button"
+                className={`dock-prayer${activeFlyout === "weather" ? " is-open" : ""}`}
+                title={`${weather.place || "Погода"}: ${formatTemp(weather.current.temp, weather.unit)} · ${wmoMeta(weather.current.weatherCode, weather.current.isDay).label}`}
+                aria-label={`Погода: ${formatTemp(weather.current.temp, weather.unit)}`}
+                aria-pressed={activeFlyout === "weather"}
+                onClick={onOpenWeather}
+              >
+                <WeatherIcon
+                  kind={wmoMeta(weather.current.weatherCode, weather.current.isDay).icon}
+                  className="h-4 w-4 shrink-0"
+                />
+                <b>{formatTemp(weather.current.temp, weather.unit)}</b>
               </button>
             ) : null}
             {ups ? (

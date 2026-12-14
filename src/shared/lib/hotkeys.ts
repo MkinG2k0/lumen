@@ -3,6 +3,7 @@ import type { FeatureId } from "@shared/model/types";
 
 export type HotkeyActionId =
   | "panel.toggle"
+  | "hub.open"
   | "clipboard.open"
   | "audio.open"
   | "audio.mic_mute"
@@ -10,6 +11,7 @@ export type HotkeyActionId =
   | "sensors.open"
   | "fans.open"
   | "rgb.open"
+  | "ambilight.open"
   | "hud.open"
   | "hud.toggle"
   | "hud.cycle_scene"
@@ -18,6 +20,7 @@ export type HotkeyActionId =
   | "ups.open"
   | "climate.open"
   | "prayer.open"
+  | "weather.open"
   | "phone.open"
   | "dispatcher.open"
   | "translate.open"
@@ -47,6 +50,7 @@ export type Hotkeys = Partial<Record<HotkeyActionId, string>>;
 
 export const DEFAULT_HOTKEYS: Record<HotkeyActionId, string> = {
   "panel.toggle": "alt+x",
+  "hub.open": "",
   "clipboard.open": "alt+v",
   "audio.open": "alt+a",
   "audio.mic_mute": "",
@@ -54,6 +58,7 @@ export const DEFAULT_HOTKEYS: Record<HotkeyActionId, string> = {
   "sensors.open": "",
   "fans.open": "",
   "rgb.open": "",
+  "ambilight.open": "",
   "hud.open": "",
   "hud.toggle": "ctrl+shift+f10",
   "hud.cycle_scene": "ctrl+shift+f11",
@@ -62,6 +67,7 @@ export const DEFAULT_HOTKEYS: Record<HotkeyActionId, string> = {
   "ups.open": "",
   "climate.open": "",
   "prayer.open": "",
+  "weather.open": "",
   "phone.open": "",
   "dispatcher.open": "",
   "translate.open": "",
@@ -105,6 +111,7 @@ const SLOT_LABEL: Record<string, string> = {
 
 const ACTION_LABELS: Record<HotkeyActionId, string> = {
   "panel.toggle": "Панель (скрыть/показать)",
+  "hub.open": "Панель фич",
   "clipboard.open": "Буфер",
   "audio.open": "Аудио",
   "audio.mic_mute": "Аудио · микрофон",
@@ -112,6 +119,7 @@ const ACTION_LABELS: Record<HotkeyActionId, string> = {
   "sensors.open": "Датчики",
   "fans.open": "Вентиляторы",
   "rgb.open": "Подсветка",
+  "ambilight.open": "Амбилайт",
   "hud.open": "Оверлей",
   "hud.toggle": "Оверлей · показать / скрыть",
   "hud.cycle_scene": "Оверлей · следующая сцена",
@@ -120,6 +128,7 @@ const ACTION_LABELS: Record<HotkeyActionId, string> = {
   "ups.open": "ИБП",
   "climate.open": "Климат",
   "prayer.open": "Время намаза",
+  "weather.open": "Погода",
   "phone.open": "Телефон",
   "dispatcher.open": "Диспетчер",
   "translate.open": "Перевод",

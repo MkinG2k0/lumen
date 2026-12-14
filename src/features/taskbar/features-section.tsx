@@ -3,14 +3,18 @@ import { listen } from "@tauri-apps/api/event";
 
 import { useMainState } from "@entities/app";
 import { clampPrayerPrefs } from "@features/prayer";
+import { clampWeatherPrefs } from "@features/weather";
 import { api, desktop } from "@shared/api";
 import {
   DEFAULT_PRAYER_PREFS,
+  DEFAULT_WEATHER_PREFS,
   type DockPrefs,
   type FeatureId,
   type PrayerPrefs,
   type PrayerStatus,
   type StartMenuPrefs,
+  type WeatherPrefs,
+  type WeatherStatus,
 } from "@shared/model/types";
 import { FeatureIcon } from "@shared/ui";
 import { dockCardClass } from "./controls";
@@ -38,6 +42,7 @@ export function DockFeaturesSection({
 }) {
   const mainState = useMainState();
   const [prayerPrefs, setPrayerPrefs] = useState<PrayerPrefs>(() => ({ ...DEFAULT_PRAYER_PREFS }));
+  const [weatherPrefs, setWeatherPrefs] = useState<WeatherPrefs>(() => ({ ...DEFAULT_WEATHER_PREFS }));
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -46,6 +51,12 @@ export function DockFeaturesSection({
       .prayerPrefs()
       .then((loaded) => {
         if (!stop) setPrayerPrefs(clampPrayerPrefs(loaded));
+      })
+      .catch(() => undefined);
+    void api
+      .weatherPrefs()
+      .then((loaded) => {
+        if (!stop) setWeatherPrefs(clampWeatherPrefs(loaded));
       })
       .catch(() => undefined);
 
@@ -63,10 +74,19 @@ export function DockFeaturesSection({
           : { ...cur, showInToolbar: event.payload.showInToolbar },
       );
     });
+    const subWeather = listen<WeatherStatus>("weather-status", (event) => {
+      if (stop || !event.payload) return;
+      setWeatherPrefs((cur) =>
+        cur.showInToolbar === event.payload.showInToolbar
+          ? cur
+          : { ...cur, showInToolbar: event.payload.showInToolbar },
+      );
+    });
 
     return () => {
       stop = true;
       void sub.then((drop) => drop());
+      void subWeather.then((drop) => drop());
     };
   }, []);
 
@@ -79,6 +99,18 @@ export function DockFeaturesSection({
     setPrayerPrefs(next);
     void api.setPrayerPrefs(next).catch((err: unknown) => {
       setError(err instanceof Error ? err.message : "Не удалось сохранить настройку намаза");
+    });
+  };
+
+  const toggleWeatherToolbar = () => {
+    setError("");
+    const next = clampWeatherPrefs({
+      ...weatherPrefs,
+      showInToolbar: !weatherPrefs.showInToolbar,
+    });
+    setWeatherPrefs(next);
+    void api.setWeatherPrefs(next).catch((err: unknown) => {
+      setError(err instanceof Error ? err.message : "Не удалось сохранить настройку погоды");
     });
   };
 
@@ -100,6 +132,15 @@ export function DockFeaturesSection({
       on: prayerPrefs.showInToolbar,
       featureOn: Boolean(mainState.features.prayer),
       onToggle: togglePrayerToolbar,
+    },
+    {
+      id: "weather",
+      label: "Погода",
+      place: "Тулбар",
+      hint: "Температура в тулбаре с флайаутом и карточка погоды в меню «Пуск».",
+      on: weatherPrefs.showInToolbar,
+      featureOn: Boolean(mainState.features.weather),
+      onToggle: toggleWeatherToolbar,
     },
     {
       id: "ups",

@@ -5,6 +5,8 @@ import {
   defaultFeatures,
   defaultInstalled,
   effectiveFeatures,
+  readHubHideToolbar,
+  readHubHidden,
   readNavHidden,
   readNavOrder,
   resolveInstalledFeatures,
@@ -39,6 +41,7 @@ import {
   type ClipboardLayout,
   type DockPrefs,
   type ExtensionSettingsMap,
+  type FeatureId,
   type Features,
   type Mode,
   type NotificationPrefs,
@@ -99,6 +102,8 @@ export function useAppPrefs(
   const [theme, setTheme] = useState<UiTheme>(() => readStoredTheme());
   const [navOrder, setNavOrder] = useState<Mode[]>(readNavOrder);
   const [navHidden, setNavHidden] = useState<Mode[]>(readNavHidden);
+  const [hubHidden, setHubHidden] = useState<FeatureId[]>(readHubHidden);
+  const [hubHideToolbar, setHubHideToolbar] = useState<boolean>(readHubHideToolbar);
   const [clipboardLayout, setClipboardLayout] = useState<ClipboardLayout>(defaultClipboardLayout);
   const [clipboardCloseOnPaste, setClipboardCloseOnPaste] = useState(true);
   const [clipboardShowSaveButton, setClipboardShowSaveButton] = useState(true);
@@ -320,6 +325,10 @@ export function useAppPrefs(
     setNavOrder,
     navHidden,
     setNavHidden,
+    hubHidden,
+    setHubHidden,
+    hubHideToolbar,
+    setHubHideToolbar,
     clipboardLayout,
     setClipboardLayout,
     clipboardCloseOnPaste,

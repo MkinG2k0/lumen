@@ -3,6 +3,7 @@ import {
   type DockPrefs,
   type FeatureId,
   type PrayerPrefs,
+  type WeatherPrefs,
   type ShellAnchor,
   type ShellBlock,
   type ShellBlockKind,
@@ -98,6 +99,31 @@ export const SHELL_BLOCK_CATALOG: Record<ShellBlockKind, ShellBlockMeta> = {
       showIcon: true,
       showName: false,
       showRemaining: false,
+    },
+  },
+  weather: {
+    kind: "weather",
+    label: "Погода",
+    shortLabel: "Погода",
+    description: "Температура, УФ-индекс, вероятность дождя и прогноз на неделю.",
+    category: "feature",
+    featureId: "weather",
+    allowInline: true,
+    allowStandalone: true,
+    allowStartMenuVisibility: true,
+    resizable: true,
+    defaultSize: { w: 112, h: 52 },
+    minSize: { w: 68, h: 36 },
+    maxSize: { w: 2400, h: 2000 },
+    defaultVisibility: "toolbar",
+    defaultContainer: "tools",
+    defaultSettings: {
+      showIcon: true,
+      showRainChance: false,
+      showCity: false,
+      showUv: true,
+      showHourly: true,
+      showWeekly: true,
     },
   },
   ups: {
@@ -363,6 +389,15 @@ export function sanitizeBlockSettings(
         showName: Boolean(s.showName),
         showRemaining: Boolean(s.showRemaining),
       });
+    case "weather":
+      return withCommon({
+        showIcon: s.showIcon !== false,
+        showRainChance: Boolean(s.showRainChance),
+        showCity: Boolean(s.showCity),
+        showUv: s.showUv !== false,
+        showHourly: s.showHourly !== false,
+        showWeekly: s.showWeekly !== false,
+      });
     case "ups":
       return withCommon({
         showIcon: s.showIcon !== false,
@@ -404,6 +439,7 @@ export function buildLegacyShellLayout(
   dock: DockPrefs,
   startMenu: StartMenuPrefs,
   prayer?: Pick<PrayerPrefs, "showInToolbar" | "toolbarShowCountdown"> | null,
+  weather?: Pick<WeatherPrefs, "showInToolbar"> | null,
 ): ShellLayout {
   const side = edgeIsSide(dock.appsEdge);
   const sensorsSide: ShellSide = side
@@ -481,6 +517,21 @@ export function buildLegacyShellLayout(
         showIcon: true,
         showName: false,
         showRemaining: Boolean(prayer?.toolbarShowCountdown),
+      },
+    },
+    {
+      id: "weather",
+      kind: "weather",
+      enabled: weather ? weather.showInToolbar : true,
+      whenVisible: "toolbar",
+      placement: { mode: "inline", container: "tools", order: 4.5 },
+      settings: {
+        showIcon: true,
+        showRainChance: false,
+        showCity: false,
+        showUv: true,
+        showHourly: true,
+        showWeekly: true,
       },
     },
     {
@@ -716,7 +767,12 @@ export function syncLegacyFromShellLayout(
   layout: ShellLayout,
   dock: DockPrefs,
   startMenu: StartMenuPrefs,
-): { dock: DockPrefs; startMenu: StartMenuPrefs; prayerShowInToolbar: boolean } {
+): {
+  dock: DockPrefs;
+  startMenu: StartMenuPrefs;
+  prayerShowInToolbar: boolean;
+  weatherShowInToolbar: boolean;
+} {
   const byKind = (kind: ShellBlockKind) =>
     layout.blocks.find((b) => b.kind === kind && b.enabled) ??
     layout.blocks.find((b) => b.kind === kind);
@@ -730,6 +786,7 @@ export function syncLegacyFromShellLayout(
   const sensors = byKind("sensors");
   const ups = byKind("ups");
   const prayer = byKind("prayer");
+  const weather = byKind("weather");
   const phone = byKind("phone");
   const media = byKind("media");
 
@@ -777,6 +834,7 @@ export function syncLegacyFromShellLayout(
     dock: nextDock,
     startMenu: nextStartMenu,
     prayerShowInToolbar: prayer ? prayer.enabled : true,
+    weatherShowInToolbar: weather ? weather.enabled : true,
   };
 }
 
@@ -1116,6 +1174,7 @@ function blockSize(
     block.placement.autoSize &&
     (block.kind === "sensors" ||
       block.kind === "prayer" ||
+      block.kind === "weather" ||
       block.kind === "ups" ||
       block.kind === "clock" ||
       block.kind === "lang" ||

@@ -3,6 +3,7 @@ import type { PanelLayout, PanelLive, PanelStreamStatus } from "@entities/panel"
 import {
   DEFAULT_AI_ENDPOINT,
   DEFAULT_PRAYER_PREFS,
+  DEFAULT_WEATHER_PREFS,
   DEFAULT_ZONES_PREFS,
   defaultUiTheme,
   type AiConfigStatus,
@@ -14,6 +15,9 @@ import {
   type DeviceBattery,
   type PrayerPrefs,
   type PrayerStatus,
+  type WeatherCitySuggestion,
+  type WeatherPrefs,
+  type WeatherStatus,
   type UpsStatus,
   type DockPrefs,
   type DockSnapshot,
@@ -278,6 +282,70 @@ export const samplePrayerStatus: PrayerStatus = {
   error: null,
   showInToolbar: true,
   toolbarShowCountdown: true,
+};
+
+export const sampleWeatherPrefs: WeatherPrefs = {
+  ...DEFAULT_WEATHER_PREFS,
+  city: "Москва",
+  country: "Россия",
+  lat: 55.7558,
+  lon: 37.6173,
+  timezone: "Europe/Moscow",
+};
+
+export const sampleWeatherCities: WeatherCitySuggestion[] = [
+  { name: "Москва", admin1: "Москва", country: "Россия", lat: 55.7558, lon: 37.6173, timezone: "Europe/Moscow" },
+  { name: "Санкт-Петербург", admin1: "Санкт-Петербург", country: "Россия", lat: 59.9343, lon: 30.3351, timezone: "Europe/Moscow" },
+  { name: "Казань", admin1: "Татарстан", country: "Россия", lat: 55.7961, lon: 49.1064, timezone: "Europe/Moscow" },
+];
+
+export const sampleWeatherStatus: WeatherStatus = {
+  place: "Москва",
+  timezone: "Europe/Moscow",
+  updatedAt: "18:00",
+  unit: "c",
+  current: {
+    temp: 14.2,
+    feelsLike: 12.6,
+    weatherCode: 2,
+    isDay: true,
+    uvIndex: 3.4,
+    rainChance: 45,
+    precipitationMm: 0.2,
+    windSpeedKmh: 14.5,
+    windDirDeg: 220,
+    humidity: 68,
+    pressureHpa: 1014.2,
+  },
+  hourly: Array.from({ length: 24 }, (_, i) => {
+    const hour = (18 + i) % 24;
+    const isDay = hour >= 7 && hour <= 19;
+    const rain = i >= 1 && i <= 5 ? [45, 65, 75, 55, 30][i - 1] : 10 + ((i * 7) % 25);
+    const uv = isDay ? Math.max(0.5, Number((5.4 - Math.abs(hour - 13) * 0.85).toFixed(1))) : 0;
+    const temp = Number((14 - Math.sin((i / 24) * Math.PI * 2) * 3.5).toFixed(1));
+    const code = rain >= 60 ? 61 : rain >= 40 ? 51 : isDay ? 2 : 1;
+    return {
+      time: `2026-12-14T${String(hour).padStart(2, "0")}:00`,
+      hourLabel: `${String(hour).padStart(2, "0")}:00`,
+      temp,
+      rainChance: rain,
+      precipitationMm: rain >= 60 ? 1.2 : 0,
+      uvIndex: uv,
+      weatherCode: code,
+      isDay,
+    };
+  }),
+  daily: [
+    { date: "2026-12-14", weatherCode: 61, tempMin: 9.2, tempMax: 16.4, rainChanceMax: 75, precipitationMm: 3.4, uvIndexMax: 5.2, sunrise: "08:45", sunset: "16:02" },
+    { date: "2026-12-15", weatherCode: 2, tempMin: 10.1, tempMax: 18.8, rainChanceMax: 15, precipitationMm: 0.0, uvIndexMax: 6.1, sunrise: "08:46", sunset: "16:02" },
+    { date: "2026-12-16", weatherCode: 0, tempMin: 11.4, tempMax: 20.5, rainChanceMax: 5, precipitationMm: 0.0, uvIndexMax: 6.8, sunrise: "08:47", sunset: "16:02" },
+    { date: "2026-12-17", weatherCode: 63, tempMin: 8.5, tempMax: 14.2, rainChanceMax: 85, precipitationMm: 8.6, uvIndexMax: 3.1, sunrise: "08:48", sunset: "16:03" },
+    { date: "2026-12-18", weatherCode: 3, tempMin: 7.0, tempMax: 12.8, rainChanceMax: 35, precipitationMm: 0.6, uvIndexMax: 2.9, sunrise: "08:49", sunset: "16:03" },
+    { date: "2026-12-19", weatherCode: 1, tempMin: 8.8, tempMax: 15.9, rainChanceMax: 10, precipitationMm: 0.0, uvIndexMax: 5.0, sunrise: "08:50", sunset: "16:03" },
+    { date: "2026-12-20", weatherCode: 80, tempMin: 9.4, tempMax: 16.1, rainChanceMax: 60, precipitationMm: 2.8, uvIndexMax: 4.4, sunrise: "08:50", sunset: "16:04" },
+  ],
+  error: null,
+  showInToolbar: true,
 };
 
 export const sampleUps: UpsStatus = {
@@ -1627,4 +1695,68 @@ export const sampleMediaSnapshot: MediaSnapshot = {
   masterVolume: 64,
   masterMuted: false,
   updatedAtMs: Date.now(),
+};
+
+export const sampleAmbilightPorts: import("@shared/model/types").AmbilightPortInfo[] = [
+  {
+    name: "COM13",
+    label: "USB-SERIAL CH340",
+    vid: 0x1a86,
+    pid: 0x7523,
+    isCh340: true,
+  },
+];
+
+export const sampleAmbilightLive: import("@shared/model/types").AmbilightLiveSnapshot = {
+  connected: false,
+  port: null,
+  fps: 0,
+  captureMs: 0,
+  error: null,
+  rambiboxDetected: true,
+  ledCount: 92,
+  zones: [],
+  config: {
+    version: 1,
+    enabled: false,
+    mode: "ambilight",
+    device: {
+      port: "COM13",
+      baudRate: 115200,
+      colorOrder: "RGB",
+    },
+    layout: {
+      bottom: 30,
+      right: 16,
+      top: 30,
+      left: 16,
+      startCorner: "bottom_right",
+      clockwise: false,
+      skipStart: 0,
+      depthHorizontal: 0.06,
+      depthVertical: 0.0437,
+      customZones: null,
+    },
+    color: {
+      brightness: 1,
+      saturation: 1.3,
+      gamma: 1,
+      hueShift: 0,
+      smoothingMs: 100,
+      darkThreshold: 0.039,
+      minBrightness: 0,
+      whiteR: 0.67,
+      whiteG: 0.67,
+      whiteB: 0.67,
+    },
+    staticCfg: {
+      color: [0, 255, 0],
+      moodEffect: "color_cycle",
+      moodSpeed: 1,
+    },
+    capture: {
+      maxFps: 30,
+      blackBarDetection: true,
+    },
+  },
 };

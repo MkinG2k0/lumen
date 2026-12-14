@@ -1,22 +1,27 @@
-import { isMode, type Features, type Mode } from "@shared/model/types";
-import { modeAllowed } from "./catalog";
+import { isMode, type FeatureId, type Features, type Mode } from "@shared/model/types";
+import { CATALOG, modeAllowed } from "./catalog";
 
 const ORDER_KEY = "lumen.navOrder";
 const HIDDEN_KEY = "lumen.navHidden";
+const HUB_HIDDEN_KEY = "lumen.hubHidden";
+const HUB_HIDE_TOOLBAR_KEY = "lumen.hubHideToolbar";
 const PINNED_END: Mode[] = ["settings"];
 
 export const NAV: { id: Mode; label: string }[] = [
+  { id: "hub", label: "Панель" },
   { id: "chat", label: "Чат" },
   { id: "clipboard", label: "Буфер" },
   { id: "load", label: "Нагрузка" },
   { id: "sensors", label: "Датчики" },
   { id: "fans", label: "Вентиляторы" },
   { id: "rgb", label: "Подсветка" },
+  { id: "ambilight", label: "Амбилайт" },
   { id: "hud", label: "Оверлей" },
   { id: "devices", label: "Устройства" },
   { id: "ups", label: "ИБП" },
   { id: "climate", label: "Климат" },
   { id: "prayer", label: "Намаз" },
+  { id: "weather", label: "Погода" },
   { id: "phone", label: "Телефон" },
   { id: "audio", label: "Аудио" },
   { id: "media", label: "Медиа" },
@@ -74,6 +79,66 @@ export function writeNavHidden(hidden: readonly Mode[]) {
 
 export function toggleNavHidden(hidden: readonly Mode[], id: Mode): Mode[] {
   if (!isHideableNavMode(id)) return [...hidden];
+  return hidden.includes(id) ? hidden.filter((item) => item !== id) : [...hidden, id];
+}
+
+export function readHubHideToolbar(): boolean {
+  try {
+    return window.localStorage.getItem(HUB_HIDE_TOOLBAR_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function writeHubHideToolbar(value: boolean) {
+  try {
+    window.localStorage.setItem(HUB_HIDE_TOOLBAR_KEY, value ? "1" : "0");
+  } catch {
+    /* ignore */
+  }
+}
+
+const HUB_HIDEABLE = new Set<FeatureId>(
+  CATALOG.map((entry) => entry.id).filter((id) => id !== "hub"),
+);
+
+export function isHideableHubFeature(id: string): id is FeatureId {
+  return HUB_HIDEABLE.has(id as FeatureId);
+}
+
+export function sanitizeHubHidden(raw: unknown): FeatureId[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<FeatureId>();
+  const out: FeatureId[] = [];
+  for (const item of raw) {
+    if (typeof item === "string" && isHideableHubFeature(item) && !seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+export function readHubHidden(): FeatureId[] {
+  try {
+    const raw = window.localStorage.getItem(HUB_HIDDEN_KEY);
+    if (!raw) return [];
+    return sanitizeHubHidden(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+export function writeHubHidden(hidden: readonly FeatureId[]) {
+  try {
+    window.localStorage.setItem(HUB_HIDDEN_KEY, JSON.stringify(hidden));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function toggleHubHidden(hidden: readonly FeatureId[], id: FeatureId): FeatureId[] {
+  if (!isHideableHubFeature(id)) return [...hidden];
   return hidden.includes(id) ? hidden.filter((item) => item !== id) : [...hidden, id];
 }
 

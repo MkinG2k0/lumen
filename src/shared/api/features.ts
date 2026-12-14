@@ -9,11 +9,17 @@ import type {
   DispatcherSnapshot,
   FanControlFile,
   FansLiveSnapshot,
+  AmbilightConfig,
+  AmbilightLiveSnapshot,
+  AmbilightPortInfo,
   RgbConfig,
   RgbLiveSnapshot,
   DetectedGeo,
   PrayerPrefs,
   PrayerStatus,
+  WeatherCitySuggestion,
+  WeatherPrefs,
+  WeatherStatus,
   UpsStatus,
   HudConfig,
   HudMonitorInfo,
@@ -66,6 +72,11 @@ import {
   samplePeripherals,
   samplePrayerPrefs,
   samplePrayerStatus,
+  sampleWeatherCities,
+  sampleWeatherPrefs,
+  sampleWeatherStatus,
+  sampleAmbilightLive,
+  sampleAmbilightPorts,
   sampleRgbLive,
   sampleUps,
   sampleNotes,
@@ -411,6 +422,26 @@ export const featuresApi = {
         }),
   prayerTestNotify: () =>
     desktop() ? call<void>("prayer_test_notify") : Promise.resolve(),
+  weatherStatus: () =>
+    desktop() ? call<WeatherStatus>("weather_status") : Promise.resolve(sampleWeatherStatus),
+  weatherRefresh: () =>
+    desktop() ? call<WeatherStatus>("weather_refresh") : Promise.resolve(sampleWeatherStatus),
+  weatherPrefs: () =>
+    desktop() ? call<WeatherPrefs>("weather_prefs") : Promise.resolve(sampleWeatherPrefs),
+  setWeatherPrefs: (prefs: WeatherPrefs) =>
+    desktop() ? call<WeatherPrefs>("set_weather_prefs", { prefs }) : Promise.resolve(prefs),
+  weatherSearchCity: (query: string) =>
+    desktop()
+      ? call<WeatherCitySuggestion[]>("weather_search_city", { query })
+      : Promise.resolve(
+          sampleWeatherCities.filter((c) =>
+            c.name.toLowerCase().includes(query.trim().toLowerCase()),
+          ),
+        ),
+  weatherDetectGeo: () =>
+    desktop()
+      ? call<WeatherCitySuggestion>("weather_detect_geo")
+      : Promise.resolve(sampleWeatherCities[0]),
   removeDevice: (id: string) =>
     desktop()
       ? call<DeviceBattery[]>("devices_remove", { id })
@@ -654,6 +685,40 @@ export const featuresApi = {
         }),
   rgbPreviewHeartbeat: () =>
     desktop() ? call<void>("rgb_preview_heartbeat") : Promise.resolve(),
+  ambilightSnapshot: () =>
+    desktop()
+      ? call<AmbilightLiveSnapshot>("ambilight_snapshot")
+      : Promise.resolve(browserAmbilightState),
+  ambilightSaveConfig: (config: AmbilightConfig) => {
+    if (desktop()) {
+      return call<AmbilightLiveSnapshot>("ambilight_save_config", { config });
+    }
+    browserAmbilightState = { ...browserAmbilightState, config };
+    return Promise.resolve(browserAmbilightState);
+  },
+  ambilightSetEnabled: (enabled: boolean) => {
+    if (desktop()) {
+      return call<AmbilightLiveSnapshot>("ambilight_set_enabled", { enabled });
+    }
+    browserAmbilightState = {
+      ...browserAmbilightState,
+      config: { ...browserAmbilightState.config, enabled },
+    };
+    return Promise.resolve(browserAmbilightState);
+  },
+  ambilightListPorts: () =>
+    desktop()
+      ? call<AmbilightPortInfo[]>("ambilight_list_ports")
+      : Promise.resolve(sampleAmbilightPorts),
+  ambilightImportRambibox: (json?: string) =>
+    desktop()
+      ? call<AmbilightLiveSnapshot>("ambilight_import_rambibox", { json: json ?? null })
+      : Promise.resolve(browserAmbilightState),
+  ambilightPreviewHeartbeat: () =>
+    desktop() ? call<void>("ambilight_preview_heartbeat") : Promise.resolve(),
+  ambilightBlackout: () =>
+    desktop() ? call<void>("ambilight_blackout") : Promise.resolve(),
 };
 
 let browserRgbState: RgbLiveSnapshot = sampleRgbLive;
+let browserAmbilightState: AmbilightLiveSnapshot = sampleAmbilightLive;

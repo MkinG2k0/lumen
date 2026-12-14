@@ -14,10 +14,12 @@ import type {
   ShellLayout,
   StartMenuPrefs,
   UpsStatus,
+  WeatherStatus,
 } from "@shared/model/types";
 import { CALENDAR_FLYOUT_DEFAULT_HEIGHT, CALENDAR_FLYOUT_WIDTH } from "./flyout/calendar-flyout";
 import { LANG_FLYOUT_WIDTH, langFlyoutHeight } from "./flyout/lang-flyout";
 import { PRAYER_FLYOUT_HEIGHT, PRAYER_FLYOUT_WIDTH } from "./flyout/prayer-flyout";
+import { WEATHER_FLYOUT_HEIGHT, WEATHER_FLYOUT_WIDTH } from "./flyout/weather-flyout";
 import { QUICK_FLYOUT_DEFAULT_HEIGHT, QUICK_FLYOUT_WIDTH } from "./flyout/quick-flyout";
 import { SENSORS_FLYOUT_DEFAULT_HEIGHT, SENSORS_FLYOUT_WIDTH } from "./flyout/sensors-flyout";
 import { trayFlyoutSize } from "./flyout/tray-flyout";
@@ -46,6 +48,7 @@ export function DockModuleScreen({ blockId }: { blockId: string }) {
   const [fadeMs, setFadeMs] = useState(180);
   const [ups, setUps] = useState<UpsStatus | null>(null);
   const [prayer, setPrayer] = useState<PrayerStatus | null>(null);
+  const [weather, setWeather] = useState<WeatherStatus | null>(null);
   const [loadState, setLoadState] = useState<{
     metrics: DockLoadMetric[];
     history: DockLoadHistory;
@@ -174,6 +177,14 @@ export function DockModuleScreen({ blockId }: { blockId: string }) {
   }, [kind]);
 
   useEffect(() => {
+    if (kind !== "weather" || !desktop()) return;
+    let stop = false;
+    void api.weatherStatus().then((next) => { if (!stop) setWeather(next); }).catch(() => undefined);
+    const sub = listen<WeatherStatus>("weather-status", (e) => { if (!stop) setWeather(e.payload); });
+    return () => { stop = true; void sub.then((drop) => drop()); };
+  }, [kind]);
+
+  useEffect(() => {
     if (kind !== "sensors" || !desktop()) return;
     let stop = false;
     const ingest = (hw: HwMonSnapshot) => {
@@ -296,6 +307,7 @@ export function DockModuleScreen({ blockId }: { blockId: string }) {
           activeFlyout={activeFlyout}
           ups={ups}
           prayer={prayer}
+          weather={weather}
           loadMetrics={loadState.metrics.length > 0 ? loadState.metrics : undefined}
           loadHistory={loadState.history}
           width={fixedW}
@@ -327,6 +339,9 @@ export function DockModuleScreen({ blockId }: { blockId: string }) {
           }}
           onOpenPrayer={() => {
             void api.dockFlyoutToggle("prayer", PRAYER_FLYOUT_WIDTH, PRAYER_FLYOUT_HEIGHT, "right");
+          }}
+          onOpenWeather={() => {
+            void api.dockFlyoutToggle("weather", WEATHER_FLYOUT_WIDTH, WEATHER_FLYOUT_HEIGHT, "right");
           }}
           onOpenSensors={(metricId) => {
             void api.dockFlyoutToggle(

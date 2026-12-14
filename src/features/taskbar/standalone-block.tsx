@@ -2,6 +2,7 @@ import type { CSSProperties, Ref } from "react";
 
 import { StartMenuMediaSidebar } from "@features/start-menu/media-sidebar";
 import { StartMenuPhoneSidebar } from "@features/start-menu/phone-sidebar";
+import { StartMenuWeatherSidebar } from "@features/start-menu/weather-sidebar";
 import type {
   DockFlyoutKind,
   DockPrefs,
@@ -10,6 +11,7 @@ import type {
   ShellBlock,
   StartMenuPrefs,
   UpsStatus,
+  WeatherStatus,
 } from "@shared/model/types";
 import { DockBar } from "./bar";
 import type { DockNotchJoin } from "./dock-notch";
@@ -32,6 +34,7 @@ type Props = {
   activeFlyout?: DockFlyoutKind | null;
   ups?: UpsStatus | null;
   prayer?: PrayerStatus | null;
+  weather?: WeatherStatus | null;
   loadMetrics?: DockLoadMetric[];
   loadHistory?: DockLoadHistory;
   width?: number;
@@ -49,6 +52,7 @@ type Props = {
   onOpenCalendar?: () => void;
   onOpenUps?: () => void;
   onOpenPrayer?: () => void;
+  onOpenWeather?: () => void;
   onOpenSensors?: (metricId: DockLoadMetricId) => void;
 };
 
@@ -62,6 +66,7 @@ export function StandaloneBlockView({
   activeFlyout = null,
   ups = null,
   prayer = null,
+  weather = null,
   loadMetrics = SAMPLE_DOCK_LOAD_METRICS,
   loadHistory = SAMPLE_DOCK_LOAD_HISTORY,
   width,
@@ -79,6 +84,7 @@ export function StandaloneBlockView({
   onOpenCalendar,
   onOpenUps,
   onOpenPrayer,
+  onOpenWeather,
   onOpenSensors,
 }: Props) {
   const sizeStyle: CSSProperties = {
@@ -165,6 +171,35 @@ export function StandaloneBlockView({
     );
   }
 
+  if (block.kind === "weather" && (block.whenVisible === "start-menu" || (height ?? 0) >= 120)) {
+    const customSm: StartMenuPrefs = {
+      ...startMenuPrefs,
+      height: height ?? startMenuPrefs.height,
+    };
+    return (
+      <div
+        ref={barRef}
+        style={{
+          ...sizeStyle,
+          pointerEvents: interactive ? "auto" : "none",
+          overflow: "hidden",
+        }}
+      >
+        <StartMenuWeatherSidebar
+          prefs={customSm}
+          dockPrefs={dockPrefs}
+          open={open}
+          width={width}
+          height={height}
+          showUv={block.settings.showUv !== false}
+          showHourly={block.settings.showHourly !== false}
+          showWeekly={block.settings.showWeekly !== false}
+          weather={weather}
+        />
+      </div>
+    );
+  }
+
   // All other block kinds (prayer, ups, clock, lang, mic, quick, tray, start-btn, search-btn)
   // render via a single-block DockBar shell so they inherit exact dock theme, glass blur, radius, and flyouts.
   const singleLayout = {
@@ -193,6 +228,7 @@ export function StandaloneBlockView({
         showAllBlocks
         ups={ups}
         prayer={prayer}
+        weather={weather}
         loadMetrics={loadMetrics}
         notchJoin={notchJoin}
         onStart={onStart}
@@ -206,6 +242,7 @@ export function StandaloneBlockView({
         onOpenCalendar={onOpenCalendar}
         onOpenUps={onOpenUps}
         onOpenPrayer={onOpenPrayer}
+        onOpenWeather={onOpenWeather}
         onOpenSensors={onOpenSensors ? (m) => onOpenSensors(m ?? "cpu") : undefined}
       />
     </div>

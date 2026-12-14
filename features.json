@@ -1,5 +1,28 @@
 [
   {
+    "id": "hub",
+    "label": "Панель",
+    "summary": "Сетка всех включённых фич в одном месте, чтобы не перегружать нижнюю панель.",
+    "category": "workspace",
+    "tier": "default",
+    "runtime": "builtin",
+    "default": true,
+    "mode": "hub",
+    "background": "none",
+    "hotkeys": [
+      {
+        "id": "hub.open",
+        "kind": "mode"
+      }
+    ],
+    "requires": [],
+    "optionalRequires": [],
+    "provides": [],
+    "contributes": [],
+    "requirements": [],
+    "publicSettings": []
+  },
+  {
     "id": "clipboard",
     "label": "Буфер",
     "summary": "История текста и картинок, быстрый попап по Alt+V и вставка в активное окно.",
@@ -143,6 +166,33 @@
     "contributes": [],
     "requirements": [
       "Опционально: OpenRGB SDK Server (порт 6742) или контроллер WLED"
+    ],
+    "publicSettings": []
+  },
+  {
+    "id": "ambilight",
+    "label": "Амбилайт",
+    "summary": "Подсветка за монитором по протоколу Adalight (COM/CH340): конструктор ленты, режимы, цвет и импорт конфигов RambiBox.",
+    "category": "hardware",
+    "tier": "default",
+    "runtime": "builtin",
+    "default": false,
+    "mode": "ambilight",
+    "background": "poll",
+    "hotkeys": [
+      {
+        "id": "ambilight.open",
+        "kind": "mode"
+      }
+    ],
+    "requires": [],
+    "optionalRequires": [],
+    "provides": [
+      "hardware.ambilight@1"
+    ],
+    "contributes": [],
+    "requirements": [
+      "Контроллер ленты Adalight по USB-COM (например, CH340)"
     ],
     "publicSettings": []
   },
@@ -708,6 +758,35 @@
       "showInToolbar",
       "remindBeforeMin",
       "priorityNotify"
+    ]
+  },
+  {
+    "id": "weather",
+    "label": "Погода",
+    "summary": "Прогноз на сегодня по часам, расписание на неделю, УФ-индекс, вероятность дождя и виджеты для тулбара.",
+    "category": "productivity",
+    "tier": "default",
+    "runtime": "builtin",
+    "default": false,
+    "startupPriority": 46,
+    "mode": "weather",
+    "background": "poll",
+    "hotkeys": [
+      {
+        "id": "weather.open",
+        "kind": "mode"
+      }
+    ],
+    "requires": [],
+    "optionalRequires": [
+      "taskbar"
+    ],
+    "provides": [],
+    "contributes": [],
+    "requirements": [],
+    "publicSettings": [
+      "unit",
+      "showInToolbar"
     ]
   }
 ]

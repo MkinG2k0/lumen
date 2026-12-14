@@ -48,6 +48,10 @@ export type MainState = {
   setNavOrder: Dispatch<SetStateAction<Mode[]>>;
   navHidden: Mode[];
   setNavHidden: Dispatch<SetStateAction<Mode[]>>;
+  hubHidden: FeatureId[];
+  setHubHidden: Dispatch<SetStateAction<FeatureId[]>>;
+  hubHideToolbar: boolean;
+  setHubHideToolbar: Dispatch<SetStateAction<boolean>>;
   featureSettings: FeatureId | null;
   setFeatureSettings: Dispatch<SetStateAction<FeatureId | null>>;
   say: (text: string, ms?: number) => void;

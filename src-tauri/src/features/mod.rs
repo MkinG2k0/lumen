@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod ambilight;
 pub mod audio;
 pub mod clipboard;
 pub mod devices;
@@ -12,4 +13,5 @@ pub mod screenshot;
 pub mod system;
 pub mod translate;
 pub mod ups;
+pub mod weather;
 pub mod zones;

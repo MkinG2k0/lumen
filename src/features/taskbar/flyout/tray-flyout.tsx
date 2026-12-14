@@ -168,11 +168,8 @@ export function TrayFlyout({ seq }: { seq: number }) {
                 }}
                 onClick={() => {
                   if (Date.now() < suppressClickUntilRef.current) return;
+                  suppressClickUntilRef.current = Date.now() + 350;
                   void api.dockTrayAction(icon.id, "left");
-                }}
-                onDoubleClick={() => {
-                  if (Date.now() < suppressClickUntilRef.current) return;
-                  void api.dockTrayAction(icon.id, "double");
                 }}
                 onContextMenu={(event) => {
                   event.preventDefault();

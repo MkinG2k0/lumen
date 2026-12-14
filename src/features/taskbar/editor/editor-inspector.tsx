@@ -1,7 +1,9 @@
 import { useRef, useState } from "react";
+import { Reorder } from "motion/react";
 
 import { clampStartMenu } from "@features/start-menu";
 import { START_MENU_THEMES } from "@features/start-menu/themes";
+import { GripIcon } from "@shared/ui";
 import {
   isScreenAnchor,
   type DockEdge,
@@ -49,7 +51,15 @@ type Props = {
   onMergeToolsNearest?: () => void;
   onRemoveBlock?: (blockId: string) => void;
   onReorderInline: (container: ShellInlineContainer, blockId: string, delta: -1 | 1) => void;
+  onSetInlineOrder: (container: ShellInlineContainer, orderedIds: string[]) => void;
 };
+
+const INLINE_REORDER_SPRING = {
+  type: "spring",
+  stiffness: 520,
+  damping: 34,
+  mass: 0.7,
+} as const;
 
 const METRIC_LABELS: Record<ShellLoadMetricId, string> = {
   cpu: "CPU (Процессор)",
@@ -73,6 +83,7 @@ export function EditorInspectorPanel({
   onMergeToolsNearest,
   onRemoveBlock,
   onReorderInline,
+  onSetInlineOrder,
 }: Props) {
   const [pos, setPos] = useState(() => ({
     x: Math.max(320, (window.innerWidth || 1920) - 410),
@@ -167,6 +178,7 @@ export function EditorInspectorPanel({
             onMergeToolsNearest={onMergeToolsNearest}
             onSelectBlock={(id) => onSelect({ kind: "block", blockId: id })}
             onReorderInline={onReorderInline}
+            onSetInlineOrder={onSetInlineOrder}
           />
         ) : selection.kind === "start-menu" ? (
           <StartMenuSettingsBody startMenu={startMenu} onStartMenuChange={onStartMenuChange} />
@@ -251,12 +263,36 @@ function SliderRow({
   unit?: string;
   onChange: (next: number) => void;
 }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(String(value));
+  const skipBlurRef = useRef(false);
+  const hardMax = Math.max(max, 4000);
   const sliderMax = Math.max(max, value);
   const sliderMin = Math.min(min, value);
   const pct =
     sliderMax > sliderMin
       ? Math.max(0, Math.min(100, ((value - sliderMin) / (sliderMax - sliderMin)) * 100))
       : 0;
+
+  const commit = () => {
+    setEditing(false);
+    const trimmed = draft.trim();
+    if (trimmed === "") {
+      setDraft(String(value));
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed)) {
+      const clamped = Math.round(Math.max(min, Math.min(hardMax, parsed)));
+      setDraft(String(clamped));
+      if (clamped !== value) {
+        onChange(clamped);
+      }
+    } else {
+      setDraft(String(value));
+    }
+  };
+
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-center justify-between gap-2 text-[11.5px]">
@@ -264,16 +300,39 @@ function SliderRow({
         <div className="flex items-center gap-1 rounded-md border border-white/10 bg-black/35 px-1.5 py-0.5 focus-within:border-[#eabb39]/70">
           <input
             type="number"
+            inputMode="numeric"
             min={min}
-            max={Math.max(max, 4000)}
+            max={hardMax}
             step={step}
-            value={value}
-            onChange={(e) => {
-              const parsed = Number(e.target.value);
-              if (Number.isFinite(parsed)) {
-                onChange(Math.round(Math.max(min, Math.min(Math.max(max, 4000), parsed))));
+            value={editing ? draft : String(value)}
+            onFocus={() => {
+              skipBlurRef.current = false;
+              setEditing(true);
+              setDraft(String(value));
+            }}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={() => {
+              if (skipBlurRef.current) {
+                skipBlurRef.current = false;
+                return;
+              }
+              commit();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commit();
+                skipBlurRef.current = true;
+                e.currentTarget.blur();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setEditing(false);
+                setDraft(String(value));
+                skipBlurRef.current = true;
+                e.currentTarget.blur();
               }
             }}
+            onWheel={(e) => e.currentTarget.blur()}
             className="w-14 bg-transparent text-right font-mono text-[11px] text-white outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
           />
           {unit ? <span className="font-mono text-[10.5px] text-white/45">{unit}</span> : null}
@@ -787,6 +846,41 @@ function BlockSettingsBody({
         </Section>
       ) : null}
 
+      {block.kind === "weather" ? (
+        <Section title="Отображение погоды">
+          <CheckRow
+            label="Иконка погоды"
+            checked={block.settings.showIcon !== false}
+            onChange={(showIcon) => setSettings({ showIcon })}
+          />
+          <CheckRow
+            label="Вероятность дождя в тулбаре"
+            checked={Boolean(block.settings.showRainChance)}
+            onChange={(showRainChance) => setSettings({ showRainChance })}
+          />
+          <CheckRow
+            label="Название города в тулбаре"
+            checked={Boolean(block.settings.showCity)}
+            onChange={(showCity) => setSettings({ showCity })}
+          />
+          <CheckRow
+            label="УФ-индекс (карточка в Пуске)"
+            checked={block.settings.showUv !== false}
+            onChange={(showUv) => setSettings({ showUv })}
+          />
+          <CheckRow
+            label="Почасовая лента (карточка в Пуске)"
+            checked={block.settings.showHourly !== false}
+            onChange={(showHourly) => setSettings({ showHourly })}
+          />
+          <CheckRow
+            label="Прогноз на неделю (карточка в Пуске)"
+            checked={block.settings.showWeekly !== false}
+            onChange={(showWeekly) => setSettings({ showWeekly })}
+          />
+        </Section>
+      ) : null}
+
       {block.kind === "ups" ? (
         <Section title="Отображение ИБП">
           <CheckRow
@@ -924,6 +1018,7 @@ function DockSettingsBody({
   onMergeToolsNearest,
   onSelectBlock,
   onReorderInline,
+  onSetInlineOrder,
 }: {
   dock: DockPrefs;
   layout: ShellLayout;
@@ -933,6 +1028,7 @@ function DockSettingsBody({
   onMergeToolsNearest?: () => void;
   onSelectBlock: (id: string) => void;
   onReorderInline: (container: ShellInlineContainer, blockId: string, delta: -1 | 1) => void;
+  onSetInlineOrder: (container: ShellInlineContainer, orderedIds: string[]) => void;
 }) {
   const set = (patch: Partial<DockPrefs>) => onDockChange(clampDock({ ...dock, ...patch }));
   const isSide = edgeIsSide(dock.appsEdge);
@@ -1070,47 +1166,15 @@ function DockSettingsBody({
       ) : null}
 
       <Section title={container === "tools" ? "Элементы в правой панели" : "Элементы в панели приложений"}>
-        {inlineItems.length === 0 ? (
-          <p className="text-[11px] text-white/45">Пусто — перетащи сюда блоки или добавь из каталога.</p>
-        ) : (
-          <div className="flex flex-col gap-1">
-            {inlineItems.map((b, idx) => (
-              <div
-                key={b.id}
-                onClick={() => onSelectBlock(b.id)}
-                className="flex cursor-pointer items-center justify-between rounded-lg bg-white/5 px-2.5 py-1.5 hover:bg-white/10"
-              >
-                <span className="text-[11.5px] text-white/90">
-                  {SHELL_BLOCK_CATALOG[b.kind].label}
-                </span>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    disabled={idx === 0}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onReorderInline(container, b.id, -1);
-                    }}
-                    className="rounded px-1.5 py-0.5 text-[10px] text-white/65 hover:bg-white/15 disabled:opacity-30"
-                  >
-                    ↑
-                  </button>
-                  <button
-                    type="button"
-                    disabled={idx === inlineItems.length - 1}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onReorderInline(container, b.id, 1);
-                    }}
-                    className="rounded px-1.5 py-0.5 text-[10px] text-white/65 hover:bg-white/15 disabled:opacity-30"
-                  >
-                    ↓
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
+        <InlineOrderList
+          key={container}
+          container={container}
+          items={inlineItems}
+          allBlocks={layout.blocks}
+          onSelectBlock={onSelectBlock}
+          onReorderInline={onReorderInline}
+          onSetInlineOrder={onSetInlineOrder}
+        />
       </Section>
 
       <Section title="Позиция и монитор">
@@ -1296,5 +1360,125 @@ function StartMenuSettingsBody({
         ) : null}
       </Section>
     </>
+  );
+}
+
+function InlineOrderList({
+  container,
+  items,
+  allBlocks,
+  onSelectBlock,
+  onReorderInline,
+  onSetInlineOrder,
+}: {
+  container: ShellInlineContainer;
+  items: ShellBlock[];
+  allBlocks: ShellBlock[];
+  onSelectBlock: (id: string) => void;
+  onReorderInline: (container: ShellInlineContainer, blockId: string, delta: -1 | 1) => void;
+  onSetInlineOrder: (container: ShellInlineContainer, orderedIds: string[]) => void;
+}) {
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const didDragRef = useRef(false);
+
+  if (items.length === 0) {
+    return (
+      <p className="text-[11px] text-white/45">
+        Пусто — перетащи сюда блоки или добавь из каталога.
+      </p>
+    );
+  }
+
+  if (items.length === 1) {
+    const only = items[0];
+    return (
+      <div className="flex flex-col gap-1">
+        <button
+          type="button"
+          onClick={() => onSelectBlock(only.id)}
+          className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-transparent bg-white/5 px-2.5 py-1.5 text-left transition-colors hover:bg-white/10"
+        >
+          <span className="min-w-0 flex-1 truncate text-[11.5px] text-white/90">
+            {blockDisplayLabel(only, allBlocks)}
+          </span>
+        </button>
+      </div>
+    );
+  }
+
+  const itemIds = items.map((b) => b.id);
+
+  return (
+    <Reorder.Group
+      ref={listRef}
+      as="div"
+      axis="y"
+      values={itemIds}
+      onReorder={(nextIds) => onSetInlineOrder(container, nextIds)}
+      role="list"
+      className="flex flex-col gap-1"
+    >
+      {items.map((b) => {
+        const label = blockDisplayLabel(b, allBlocks);
+        const isDragged = draggingId === b.id;
+        return (
+          <Reorder.Item
+            as="div"
+            key={b.id}
+            value={b.id}
+            role="listitem"
+            tabIndex={0}
+            dragConstraints={listRef}
+            dragElastic={0.08}
+            layout="position"
+            transition={INLINE_REORDER_SPRING}
+            whileDrag={{ scale: 1.02, zIndex: 20, cursor: "grabbing" }}
+            onPointerDown={() => {
+              didDragRef.current = false;
+            }}
+            onDragStart={() => {
+              didDragRef.current = true;
+              setDraggingId(b.id);
+            }}
+            onDragEnd={() => setDraggingId(null)}
+            onClick={() => {
+              if (!didDragRef.current) onSelectBlock(b.id);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowUp") {
+                event.preventDefault();
+                onReorderInline(container, b.id, -1);
+              } else if (event.key === "ArrowDown") {
+                event.preventDefault();
+                onReorderInline(container, b.id, 1);
+              } else if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                onSelectBlock(b.id);
+              }
+            }}
+            style={isDragged ? { zIndex: 20 } : undefined}
+            aria-label={`${label} — перетащите или используйте стрелки вверх и вниз`}
+            className={`group relative flex cursor-grab items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 select-none touch-none transition-[background-color,border-color,box-shadow] duration-150 active:cursor-grabbing ${
+              isDragged
+                ? "border-white/25 bg-white/15 shadow-[0_8px_20px_rgba(0,0,0,0.4)]"
+                : `border-transparent bg-white/5${draggingId === null ? " hover:bg-white/10" : ""}`
+            }`}
+          >
+            <span className="min-w-0 flex-1 truncate text-[11.5px] text-white/90">
+              {label}
+            </span>
+            <span
+              className={`inline-flex shrink-0 transition-colors duration-150 ${
+                isDragged ? "text-white" : "text-white/35 group-hover:text-white/65"
+              }`}
+              aria-hidden="true"
+            >
+              <GripIcon />
+            </span>
+          </Reorder.Item>
+        );
+      })}
+    </Reorder.Group>
   );
 }

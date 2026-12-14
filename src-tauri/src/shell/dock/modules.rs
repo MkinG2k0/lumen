@@ -9,7 +9,9 @@ use serde::Deserialize;
 use tauri::{window::Color, AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use super::layout::{dock_applied_rect, dock_margin_px, dock_peek_px, edge_from, parse_edge, DockEdge};
-use super::win32::{apply_bounds, dock_monitor, follow_apps, show_placed, strip_popup_chrome};
+use super::win32::{
+    apply_bounds, dock_monitor, follow_apps, hide_dock_window, show_placed, strip_popup_chrome,
+};
 use super::{
     hwnd_labels, placed_get, placed_remove, placed_set, Bounds, Placed, APPS_LABEL, REVEALED,
     SHOWN, TOOLS_LABEL,
@@ -140,6 +142,7 @@ pub(crate) fn feature_enabled_for_kind(prefs: &WindowPrefs, kind: &str) -> bool 
     match kind {
         "sensors" => prefs.features.on("sensors"),
         "prayer" => prefs.features.on("prayer"),
+        "weather" => prefs.features.on("weather"),
         "ups" => prefs.features.on("ups"),
         "phone" => prefs.features.on("phone"),
         "media" => prefs.features.on("media"),
@@ -396,11 +399,14 @@ pub(crate) fn module_slides_with_dock(slot: &Placed, apps: Option<&Placed>) -> b
 }
 
 pub(crate) fn hide_all_modules(app: &AppHandle) {
-    let labels = all_active_module_labels();
+    let labels: Vec<String> = {
+        let mut active = active_labels().lock().unwrap_or_else(|e| e.into_inner());
+        active.drain().collect()
+    };
     for label in labels {
         placed_remove(&label);
         if let Some(win) = app.get_webview_window(&label) {
-            let _ = win.hide();
+            hide_dock_window(&win);
         }
     }
 }
@@ -816,7 +822,7 @@ pub(crate) fn sync_toolbar_modules(app: &AppHandle, prefs: &WindowPrefs, show: b
     for label in stale {
         placed_remove(&label);
         if let Some(win) = app.get_webview_window(&label) {
-            let _ = win.hide();
+            hide_dock_window(&win);
         }
         active.remove(&label);
     }

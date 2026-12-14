@@ -35,7 +35,7 @@ pub(crate) use win32::{parent_pid, process_path};
 
 use crate::core::models::{DockPrefs, WindowPrefs};
 use layout::dock_visible;
-use win32::{arm_hotzone, place_dock, remembered_size, settle, show_placed};
+use win32::{arm_hotzone, hide_dock_window, place_dock, remembered_size, settle, show_placed};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -115,6 +115,7 @@ pub struct DockLive {
     pub(crate) phone_enabled: bool,
     pub(crate) media_enabled: bool,
     pub(crate) prayer_enabled: bool,
+    pub(crate) weather_enabled: bool,
     pub(crate) ups_enabled: bool,
 }
 
@@ -123,6 +124,7 @@ pub(crate) static SHOWN: AtomicBool = AtomicBool::new(false);
 pub(crate) static EPOCH: AtomicU64 = AtomicU64::new(0);
 pub(crate) static REVEALED: AtomicBool = AtomicBool::new(true);
 pub(crate) static SLIDE_GEN: AtomicU64 = AtomicU64::new(0);
+pub(crate) static HIDE_GEN: AtomicU64 = AtomicU64::new(0);
 pub(crate) static ARMED: AtomicBool = AtomicBool::new(false);
 pub(crate) static DOCK_HWND: AtomicIsize = AtomicIsize::new(0);
 pub(crate) static RESTORING: AtomicBool = AtomicBool::new(false);
@@ -285,7 +287,7 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
                 show_placed(app, &window);
             }
         } else {
-            let _ = window.hide();
+            hide_dock_window(&window);
         }
     }
     if let Some(window) = app.get_webview_window(SENSORS_LABEL) {
@@ -297,7 +299,7 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
             }
         } else {
             placed_remove(SENSORS_LABEL);
-            let _ = window.hide();
+            hide_dock_window(&window);
         }
     }
     modules::sync_toolbar_modules(app, prefs, show);
@@ -320,6 +322,7 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
         phone_enabled: prefs.features.on("phone"),
         media_enabled: prefs.features.on("media"),
         prayer_enabled: prefs.features.on("prayer"),
+        weather_enabled: prefs.features.on("weather"),
         ups_enabled: prefs.features.on("ups"),
     };
     let _ = app.emit("dock-prefs", &live);

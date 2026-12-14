@@ -29,6 +29,15 @@ const SETTINGS_PATHS = (
 
 function featurePaths(id: FeatureId): ReactNode {
   switch (id) {
+    case "hub":
+      return (
+        <>
+          <rect x="3" y="3" width="7.5" height="9.5" rx="1.5" />
+          <rect x="13.5" y="3" width="7.5" height="5.5" rx="1.5" />
+          <rect x="13.5" y="11.5" width="7.5" height="9.5" rx="1.5" />
+          <rect x="3" y="15.5" width="7.5" height="5.5" rx="1.5" />
+        </>
+      );
     case "clipboard":
       return (
         <>
@@ -59,6 +68,15 @@ function featurePaths(id: FeatureId): ReactNode {
         <>
           <path d="M12 2.5 14.4 8.2 20.5 9.2 15.8 13.2 17.2 19.3 12 16 6.8 19.3 8.2 13.2 3.5 9.2 9.6 8.2Z" />
           <circle cx="12" cy="11.5" r="1.5" fill="currentColor" stroke="none" />
+        </>
+      );
+    case "ambilight":
+      return (
+        <>
+          <rect x="4" y="6" width="16" height="11" rx="2" />
+          <path d="M9 20h6" />
+          <path d="M12 17v3" />
+          <path d="M2 9v5M22 9v5M8 3h8" strokeLinecap="round" />
         </>
       );
     case "hud":
@@ -119,6 +137,14 @@ function featurePaths(id: FeatureId): ReactNode {
           <path d="M14.5 3.5a8.5 8.5 0 1 0 6 14.5 7 7 0 0 1-6-14.5z" />
           <path d="M17.5 6.5v2" />
           <path d="M16.5 7.5h2" />
+        </>
+      );
+    case "weather":
+      return (
+        <>
+          <circle cx="9.5" cy="9" r="3.2" />
+          <path d="M9.5 3.5v1.3M4.7 5.2l.9.9M3.5 9h1.3M14.3 5.2l-.9.9" />
+          <path d="M8.5 18.5h8.2a3.3 3.3 0 0 0 .4-6.58A4.6 4.6 0 0 0 8.2 11a3.2 3.2 0 0 0 .3 7.5z" />
         </>
       );
     case "phone":
@@ -242,6 +268,7 @@ function featurePaths(id: FeatureId): ReactNode {
 
 function modePaths(mode: Mode): ReactNode {
   switch (mode) {
+    case "hub":
     case "clipboard":
     case "audio":
     case "media":
@@ -249,11 +276,13 @@ function modePaths(mode: Mode): ReactNode {
     case "sensors":
     case "fans":
     case "rgb":
+    case "ambilight":
     case "hud":
     case "devices":
     case "ups":
     case "climate":
     case "prayer":
+    case "weather":
     case "phone":
     case "dispatcher":
     case "translate":

@@ -589,6 +589,7 @@ fn show_flyout_with_meta(handle: &AppHandle, kind: String, mut meta: FlyoutMeta)
             phone_enabled: prefs.features.on("phone"),
             media_enabled: prefs.features.on("media"),
             prayer_enabled: prefs.features.on("prayer"),
+            weather_enabled: prefs.features.on("weather"),
             ups_enabled: prefs.features.on("ups"),
         }
     });

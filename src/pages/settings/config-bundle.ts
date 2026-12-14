@@ -1,7 +1,12 @@
 import {
+  readHubHideToolbar,
+  readHubHidden,
   readNavHidden,
   readNavOrder,
+  sanitizeHubHidden,
   sanitizeNavHidden,
+  writeHubHideToolbar,
+  writeHubHidden,
   writeNavHidden,
   writeNavOrder,
 } from "@entities/feature";
@@ -23,6 +28,8 @@ const HOTKEY_HINTS_KEY = "lumen.hotkeyHints";
 export type FrontendConfigSnapshot = {
   navOrder: Mode[];
   navHidden: Mode[];
+  hubHidden?: string[];
+  hubHideToolbar?: boolean;
   customThemes: CustomTheme[];
   activeCustomTheme: string | null;
   customDockThemes: unknown[];
@@ -42,6 +49,8 @@ export function collectFrontendConfig(): FrontendConfigSnapshot {
   return {
     navOrder: readNavOrder(),
     navHidden: readNavHidden(),
+    hubHidden: readHubHidden(),
+    hubHideToolbar: readHubHideToolbar(),
     customThemes: readStoredCustomThemes(),
     activeCustomTheme: readActiveCustomId(),
     customDockThemes: readStoredDockThemes(),
@@ -61,6 +70,12 @@ export function applyImportedConfig(result: ImportConfigResult): void {
     }
     if (Array.isArray(frontend.navHidden)) {
       writeNavHidden(sanitizeNavHidden(frontend.navHidden));
+    }
+    if (Array.isArray(frontend.hubHidden)) {
+      writeHubHidden(sanitizeHubHidden(frontend.hubHidden));
+    }
+    if (typeof frontend.hubHideToolbar === "boolean") {
+      writeHubHideToolbar(frontend.hubHideToolbar);
     }
     if (Array.isArray(frontend.customThemes)) {
       writeStoredCustomThemes(frontend.customThemes as CustomTheme[]);

@@ -13,6 +13,7 @@ import { QuickFlyout } from "./quick-flyout";
 import { TrayFlyout } from "./tray-flyout";
 import { UpsFlyout } from "./ups-flyout";
 import { PrayerFlyout } from "./prayer-flyout";
+import { WeatherFlyout } from "./weather-flyout";
 import { SensorsFlyout } from "./sensors-flyout";
 import type { DockLoadMetricId } from "../sensors-summary";
 import "./flyout.css";
@@ -47,6 +48,7 @@ function previewKindFromUrl(): DockFlyoutKind | null {
     raw === "quick" ||
     raw === "ups" ||
     raw === "prayer" ||
+    raw === "weather" ||
     raw === "sensors" ||
     raw === "sensors:cpu" ||
     raw === "sensors:ram" ||
@@ -183,6 +185,7 @@ export function DockFlyoutScreen() {
         {rendered.kind === "quick" ? <QuickFlyout seq={rendered.seq} /> : null}
         {rendered.kind === "ups" ? <UpsFlyout seq={rendered.seq} /> : null}
         {rendered.kind === "prayer" ? <PrayerFlyout seq={rendered.seq} /> : null}
+        {rendered.kind === "weather" ? <WeatherFlyout seq={rendered.seq} /> : null}
         {sensorsOpen ? (
           <SensorsFlyout
             seq={rendered.seq}

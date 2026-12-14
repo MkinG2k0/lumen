@@ -7,17 +7,20 @@ import type { Mode } from "@shared/model/types";
 type Command = { title: string; hint: string; mode: Mode };
 
 const COMMANDS: Command[] = [
+  { title: "Панель", hint: "все включённые фичи", mode: "hub" },
   { title: "Чат", hint: "ИИ и фото", mode: "chat" },
   { title: "Буфер", hint: "история · Alt+V попап", mode: "clipboard" },
   { title: "Нагрузка", hint: "процессор и память", mode: "load" },
   { title: "Датчики", hint: "температуры, вольтаж, частоты (мин/макс)", mode: "sensors" },
   { title: "Вентиляторы", hint: "кривые, обороты и калибровка", mode: "fans" },
   { title: "Подсветка", hint: "2D-холст, эффекты и OpenRGB", mode: "rgb" },
+  { title: "Амбилайт", hint: "лента Adalight, конструктор и цвета", mode: "ambilight" },
   { title: "Оверлей", hint: "FPS, фреймтайм и конструктор сцен поверх игр", mode: "hud" },
   { title: "Устройства", hint: "заряд мыши и наушников", mode: "devices" },
   { title: "ИБП", hint: "сеть, батарея, нагрузка", mode: "ups" },
   { title: "Климат", hint: "кондиционер · в разработке", mode: "climate" },
   { title: "Время намаза", hint: "расписание и напоминания", mode: "prayer" },
+  { title: "Погода", hint: "сегодня по часам, УФ, дождь и неделя", mode: "weather" },
   { title: "Телефон", hint: "фото, видео, заряд, сеть · в разработке", mode: "phone" },
   { title: "Аудио", hint: "выход и громкость · Alt+A попап", mode: "audio" },
   { title: "Медиа", hint: "плеер, перемотка и громкость", mode: "media" },

@@ -16,6 +16,7 @@ import {
   mergeToolsPanelWithNearestContainer,
   removeShellBlock,
   resolveShellLayout,
+  SHELL_BLOCK_CATALOG,
   SHELL_BLOCK_KINDS,
   syncLegacyFromShellLayout,
 } from "./shell-layout";
@@ -426,5 +427,28 @@ describe("shell-layout", () => {
     if (!isScreenAnchor(unmergedToolsPanel.anchor)) {
       expect(unmergedToolsPanel.anchor.gap).toBe(8);
     }
+  });
+
+  it("registers weather block in catalog and syncs legacy weatherShowInToolbar", () => {
+    const dock = defaultDock();
+    const sm = defaultStartMenu();
+    const layout = buildLegacyShellLayout(dock, sm);
+    const weather = layout.blocks.find((b) => b.kind === "weather");
+    expect(weather).toBeDefined();
+    expect(weather?.whenVisible).toBe("toolbar");
+    expect(weather?.placement.mode).toBe("inline");
+    expect(SHELL_BLOCK_CATALOG.weather.featureId).toBe("weather");
+    expect(SHELL_BLOCK_CATALOG.weather.allowInline).toBe(true);
+    expect(SHELL_BLOCK_CATALOG.weather.allowStartMenuVisibility).toBe(true);
+
+    const visibleTools = inlineBlocksFor(layout, "tools");
+    expect(visibleTools.some((b) => b.kind === "weather")).toBe(true);
+
+    const disabledLayout = {
+      ...layout,
+      blocks: layout.blocks.map((b) => (b.kind === "weather" ? { ...b, enabled: false } : b)),
+    };
+    expect(inlineBlocksFor(disabledLayout, "tools").some((b) => b.kind === "weather")).toBe(false);
+    expect(syncLegacyFromShellLayout(disabledLayout, dock, sm).weatherShowInToolbar).toBe(false);
   });
 });

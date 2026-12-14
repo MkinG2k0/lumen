@@ -71,6 +71,7 @@ export type StartMenuBoot = {
   mediaEnabled?: boolean;
   sensorsEnabled?: boolean;
   prayerEnabled?: boolean;
+  weatherEnabled?: boolean;
   upsEnabled?: boolean;
 };
 
@@ -225,6 +226,7 @@ export type DockLive = {
   phoneEnabled?: boolean;
   mediaEnabled?: boolean;
   prayerEnabled?: boolean;
+  weatherEnabled?: boolean;
   upsEnabled?: boolean;
 };
 
@@ -239,6 +241,7 @@ export type ShellBlockKind =
   | "clock"
   | "sensors"
   | "prayer"
+  | "weather"
   | "ups"
   | "phone"
   | "media";
@@ -296,6 +299,12 @@ export type ShellBlockSettings = {
   showIcon?: boolean;
   showName?: boolean;
   showRemaining?: boolean;
+  // weather
+  showRainChance?: boolean;
+  showCity?: boolean;
+  showHourly?: boolean;
+  showWeekly?: boolean;
+  showUv?: boolean;
   // ups
   showPercent?: boolean;
   showLoad?: boolean;
@@ -343,6 +352,7 @@ export type ShellEditorBoot = {
   startMenu: StartMenuPrefs;
   shellLayout: ShellLayout;
   prayer: PrayerPrefs;
+  weather?: WeatherPrefs;
   monitorWidth: number;
   monitorHeight: number;
   monitorScale: number;
@@ -356,6 +366,7 @@ export type DockFlyoutKind =
   | "quick"
   | "ups"
   | "prayer"
+  | "weather"
   | "sensors"
   | "sensors:cpu"
   | "sensors:ram"
@@ -515,6 +526,7 @@ export type DockBtDevice = {
 
 export const MODES = [
   "home",
+  "hub",
   "clipboard",
   "audio",
   "media",
@@ -522,11 +534,13 @@ export const MODES = [
   "sensors",
   "fans",
   "rgb",
+  "ambilight",
   "hud",
   "devices",
   "ups",
   "climate",
   "prayer",
+  "weather",
   "phone",
   "dispatcher",
   "translate",
@@ -1150,6 +1164,8 @@ export type WindowPrefs = {
   notifications?: NotificationPrefs;
   /** Настройки времени намаза и приоритетных напоминаний. */
   prayer?: PrayerPrefs;
+  /** Настройки фичи «Погода». */
+  weather?: WeatherPrefs;
 };
 
 export type PrayerName = "fajr" | "dhuhr" | "asr" | "maghrib" | "isha";
@@ -1225,6 +1241,86 @@ export type PrayerStatus = {
   error: string | null;
   showInToolbar: boolean;
   toolbarShowCountdown: boolean;
+};
+
+export type WeatherUnit = "c" | "f";
+
+export type WeatherPrefs = {
+  city: string;
+  country: string;
+  lat: number | null;
+  lon: number | null;
+  timezone: string;
+  unit: WeatherUnit;
+  showInToolbar: boolean;
+};
+
+export const DEFAULT_WEATHER_PREFS: WeatherPrefs = {
+  city: "",
+  country: "",
+  lat: null,
+  lon: null,
+  timezone: "",
+  unit: "c",
+  showInToolbar: true,
+};
+
+export type WeatherCurrent = {
+  temp: number;
+  feelsLike: number;
+  weatherCode: number;
+  isDay: boolean;
+  uvIndex: number;
+  rainChance: number;
+  precipitationMm: number;
+  windSpeedKmh: number;
+  windDirDeg: number;
+  humidity: number;
+  pressureHpa: number;
+};
+
+export type WeatherHourlyPoint = {
+  time: string;
+  hourLabel: string;
+  temp: number;
+  rainChance: number;
+  precipitationMm: number;
+  uvIndex: number;
+  weatherCode: number;
+  isDay: boolean;
+};
+
+export type WeatherDailyPoint = {
+  date: string;
+  weatherCode: number;
+  tempMin: number;
+  tempMax: number;
+  rainChanceMax: number;
+  precipitationMm: number;
+  uvIndexMax: number;
+  sunrise: string;
+  sunset: string;
+};
+
+export type WeatherStatus = {
+  place: string;
+  timezone: string;
+  updatedAt: string;
+  unit: WeatherUnit;
+  current: WeatherCurrent;
+  hourly: WeatherHourlyPoint[];
+  daily: WeatherDailyPoint[];
+  error: string | null;
+  showInToolbar: boolean;
+};
+
+export type WeatherCitySuggestion = {
+  name: string;
+  admin1: string;
+  country: string;
+  lat: number;
+  lon: number;
+  timezone: string;
 };
 
 export type DetectedGeo = {
@@ -1922,6 +2018,101 @@ export type RgbFrameEvent = {
   height: number;
   rgbB64: string;
   deviceLeds: Record<string, string>;
+};
+
+export type AmbilightMode = "ambilight" | "static" | "mood";
+export type StartCorner = "bottom_right" | "bottom_left" | "top_right" | "top_left";
+export type ColorOrder = "RGB" | "RBG" | "GRB" | "GBR" | "BRG" | "BGR";
+export type MoodEffect = "color_cycle" | "breathing" | "rainbow_wave" | "warm_fire" | "ocean_calm";
+
+export type AmbilightZone = {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  enabled: boolean;
+};
+
+export type AmbilightDeviceConfig = {
+  port: string;
+  baudRate: number;
+  colorOrder: ColorOrder;
+};
+
+export type AmbilightLayoutConfig = {
+  bottom: number;
+  right: number;
+  top: number;
+  left: number;
+  startCorner: StartCorner;
+  clockwise: boolean;
+  skipStart: number;
+  depthHorizontal: number;
+  depthVertical: number;
+  customZones?: AmbilightZone[] | null;
+};
+
+export type AmbilightColorConfig = {
+  brightness: number;
+  saturation: number;
+  gamma: number;
+  hueShift: number;
+  smoothingMs: number;
+  darkThreshold: number;
+  minBrightness: number;
+  whiteR: number;
+  whiteG: number;
+  whiteB: number;
+};
+
+export type AmbilightStaticConfig = {
+  color: [number, number, number];
+  moodEffect: MoodEffect;
+  moodSpeed: number;
+};
+
+export type AmbilightCaptureConfig = {
+  maxFps: number;
+  blackBarDetection: boolean;
+};
+
+export type AmbilightConfig = {
+  version: number;
+  enabled: boolean;
+  mode: AmbilightMode;
+  device: AmbilightDeviceConfig;
+  layout: AmbilightLayoutConfig;
+  color: AmbilightColorConfig;
+  staticCfg: AmbilightStaticConfig;
+  capture: AmbilightCaptureConfig;
+};
+
+export type AmbilightPortInfo = {
+  name: string;
+  label: string;
+  vid: number | null;
+  pid: number | null;
+  isCh340: boolean;
+};
+
+export type AmbilightLiveSnapshot = {
+  connected: boolean;
+  port: string | null;
+  fps: number;
+  captureMs: number;
+  error: string | null;
+  rambiboxDetected: boolean;
+  ledCount: number;
+  zones: AmbilightZone[];
+  config: AmbilightConfig;
+};
+
+export type AmbilightFrameEvent = {
+  ledCount: number;
+  rgbB64: string;
+  fps: number;
+  captureMs: number;
+  ts: number;
 };
 
 export function isMode(value: string): value is Mode {

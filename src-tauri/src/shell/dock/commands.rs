@@ -9,8 +9,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
-    IsIconic, IsWindow, IsZoomed, PostMessageW, SendNotifyMessageW, SetForegroundWindow,
-    ShowWindowAsync, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE,
+    IsIconic, IsWindow, IsZoomed, PostMessageW, SendNotifyMessageW, ShowWindowAsync, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE,
 };
 
 use super::icons::is_frame_host;
@@ -24,9 +24,9 @@ use super::tray::{
     sync_registry_promotion,
 };
 use super::win32::{
-    claim_place_seq, com_init, current_lang, focus_window, foreground_covers, hwnd_key,
-    net_online, parse_hwnd, place_dock, remembered_logical, show_placed, slide_dock, system_accent,
-    volume_state, win_key,
+    claim_place_seq, com_init, current_lang, focus_window, foreground_covers,
+    foreground_tray_window, hide_dock_window, hwnd_key, net_online, parse_hwnd, place_dock,
+    remembered_logical, show_placed, slide_dock, system_accent, volume_state, win_key,
 };
 use super::windows::{app_order_key, apply_order, list_windows, reorder_app_order};
 use super::{
@@ -54,6 +54,7 @@ pub fn dock_boot(state: State<'_, AppState>) -> DockLive {
         phone_enabled: prefs.features.on("phone"),
         media_enabled: prefs.features.on("media"),
         prayer_enabled: prefs.features.on("prayer"),
+        weather_enabled: prefs.features.on("weather"),
         ups_enabled: prefs.features.on("ups"),
     }
 }
@@ -92,7 +93,7 @@ pub async fn dock_place(
         };
         if label == SENSORS_LABEL && !allow_sensors {
             super::placed_remove(SENSORS_LABEL);
-            let _ = window.hide();
+            hide_dock_window(&window);
             return 0.0;
         }
         // Высоту берём из сохранённых настроек: замер окна часто ещё старый и откатывал ползунок.
@@ -489,11 +490,25 @@ fn should_close_flyout_on_tray_action(action: &str) -> bool {
     action != "right"
 }
 
+fn should_foreground_before_tray_action(action: &str) -> bool {
+    action == "right"
+}
+
+fn tray_action_messages(action: &str, version: u32) -> &'static [u32] {
+    match action {
+        "right" if version >= 3 => &[0x0204, 0x0205, 0x007B],
+        "right" => &[0x0204, 0x0205],
+        "double" => &[0x0203, 0x0202],
+        _ if version >= 4 => &[0x0201, 0x0202, 0x0400],
+        _ => &[0x0201, 0x0202],
+    }
+}
+
 #[tauri::command]
 pub async fn dock_tray_action(app: AppHandle, id: String, action: String) -> Result<(), String> {
     if should_close_flyout_on_tray_action(&action) {
         let handle = app.clone();
-        crate::shell::run_on_main(&app, move || super::flyout::close(&handle)).await?;
+        crate::shell::run_on_main(&app, move || super::flyout::close_immediate(&handle)).await?;
     }
     crate::shell::off_ui(move || {
         let target = {
@@ -501,6 +516,7 @@ pub async fn dock_tray_action(app: AppHandle, id: String, action: String) -> Res
             slot.get(&id).cloned()
         };
         let Some(target) = target else {
+            crate::core::debug::note("debug", format!("tray {action} {id} → miss"));
             return Ok(());
         };
         let hwnd = HWND(target.hwnd as *mut std::ffi::c_void);
@@ -508,46 +524,47 @@ pub async fn dock_tray_action(app: AppHandle, id: String, action: String) -> Res
             && (0x400..=0xFFFF).contains(&target.callback)
             && unsafe { IsWindow(Some(hwnd)).as_bool() };
         if !has_hwnd {
-            if let Some(uia_tip) = target.uia_tip.as_deref() {
-                let _ = invoke_uia_tray_action(uia_tip, target.uia_overflow, &action);
-            }
+            let uia_ok = if let Some(uia_tip) = target.uia_tip.as_deref() {
+                unsafe {
+                    let _ = AllowSetForegroundWindow(0xFFFF_FFFF);
+                }
+                invoke_uia_tray_action(uia_tip, target.uia_overflow, &action)
+            } else {
+                false
+            };
+            crate::core::debug::note("debug", format!("tray {action} {id} → uia ok={uia_ok}"));
             return Ok(());
         }
         unsafe {
             let mut pid = 0u32;
             let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let fg_ok = if should_foreground_before_tray_action(&action) {
+                foreground_tray_window(hwnd)
+            } else {
+                false
+            };
             if pid != 0 {
                 let _ = AllowSetForegroundWindow(pid);
             }
-            let _ = SetForegroundWindow(hwnd);
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
-            let send = |msg: u32| {
+            let msgs = tray_action_messages(&action, target.version);
+            for &msg in msgs {
                 let (wparam, lparam) =
                     tray_callback_params(target.uid, target.version, pt.x, pt.y, msg);
-                let _ = SendNotifyMessageW(hwnd, target.callback, wparam, lparam);
-            };
-            match action.as_str() {
-                "right" => {
-                    send(0x0204);
-                    send(0x0205);
-                    send(0x007B);
-                }
-                "double" => {
-                    send(0x0203);
-                    send(0x0202);
-                    if target.version >= 4 {
-                        send(0x0400);
-                    }
-                }
-                _ => {
-                    send(0x0201);
-                    send(0x0202);
-                    if target.version >= 4 {
-                        send(0x0400);
-                    }
+                if PostMessageW(Some(hwnd), target.callback, wparam, lparam).is_err() {
+                    let _ = SendNotifyMessageW(hwnd, target.callback, wparam, lparam);
                 }
             }
+            crate::core::debug::note(
+                "debug",
+                format!(
+                    "tray {action} {id} → hwnd=0x{:x} v={} fg={fg_ok} msgs={}",
+                    target.hwnd,
+                    target.version,
+                    msgs.len()
+                ),
+            );
         }
         Ok(())
     })
@@ -1050,8 +1067,8 @@ pub async fn dock_app_menu_action(
 mod tests {
     use super::{
         dock_launch_sync, is_allowed_app_menu_action, should_close_flyout_on_tray_action,
-        tray_callback_params, validate_custom_pin_launch, validate_pinned_launch,
-        validate_pinned_launch_in,
+        should_foreground_before_tray_action, tray_action_messages, tray_callback_params,
+        validate_custom_pin_launch, validate_pinned_launch, validate_pinned_launch_in,
     };
     use crate::core::models::DockCustomPin;
 
@@ -1103,6 +1120,21 @@ mod tests {
         assert!(!should_close_flyout_on_tray_action("right"));
         assert!(should_close_flyout_on_tray_action("left"));
         assert!(should_close_flyout_on_tray_action("double"));
+    }
+
+    #[test]
+    fn tray_action_only_pre_foregrounds_right_click_and_avoids_duplicate_double_select() {
+        assert!(should_foreground_before_tray_action("right"));
+        assert!(!should_foreground_before_tray_action("left"));
+        assert!(!should_foreground_before_tray_action("double"));
+
+        assert_eq!(tray_action_messages("right", 0), &[0x0204, 0x0205]);
+        assert_eq!(tray_action_messages("right", 3), &[0x0204, 0x0205, 0x007B]);
+        assert_eq!(tray_action_messages("right", 4), &[0x0204, 0x0205, 0x007B]);
+        assert_eq!(tray_action_messages("left", 0), &[0x0201, 0x0202]);
+        assert_eq!(tray_action_messages("left", 4), &[0x0201, 0x0202, 0x0400]);
+        assert_eq!(tray_action_messages("double", 0), &[0x0203, 0x0202]);
+        assert_eq!(tray_action_messages("double", 4), &[0x0203, 0x0202]);
     }
 
     #[test]

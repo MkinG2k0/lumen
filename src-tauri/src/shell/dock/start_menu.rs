@@ -56,6 +56,7 @@ pub struct StartMenuBoot {
     pub media_enabled: bool,
     pub sensors_enabled: bool,
     pub prayer_enabled: bool,
+    pub weather_enabled: bool,
     pub ups_enabled: bool,
 }
 
@@ -709,6 +710,7 @@ pub(crate) fn open_with_options(app: &AppHandle, focus_search: bool) -> bool {
                     phone_enabled: prefs.features.on("phone"),
                     media_enabled: prefs.features.on("media"),
                     prayer_enabled: prefs.features.on("prayer"),
+                    weather_enabled: prefs.features.on("weather"),
                     ups_enabled: prefs.features.on("ups"),
                 },
             );
@@ -794,6 +796,7 @@ pub(crate) fn sync_prefs(app: &AppHandle, prefs: &WindowPrefs) {
                 phone_enabled: prefs.features.on("phone"),
                 media_enabled: prefs.features.on("media"),
                 prayer_enabled: prefs.features.on("prayer"),
+                weather_enabled: prefs.features.on("weather"),
                 ups_enabled: prefs.features.on("ups"),
             },
         );
@@ -818,6 +821,7 @@ pub fn start_menu_boot(state: State<'_, AppState>) -> StartMenuBoot {
         media_enabled: prefs.features.on("media"),
         sensors_enabled: prefs.features.on("sensors"),
         prayer_enabled: prefs.features.on("prayer"),
+        weather_enabled: prefs.features.on("weather"),
         ups_enabled: prefs.features.on("ups"),
     }
 }

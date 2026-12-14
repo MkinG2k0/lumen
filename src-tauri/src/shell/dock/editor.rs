@@ -11,10 +11,10 @@ use tauri::{
 
 use super::win32::dock_monitor;
 use super::{
-    flyout, modules, preview_win, reveal_overlay, start_menu, APPS_LABEL, EPOCH, SENSORS_LABEL,
-    SHOWN, SLIDE_GEN, TOOLS_LABEL,
+    flyout, modules, preview_win, reveal_overlay, start_menu, APPS_LABEL, EPOCH, HIDE_GEN,
+    SENSORS_LABEL, SHOWN, SLIDE_GEN, TOOLS_LABEL,
 };
-use crate::core::models::{DockPrefs, PrayerPrefs, StartMenuPrefs, WindowPrefs};
+use crate::core::models::{DockPrefs, PrayerPrefs, StartMenuPrefs, WeatherPrefs, WindowPrefs};
 use crate::core::state::{guard, AppState};
 use crate::shell::window;
 
@@ -33,6 +33,7 @@ pub struct ShellEditorBoot {
     pub start_menu: StartMenuPrefs,
     pub shell_layout: Option<serde_json::Value>,
     pub prayer: PrayerPrefs,
+    pub weather: WeatherPrefs,
     pub monitor_width: f64,
     pub monitor_height: f64,
     pub monitor_scale: f64,
@@ -68,6 +69,7 @@ pub fn dock_editor_boot(app: AppHandle, state: State<'_, AppState>) -> ShellEdit
         start_menu: prefs.start_menu,
         shell_layout: prefs.shell_layout,
         prayer: prefs.prayer,
+        weather: prefs.weather,
         monitor_width: (mw as f64 / scale).round(),
         monitor_height: (mh as f64 / scale).round(),
         monitor_scale: scale,
@@ -87,6 +89,7 @@ pub async fn dock_editor_open(app: AppHandle) -> Result<(), String> {
         SHOWN.store(false, Ordering::SeqCst);
         EPOCH.fetch_add(1, Ordering::SeqCst);
         SLIDE_GEN.fetch_add(1, Ordering::SeqCst);
+        HIDE_GEN.fetch_add(1, Ordering::SeqCst);
 
         // Полностью скрываем живые окна тулбара, оверлеев и «Пуска» на время редактирования
         flyout::close_immediate(&handle);
@@ -168,6 +171,7 @@ pub async fn set_shell_layout(
     dock: Option<DockPrefs>,
     start_menu: Option<StartMenuPrefs>,
     prayer_show_in_toolbar: Option<bool>,
+    weather_show_in_toolbar: Option<bool>,
 ) -> Result<WindowPrefs, String> {
     let handle = app.clone();
     let snapshot = crate::shell::off_ui(move || {
@@ -183,6 +187,9 @@ pub async fn set_shell_layout(
             }
             if let Some(show_prayer) = prayer_show_in_toolbar {
                 prefs.prayer.show_in_toolbar = show_prayer;
+            }
+            if let Some(show_weather) = weather_show_in_toolbar {
+                prefs.weather.show_in_toolbar = show_weather;
             }
             prefs.clone()
         };

@@ -161,6 +161,7 @@ export const shellApi = {
           startMenu: getSampleWindowPrefs().startMenu!,
           shellLayout: getSampleWindowPrefs().shellLayout ?? { version: 1, blocks: [] },
           prayer: getSampleWindowPrefs().prayer!,
+          weather: getSampleWindowPrefs().weather,
           monitorWidth: window.innerWidth || 1920,
           monitorHeight: window.innerHeight || 1080,
           monitorScale: window.devicePixelRatio || 1,
@@ -175,6 +176,7 @@ export const shellApi = {
     dock?: DockPrefs;
     startMenu?: StartMenuPrefs;
     prayerShowInToolbar?: boolean;
+    weatherShowInToolbar?: boolean;
   }) =>
     desktop()
       ? call<WindowPrefs>("set_shell_layout", {
@@ -182,6 +184,7 @@ export const shellApi = {
           dock: payload.dock ?? null,
           startMenu: payload.startMenu ?? null,
           prayerShowInToolbar: payload.prayerShowInToolbar ?? null,
+          weatherShowInToolbar: payload.weatherShowInToolbar ?? null,
         })
       : Promise.resolve(
           patchSampleWindowPrefs({

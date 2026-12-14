@@ -411,6 +411,7 @@ pub(crate) fn is_known_mode(mode: &str) -> bool {
             | "ups"
             | "climate"
             | "prayer"
+            | "weather"
             | "phone"
             | "dispatcher"
             | "translate"

@@ -19,6 +19,7 @@ import {
   type StartMenuCatalogSnapshot,
   type StartMenuPrefs,
   type UpsStatus,
+  type WeatherStatus,
 } from "@shared/model/types";
 import { DockBar } from "../bar";
 import { clampDock, defaultDock, edgeIsSide, SAMPLE_DOCK } from "../model";
@@ -123,6 +124,7 @@ export function DockEditorScreen() {
   );
   const [ups, setUps] = useState<UpsStatus | null>(null);
   const [prayer, setPrayer] = useState<PrayerStatus | null>(null);
+  const [weather, setWeather] = useState<WeatherStatus | null>(null);
   const [loadState, setLoadState] = useState<{
     metrics: DockLoadMetric[];
     history: DockLoadHistory;
@@ -161,6 +163,7 @@ export function DockEditorScreen() {
     void api.startMenuCatalog(false).then(setCatalog).catch(() => undefined);
     void api.upsStatus().then(setUps).catch(() => undefined);
     void api.prayerStatus().then(setPrayer).catch(() => undefined);
+    void api.weatherStatus().then(setWeather).catch(() => undefined);
     void api
       .hwmonSnapshot()
       .then((hw: HwMonSnapshot) => {
@@ -393,6 +396,36 @@ export function DockEditorScreen() {
     [],
   );
 
+  const setInlineOrder = useCallback(
+    (container: ShellInlineContainer, orderedIds: string[]) => {
+      setLayout((prev) => {
+        const list = inlineBlocksFor(prev, container, { showAll: true });
+        const validIds = new Set(list.map((b) => b.id));
+        const nextOrder: string[] = [];
+        for (const id of orderedIds) {
+          if (validIds.has(id) && !nextOrder.includes(id)) nextOrder.push(id);
+        }
+        for (const b of list) {
+          if (!nextOrder.includes(b.id)) nextOrder.push(b.id);
+        }
+        const unchanged =
+          nextOrder.length === list.length &&
+          nextOrder.every((id, i) => list[i]?.id === id);
+        if (unchanged) return prev;
+        const orderMap = new Map(nextOrder.map((id, i) => [id, i]));
+        return {
+          ...prev,
+          blocks: prev.blocks.map((b) => {
+            const o = orderMap.get(b.id);
+            if (o === undefined || b.placement.mode !== "inline") return b;
+            return { ...b, placement: { ...b.placement, order: o } };
+          }),
+        };
+      });
+    },
+    [],
+  );
+
   const handleSave = async () => {
     setSaving(true);
     try {
@@ -402,6 +435,7 @@ export function DockEditorScreen() {
         dock: synced.dock,
         startMenu: synced.startMenu,
         prayerShowInToolbar: synced.prayerShowInToolbar,
+        weatherShowInToolbar: synced.weatherShowInToolbar,
       });
       await api.dockEditorClose();
     } finally {
@@ -772,6 +806,7 @@ export function DockEditorScreen() {
           showAllBlocks={previewMode === "all"}
           ups={ups}
           prayer={prayer}
+          weather={weather}
           loadMetrics={loadState.metrics}
           selectedBlockId={selectedBlockId}
           onSelectBlock={(id) => setSelection({ kind: "block", blockId: id })}
@@ -828,6 +863,7 @@ export function DockEditorScreen() {
           showAllBlocks={previewMode === "all"}
           ups={ups}
           prayer={prayer}
+          weather={weather}
           loadMetrics={loadState.metrics}
           selectedBlockId={selectedBlockId}
           onSelectBlock={(id) => {
@@ -933,6 +969,7 @@ export function DockEditorScreen() {
                 open
                 ups={ups}
                 prayer={prayer}
+                weather={weather}
                 loadMetrics={loadState.metrics}
                 loadHistory={loadState.history}
                 width={w}
@@ -1041,6 +1078,7 @@ export function DockEditorScreen() {
         onMergeToolsNearest={handleMergeToolsWithNearest}
         onRemoveBlock={removeBlock}
         onReorderInline={reorderInline}
+        onSetInlineOrder={setInlineOrder}
       />
     </div>
   );

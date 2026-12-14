@@ -14,6 +14,7 @@ import type {
   ShellLayout,
   StartMenuEvent,
   UpsStatus,
+  WeatherStatus,
 } from "@shared/model/types";
 import { appOrderKey, reorderAppsByKeys } from "./apps-dnd";
 import { DockBar, type DockTrayDragState } from "./bar";
@@ -28,6 +29,7 @@ import {
 import { CALENDAR_FLYOUT_DEFAULT_HEIGHT, CALENDAR_FLYOUT_WIDTH } from "./flyout/calendar-flyout";
 import { LANG_FLYOUT_WIDTH, langFlyoutHeight } from "./flyout/lang-flyout";
 import { PRAYER_FLYOUT_HEIGHT, PRAYER_FLYOUT_WIDTH } from "./flyout/prayer-flyout";
+import { WEATHER_FLYOUT_HEIGHT, WEATHER_FLYOUT_WIDTH } from "./flyout/weather-flyout";
 import { QUICK_FLYOUT_DEFAULT_HEIGHT, QUICK_FLYOUT_WIDTH } from "./flyout/quick-flyout";
 import { SENSORS_FLYOUT_DEFAULT_HEIGHT, SENSORS_FLYOUT_WIDTH } from "./flyout/sensors-flyout";
 import { trayFlyoutSize } from "./flyout/tray-flyout";
@@ -61,11 +63,13 @@ function LiveDock() {
   const [startMenuOpen, setStartMenuOpen] = useState(false);
   const [shown, setShown] = useState(true);
   const [sensorsEnabled, setSensorsEnabled] = useState(false);
+  const [weatherEnabled, setWeatherEnabled] = useState(false);
   const [snap, setSnap] = useState<DockSnapshot>(SAMPLE_DOCK);
   const [hidden, setHidden] = useState(false);
   const [activeFlyout, setActiveFlyout] = useState<DockFlyoutKind | null>(null);
   const [ups, setUps] = useState<UpsStatus | null>(null);
   const [prayer, setPrayer] = useState<PrayerStatus | null>(null);
+  const [weather, setWeather] = useState<WeatherStatus | null>(null);
   const [loadState, setLoadState] = useState<{
     metrics: DockLoadMetric[];
     history: DockLoadHistory;
@@ -76,6 +80,7 @@ function LiveDock() {
   const prefsRef = useRef(prefs);
   const shownRef = useRef(shown);
   const sensorsEnabledRef = useRef(sensorsEnabled);
+  const weatherEnabledRef = useRef(weatherEnabled);
   const snapRef = useRef(snap);
   const activeFlyoutRef = useRef(activeFlyout);
   const chevronOpenTimerRef = useRef<number | null>(null);
@@ -89,6 +94,7 @@ function LiveDock() {
   prefsRef.current = prefs;
   shownRef.current = shown;
   sensorsEnabledRef.current = sensorsEnabled;
+  weatherEnabledRef.current = weatherEnabled;
   snapRef.current = snap;
   activeFlyoutRef.current = activeFlyout;
 
@@ -110,6 +116,7 @@ function LiveDock() {
     );
   const needUps = role === "tools" || hasInlineKind("ups");
   const needPrayer = role === "tools" || hasInlineKind("prayer");
+  const needWeather = weatherEnabled && (role === "tools" || hasInlineKind("weather"));
   const needSensors =
     (role === "sensors" && prefs.sensors && sensorsEnabled) ||
     (sensorsEnabled && hasInlineKind("sensors"));
@@ -167,6 +174,28 @@ function LiveDock() {
   }, [needPrayer]);
 
   useEffect(() => {
+    if (!needWeather) return;
+    let stop = false;
+    void api
+      .weatherStatus()
+      .then((next) => {
+        if (!stop) setWeather(next);
+      })
+      .catch(() => {
+        if (!stop) setWeather(null);
+      });
+    const unlisten = desktop()
+      ? listen<WeatherStatus>("weather-status", (event) => {
+          if (!stop) setWeather(event.payload);
+        })
+      : null;
+    return () => {
+      stop = true;
+      if (unlisten) void unlisten.then((stopListen) => stopListen());
+    };
+  }, [needWeather]);
+
+  useEffect(() => {
     if (!needSensors) return;
     let stop = false;
     let lastTickAt = 0;
@@ -213,13 +242,15 @@ function LiveDock() {
         if (stop) return;
         const next = clampDock(live.dock);
         const nextSensorsEnabled = live.sensorsEnabled ?? false;
+        const nextWeatherEnabled = live.weatherEnabled ?? false;
         setShellLayout(live.shellLayout ?? null);
         if (
           dockPrefsKey(next) !== dockPrefsKey(prefsRef.current) ||
           live.taskbarShown !== shownRef.current ||
-          nextSensorsEnabled !== sensorsEnabledRef.current
+          nextSensorsEnabled !== sensorsEnabledRef.current ||
+          nextWeatherEnabled !== weatherEnabledRef.current
         ) {
-          applyLive(live, setPrefs, setShown, setSensorsEnabled);
+          applyLive(live, setPrefs, setShown, setSensorsEnabled, setWeatherEnabled);
         }
       }).catch(() => undefined);
     };
@@ -227,7 +258,7 @@ function LiveDock() {
     const unlisten = listen<DockLive>("dock-prefs", (event) => {
       if (!stop) {
         setShellLayout(event.payload.shellLayout ?? null);
-        applyLive(event.payload, setPrefs, setShown, setSensorsEnabled);
+        applyLive(event.payload, setPrefs, setShown, setSensorsEnabled, setWeatherEnabled);
       }
     });
     const unlistenShellLayout = listen<ShellLayout | null>("shell-layout", (event) => {
@@ -444,6 +475,7 @@ function LiveDock() {
     snap.lang,
     prefs.ups && ups ? `${ups.charge}:${ups.onBattery ? 1 : 0}` : "",
     prayer && prayer.showInToolbar && prayer.nextPrayer ? prayer.nextTime : "",
+    weather && weather.showInToolbar ? `${Math.round(weather.current.temp)}:${weather.current.rainChance}` : "",
     role === "sensors"
       ? loadState.metrics.map((m) => `${m.id}:${m.primary.length}:${m.subline.length}`).join(",")
       : "",
@@ -691,6 +723,10 @@ function LiveDock() {
         onOpenPrayer={() => {
           void api.dockFlyoutToggle("prayer", PRAYER_FLYOUT_WIDTH, PRAYER_FLYOUT_HEIGHT, "right");
         }}
+        weather={needWeather ? weather : null}
+        onOpenWeather={() => {
+          void api.dockFlyoutToggle("weather", WEATHER_FLYOUT_WIDTH, WEATHER_FLYOUT_HEIGHT, "right");
+        }}
         shellLayout={shellLayout}
         startMenuOpen={startMenuOpen}
         loadMetrics={loadState.metrics}
@@ -803,9 +839,11 @@ function applyLive(
   setPrefs: (prefs: DockPrefs) => void,
   setShown: (shown: boolean) => void,
   setSensorsEnabled: (enabled: boolean) => void,
+  setWeatherEnabled: (enabled: boolean) => void,
 ) {
   setShown(live.taskbarShown);
   setSensorsEnabled(live.sensorsEnabled ?? false);
+  setWeatherEnabled(live.weatherEnabled ?? false);
   setPrefs(clampDock(live.dock));
 }
 

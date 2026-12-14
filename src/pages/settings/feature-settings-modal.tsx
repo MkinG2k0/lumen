@@ -21,9 +21,11 @@ import {
 } from "@entities/app";
 import { featureEntry, isHideableNavMode } from "@entities/feature";
 import { CaptureSettingsFields } from "@features/capture";
+import { HubSettingsFields } from "@features/hub";
 import { MediaSettingsFields } from "@features/media";
 import { PhoneSettingsFields } from "@features/phone";
 import { PrayerSettingsFields } from "@features/prayer";
+import { WeatherSettingsFields } from "@features/weather";
 import { useEscapeClose } from "@shared/lib/escape-stack";
 import { SensorsSettingsFields } from "@features/sensors";
 import { ZonesSettingsFields } from "@features/zones";
@@ -749,9 +751,21 @@ export function FeatureSettingsHost({
             </div>
           ) : null}
 
+          {featureId === "weather" ? (
+            <div className="border-t border-line pt-3">
+              <WeatherSettingsFields />
+            </div>
+          ) : null}
+
           {featureId === "sensors" ? (
             <div className="border-t border-line pt-3">
               <SensorsSettingsFields />
+            </div>
+          ) : null}
+
+          {featureId === "hub" ? (
+            <div className="border-t border-line pt-3">
+              <HubSettingsFields />
             </div>
           ) : null}
         </div>
