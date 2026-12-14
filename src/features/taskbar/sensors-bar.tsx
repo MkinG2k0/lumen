@@ -1,6 +1,7 @@
-import { Fragment, useId, type CSSProperties, type Ref } from "react";
+import { Fragment, useCallback, useId, useRef, type CSSProperties, type Ref } from "react";
 
-import type { DockPrefs } from "@shared/model/types";
+import type { DockPrefs, ShellBlockSettings } from "@shared/model/types";
+import { DockNotchBody, type DockNotchJoin } from "./dock-notch";
 import {
   SAMPLE_DOCK_LOAD_HISTORY,
   SAMPLE_DOCK_LOAD_METRICS,
@@ -15,45 +16,134 @@ type Props = {
   prefs: DockPrefs;
   metrics?: DockLoadMetric[];
   history?: DockLoadHistory;
+  settings?: ShellBlockSettings;
   interactive: boolean;
   side?: boolean;
   isOpen?: boolean;
   activeMetric?: DockLoadMetricId | null;
   onOpenMetric?: (metricId: DockLoadMetricId) => void;
   barRef?: Ref<HTMLDivElement>;
+  className?: string;
+  style?: CSSProperties;
+  width?: number;
+  height?: number;
+  notchJoin?: DockNotchJoin;
 };
 
 export function DockSensorsBar({
   prefs,
   metrics = SAMPLE_DOCK_LOAD_METRICS,
   history = SAMPLE_DOCK_LOAD_HISTORY,
+  settings,
   interactive,
   side = false,
   isOpen = false,
   activeMetric = null,
   onOpenMetric,
   barRef,
+  className,
+  style,
+  width,
+  height,
+  notchJoin,
 }: Props) {
   const themeVars = deriveDockThemeVars(prefs);
-  const compact = prefs.height < 44;
+  const isFluid = Boolean(width);
+  const isCard = Boolean(height && height >= 88);
+  const isRows = Boolean(isCard && settings?.cardLayout === "rows");
+  const showDetails = Boolean(isCard && height && height >= 165);
+  const compact = !isCard && (Boolean(settings?.compact) || prefs.height < 44);
+  const showSparklines = settings?.showSparklines !== false;
+  const showSubline = settings?.showSubline !== false;
+  const allowedMetrics = settings?.metrics;
+  const visibleMetrics =
+    allowedMetrics && allowedMetrics.length > 0
+      ? allowedMetrics
+          .map((id) => {
+            const live = metrics.find((m) => m.id === id);
+            if (live) return live;
+            const sample = SAMPLE_DOCK_LOAD_METRICS.find((m) => m.id === id);
+            if (!sample) return null;
+            if (!interactive) return sample;
+            return {
+              ...sample,
+              primary: "—",
+              unit: undefined,
+              subline: "нет датчика",
+              details: [],
+              tooltip: `${sample.label}: нет данных датчиков`,
+              graphValue: 0,
+              available: false,
+            };
+          })
+          .filter((m): m is DockLoadMetric => Boolean(m))
+      : metrics;
+
   const dockStyle = {
     ...themeVars,
-    "--dock-h": `${prefs.height}px`,
+    "--dock-h": `${height ?? prefs.height}px`,
     "--dock-icon": `${prefs.icon}px`,
     "--dock-radius": `${prefs.radius}px`,
     "--dock-gap": `${prefs.gap}px`,
     "--dock-alpha": String(prefs.opacity / 100),
+    ...style,
   } as CSSProperties;
 
-  return (
-    <div
-      ref={barRef}
-      className={`dock is-sensors${prefs.blur ? " is-blur" : ""}${interactive ? "" : " is-preview"}${side ? " is-side" : ""}${compact ? " is-compact" : ""}${isOpen ? " is-open" : ""}`}
-      style={dockStyle}
-      onContextMenu={(event) => event.preventDefault()}
-    >
-      {metrics.map((metric, idx) => {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const attachRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      hostRef.current = node;
+      if (typeof barRef === "function") barRef(node);
+      else if (barRef && "current" in barRef) {
+        (barRef as { current: HTMLDivElement | null }).current = node;
+      }
+    },
+    [barRef],
+  );
+  const isNotch = prefs.style === "notch" && !isCard;
+
+  const cells = visibleMetrics.map((metric, idx) => {
         const isActive = activeMetric === metric.id;
+        const inner = (
+          <>
+            {showSparklines ? (
+              <MiniSparkline
+                points={history[metric.id] ?? []}
+                accent={metric.accent}
+                fixedMax={metric.graphMax}
+              />
+            ) : null}
+            <div className="dock-sensor-content">
+              <div>
+                <div className="dock-sensor-head">
+                  <i
+                    className="dock-sensor-dot"
+                    style={{ background: metric.accent }}
+                    aria-hidden="true"
+                  />
+                  <span className="dock-sensor-label">{metric.label}</span>
+                </div>
+                <div className="dock-sensor-val">
+                  <b>{metric.primary}</b>
+                  {metric.unit ? <span className="dock-sensor-unit">{metric.unit}</span> : null}
+                </div>
+                {!compact && showSubline && metric.subline ? (
+                  <div className="dock-sensor-sub">{metric.subline}</div>
+                ) : null}
+              </div>
+              {showDetails && metric.details.length > 0 ? (
+                <div className="dock-sensor-details">
+                  {metric.details.slice(0, 2).map((row) => (
+                    <div key={row.label} className="dock-sensor-detail-row">
+                      <span>{row.label}</span>
+                      <b>{row.value}</b>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          </>
+        );
         return (
           <Fragment key={metric.id}>
             {idx > 0 ? <i className="dock-sensor-sep" aria-hidden="true" /> : null}
@@ -66,28 +156,7 @@ export function DockSensorsBar({
                 aria-pressed={isActive}
                 onClick={() => onOpenMetric(metric.id)}
               >
-                <MiniSparkline
-                  points={history[metric.id] ?? []}
-                  accent={metric.accent}
-                  fixedMax={metric.graphMax}
-                />
-                <div className="dock-sensor-content">
-                  <div className="dock-sensor-head">
-                    <i
-                      className="dock-sensor-dot"
-                      style={{ background: metric.accent }}
-                      aria-hidden="true"
-                    />
-                    <span className="dock-sensor-label">{metric.label}</span>
-                  </div>
-                  <div className="dock-sensor-val">
-                    <b>{metric.primary}</b>
-                    {metric.unit ? <span className="dock-sensor-unit">{metric.unit}</span> : null}
-                  </div>
-                  {!compact && metric.subline ? (
-                    <div className="dock-sensor-sub">{metric.subline}</div>
-                  ) : null}
-                </div>
+                {inner}
               </button>
             ) : (
               <div
@@ -95,33 +164,33 @@ export function DockSensorsBar({
                 title={metric.tooltip}
                 aria-label={metric.tooltip}
               >
-                <MiniSparkline
-                  points={history[metric.id] ?? []}
-                  accent={metric.accent}
-                  fixedMax={metric.graphMax}
-                />
-                <div className="dock-sensor-content">
-                  <div className="dock-sensor-head">
-                    <i
-                      className="dock-sensor-dot"
-                      style={{ background: metric.accent }}
-                      aria-hidden="true"
-                    />
-                    <span className="dock-sensor-label">{metric.label}</span>
-                  </div>
-                  <div className="dock-sensor-val">
-                    <b>{metric.primary}</b>
-                    {metric.unit ? <span className="dock-sensor-unit">{metric.unit}</span> : null}
-                  </div>
-                  {!compact && metric.subline ? (
-                    <div className="dock-sensor-sub">{metric.subline}</div>
-                  ) : null}
-                </div>
+                {inner}
               </div>
             )}
           </Fragment>
         );
-      })}
+      });
+
+  return (
+    <div
+      ref={attachRef}
+      className={`dock is-sensors${prefs.blur ? " is-blur" : ""}${interactive ? "" : " is-preview"}${side ? " is-side" : ""}${compact ? " is-compact" : ""}${isFluid ? " is-fluid" : ""}${isCard ? " is-card" : ""}${isRows ? " is-rows" : ""}${isOpen ? " is-open" : ""}${isNotch ? " is-notch" : ""}${className ? ` ${className}` : ""}`}
+      style={dockStyle}
+      onContextMenu={(event) => event.preventDefault()}
+    >
+      {isNotch ? (
+        <DockNotchBody
+          hostRef={hostRef}
+          edge={prefs.appsEdge}
+          radius={prefs.radius}
+          interactive={interactive}
+          join={notchJoin}
+        >
+          {cells}
+        </DockNotchBody>
+      ) : (
+        cells
+      )}
     </div>
   );
 }

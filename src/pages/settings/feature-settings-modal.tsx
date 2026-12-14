@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   applyAudioFollowPlug,
@@ -9,6 +9,7 @@ import {
   applyClipboardLayout,
   applyClipboardSaveDir,
   applyClipboardShowSaveButton,
+  applyClipboardSize,
   applyHotkey,
   applyLoadColorApps,
   applyObsidianAppendLast,
@@ -23,6 +24,7 @@ import { CaptureSettingsFields } from "@features/capture";
 import { MediaSettingsFields } from "@features/media";
 import { PhoneSettingsFields } from "@features/phone";
 import { PrayerSettingsFields } from "@features/prayer";
+import { useEscapeClose } from "@shared/lib/escape-stack";
 import { SensorsSettingsFields } from "@features/sensors";
 import { ZonesSettingsFields } from "@features/zones";
 import { api } from "@shared/api";
@@ -47,6 +49,16 @@ import {
 } from "./controls";
 import { UpsLinkFields } from "./ups-link-fields";
 
+const CLIP_MIN_W = 320;
+const CLIP_MAX_W = 960;
+const CLIP_MIN_H = 360;
+const CLIP_MAX_H = 900;
+const CLIP_SIZE_PRESETS = [
+  { id: "compact", label: "Компактный", w: 360, h: 480 },
+  { id: "medium", label: "Средний", w: 480, h: 560 },
+  { id: "large", label: "Большой", w: 600, h: 680 },
+] as const;
+
 export function FeatureSettingsHost({
   featureId,
   onClose,
@@ -58,6 +70,9 @@ export function FeatureSettingsHost({
   const [obsidianDraft, setObsidianDraft] = useState(state.obsidianPath);
   const [portDraft, setPortDraft] = useState("");
   const [localError, setLocalError] = useState("");
+  const [clipWidthDraft, setClipWidthDraft] = useState(String(state.clipboardWidth));
+  const [clipHeightDraft, setClipHeightDraft] = useState(String(state.clipboardHeight));
+  const clipSizeFocus = useRef<"w" | "h" | null>(null);
   const slots = featureHotkeys(featureId);
   const entry = featureEntry(featureId);
   const navMode = entry && isHideableNavMode(entry.mode) ? entry.mode : null;
@@ -69,12 +84,42 @@ export function FeatureSettingsHost({
   }, [state.obsidianPath]);
 
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    if (clipSizeFocus.current !== "w") setClipWidthDraft(String(state.clipboardWidth));
+  }, [state.clipboardWidth]);
+
+  useEffect(() => {
+    if (clipSizeFocus.current !== "h") setClipHeightDraft(String(state.clipboardHeight));
+  }, [state.clipboardHeight]);
+
+  const applyClipSizeDraft = (widthText: string, heightText: string, clamp: boolean) => {
+    const width = Number(widthText);
+    const height = Number(heightText);
+    if (!Number.isFinite(width) || !Number.isFinite(height)) {
+      if (clamp) {
+        setClipWidthDraft(String(state.clipboardWidth));
+        setClipHeightDraft(String(state.clipboardHeight));
+      }
+      return;
+    }
+    const roundedW = Math.round(width);
+    const roundedH = Math.round(height);
+    const inRange =
+      roundedW >= CLIP_MIN_W &&
+      roundedW <= CLIP_MAX_W &&
+      roundedH >= CLIP_MIN_H &&
+      roundedH <= CLIP_MAX_H;
+    if (!inRange && !clamp) return;
+    const nextW = Math.min(CLIP_MAX_W, Math.max(CLIP_MIN_W, roundedW));
+    const nextH = Math.min(CLIP_MAX_H, Math.max(CLIP_MIN_H, roundedH));
+    if (clamp) {
+      setClipWidthDraft(String(nextW));
+      setClipHeightDraft(String(nextH));
+    }
+    if (nextW === state.clipboardWidth && nextH === state.clipboardHeight) return;
+    runAction(applyClipboardSize(state, nextW, nextH));
+  };
+
+  useEscapeClose(true, onClose);
 
   const runAction = (action: Promise<void>) => {
     setLocalError("");
@@ -226,7 +271,7 @@ export function FeatureSettingsHost({
                 role="group"
                 aria-label="Вид буфера"
               >
-                {CLIPBOARD_LAYOUTS.map((item) => (
+                  {CLIPBOARD_LAYOUTS.map((item) => (
                   <button
                     key={item.id}
                     type="button"
@@ -241,6 +286,94 @@ export function FeatureSettingsHost({
                     {item.label}
                   </button>
                 ))}
+              </div>
+              <div className="flex flex-col gap-2 border-t border-line pt-2.5">
+                <span className="block text-[13px] text-ink">Размер окна буфера</span>
+                <span className="block text-[12px] leading-relaxed text-faint">
+                  Ширина и высота всплывающего окна. Применяется сразу.
+                </span>
+                <div
+                  className="flex gap-0.5 rounded-[10px] bg-surface p-0.5"
+                  role="group"
+                  aria-label="Пресеты размера окна буфера"
+                >
+                  {CLIP_SIZE_PRESETS.map((preset) => {
+                    const active =
+                      state.clipboardWidth === preset.w && state.clipboardHeight === preset.h;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className="flex-1 rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-[12px] text-muted aria-pressed:bg-raised aria-pressed:text-ink"
+                        aria-pressed={active}
+                        title={`${preset.w}×${preset.h}`}
+                        onClick={() => {
+                          setClipWidthDraft(String(preset.w));
+                          setClipHeightDraft(String(preset.h));
+                          if (!active) runAction(applyClipboardSize(state, preset.w, preset.h));
+                        }}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-3">
+                  <label className="flex min-w-0 flex-1 flex-col gap-1">
+                    <span className="font-mono text-[11px] text-muted">ширина</span>
+                    <input
+                      className={settingsInputClass}
+                      type="number"
+                      inputMode="numeric"
+                      min={CLIP_MIN_W}
+                      max={CLIP_MAX_W}
+                      step={10}
+                      value={clipWidthDraft}
+                      onFocus={() => {
+                        clipSizeFocus.current = "w";
+                      }}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setClipWidthDraft(value);
+                        applyClipSizeDraft(value, clipHeightDraft, false);
+                      }}
+                      onBlur={(event) => {
+                        clipSizeFocus.current = null;
+                        applyClipSizeDraft(event.currentTarget.value, clipHeightDraft, true);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") event.currentTarget.blur();
+                      }}
+                    />
+                  </label>
+                  <label className="flex min-w-0 flex-1 flex-col gap-1">
+                    <span className="font-mono text-[11px] text-muted">высота</span>
+                    <input
+                      className={settingsInputClass}
+                      type="number"
+                      inputMode="numeric"
+                      min={CLIP_MIN_H}
+                      max={CLIP_MAX_H}
+                      step={10}
+                      value={clipHeightDraft}
+                      onFocus={() => {
+                        clipSizeFocus.current = "h";
+                      }}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setClipHeightDraft(value);
+                        applyClipSizeDraft(clipWidthDraft, value, false);
+                      }}
+                      onBlur={(event) => {
+                        clipSizeFocus.current = null;
+                        applyClipSizeDraft(clipWidthDraft, event.currentTarget.value, true);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") event.currentTarget.blur();
+                      }}
+                    />
+                  </label>
+                </div>
               </div>
               <button
                 type="button"

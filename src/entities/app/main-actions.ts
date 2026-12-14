@@ -110,6 +110,27 @@ export async function applyClipboardSaveDir(state: MainState, path: string | nul
   );
 }
 
+export async function applyClipboardSize(state: MainState, width: number, height: number) {
+  const clampedW = Math.round(Math.min(960, Math.max(320, width)));
+  const clampedH = Math.round(Math.min(900, Math.max(360, height)));
+  if (!desktop()) {
+    state.setClipboardWidth(clampedW);
+    state.setClipboardHeight(clampedH);
+    return;
+  }
+  const next = await api.setClipboardSize(clampedW, clampedH);
+  state.setClipboardWidth(
+    typeof next.clipboardW === "number" && Number.isFinite(next.clipboardW)
+      ? Math.round(next.clipboardW)
+      : clampedW,
+  );
+  state.setClipboardHeight(
+    typeof next.clipboardH === "number" && Number.isFinite(next.clipboardH)
+      ? Math.round(next.clipboardH)
+      : clampedH,
+  );
+}
+
 export async function applyThemeChoice(state: MainState, value: UiTheme) {
   state.setTheme(value);
   applyTheme(value);

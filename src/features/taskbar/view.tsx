@@ -159,6 +159,28 @@ export function TaskbarView({
         onToggle={() => onMenu(!menu)}
       />
 
+      <button
+        type="button"
+        onClick={() => {
+          if (desktop()) {
+            void api.dockEditorOpen().catch(() => undefined);
+          } else {
+            window.open("?dock-editor=1", "_blank");
+          }
+        }}
+        className="flex w-full items-center justify-between gap-3 rounded-[14px] border border-[color-mix(in_srgb,var(--color-signal)_42%,transparent)] bg-[color-mix(in_srgb,var(--color-signal)_12%,var(--color-surface))] px-3.5 py-2.5 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--color-signal)_20%,var(--color-surface))]"
+      >
+        <div className="min-w-0">
+          <div className="text-[12.5px] font-semibold text-signal">Редактор тулбара</div>
+          <div className="mt-0.5 text-[11px] leading-snug text-muted">
+            Открыть полноэкранный конструктор тулбара, меню «Пуск» и всех фич с перетаскиванием, ресайзом и привязками.
+          </div>
+        </div>
+        <span className="shrink-0 rounded-lg bg-signal px-2.5 py-1 text-[11px] font-semibold text-panel">
+          Открыть
+        </span>
+      </button>
+
       <div className="grid grid-cols-2 gap-1 rounded-[14px] border border-line bg-surface p-1">
         <button
           type="button"
@@ -219,6 +241,26 @@ export function TaskbarView({
 
       <section className={dockCardClass}>
         <p className="px-2.5 pt-1.5 pb-0.5 text-[11px] tracking-[0.01em] text-muted">форма и вид</p>
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+          <label htmlFor="dock-style-select" className="w-[148px] shrink-0 text-[12px] text-ink">
+            Режим панели
+          </label>
+          <select
+            id="dock-style-select"
+            value={dock.style}
+            onChange={(event) =>
+              set({ style: event.target.value === "notch" ? "notch" : "floating" })
+            }
+            className="h-7 min-w-[172px] cursor-pointer rounded-md border border-[color-mix(in_srgb,var(--color-ink)_14%,transparent)] bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] px-2 text-[12px] text-ink outline-none transition-colors hover:border-[color-mix(in_srgb,var(--color-ink)_24%,transparent)] focus:border-signal"
+          >
+            <option value="floating" className="bg-[#18181b] text-[#f4f4f5]">
+              Плавающая панель
+            </option>
+            <option value="notch" className="bg-[#18181b] text-[#f4f4f5]">
+              Привязанная к краю
+            </option>
+          </select>
+        </div>
         <Slider
           label="Высота"
           value={dock.height}
@@ -248,13 +290,15 @@ export function TaskbarView({
           suffix="%"
           onChange={(opacity) => set({ opacity })}
         />
-        <Slider
-          label="Отступ от края"
-          value={dock.margin}
-          min={0}
-          max={32}
-          onChange={(margin) => set({ margin })}
-        />
+        {dock.style === "floating" ? (
+          <Slider
+            label="Отступ от края"
+            value={dock.margin}
+            min={0}
+            max={32}
+            onChange={(margin) => set({ margin })}
+          />
+        ) : null}
         <Slider
           label="Промежуток"
           value={dock.gap}
@@ -344,6 +388,11 @@ export function TaskbarView({
           label="Превью окон при наведении"
           on={dock.preview}
           onToggle={() => set({ preview: !dock.preview })}
+        />
+        <Flag
+          label="Нагрузка CPU и ОЗУ при наведении"
+          on={dock.previewRam}
+          onToggle={() => set({ previewRam: !dock.previewRam })}
         />
         <Flag
           label="Группировать окна по приложениям"

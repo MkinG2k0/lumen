@@ -296,6 +296,44 @@ html[data-theme="apple-widgets"] {
   --aw-grid: rgba(255, 255, 255, 0.055);
 }
 
+html[data-theme="amoled"] {
+  color-scheme: dark;
+  accent-color: #ffffff;
+  --color-void: #000000;
+  --color-panel: #000000;
+  --color-raised: #0a0a0b;
+  --color-surface: #0f0f11;
+  --color-ink: #ffffff;
+  --color-muted: #a1a1aa;
+  --color-faint: #6b6b73;
+  --color-line: #1c1c1f;
+  --color-signal: #ffffff;
+  --color-signal-2: #ffffff;
+  --color-signal-3: #ffffff;
+  --color-signal-4: #ffffff;
+  --color-signal-5: #ffffff;
+  --color-warn: #ff453a;
+  --color-warn-soft: #ff6961;
+  --color-mid: #ff9f0a;
+  --color-meter: #1c1c1f;
+  --color-meter-fill: #ffffff;
+  --color-glyph: #0d0d0f;
+  --color-glyph-edge: #1f1f23;
+  --color-soft-btn: #0d0d0f;
+  --color-hover: rgba(255, 255, 255, 0.1);
+  --color-hover-strong: rgba(255, 255, 255, 0.18);
+  --color-sheen: rgba(255, 255, 255, 0.04);
+  --color-selection: rgba(255, 255, 255, 0.28);
+  --aw-green: #30d158;
+  --aw-cyan: #64d2ff;
+  --aw-amber: #ff9f0a;
+  --aw-coral: #ff453a;
+  --aw-violet: #bf5af2;
+  --aw-indigo: #5e5ce6;
+  --aw-track: rgba(255, 255, 255, 0.09);
+  --aw-grid: rgba(255, 255, 255, 0.05);
+}
+
 html[data-theme="windows"] {
   color-scheme: dark;
   accent-color: #60cdff;
@@ -536,11 +574,11 @@ button:disabled {
 
 ::-webkit-scrollbar-thumb {
   border-radius: 999px;
-  background: var(--color-line);
+  background: color-mix(in srgb, var(--color-ink) 22%, transparent);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--color-ink) 28%, var(--color-line));
+  background: color-mix(in srgb, var(--color-ink) 40%, transparent);
 }
 
 @supports not selector(::-webkit-scrollbar) {
@@ -853,44 +891,55 @@ input[type="range"] {
 }
 
 input[type="range"]::-webkit-slider-runnable-track {
-  height: 8px;
+  height: 6px;
   border: 0;
   border-radius: 99px;
-  background: linear-gradient(
+  background-color: rgba(255, 255, 255, 0.16);
+  background-image: linear-gradient(
     to right,
-    var(--color-meter-fill) var(--fill),
-    var(--color-meter) var(--fill)
+    var(--range-fill, var(--color-meter-fill, #ffffff)) var(--fill),
+    var(--range-track, var(--color-meter, rgba(255, 255, 255, 0.16))) var(--fill)
   );
 }
 
 input[type="range"]::-webkit-slider-thumb {
   appearance: none;
-  width: 0;
-  height: 0;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -4px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(0, 0, 0, 0.35);
+  background: var(--range-thumb, var(--color-ink, #f4f4f5));
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+
+input[type="range"]:hover::-webkit-slider-thumb,
+input[type="range"]:focus-visible::-webkit-slider-thumb {
+  transform: scale(1.12);
 }
 
 input[type="range"]::-moz-range-track {
-  height: 8px;
+  height: 6px;
   border: 0;
   border-radius: 99px;
-  background: var(--color-meter);
+  background: var(--range-track, var(--color-meter));
 }
 
 input[type="range"]::-moz-range-progress {
-  height: 8px;
+  height: 6px;
   border: 0;
   border-radius: 99px;
-  background: var(--color-meter-fill);
+  background: var(--range-fill, var(--color-meter-fill));
 }
 
 input[type="range"]::-moz-range-thumb {
-  width: 0;
-  height: 0;
-  border: 0;
-  background: transparent;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(0, 0, 0, 0.35);
+  background: var(--range-thumb, var(--color-ink, #f4f4f5));
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
 }
 
 @keyframes flyout-in {

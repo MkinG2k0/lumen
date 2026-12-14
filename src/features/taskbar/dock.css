@@ -57,7 +57,7 @@ html.dock-preview #root {
   padding: 0 6px;
   color: var(--dock-ink, #f3f3f3);
   font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
-  background: rgba(var(--dock-bg-rgb, 32, 32, 32), var(--dock-alpha, 0.92));
+  background: var(--shell-bg, rgba(var(--dock-bg-rgb, 32, 32, 32), var(--dock-alpha, 0.92)));
   border: 1px solid var(--dock-border, rgba(255, 255, 255, 0.1));
   border-radius: var(--dock-radius, 14px);
   user-select: none;
@@ -70,6 +70,75 @@ html.dock-preview #root {
 
 .dock.is-tools {
   padding: 0 6px;
+}
+
+.dock.is-notch {
+  --notch-pad: calc(26px + var(--dock-radius, 14px) * 0.65);
+  --notch-pad-start: var(--notch-pad);
+  --notch-pad-end: var(--notch-pad);
+  position: relative;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0 var(--notch-pad-end) 0 var(--notch-pad-start);
+  overflow: visible;
+}
+
+.dock.is-notch.is-join-start {
+  --notch-pad-start: 6px;
+}
+
+.dock.is-notch.is-join-end {
+  --notch-pad-end: 6px;
+}
+
+.dock.is-notch.is-tools {
+  padding: 0 var(--notch-pad-end) 0 var(--notch-pad-start);
+}
+
+.dock.is-notch.is-sensors {
+  padding: 2px var(--notch-pad-end) 2px var(--notch-pad-start);
+  overflow: visible;
+}
+
+.dock.is-side.is-notch {
+  padding: var(--notch-pad-start) 0 var(--notch-pad-end) 0;
+}
+
+.dock.is-side.is-notch.is-sensors {
+  padding: var(--notch-pad-start) 2px var(--notch-pad-end) 2px;
+  overflow: visible;
+}
+
+.dock-notch-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+  overflow: visible;
+}
+
+.dock-notch-content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  will-change: transform, opacity;
+}
+
+.dock.is-sensors.is-fluid:not(.is-card) .dock-notch-content {
+  align-items: stretch;
+}
+
+.dock.is-side .dock-notch-content {
+  flex-direction: column;
 }
 
 .dock.is-preview.is-blur {
@@ -658,6 +727,157 @@ html.dock-win .dock.is-blur {
   font-variant-numeric: tabular-nums;
   color: var(--dock-muted, rgba(255, 255, 255, 0.62));
   white-space: nowrap;
+}
+
+/* Responsive standalone sensors: fills container width in bar mode and switches to grid tiles in card mode */
+.dock.is-sensors.is-fluid {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  container-type: size;
+}
+
+.dock.is-sensors.is-fluid:not(.is-card) {
+  display: flex;
+  align-items: stretch;
+}
+
+.dock.is-sensors.is-fluid:not(.is-card) .dock-sensor-cell {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+}
+
+.dock.is-sensors.is-fluid:not(.is-card) .dock-sensor-sep {
+  height: 60%;
+  align-self: center;
+}
+
+.dock.is-sensors.is-card {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px;
+  align-items: stretch;
+}
+
+.dock.is-sensors.is-card .dock-sensor-sep {
+  display: none;
+}
+
+.dock.is-sensors.is-card .dock-sensor-cell {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  align-items: flex-start;
+  border-radius: max(10px, calc(var(--dock-radius, 14px) - 4px));
+  border: 1px solid var(--dock-sep, rgba(255, 255, 255, 0.08));
+  background: rgba(255, 255, 255, 0.035);
+  overflow: hidden;
+}
+
+.dock.is-sensors.is-card .dock-sensor-spark {
+  inset: 30% 0 0 0;
+  height: 70%;
+  opacity: 0.92;
+}
+
+.dock.is-sensors.is-card .dock-sensor-content {
+  width: 100%;
+  height: 100%;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.dock.is-sensors.is-card .dock-sensor-dot {
+  width: 7px;
+  height: 7px;
+}
+
+.dock.is-sensors.is-card .dock-sensor-label {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.dock.is-sensors.is-card .dock-sensor-val b {
+  font-size: clamp(18px, 6cqw, 28px);
+  font-weight: 600;
+  line-height: 1.05;
+}
+
+.dock.is-sensors.is-card .dock-sensor-unit {
+  font-size: clamp(11px, 3cqw, 14px);
+}
+
+.dock.is-sensors.is-card .dock-sensor-sub {
+  font-size: 11px;
+  color: var(--dock-muted, rgba(255, 255, 255, 0.72));
+}
+
+.dock.is-sensors.is-card.is-rows {
+  grid-template-columns: 1fr;
+}
+
+.dock.is-sensors.is-card.is-rows .dock-sensor-cell {
+  padding: 8px 14px;
+  align-items: center;
+}
+
+.dock.is-sensors.is-card.is-rows .dock-sensor-spark {
+  inset: 32% 0 0 0;
+  height: 68%;
+}
+
+.dock.is-sensors.is-card.is-rows .dock-sensor-content {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dock.is-sensors.is-card.is-rows .dock-sensor-val b {
+  font-size: clamp(16px, 4.2cqw, 24px);
+}
+
+.dock.is-sensors.is-card.is-rows .dock-sensor-details {
+  margin-top: 0;
+  padding-top: 0;
+  min-width: 116px;
+  align-items: stretch;
+  gap: 3px;
+}
+
+.dock-sensor-details {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 6px;
+}
+
+.dock-sensor-detail-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--dock-muted, rgba(255, 255, 255, 0.65));
+}
+
+.dock-sensor-detail-row b {
+  font-weight: 500;
+  color: var(--dock-ink, #f3f3f3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Standalone single-block DockBar fills resized container cleanly */
+.dock-standalone-fill > .dock {
+  width: 100%;
+  height: 100%;
+  justify-content: center;
+  box-sizing: border-box;
 }
 
 @media (prefers-reduced-motion: reduce) {

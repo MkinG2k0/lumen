@@ -38,7 +38,7 @@ struct FlyoutMeta {
     width: f64,
     height: f64,
     align: String,
-    anchor_label: &'static str,
+    anchor_label: String,
     anchor_point: Option<(f64, f64)>,
 }
 
@@ -47,7 +47,7 @@ static FLYOUT_META: Mutex<FlyoutMeta> = Mutex::new(FlyoutMeta {
     width: 336.0,
     height: 360.0,
     align: String::new(),
-    anchor_label: TOOLS_LABEL,
+    anchor_label: String::new(),
     anchor_point: None,
 });
 static PREV_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
@@ -118,6 +118,10 @@ fn capture_foreground() {
     }
 }
 
+fn is_sensors_kind(kind: &str) -> bool {
+    kind == "sensors" || kind.starts_with("sensors:")
+}
+
 fn emit_flyout_state(app: &AppHandle, kind: Option<String>) -> u64 {
     let seq = FLYOUT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let width = if kind.is_some() {
@@ -133,6 +137,11 @@ fn emit_flyout_state(app: &AppHandle, kind: Option<String>) -> u64 {
     let payload = DockFlyoutEvent { kind, seq, width };
     for label in [FLYOUT_LABEL, TOOLS_LABEL, SENSORS_LABEL] {
         if let Some(win) = app.get_webview_window(label) {
+            let _ = win.emit("dock-flyout", &payload);
+        }
+    }
+    for (label, win) in app.webview_windows() {
+        if label.starts_with(super::modules::MOD_PREFIX) {
             let _ = win.emit("dock-flyout", &payload);
         }
     }
@@ -317,7 +326,12 @@ fn position_flyout(app: &AppHandle, meta: &FlyoutMeta) -> bool {
     let Some(win) = app.get_webview_window(FLYOUT_LABEL) else {
         return false;
     };
-    let anchor_slot = placed_get(meta.anchor_label)
+    let anchor_key = if meta.anchor_label.is_empty() {
+        TOOLS_LABEL
+    } else {
+        meta.anchor_label.as_str()
+    };
+    let anchor_slot = placed_get(anchor_key)
         .or_else(|| placed_get(TOOLS_LABEL))
         .or_else(|| placed_get(APPS_LABEL));
     let (anchor, mon, scale, edge) = if let Some(slot) = anchor_slot {
@@ -415,11 +429,36 @@ fn watch_flyout_dismiss(app: AppHandle) {
         .and_then(|w| w.hwnd().ok())
         .map(|h| h.0 as isize)
         .unwrap_or(0);
+    let anchor_label = FLYOUT_META
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .anchor_label
+        .clone();
+    let anchor_raw = if anchor_label.is_empty() {
+        0
+    } else {
+        app.get_webview_window(&anchor_label)
+            .and_then(|w| w.hwnd().ok())
+            .map(|h| h.0 as isize)
+            .unwrap_or(0)
+    };
+    let mod_raws: Vec<isize> = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(label, _)| label.starts_with(super::modules::MOD_PREFIX))
+        .filter_map(|(_, win)| win.hwnd().ok().map(|h| h.0 as isize))
+        .filter(|&raw| raw != 0)
+        .collect();
     std::thread::spawn(move || {
         let flyout_hwnd = HWND(flyout_raw as *mut std::ffi::c_void);
         let tools_hwnd = (tools_raw != 0).then_some(HWND(tools_raw as *mut std::ffi::c_void));
         let apps_hwnd = (apps_raw != 0).then_some(HWND(apps_raw as *mut std::ffi::c_void));
         let sensors_hwnd = (sensors_raw != 0).then_some(HWND(sensors_raw as *mut std::ffi::c_void));
+        let anchor_hwnd = (anchor_raw != 0).then_some(HWND(anchor_raw as *mut std::ffi::c_void));
+        let mod_hwnds: Vec<HWND> = mod_raws
+            .into_iter()
+            .map(|raw| HWND(raw as *mut std::ffi::c_void))
+            .collect();
         let mut was_left = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
         let mut was_right = unsafe { GetAsyncKeyState(i32::from(VK_RBUTTON.0)) } < 0;
         let mut was_esc = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } < 0;
@@ -463,19 +502,18 @@ fn watch_flyout_dismiss(app: AppHandle) {
             let in_tools = tools_hwnd.is_some_and(|hwnd| point_in_hwnd(hwnd, pt));
             let in_apps = apps_hwnd.is_some_and(|hwnd| point_in_hwnd(hwnd, pt));
             let in_sensors = sensors_hwnd.is_some_and(|hwnd| point_in_hwnd(hwnd, pt));
+            let in_anchor = anchor_hwnd.is_some_and(|hwnd| point_in_hwnd(hwnd, pt));
+            let in_mod = mod_hwnds.iter().any(|&hwnd| point_in_hwnd(hwnd, pt));
             let current_kind = open_kind();
             if current_kind.as_deref() == Some("app-menu") {
                 if right_pressed && in_apps {
                     continue;
                 }
-            } else if current_kind
-                .as_deref()
-                .is_some_and(|k| k == "sensors" || k.starts_with("sensors:"))
-            {
-                if in_sensors {
+            } else if current_kind.as_deref().is_some_and(is_sensors_kind) {
+                if in_sensors || in_anchor || in_mod {
                     continue;
                 }
-            } else if in_tools {
+            } else if in_tools || in_anchor {
                 continue;
             }
             let handle = app.clone();
@@ -493,7 +531,42 @@ fn point_in_hwnd(hwnd: HWND, pt: POINT) -> bool {
     pt.x >= rect.left && pt.x < rect.right && pt.y >= rect.top && pt.y < rect.bottom
 }
 
-fn show_flyout_with_meta(handle: &AppHandle, kind: String, meta: FlyoutMeta) {
+fn show_flyout_with_meta(handle: &AppHandle, kind: String, mut meta: FlyoutMeta) {
+    let prev_kind = OPEN_FLYOUT
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    let prev_meta = FLYOUT_META
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    let win_visible = handle
+        .get_webview_window(FLYOUT_LABEL)
+        .and_then(|w| w.hwnd().ok())
+        .is_some_and(|h| unsafe { IsWindowVisible(HWND(h.0)).as_bool() });
+    let in_place_sensors = win_visible
+        && prev_kind.as_deref().is_some_and(is_sensors_kind)
+        && is_sensors_kind(&kind)
+        && prev_meta.anchor_label == meta.anchor_label
+        && prev_meta.anchor_point == meta.anchor_point;
+
+    if in_place_sensors {
+        meta.height = prev_meta.height;
+        {
+            let mut slot = OPEN_FLYOUT.lock().unwrap_or_else(|err| err.into_inner());
+            *slot = Some(kind.clone());
+        }
+        {
+            let mut guard_meta = FLYOUT_META.lock().unwrap_or_else(|err| err.into_inner());
+            *guard_meta = meta.clone();
+        }
+        let _ = emit_flyout_state(handle, Some(kind));
+        if (prev_meta.width - meta.width).abs() >= 0.5 || prev_meta.align != meta.align {
+            position_flyout(handle, &meta);
+        }
+        return;
+    }
+
     capture_foreground();
     super::start_menu::close(handle);
     super::preview_win::hide_now();
@@ -511,7 +584,12 @@ fn show_flyout_with_meta(handle: &AppHandle, kind: String, meta: FlyoutMeta) {
         DockLive {
             taskbar_shown: crate::shell::effective_taskbar_shown(&prefs),
             dock: prefs.dock.clone(),
+            shell_layout: prefs.shell_layout.clone(),
             sensors_enabled: prefs.features.on("sensors"),
+            phone_enabled: prefs.features.on("phone"),
+            media_enabled: prefs.features.on("media"),
+            prayer_enabled: prefs.features.on("prayer"),
+            ups_enabled: prefs.features.on("ups"),
         }
     });
     if let Some(live) = live {
@@ -578,7 +656,7 @@ pub(crate) fn open_anchored(
             width,
             height,
             align: "center".into(),
-            anchor_label,
+            anchor_label: anchor_label.to_string(),
             anchor_point: Some((anchor_x, anchor_y)),
         },
     );
@@ -586,14 +664,19 @@ pub(crate) fn open_anchored(
 
 #[tauri::command]
 pub async fn dock_flyout_toggle(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     kind: String,
     width: f64,
     height: f64,
     align: Option<String>,
 ) -> Result<bool, String> {
+    let caller_label = window.label().to_string();
     let handle = app.clone();
     crate::shell::run_on_main(&app, move || {
+        if super::editor::is_open() {
+            return false;
+        }
         let already = {
             let slot = OPEN_FLYOUT.lock().unwrap_or_else(|err| err.into_inner());
             slot.as_deref() == Some(kind.as_str())
@@ -602,18 +685,45 @@ pub async fn dock_flyout_toggle(
             close(&handle);
             return false;
         }
-        let anchor_label = if kind == "sensors" || kind.starts_with("sensors:") {
-            SENSORS_LABEL
+        let (anchor_label, resolved_width, resolved_align) = if caller_label == FLYOUT_LABEL {
+            let cur = FLYOUT_META.lock().unwrap_or_else(|err| err.into_inner()).clone();
+            let label = if cur.anchor_label.is_empty() {
+                if is_sensors_kind(&kind) {
+                    SENSORS_LABEL.to_string()
+                } else {
+                    TOOLS_LABEL.to_string()
+                }
+            } else {
+                cur.anchor_label
+            };
+            let align_val = if cur.align.is_empty() {
+                align.unwrap_or_else(|| "right".into())
+            } else {
+                cur.align
+            };
+            let w = if cur.width >= 160.0 { cur.width } else { width };
+            (label, w, align_val)
         } else {
-            TOOLS_LABEL
+            let label = if caller_label.starts_with(super::modules::MOD_PREFIX)
+                || caller_label == TOOLS_LABEL
+                || caller_label == SENSORS_LABEL
+                || caller_label == APPS_LABEL
+            {
+                caller_label
+            } else if is_sensors_kind(&kind) {
+                SENSORS_LABEL.to_string()
+            } else {
+                TOOLS_LABEL.to_string()
+            };
+            (label, width, align.unwrap_or_else(|| "right".into()))
         };
         show_flyout_with_meta(
             &handle,
             kind,
             FlyoutMeta {
-                width,
+                width: resolved_width,
                 height,
-                align: align.unwrap_or_else(|| "right".into()),
+                align: resolved_align,
                 anchor_label,
                 anchor_point: None,
             },

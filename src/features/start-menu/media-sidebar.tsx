@@ -8,10 +8,20 @@ export function StartMenuMediaSidebar({
   prefs,
   dockPrefs,
   open,
+  width,
+  height,
+  showCover = true,
+  showProgress: _showProgress = true,
+  showVolume: _showVolume = true,
 }: {
   prefs: StartMenuPrefs;
   dockPrefs: DockPrefs;
   open: boolean;
+  width?: number;
+  height?: number;
+  showCover?: boolean;
+  showProgress?: boolean;
+  showVolume?: boolean;
 }) {
   const {
     snapshot,
@@ -36,8 +46,10 @@ export function StartMenuMediaSidebar({
   const themeVars = deriveStartMenuThemeVars(prefs, dockPrefs);
   const sidebarStyle: CSSProperties = {
     ...themeVars,
-    "--sm-h": `${prefs.height}px`,
+    "--sm-h": `${height ?? prefs.height}px`,
     "--sm-radius": `${prefs.radius}px`,
+    ...(width ? { width: `${width}px`, minWidth: `${width}px` } : {}),
+    ...(height ? { height: `${height}px` } : {}),
   } as CSSProperties;
 
   const masterVolume = snapshot?.masterVolume ?? 100;
@@ -96,7 +108,7 @@ export function StartMenuMediaSidebar({
           {currentSession ? (
             <div className="flex flex-col gap-3 rounded-[16px] border border-[var(--sm-border-soft)] bg-[var(--sm-surface)] p-3">
               <div className="flex items-center gap-3">
-                {currentSession.thumbnail ? (
+                {!showCover ? null : currentSession.thumbnail ? (
                   <img
                     src={currentSession.thumbnail}
                     alt={currentSession.title || currentSession.appName}
@@ -315,8 +327,8 @@ export function StartMenuMediaSidebar({
                 style={
                   {
                     "--fill": `${currentSession.appMuted ? 0 : (currentSession.appVolume ?? 100)}%`,
-                    "--color-meter-fill": "var(--sm-accent)",
-                    "--color-meter": "var(--sm-surface-strong)",
+                    "--color-meter-fill": "var(--sm-accent, #60cdff)",
+                    "--color-meter": "var(--sm-surface-strong, rgba(255, 255, 255, 0.16))",
                   } as CSSProperties
                 }
               />

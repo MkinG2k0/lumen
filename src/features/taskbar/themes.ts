@@ -30,6 +30,12 @@ export const DOCK_THEMES: readonly {
     hint: "холодный синий",
     colors: { bg: "#0f172a", ink: "#e8eefc", surface: "#1e293b", accent: "#7aa2f7" },
   },
+  {
+    id: "amoled",
+    label: "AMOLED",
+    hint: "чистый чёрный",
+    colors: { bg: "#000000", ink: "#ffffff", surface: "#121212", accent: "#ffffff" },
+  },
 ] as const;
 
 export type CustomDockTheme = DockThemeColors & {
@@ -193,22 +199,39 @@ function relativeLuminance(hex: string): number {
   return 0.2126 * chan(c.r) + 0.7152 * chan(c.g) + 0.0722 * chan(c.b);
 }
 
+export function resolveShellBg(
+  prefs: Pick<DockPrefs, "theme" | "customTheme"> & Partial<Pick<DockPrefs, "opacity">>,
+): { bgRgb: string; alpha: number; shellBg: string } {
+  const { bg } = resolveDockThemeColors(prefs);
+  const c = parseRgb(bg);
+  const rawOpacity =
+    typeof prefs.opacity === "number" && Number.isFinite(prefs.opacity) ? prefs.opacity : 92;
+  const alpha = Math.max(0, Math.min(1, rawOpacity / 100));
+  const bgRgb = `${c.r}, ${c.g}, ${c.b}`;
+  return {
+    bgRgb,
+    alpha,
+    shellBg: `rgba(${bgRgb}, ${alpha})`,
+  };
+}
+
 export function deriveDockThemeVars(
-  prefs: Pick<DockPrefs, "theme" | "customTheme">,
+  prefs: Pick<DockPrefs, "theme" | "customTheme"> & Partial<Pick<DockPrefs, "opacity">>,
 ): Record<string, string> {
   const { bg, ink, surface, accent } = resolveDockThemeColors(prefs);
   const light = relativeLuminance(bg) > 0.42;
-  const bgRgb = parseRgb(bg);
+  const shell = resolveShellBg(prefs);
 
-  const flyoutBase = light ? mixHex(bg, "#ffffff", 0.35) : mixHex(bg, surface, 0.18);
   const footerBase = light ? mixHex(bg, surface, 0.45) : mixHex(bg, "#000000", 0.28);
   const tileHover = light ? mixHex(surface, "#000000", 0.06) : mixHex(surface, "#ffffff", 0.08);
   const accentHover = light ? mixHex(accent, "#ffffff", 0.1) : mixHex(accent, "#ffffff", 0.14);
   const accentInk = relativeLuminance(accent) > 0.42 ? "#161616" : "#ffffff";
 
   return {
-    "--dock-bg-rgb": `${bgRgb.r}, ${bgRgb.g}, ${bgRgb.b}`,
-    "--dock-flyout-bg": rgba(flyoutBase, 0.96),
+    "--shell-bg": shell.shellBg,
+    "--dock-bg-rgb": shell.bgRgb,
+    "--dock-alpha": String(shell.alpha),
+    "--dock-flyout-bg": shell.shellBg,
     "--dock-footer-bg": rgba(footerBase, 0.96),
     "--dock-ink": ink,
     "--dock-muted": rgba(ink, light ? 0.72 : 0.78),

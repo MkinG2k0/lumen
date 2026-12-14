@@ -103,6 +103,8 @@ export function useAppPrefs(
   const [clipboardCloseOnPaste, setClipboardCloseOnPaste] = useState(true);
   const [clipboardShowSaveButton, setClipboardShowSaveButton] = useState(true);
   const [clipboardSaveDir, setClipboardSaveDir] = useState("");
+  const [clipboardWidth, setClipboardWidth] = useState(360);
+  const [clipboardHeight, setClipboardHeight] = useState(480);
   const [audioFollowPlug, setAudioFollowPlug] = useState(true);
   const [audioVolumeOsd, setAudioVolumeOsd] = useState(false);
   const [audioVolumeOsdStyle, setAudioVolumeOsdStyle] = useState<AudioVolumeOsdStyle>("bar");
@@ -211,6 +213,12 @@ export function useAppPrefs(
       setClipboardCloseOnPaste(prefs.clipboardCloseOnPaste !== false);
       setClipboardShowSaveButton(prefs.clipboardShowSaveButton !== false);
       if (typeof prefs.clipboardSaveDir === "string") setClipboardSaveDir(prefs.clipboardSaveDir);
+      if (typeof prefs.clipboardW === "number" && Number.isFinite(prefs.clipboardW)) {
+        setClipboardWidth(Math.round(Math.min(960, Math.max(320, prefs.clipboardW))));
+      }
+      if (typeof prefs.clipboardH === "number" && Number.isFinite(prefs.clipboardH)) {
+        setClipboardHeight(Math.round(Math.min(900, Math.max(360, prefs.clipboardH))));
+      }
       setAudioFollowPlug(prefs.audioFollowPlug !== false);
       setAudioVolumeOsd(prefs.audioVolumeOsd === true);
       setAudioVolumeOsdStyle(prefs.audioVolumeOsdStyle === "notch" ? "notch" : "bar");
@@ -320,6 +328,10 @@ export function useAppPrefs(
     setClipboardShowSaveButton,
     clipboardSaveDir,
     setClipboardSaveDir,
+    clipboardWidth,
+    setClipboardWidth,
+    clipboardHeight,
+    setClipboardHeight,
     audioFollowPlug,
     setAudioFollowPlug,
     audioVolumeOsd,

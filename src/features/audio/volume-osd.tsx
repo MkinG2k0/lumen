@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent, type WheelEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type WheelEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 
 import { api, desktop } from "@shared/api";
@@ -26,10 +26,43 @@ const PREVIEW_STATE: VolumeOsdPayload = {
   side: "left",
 };
 
-const NOTCH_PATH_V =
-  "M 0 0 C 0 26 8 40 36 40 A 18 18 0 0 1 54 58 L 54 162 A 18 18 0 0 1 36 180 C 8 180 0 194 0 220 Z";
-const NOTCH_PATH_H =
-  "M 0 0 C 26 0 40 8 40 36 A 18 18 0 0 0 58 54 L 162 54 A 18 18 0 0 0 180 36 C 180 8 194 0 220 0 Z";
+const NOTCH_ENTER_MS = 280;
+const NOTCH_EXIT_MS = 180;
+
+function buildNotchPath(progress: number, horizontal: boolean): string {
+  const t = Math.max(0, Math.min(1, progress));
+  if (t <= 0.001) {
+    return horizontal ? "M 40 0 L 180 0 Z" : "M 0 40 L 0 180 Z";
+  }
+  const h = 42 * t;
+  const r = Math.min(15, h * 0.65);
+  const yArc = h - r;
+  const flareW = 10 + 30 * Math.pow(t, 0.85);
+  const x0 = 40 - flareW;
+  const x1 = 180 + flareW;
+  const cp1 = flareW * (0.45 + 0.15 * t);
+  const cp2 = yArc * (0.42 - 0.2 * t);
+  const a0 = 40 + r;
+  const a1 = 180 - r;
+  const f = (n: number) => n.toFixed(2);
+
+  if (horizontal) {
+    return `M ${f(x0)} 0 C ${f(x0 + cp1)} 0 40 ${f(cp2)} 40 ${f(yArc)} A ${f(r)} ${f(r)} 0 0 0 ${f(a0)} ${f(h)} L ${f(a1)} ${f(h)} A ${f(r)} ${f(r)} 0 0 0 180 ${f(yArc)} C 180 ${f(cp2)} ${f(x1 - cp1)} 0 ${f(x1)} 0 Z`;
+  }
+  return `M 0 ${f(x0)} C 0 ${f(x0 + cp1)} ${f(cp2)} 40 ${f(yArc)} 40 A ${f(r)} ${f(r)} 0 0 1 ${f(h)} ${f(a0)} L ${f(h)} ${f(a1)} A ${f(r)} ${f(r)} 0 0 1 ${f(yArc)} 180 C ${f(cp2)} 180 0 ${f(x1 - cp1)} 0 ${f(x1)} Z`;
+}
+
+function notchTrackTransform(progress: number, side: AudioVolumeOsdSide): string {
+  const shift = (1 - Math.max(0, Math.min(1, progress))) * 42;
+  if (side === "bottom") return `translate3d(0, ${shift.toFixed(2)}px, 0)`;
+  if (side === "top") return `translate3d(0, ${(-shift).toFixed(2)}px, 0)`;
+  if (side === "right") return `translate3d(${shift.toFixed(2)}px, 0, 0)`;
+  return `translate3d(${(-shift).toFixed(2)}px, 0, 0)`;
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+}
 
 function parseSide(value: unknown): AudioVolumeOsdSide {
   return value === "right" || value === "top" || value === "bottom" ? value : "left";
@@ -41,9 +74,63 @@ export function VolumeOsdWindow() {
   const [dragging, setDragging] = useState(false);
   const draggingRef = useRef(false);
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const notchPathRef = useRef<SVGPathElement | null>(null);
+  const notchProgressRef = useRef(1);
+  const notchRafRef = useRef<number | null>(null);
+  const notchSideRef = useRef<AudioVolumeOsdSide>(parseSide(PREVIEW_STATE.side));
   const lastSentRef = useRef<number>(-1);
   const kindRef = useRef<"volume" | "mic">("volume");
   kindRef.current = state.kind === "mic" ? "mic" : "volume";
+
+  const paintNotch = useCallback((progress: number, side: AudioVolumeOsdSide) => {
+    const t = Math.max(0, Math.min(1, progress));
+    notchProgressRef.current = t;
+    const horizontal = side === "top" || side === "bottom";
+    if (notchPathRef.current) {
+      notchPathRef.current.setAttribute("d", buildNotchPath(t, horizontal));
+    }
+    if (trackRef.current) {
+      trackRef.current.style.transform = notchTrackTransform(t, side);
+      trackRef.current.style.opacity = t >= 0.25 ? "1" : (t * 4).toFixed(3);
+    }
+  }, []);
+
+  const animateNotch = useCallback(
+    (target: 0 | 1, side: AudioVolumeOsdSide, fromOverride?: number) => {
+      notchSideRef.current = side;
+      if (notchRafRef.current != null) {
+        cancelAnimationFrame(notchRafRef.current);
+        notchRafRef.current = null;
+      }
+      if (prefersReducedMotion()) {
+        paintNotch(target, side);
+        return;
+      }
+      const from = fromOverride ?? notchProgressRef.current;
+      paintNotch(from, side);
+      if (Math.abs(target - from) < 0.001) {
+        paintNotch(target, side);
+        return;
+      }
+      const duration = target === 1 ? NOTCH_ENTER_MS : NOTCH_EXIT_MS;
+      let startTime: number | null = null;
+      const step = (now: number) => {
+        if (startTime === null) startTime = now;
+        const raw = Math.min(1, (now - startTime) / duration);
+        const eased = target === 1 ? 1 - Math.pow(1 - raw, 3.4) : raw * raw;
+        const value = from + (target - from) * eased;
+        paintNotch(value, notchSideRef.current);
+        if (raw < 1) {
+          notchRafRef.current = requestAnimationFrame(step);
+        } else {
+          notchRafRef.current = null;
+          paintNotch(target, notchSideRef.current);
+        }
+      };
+      notchRafRef.current = requestAnimationFrame(step);
+    },
+    [paintNotch],
+  );
 
   useEffect(() => {
     if (!desktop()) {
@@ -66,15 +153,31 @@ export function VolumeOsdWindow() {
       if (!draggingRef.current) {
         setState(next);
       }
-      if (next.fresh) {
+      if (next.style === "notch") {
+        const nextSide = parseSide(next.side);
+        if (next.fresh) {
+          animateNotch(1, nextSide, 0);
+        } else if (notchProgressRef.current < 0.999) {
+          animateNotch(1, nextSide);
+        }
+      } else if (next.fresh) {
         setAnimKey((k) => k + 1);
       }
     });
 
+    const unlistenHide = listen("volume-osd-hide", () => {
+      animateNotch(0, notchSideRef.current);
+    });
+
     return () => {
+      if (notchRafRef.current != null) {
+        cancelAnimationFrame(notchRafRef.current);
+        notchRafRef.current = null;
+      }
       void unlistenOsd.then((stop) => stop());
+      void unlistenHide.then((stop) => stop());
     };
-  }, []);
+  }, [animateNotch]);
 
   const applyLevel = useCallback((raw: number) => {
     const clamped = Math.max(0, Math.min(100, Math.round(raw)));
@@ -105,6 +208,13 @@ export function VolumeOsdWindow() {
   const isNotch = state.style === "notch";
   const side: AudioVolumeOsdSide = parseSide(state.side);
   const isVertical = isNotch && (side === "left" || side === "right");
+
+  useLayoutEffect(() => {
+    if (isNotch) {
+      notchSideRef.current = side;
+      paintNotch(notchProgressRef.current, side);
+    }
+  }, [isNotch, paintNotch, side]);
 
   const handleTrackPointerDown = useCallback(
     (event: PointerEvent<HTMLDivElement>) => {
@@ -174,17 +284,7 @@ export function VolumeOsdWindow() {
 
   if (isNotch) {
     const horizontal = side === "top" || side === "bottom";
-    const enterClass =
-      animKey > 0
-        ? side === "right"
-          ? "notice-enter-right"
-          : side === "top"
-            ? "notice-enter-top"
-            : side === "bottom"
-              ? "notice-enter-bottom"
-              : "notice-enter-left"
-        : "";
-    const iconOnLight = fill >= 24;
+    const iconOnLight = fill >= 20;
     const iconColor =
       isMic && state.muted
         ? "text-[#ff453a]"
@@ -194,28 +294,32 @@ export function VolumeOsdWindow() {
 
     return (
       <div
-        key={animKey}
         role="status"
         aria-live="polite"
         aria-label={ariaLabel}
-        onMouseEnter={() => void api.volumeOsdHover(true).catch(() => undefined)}
+        onMouseEnter={() => {
+          void api.volumeOsdHover(true).catch(() => undefined);
+          if (notchProgressRef.current < 0.999) {
+            animateNotch(1, side);
+          }
+        }}
         onMouseLeave={() => {
           if (!draggingRef.current) {
             void api.volumeOsdHover(false).catch(() => undefined);
           }
         }}
         onWheel={handleWheel}
-        className={`relative h-full w-full select-none overflow-hidden ${enterClass}`}
+        className="relative h-full w-full select-none overflow-hidden"
       >
         <svg
-          viewBox={horizontal ? "0 0 220 56" : "0 0 56 220"}
+          viewBox={horizontal ? "0 0 220 44" : "0 0 44 220"}
           preserveAspectRatio="none"
           aria-hidden="true"
           className={`pointer-events-none absolute inset-0 h-full w-full ${
             side === "right" ? "scale-x-[-1]" : side === "bottom" ? "scale-y-[-1]" : ""
           }`}
         >
-          <path d={horizontal ? NOTCH_PATH_H : NOTCH_PATH_V} fill="#000000" />
+          <path ref={notchPathRef} d={buildNotchPath(notchProgressRef.current, horizontal)} fill="#000000" />
         </svg>
 
         <div
@@ -231,10 +335,14 @@ export function VolumeOsdWindow() {
           onPointerMove={handleTrackPointerMove}
           onPointerUp={handleTrackPointerUp}
           onPointerCancel={handleTrackPointerUp}
-          className={`absolute cursor-pointer overflow-hidden rounded-[12px] bg-[#323234] touch-none ${
+          style={{
+            transform: notchTrackTransform(notchProgressRef.current, side),
+            opacity: notchProgressRef.current >= 0.25 ? 1 : notchProgressRef.current * 4,
+          }}
+          className={`absolute cursor-pointer overflow-hidden rounded-[10px] bg-[#323234] touch-none will-change-transform ${
             horizontal
-              ? `left-[46px] h-[42px] w-[128px] ${side === "bottom" ? "bottom-[6px]" : "top-[6px]"}`
-              : `top-[46px] h-[128px] w-[42px] ${side === "right" ? "right-[6px]" : "left-[6px]"}`
+              ? `left-[45px] h-[32px] w-[130px] ${side === "bottom" ? "bottom-[5px]" : "top-[5px]"}`
+              : `top-[45px] h-[130px] w-[32px] ${side === "right" ? "right-[5px]" : "left-[5px]"}`
           }`}
         >
           <div
@@ -252,12 +360,12 @@ export function VolumeOsdWindow() {
             title={muteTitle}
             aria-label={muteTitle}
             aria-pressed={state.muted}
-            className={`absolute flex size-7 cursor-pointer items-center justify-center rounded-lg border-0 bg-transparent p-0 transition-colors duration-100 ${
-              horizontal ? "inset-y-0 left-1.5 my-auto" : "inset-x-0 bottom-1.5 mx-auto"
+            className={`absolute flex size-6 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent p-0 transition-colors duration-100 ${
+              horizontal ? "inset-y-0 left-1 my-auto" : "inset-x-0 bottom-1 mx-auto"
             } ${iconColor}`}
           >
             {isMic ? (
-              <MicOsdGlyph muted={state.muted} />
+              <MicOsdGlyph muted={state.muted} className="size-[15px]" />
             ) : (
               <NotchVolumeGlyph volume={state.volume} muted={state.muted} />
             )}
@@ -391,7 +499,7 @@ function VolumeGlyph({ volume, muted }: { volume: number; muted: boolean }) {
 function NotchVolumeGlyph({ volume, muted }: { volume: number; muted: boolean }) {
   if (muted || volume === 0) {
     return (
-      <svg className="size-[19px]" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <svg className="size-[16px]" viewBox="0 0 20 20" fill="none" aria-hidden="true">
         <path
           d="M3.2 7.5H6.2L10.3 4.1C10.75 3.72 11.4 4.04 11.4 4.62V15.38C11.4 15.96 10.75 16.28 10.3 15.9L6.2 12.5H3.2C2.65 12.5 2.2 12.05 2.2 11.5V8.5C2.2 7.95 2.65 7.5 3.2 7.5Z"
           fill="currentColor"
@@ -406,7 +514,7 @@ function NotchVolumeGlyph({ volume, muted }: { volume: number; muted: boolean })
     );
   }
   return (
-    <svg className="size-[19px]" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+    <svg className="size-[16px]" viewBox="0 0 20 20" fill="none" aria-hidden="true">
       <path
         d="M3.2 7.5H6.2L10.3 4.1C10.75 3.72 11.4 4.04 11.4 4.62V15.38C11.4 15.96 10.75 16.28 10.3 15.9L6.2 12.5H3.2C2.65 12.5 2.2 12.05 2.2 11.5V8.5C2.2 7.95 2.65 7.5 3.2 7.5Z"
         fill="currentColor"
@@ -429,9 +537,9 @@ function NotchVolumeGlyph({ volume, muted }: { volume: number; muted: boolean })
   );
 }
 
-function MicOsdGlyph({ muted }: { muted: boolean }) {
+function MicOsdGlyph({ muted, className = "size-[17px]" }: { muted: boolean; className?: string }) {
   return (
-    <svg className="size-[17px]" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg className={className} viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <rect x="6.75" y="2.25" width="4.5" height="8.25" rx="2.25" />
       <path d="M3.75 8.25a5.25 5.25 0 0 0 10.5 0" />
       <path d="M9 13.5v2.25" />

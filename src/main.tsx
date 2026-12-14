@@ -12,7 +12,12 @@ import { VolumeOsdWindow } from "@features/audio";
 import { ScreenshotOverlay } from "@features/capture";
 import { HudOverlayWindow } from "@features/hud";
 import { StartMenuScreen } from "@features/start-menu";
-import { DockFlyoutScreen, DockScreen } from "@features/taskbar";
+import {
+  DockEditorScreen,
+  DockFlyoutScreen,
+  DockModuleScreen,
+  DockScreen,
+} from "@features/taskbar";
 import { desktop } from "@shared/api";
 import { startBatterySampler } from "@shared/lib/battery-forecast";
 import { startUpsSampler } from "@shared/lib/ups-history";
@@ -49,6 +54,25 @@ const dockFlyoutWin =
   !screenshotWin &&
   !startMenuWin &&
   (params.get("dock-flyout") === "1" || dockLabel === "dock-flyout");
+const dockEditorWin =
+  !noticeWin &&
+  !hudWin &&
+  !volumeOsdWin &&
+  !screenshotWin &&
+  !startMenuWin &&
+  !dockFlyoutWin &&
+  (params.get("dock-editor") === "1" || dockLabel === "dock-editor");
+const dockModuleId =
+  !noticeWin &&
+  !hudWin &&
+  !volumeOsdWin &&
+  !screenshotWin &&
+  !startMenuWin &&
+  !dockFlyoutWin &&
+  !dockEditorWin
+    ? (params.get("dock-module") ??
+        (dockLabel.startsWith("dock-mod-") ? dockLabel.slice("dock-mod-".length) : null))
+    : null;
 const dockWin =
   !noticeWin &&
   !hudWin &&
@@ -56,6 +80,8 @@ const dockWin =
   !screenshotWin &&
   !startMenuWin &&
   !dockFlyoutWin &&
+  !dockEditorWin &&
+  !dockModuleId &&
   (params.get("dock") === "1" ||
     dockLabel === "dock" ||
     dockLabel === "dock-tools" ||
@@ -67,6 +93,8 @@ if (
   !browserAudio &&
   !dockWin &&
   !dockFlyoutWin &&
+  !dockEditorWin &&
+  !dockModuleId &&
   !startMenuWin &&
   !screenshotWin &&
   !noticeWin &&
@@ -88,7 +116,8 @@ if (browserAudio || (desktop() && getCurrentWindow().label === "audio")) {
   document.documentElement.classList.add("audio-win");
 }
 if (screenshotWin) document.documentElement.classList.add("screenshot-win");
-if (dockWin) document.documentElement.classList.add("dock-win");
+if (dockWin || dockModuleId) document.documentElement.classList.add("dock-win");
+if (dockEditorWin) document.documentElement.classList.add("hud-win");
 if (dockFlyoutWin) document.documentElement.classList.add("dock-flyout-win");
 if (startMenuWin) document.documentElement.classList.add("start-menu-win");
 if (noticeWin) document.documentElement.classList.add("notice-win");
@@ -109,7 +138,7 @@ if (!sideSurface) {
   startBatterySampler();
   startUpsSampler();
 }
-if (!dockWin && !dockFlyoutWin && !startMenuWin) {
+if (!dockWin && !dockFlyoutWin && !startMenuWin && !dockEditorWin && !dockModuleId) {
   subscribeThemeSync();
 }
 
@@ -128,6 +157,10 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
         <StartMenuScreen />
       ) : dockFlyoutWin ? (
         <DockFlyoutScreen />
+      ) : dockEditorWin ? (
+        <DockEditorScreen />
+      ) : dockModuleId ? (
+        <DockModuleScreen blockId={dockModuleId} />
       ) : dockWin ? (
         <DockScreen />
       ) : (

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { api } from "@shared/api";
+import { useEscapeClose } from "@shared/lib/escape-stack";
 import { notify } from "@shared/notifications";
 import type {
   ActionSpec,
@@ -290,16 +291,7 @@ function MouseDetail({ info }: { info: PeripheralInfo }) {
   };
 
   const showScrollTab = Boolean(caps.smartShift || caps.hiResWheel || caps.thumbWheel || caps.dpi || caps.haptics);
-  useEffect(() => {
-    if (!confirmReset) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setConfirmReset(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmReset]);
+  useEscapeClose(confirmReset, () => setConfirmReset(false));
 
   const activeScrollKind: "wheel" | "thumbWheel" | "dpi" | "haptics" = (() => {
     if (selected.kind === "wheel" && (caps.smartShift || caps.hiResWheel)) return "wheel";

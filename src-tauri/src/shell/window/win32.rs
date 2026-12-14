@@ -18,8 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::geometry::{
-    center_on_cursor, decide_clipboard_place, near_cursor, near_field, place_in_bounds, prefs_size,
-    window_fixed_size, ClipPlace,
+    center_on_cursor, decide_clipboard_place, header_on_cursor, near_cursor, near_field,
+    place_in_bounds, prefs_size, window_fixed_size, ClipPlace, AUDIO_HEADER_OFFSET,
 };
 use crate::core::models::WindowPrefs;
 use crate::core::state::{guard, AppState, CaptureState};
@@ -610,10 +610,14 @@ fn place_near_cursor(window: &WebviewWindow) {
 }
 
 pub(crate) fn place_audio_at_cursor(window: &WebviewWindow) {
-    place_centered_on_cursor(window);
+    place_on_cursor(window, Some(AUDIO_HEADER_OFFSET));
 }
 
 fn place_centered_on_cursor(window: &WebviewWindow) {
+    place_on_cursor(window, None);
+}
+
+fn place_on_cursor(window: &WebviewWindow, header_offset: Option<f64>) {
     let Some(monitor) = monitor_under_cursor(window) else {
         return;
     };
@@ -641,16 +645,29 @@ fn place_centered_on_cursor(window: &WebviewWindow) {
             mon_pos.x as f64 + mon_size.width as f64,
             mon_pos.y as f64 + mon_size.height as f64,
         ));
-    let (x, y) = center_on_cursor(
-        area_left,
-        area_top,
-        area_right,
-        area_bottom,
-        cursor_x,
-        cursor_y,
-        width_px,
-        height_px,
-    );
+    let (x, y) = match header_offset {
+        Some(offset) => header_on_cursor(
+            area_left,
+            area_top,
+            area_right,
+            area_bottom,
+            cursor_x,
+            cursor_y,
+            width_px,
+            height_px,
+            offset * scale,
+        ),
+        None => center_on_cursor(
+            area_left,
+            area_top,
+            area_right,
+            area_bottom,
+            cursor_x,
+            cursor_y,
+            width_px,
+            height_px,
+        ),
+    };
     let _ = window.set_size(LogicalSize::new(width, height));
     set_outer_pos(window, x.round() as i32, y.round() as i32);
 }

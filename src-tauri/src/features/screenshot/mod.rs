@@ -810,6 +810,10 @@ fn try_acquire_overlay(app: &AppHandle) -> bool {
     false
 }
 
+pub fn is_overlay_active() -> bool {
+    OVERLAY_BUSY.load(Ordering::SeqCst)
+}
+
 pub fn start_from_hotkey(app: &AppHandle) {
     if !catalog::enabled(app, "capture") {
         return;

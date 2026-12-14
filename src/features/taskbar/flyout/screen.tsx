@@ -2,10 +2,10 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { listen } from "@tauri-apps/api/event";
 
 import { api, desktop } from "@shared/api";
-import type { DockFlyoutEvent, DockFlyoutKind, DockPrefs } from "@shared/model/types";
+import type { DockFlyoutEvent, DockFlyoutKind, DockPrefs, HwMonSnapshot } from "@shared/model/types";
 import { clampDock, defaultDock } from "../model";
 import { deriveDockThemeVars } from "../themes";
-import { prewarmFlyoutCache, selectTrayIcons, setCachedTray } from "./cache";
+import { ingestCachedSensors, prewarmFlyoutCache, selectTrayIcons, setCachedTray } from "./cache";
 import { AppMenuFlyout } from "./app-menu-flyout";
 import { CalendarFlyout } from "./calendar-flyout";
 import { LangFlyout } from "./lang-flyout";
@@ -121,6 +121,9 @@ export function DockFlyoutScreen() {
     const subPrefs = listen<{ dock: DockPrefs }>("dock-prefs", (event) => {
       if (!stop) setPrefs(clampDock(event.payload.dock));
     });
+    const subHwmon = listen<HwMonSnapshot>("hwmon-tick", (event) => {
+      if (!stop && event.payload) ingestCachedSensors(event.payload);
+    });
     const subFlyout = listen<DockFlyoutEvent>("dock-flyout", (event) => {
       if (stop) return;
       const nextKind = event.payload.kind;
@@ -151,6 +154,7 @@ export function DockFlyoutScreen() {
       clearCloseTimer();
       window.clearInterval(warmTrayId);
       void subPrefs.then((drop) => drop());
+      void subHwmon.then((drop) => drop());
       void subFlyout.then((drop) => drop());
     };
   }, [live]);

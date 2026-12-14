@@ -181,7 +181,7 @@ fn default_clipboard_layout() -> String {
 pub fn normalize_theme(value: &str) -> String {
     match value {
         "midnight" | "ember" | "moss" | "plum" | "chalk" | "liquid-glass" | "apple-widgets"
-        | "windows" | "graphite" => value.to_string(),
+        | "windows" | "amoled" | "graphite" => value.to_string(),
         _ => default_theme(),
     }
 }
@@ -285,7 +285,7 @@ fn default_dock_theme() -> String {
 
 fn normalize_dock_theme(value: &str) -> String {
     match value {
-        "windows" | "windows-light" | "lumen" | "midnight" => value.to_string(),
+        "windows" | "windows-light" | "lumen" | "midnight" | "amoled" => value.to_string(),
         _ => default_dock_theme(),
     }
 }
@@ -368,6 +368,9 @@ pub struct DockPrefs {
     pub minimize_active: bool,
     #[serde(default = "default_true")]
     pub preview: bool,
+    /// Показывать потребление ОЗУ программой в превью при наведении.
+    #[serde(default = "default_true")]
+    pub preview_ram: bool,
     /// Группировать окна одного приложения в одну кнопку (как по умолчанию в Windows).
     #[serde(default = "default_true")]
     pub group_apps: bool,
@@ -397,6 +400,9 @@ pub struct DockPrefs {
     /// Значки относительно панели приложений: right, left, above, below.
     #[serde(default = "default_tools_place")]
     pub tools_place: String,
+    /// Режим панели: floating (плавающая) или notch (привязанная к краю с плавными ушками).
+    #[serde(default = "default_dock_style")]
+    pub style: String,
     pub accent_system: bool,
     pub accent: String,
     #[serde(default = "default_dock_theme")]
@@ -432,6 +438,7 @@ impl Default for DockPrefs {
             ups: true,
             minimize_active: true,
             preview: true,
+            preview_ram: true,
             group_apps: true,
             over_fullscreen: false,
             auto_hide: false,
@@ -443,6 +450,7 @@ impl Default for DockPrefs {
             monitor: default_dock_monitor(),
             apps_edge: default_apps_edge(),
             tools_place: default_tools_place(),
+            style: default_dock_style(),
             accent_system: true,
             accent: default_dock_accent(),
             theme: default_dock_theme(),
@@ -470,6 +478,7 @@ impl DockPrefs {
         }
         self.apps_edge = dock_edge(&self.apps_edge);
         self.tools_place = tools_place(&self.tools_place);
+        self.style = dock_style(&self.style);
         let accent = self.accent.trim();
         self.accent = if is_hex_color(accent) {
             accent.to_ascii_uppercase()
@@ -479,6 +488,30 @@ impl DockPrefs {
         self.theme = normalize_dock_theme(&self.theme);
         self.custom_theme = self.custom_theme.and_then(|c| c.sanitized());
         self
+    }
+
+    pub fn is_notch(&self) -> bool {
+        self.style == "notch"
+    }
+
+    pub fn effective_margin(&self) -> u32 {
+        if self.is_notch() {
+            0
+        } else {
+            self.margin
+        }
+    }
+}
+
+fn default_dock_style() -> String {
+    "floating".into()
+}
+
+fn dock_style(value: &str) -> String {
+    if value == "notch" {
+        "notch".into()
+    } else {
+        default_dock_style()
     }
 }
 
@@ -543,7 +576,9 @@ fn default_start_theme() -> String {
 
 fn normalize_start_theme(value: &str) -> String {
     match value {
-        "glass" | "windows" | "windows-light" | "lumen" | "midnight" => value.to_string(),
+        "glass" | "windows" | "windows-light" | "lumen" | "midnight" | "amoled" => {
+            value.to_string()
+        }
         _ => default_start_theme(),
     }
 }
@@ -1128,6 +1163,9 @@ pub struct WindowPrefs {
     /// Кастомное меню «Пуск».
     #[serde(default)]
     pub start_menu: StartMenuPrefs,
+    /// Единая раскладка блоков тулбара и меню «Пуск».
+    #[serde(default)]
+    pub shell_layout: Option<serde_json::Value>,
     #[serde(default = "default_theme")]
     pub theme: String,
     /// Вид буфера: `grid` или `list`.
@@ -1230,6 +1268,7 @@ impl Default for WindowPrefs {
             win_menu: true,
             dock: DockPrefs::default(),
             start_menu: StartMenuPrefs::default(),
+            shell_layout: None,
             theme: default_theme(),
             clipboard_layout: default_clipboard_layout(),
             clipboard_close_on_paste: true,

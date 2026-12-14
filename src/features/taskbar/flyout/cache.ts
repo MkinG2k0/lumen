@@ -7,7 +7,22 @@ import type {
   DockQuickState,
   DockTray,
   DockWifiNetwork,
+  HwMonSnapshot,
 } from "@shared/model/types";
+import {
+  EMPTY_DOCK_LOAD_HISTORY,
+  appendDockLoadHistory,
+  extractDockLoadSummary,
+  type DockLoadHistory,
+  type DockLoadMetric,
+} from "../sensors-summary";
+
+export type CachedSensorsState = {
+  connected: boolean;
+  metrics: DockLoadMetric[];
+  history: DockLoadHistory;
+  lastTickAt: number;
+};
 
 type FlyoutCacheState = {
   tray: DockTray[] | null;
@@ -17,6 +32,7 @@ type FlyoutCacheState = {
   bt: DockBtDevice[] | null;
   outputs: AudioDevice[] | null;
   notifs: DockNotificationsSnapshot | null;
+  sensors: CachedSensorsState | null;
 };
 
 const cache: FlyoutCacheState = {
@@ -27,6 +43,7 @@ const cache: FlyoutCacheState = {
   bt: null,
   outputs: null,
   notifs: null,
+  sensors: null,
 };
 
 export function selectTrayIcons(icons: DockTray[]): DockTray[] {
@@ -89,6 +106,23 @@ export function setCachedNotifs(next: DockNotificationsSnapshot) {
   cache.notifs = next;
 }
 
+export function getCachedSensors(): CachedSensorsState | null {
+  return cache.sensors;
+}
+
+export function ingestCachedSensors(snap: HwMonSnapshot): CachedSensorsState {
+  const metrics = extractDockLoadSummary(snap);
+  const prevHistory = cache.sensors?.history ?? EMPTY_DOCK_LOAD_HISTORY;
+  const next: CachedSensorsState = {
+    connected: snap.connected,
+    metrics,
+    history: appendDockLoadHistory(prevHistory, metrics),
+    lastTickAt: Date.now(),
+  };
+  cache.sensors = next;
+  return next;
+}
+
 export function resetFlyoutCache() {
   cache.tray = null;
   cache.lang = null;
@@ -97,6 +131,7 @@ export function resetFlyoutCache() {
   cache.bt = null;
   cache.outputs = null;
   cache.notifs = null;
+  cache.sensors = null;
 }
 
 export function prewarmFlyoutCache() {
@@ -116,5 +151,11 @@ export function prewarmFlyoutCache() {
   void api
     .dockNotificationsList()
     .then(setCachedNotifs)
+    .catch(() => undefined);
+  void api
+    .hwmonSnapshot()
+    .then((snap) => {
+      ingestCachedSensors(snap);
+    })
     .catch(() => undefined);
 }

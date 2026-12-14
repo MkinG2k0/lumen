@@ -116,7 +116,8 @@ export default function App() {
   useEffect(() => {
     if (studio || selecting) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (document.querySelector(":popover-open")) return;
       if (featureSettings) {
         setFeatureSettings(null);
         return;

@@ -47,12 +47,16 @@ pub struct StartMenuEvent {
 pub struct StartMenuBoot {
     pub start_menu: StartMenuPrefs,
     pub dock: DockPrefs,
+    pub shell_layout: Option<serde_json::Value>,
     pub user_name: String,
     pub user_avatar: String,
     pub user_avatar_color: String,
     pub open: bool,
     pub phone_enabled: bool,
     pub media_enabled: bool,
+    pub sensors_enabled: bool,
+    pub prayer_enabled: bool,
+    pub ups_enabled: bool,
 }
 
 static OPEN: AtomicBool = AtomicBool::new(false);
@@ -132,8 +136,10 @@ fn emit_state(app: &AppHandle, open: bool, focus_search: bool, close_ms: u32) ->
         focus_search,
         close_ms,
     };
-    if let Some(win) = app.get_webview_window(START_LABEL) {
-        let _ = win.emit("start-menu-open", &payload);
+    for label in [START_LABEL, APPS_LABEL, super::TOOLS_LABEL] {
+        if let Some(win) = app.get_webview_window(label) {
+            let _ = win.emit("start-menu-open", &payload);
+        }
     }
     seq
 }
@@ -339,25 +345,15 @@ fn position_window(app: &AppHandle, focusable: bool) -> bool {
     let Some(win) = app.get_webview_window(START_LABEL) else {
         return false;
     };
-    let (sm_prefs, dock_prefs, taskbar_shown, phone_enabled, media_enabled) = app
+    let full_prefs = app
         .try_state::<AppState>()
-        .map(|state| {
-            let prefs = guard(&state.prefs);
-            (
-                prefs.start_menu.clone(),
-                prefs.dock.clone(),
-                crate::shell::effective_taskbar_shown(&prefs),
-                prefs.features.on("phone"),
-                prefs.features.on("media"),
-            )
-        })
-        .unwrap_or((
-            StartMenuPrefs::default(),
-            DockPrefs::default(),
-            false,
-            false,
-            false,
-        ));
+        .map(|state| guard(&state.prefs).clone())
+        .unwrap_or_default();
+    let sm_prefs = full_prefs.start_menu.clone();
+    let dock_prefs = full_prefs.dock.clone();
+    let taskbar_shown = crate::shell::effective_taskbar_shown(&full_prefs);
+    let phone_enabled = full_prefs.features.on("phone");
+    let media_enabled = full_prefs.features.on("media");
 
     let extra_left = if sm_prefs.show_media && media_enabled {
         MEDIA_SIDEBAR_GAP + MEDIA_SIDEBAR_W
@@ -413,18 +409,89 @@ fn position_window(app: &AppHandle, focusable: bool) -> bool {
         return false;
     };
 
-    let (x, y, w, h) = start_menu_rect(
-        anchor,
-        mon,
-        scale,
-        edge,
-        sm_prefs.width as f64,
-        extra_left,
-        extra_right,
-        sm_prefs.height as f64,
-        sm_prefs.margin as f64,
-        &sm_prefs.align,
-    );
+    let (x, y, w, h) = if let Some(parsed_layout) = super::modules::parse_layout(&full_prefs.shell_layout) {
+        let (card_win_x, card_win_y, card_win_w, card_win_h) = start_menu_rect(
+            anchor,
+            mon,
+            scale,
+            edge,
+            sm_prefs.width as f64,
+            0.0,
+            0.0,
+            sm_prefs.height as f64,
+            sm_prefs.margin as f64,
+            &sm_prefs.align,
+        );
+        let pad = (START_PAD * scale).round() as i32;
+        let sm_logical = super::modules::LogicalRect {
+            x: ((card_win_x + pad) - mon.0) as f64 / scale,
+            y: ((card_win_y + pad) - mon.1) as f64 / scale,
+            w: ((card_win_w - pad * 2).max(1)) as f64 / scale,
+            h: ((card_win_h - pad * 2).max(1)) as f64 / scale,
+        };
+        let mut base = std::collections::HashMap::new();
+        base.insert("start-menu".to_string(), sm_logical);
+        if let Some(a) = anchor_slot {
+            base.insert(
+                "apps".to_string(),
+                super::modules::LogicalRect {
+                    x: (a.rest_x - mon.0) as f64 / scale,
+                    y: (a.rest_y - mon.1) as f64 / scale,
+                    w: a.rest_w as f64 / scale,
+                    h: a.rest_h as f64 / scale,
+                },
+            );
+        }
+        if let Some(t) = placed_get(super::TOOLS_LABEL) {
+            base.insert(
+                "tools".to_string(),
+                super::modules::LogicalRect {
+                    x: (t.rest_x - mon.0) as f64 / scale,
+                    y: (t.rest_y - mon.1) as f64 / scale,
+                    w: t.rest_w as f64 / scale,
+                    h: t.rest_h as f64 / scale,
+                },
+            );
+        }
+        let screen_w = mon.2 as f64 / scale;
+        let screen_h = mon.3 as f64 / scale;
+        let mods = super::modules::resolve_standalone_rects(
+            &parsed_layout,
+            &full_prefs,
+            "start-menu",
+            base,
+            screen_w,
+            screen_h,
+        );
+        let mut min_x = sm_logical.x;
+        let mut min_y = sm_logical.y;
+        let mut max_x = sm_logical.x + sm_logical.w;
+        let mut max_y = sm_logical.y + sm_logical.h;
+        for (_, r) in mods {
+            min_x = min_x.min(r.x);
+            min_y = min_y.min(r.y);
+            max_x = max_x.max(r.x + r.w);
+            max_y = max_y.max(r.y + r.h);
+        }
+        let px_x = mon.0 + ((min_x - START_PAD) * scale).round() as i32;
+        let px_y = mon.1 + ((min_y - START_PAD) * scale).round() as i32;
+        let px_w = (((max_x - min_x) + START_PAD * 2.0) * scale).round().max(1.0) as i32;
+        let px_h = (((max_y - min_y) + START_PAD * 2.0) * scale).round().max(1.0) as i32;
+        (px_x, px_y, px_w, px_h)
+    } else {
+        start_menu_rect(
+            anchor,
+            mon,
+            scale,
+            edge,
+            sm_prefs.width as f64,
+            extra_left,
+            extra_right,
+            sm_prefs.height as f64,
+            sm_prefs.margin as f64,
+            &sm_prefs.align,
+        )
+    };
 
     let _ = win.set_background_color(Some(Color(0, 0, 0, 0)));
     let _ = win.set_size(PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
@@ -585,6 +652,9 @@ pub(crate) fn warmup(app: AppHandle) {
 }
 
 pub(crate) fn open_with_options(app: &AppHandle, focus_search: bool) -> bool {
+    if super::editor::is_open() || crate::features::screenshot::is_overlay_active() {
+        return false;
+    }
     super::flyout::close(app);
     super::preview_win::hide_now();
 
@@ -634,7 +704,12 @@ pub(crate) fn open_with_options(app: &AppHandle, focus_search: bool) -> bool {
                 &super::DockLive {
                     taskbar_shown: crate::shell::effective_taskbar_shown(&prefs),
                     dock: prefs.dock.clone(),
+                    shell_layout: prefs.shell_layout.clone(),
                     sensors_enabled: prefs.features.on("sensors"),
+                    phone_enabled: prefs.features.on("phone"),
+                    media_enabled: prefs.features.on("media"),
+                    prayer_enabled: prefs.features.on("prayer"),
+                    ups_enabled: prefs.features.on("ups"),
                 },
             );
         }
@@ -679,6 +754,9 @@ pub(crate) fn open_with_options(app: &AppHandle, focus_search: bool) -> bool {
 }
 
 pub(crate) fn toggle(app: &AppHandle) -> bool {
+    if super::editor::is_open() {
+        return false;
+    }
     if is_open() {
         close(app);
         return false;
@@ -711,7 +789,12 @@ pub(crate) fn sync_prefs(app: &AppHandle, prefs: &WindowPrefs) {
             &super::DockLive {
                 taskbar_shown: crate::shell::effective_taskbar_shown(prefs),
                 dock: prefs.dock.clone(),
+                shell_layout: prefs.shell_layout.clone(),
                 sensors_enabled: prefs.features.on("sensors"),
+                phone_enabled: prefs.features.on("phone"),
+                media_enabled: prefs.features.on("media"),
+                prayer_enabled: prefs.features.on("prayer"),
+                ups_enabled: prefs.features.on("ups"),
             },
         );
     }
@@ -726,12 +809,16 @@ pub fn start_menu_boot(state: State<'_, AppState>) -> StartMenuBoot {
     StartMenuBoot {
         start_menu: prefs.start_menu.clone(),
         dock: prefs.dock.clone(),
+        shell_layout: prefs.shell_layout.clone(),
         user_name: start_menu_catalog::current_user_name(),
         user_avatar: start_menu_catalog::current_user_avatar(),
         user_avatar_color: start_menu_catalog::current_user_avatar_color(),
         open: is_open(),
         phone_enabled: prefs.features.on("phone"),
         media_enabled: prefs.features.on("media"),
+        sensors_enabled: prefs.features.on("sensors"),
+        prayer_enabled: prefs.features.on("prayer"),
+        ups_enabled: prefs.features.on("ups"),
     }
 }
 

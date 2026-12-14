@@ -61,7 +61,7 @@ html.dock-flyout-win :focus-visible {
   overflow: hidden;
   border-radius: 10px;
   border: 1px solid var(--dock-border, rgba(255, 255, 255, 0.1));
-  background: var(--dock-flyout-bg, rgba(34, 34, 34, 0.96));
+  background: var(--shell-bg, var(--dock-flyout-bg, rgba(32, 32, 32, 0.92)));
   box-shadow: none;
   color: var(--dock-ink, #f3f3f3);
   transition: border-color 120ms ease;

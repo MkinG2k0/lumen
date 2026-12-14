@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 
+import { useEscapeClose } from "@shared/lib/escape-stack";
 import type { HwNode, HwSensor } from "@shared/model/types";
 import {
   createSeedBlocksFromSimple,
@@ -30,6 +31,14 @@ export function ProfileEditorModal({
   );
   const [pickingBlockId, setPickingBlockId] = useState<string | null>(null);
   const [sensorSearch, setSensorSearch] = useState("");
+
+  useEscapeClose(true, () => {
+    if (pickingBlockId !== null) {
+      setPickingBlockId(null);
+      return;
+    }
+    onClose();
+  });
 
   const sensorById = useMemo(() => {
     const map = new Map<string, HwSensor>();

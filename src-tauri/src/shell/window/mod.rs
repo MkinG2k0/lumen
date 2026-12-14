@@ -1,3 +1,4 @@
+pub mod clipboard_nav;
 pub mod commands;
 pub mod config_bundle;
 pub mod geometry;

@@ -7,7 +7,7 @@ use tauri::{
     AppHandle, Emitter, Manager, WebviewWindow,
 };
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, ShowWindow, SW_HIDE};
 
 use super::geometry::{dismiss_armed, OpenPlace};
@@ -26,8 +26,16 @@ use crate::features::clipboard::paste::{input_anchor, remember_paste_target};
 static MAIN_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
 static CLIP_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
 static CLIP_WATCH: AtomicU64 = AtomicU64::new(0);
+static CLIP_LAST_OPEN_MS: AtomicU64 = AtomicU64::new(0);
 static AUDIO_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
 static AUDIO_WATCH: AtomicU64 = AtomicU64::new(0);
+
+const CLIP_TOGGLE_DEBOUNCE_MS: u64 = 250;
+const POPUP_DISMISS_GRACE: Duration = Duration::from_millis(220);
+
+fn should_ignore_clip_close(now_ms: u64, opened_ms: u64) -> bool {
+    opened_ms > 0 && now_ms.saturating_sub(opened_ms) < CLIP_TOGGLE_DEBOUNCE_MS
+}
 
 pub(crate) fn arm_dismiss(state: &AppState) {
     let prefs = guard(&state.prefs).clone();
@@ -155,6 +163,8 @@ pub(crate) fn hide_popup_window(app: &AppHandle, label: &str) {
 }
 
 pub fn hide_clipboard(app: &AppHandle) {
+    CLIP_LAST_OPEN_MS.store(0, Ordering::SeqCst);
+    super::clipboard_nav::stop();
     hide_popup_window(app, "clipboard");
 }
 
@@ -173,19 +183,36 @@ fn watch_popup_dismiss(
     if hwnd_raw == 0 {
         return;
     }
+    let opened_at = Instant::now();
     std::thread::spawn(move || {
         let hwnd = HWND(hwnd_raw as *mut _);
         let mut was_down = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
+        let mut was_esc = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } < 0;
         while counter.load(Ordering::SeqCst) == gen {
             std::thread::sleep(Duration::from_millis(30));
             if !unsafe { IsWindowVisible(hwnd).as_bool() } {
                 return;
             }
+            let esc = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } < 0;
+            if opened_at.elapsed() >= POPUP_DISMISS_GRACE
+                && esc
+                && !was_esc
+                && !crate::shell::start_guard::is_suppressing_escape()
+            {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || hide(&handle));
+                return;
+            }
+            was_esc = esc;
             let Some(window) = app.get_webview_window(label) else {
                 return;
             };
             let down = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
-            if down && !was_down && !cursor_in_clip(&window) {
+            if opened_at.elapsed() >= POPUP_DISMISS_GRACE
+                && down
+                && !was_down
+                && !cursor_in_clip(&window)
+            {
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || hide(&handle));
                 return;
@@ -195,7 +222,7 @@ fn watch_popup_dismiss(
     });
 }
 
-/// Alt+V: компактное окно буфера (как Win+V). В main буфер — через open(..., "clipboard").
+/// Alt+V / Win+V: компактное окно буфера. В main буфер — через open(..., "clipboard").
 pub fn open_clipboard(app: &AppHandle) {
     if clipboard_blocked(app, "clipboard") {
         open(app, "home");
@@ -205,22 +232,34 @@ pub fn open_clipboard(app: &AppHandle) {
     let anchor = input_anchor();
     if let Some(state) = app.try_state::<AppState>() {
         // Не трогаем open_mode main — попап живёт отдельно.
-        *guard(&state.blur_after) = Instant::now() + Duration::from_millis(280);
+        *guard(&state.blur_after) = Instant::now() + Duration::from_millis(500);
     }
     let Some(window) = app.get_webview_window("clipboard") else {
         return;
     };
+    CLIP_LAST_OPEN_MS.store(crate::shell::winkey::monotonic_ms(), Ordering::SeqCst);
     place_clipboard(&window, anchor.as_ref());
     show_clip_window(&window);
     place_clipboard(&window, anchor.as_ref());
     watch_popup_dismiss(app.clone(), "clipboard", &CLIP_WATCH, hide_clipboard);
+    super::clipboard_nav::start(app.clone());
     defer_boot_place(window.clone(), &CLIP_PLACE_BOOT, anchor);
     let _ = app.emit("clipboard-open", ());
 }
 
 pub fn toggle_clipboard(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("clipboard") {
-        if window.is_visible().unwrap_or(false) {
+        let visible = window
+            .hwnd()
+            .ok()
+            .map(|h| unsafe { IsWindowVisible(HWND(h.0)).as_bool() })
+            .unwrap_or_else(|| window.is_visible().unwrap_or(false));
+        if visible {
+            let now = crate::shell::winkey::monotonic_ms();
+            let opened = CLIP_LAST_OPEN_MS.load(Ordering::SeqCst);
+            if should_ignore_clip_close(now, opened) {
+                return;
+            }
             hide_clipboard(app);
             return;
         }
@@ -296,7 +335,7 @@ pub fn open(app: &AppHandle, mode: &str) {
     debug::note("info", format!("open {mode}"));
     if let Some(state) = app.try_state::<AppState>() {
         *guard(&state.open_mode) = mode.to_string();
-        *guard(&state.blur_after) = Instant::now() + Duration::from_millis(280);
+        *guard(&state.blur_after) = Instant::now() + Duration::from_millis(500);
         arm_dismiss(&state);
     }
     let Some(window) = app.get_webview_window("main") else {
@@ -474,4 +513,17 @@ pub fn reload_focused(app: &AppHandle) {
 pub(crate) fn reload_labeled(label: &str, window: &WebviewWindow) -> Result<(), String> {
     debug::note("info", format!("reload {label}"));
     window.reload().map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{should_ignore_clip_close, CLIP_TOGGLE_DEBOUNCE_MS};
+
+    #[test]
+    fn clip_toggle_debounce_blocks_immediate_close_after_open() {
+        assert!(!should_ignore_clip_close(1_000, 0));
+        assert!(should_ignore_clip_close(1_050, 1_000));
+        assert!(should_ignore_clip_close(1_000 + CLIP_TOGGLE_DEBOUNCE_MS - 1, 1_000));
+        assert!(!should_ignore_clip_close(1_000 + CLIP_TOGGLE_DEBOUNCE_MS, 1_000));
+    }
 }

@@ -5,6 +5,7 @@ import type {
   DockLive,
   DockPrefs,
   DockSnapshot,
+  DockStyle,
   DockThemeColors,
   DockTray,
   ToolsPlace,
@@ -18,6 +19,7 @@ export type {
   DockLive,
   DockPrefs,
   DockSnapshot,
+  DockStyle,
   DockThemeColors,
   DockTray,
   ToolsPlace,
@@ -49,6 +51,7 @@ export function defaultDock(): DockPrefs {
     ups: true,
     minimizeActive: true,
     preview: true,
+    previewRam: true,
     groupApps: true,
     overFullscreen: false,
     autoHide: false,
@@ -60,6 +63,7 @@ export function defaultDock(): DockPrefs {
     monitor: "primary",
     appsEdge: "bottom",
     toolsPlace: "right",
+    style: "floating",
     accentSystem: true,
     accent: "#EABB39",
     theme: "windows",
@@ -79,6 +83,10 @@ export function clampToolsPlace(value: string | undefined): ToolsPlace {
   return value === "left" || value === "above" || value === "below" ? value : "right";
 }
 
+export function clampDockStyle(value: string | undefined): DockStyle {
+  return value === "notch" ? "notch" : "floating";
+}
+
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
 }
@@ -96,6 +104,7 @@ export function clampDock(value: Partial<DockPrefs>): DockPrefs {
   next.sensors = Boolean(next.sensors);
   next.ups = next.ups !== false;
   next.preview = Boolean(next.preview);
+  next.previewRam = next.previewRam !== false;
   next.groupApps = Boolean(next.groupApps);
   next.showMs = clamp(Math.round(Number.isFinite(next.showMs) ? next.showMs : 200), 0, 10000);
   next.hideMs = clamp(Math.round(Number.isFinite(next.hideMs) ? next.hideMs : 200), 0, 10000);
@@ -106,6 +115,7 @@ export function clampDock(value: Partial<DockPrefs>): DockPrefs {
   next.search = Boolean(next.search);
   next.appsEdge = clampEdge(next.appsEdge);
   next.toolsPlace = clampToolsPlace(next.toolsPlace);
+  next.style = clampDockStyle(next.style);
   next.accent = /^#[0-9a-fA-F]{6}$/.test(next.accent) ? next.accent : "#EABB39";
   next.theme = isDockThemeId(next.theme) ? next.theme : "windows";
   next.customTheme = sanitizeDockThemeColors(next.customTheme);

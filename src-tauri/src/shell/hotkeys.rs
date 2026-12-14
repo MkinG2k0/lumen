@@ -228,8 +228,7 @@ pub fn parse_hook_chord(normalized: &str, action: &str) -> Option<winkey::ChordB
     }
     let vk = vk?;
     let is_printscreen = vk == 0x2C;
-    let is_zone_win = action.starts_with("zones.") && has_super;
-    if !is_printscreen && !is_zone_win {
+    if !is_printscreen && !has_super {
         return None;
     }
     Some(winkey::ChordBinding {
@@ -423,7 +422,10 @@ pub fn dispatch(app: &AppHandle, action: &str) {
         .map(|state| guard(&state.prefs).features.clone())
         .unwrap_or_default();
     if let Some(mode) = gated_mode(action, &features) {
-        window::open(app, &mode);
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            window::open(&handle, &mode);
+        });
         return;
     }
     if let Some(feature) = action_feature(action) {
@@ -432,7 +434,12 @@ pub fn dispatch(app: &AppHandle, action: &str) {
         }
     }
     match action {
-        "panel.toggle" => window::toggle(app),
+        "panel.toggle" => {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                window::toggle(&handle);
+            });
+        }
         "startMenu.toggle" => {
             if features.on("taskbar") {
                 let handle = app.clone();
@@ -443,12 +450,18 @@ pub fn dispatch(app: &AppHandle, action: &str) {
         }
         "clipboard.open" => {
             if features.on("clipboard") {
-                window::toggle_clipboard(app);
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    window::toggle_clipboard(&handle);
+                });
             }
         }
         "audio.open" => {
             if features.on("audio") {
-                window::toggle_audio(app);
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    window::toggle_audio(&handle);
+                });
             }
         }
         "audio.mic_mute" => {
@@ -707,6 +720,18 @@ mod tests {
         assert_eq!(binding.action, "capture.region");
         assert!(parse_win_chord("printscreen", "capture.region").is_none());
         assert!(parse_hook_chord("ctrl+shift+4", "capture.region").is_none());
+    }
+
+    #[test]
+    fn win_v_clipboard_routes_to_hook_binding() {
+        assert_eq!(normalize("Win+V"), "super+v");
+        let binding = parse_hook_chord("super+v", "clipboard.open").expect("win+v hook");
+        assert!(binding.win);
+        assert!(!binding.ctrl && !binding.alt && !binding.shift);
+        assert_eq!(binding.vk, 0x56);
+        assert_eq!(binding.action, "clipboard.open");
+        assert_eq!(parse_win_chord("super+v", "clipboard.open"), Some(binding));
+        assert!(parse_hook_chord("alt+v", "clipboard.open").is_none());
     }
 
     #[test]

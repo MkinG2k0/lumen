@@ -18,7 +18,7 @@ export type ExtensionSettingsMap = Record<string, Record<string, unknown>>;
 export type DockEdge = "bottom" | "top" | "left" | "right";
 export type ToolsPlace = "right" | "left" | "above" | "below";
 
-export type DockThemeId = "windows" | "windows-light" | "lumen" | "midnight";
+export type DockThemeId = "windows" | "windows-light" | "lumen" | "midnight" | "amoled";
 
 export type DockThemeColors = {
   bg: string;
@@ -29,7 +29,7 @@ export type DockThemeColors = {
 
 export type StartMenuAlign = "center" | "start";
 export type StartMenuAllView = "categories" | "grid" | "list";
-export type StartMenuThemeId = "glass" | "windows" | "windows-light" | "lumen" | "midnight";
+export type StartMenuThemeId = "glass" | "windows" | "windows-light" | "lumen" | "midnight" | "amoled";
 
 export type StartMenuPrefs = {
   width: number;
@@ -62,12 +62,16 @@ export type StartMenuPrefs = {
 export type StartMenuBoot = {
   startMenu: StartMenuPrefs;
   dock: DockPrefs;
+  shellLayout?: ShellLayout | null;
   userName: string;
   userAvatar: string;
   userAvatarColor: string;
   open: boolean;
   phoneEnabled?: boolean;
   mediaEnabled?: boolean;
+  sensorsEnabled?: boolean;
+  prayerEnabled?: boolean;
+  upsEnabled?: boolean;
 };
 
 export type StartMenuEvent = {
@@ -131,6 +135,8 @@ export type StartMenuQuickAction =
   | "shutdown"
   | "restart";
 
+export type DockStyle = "floating" | "notch";
+
 export type DockPrefs = {
   enabled: boolean;
   height: number;
@@ -156,6 +162,7 @@ export type DockPrefs = {
   ups: boolean;
   minimizeActive: boolean;
   preview: boolean;
+  previewRam: boolean;
   groupApps: boolean;
   overFullscreen: boolean;
   autoHide: boolean;
@@ -167,6 +174,7 @@ export type DockPrefs = {
   monitor: "primary" | "cursor";
   appsEdge: DockEdge;
   toolsPlace: ToolsPlace;
+  style: DockStyle;
   accentSystem: boolean;
   accent: string;
   theme: string;
@@ -212,7 +220,127 @@ export type DockSnapshot = {
 export type DockLive = {
   taskbarShown: boolean;
   dock: DockPrefs;
+  shellLayout?: ShellLayout | null;
   sensorsEnabled?: boolean;
+  phoneEnabled?: boolean;
+  mediaEnabled?: boolean;
+  prayerEnabled?: boolean;
+  upsEnabled?: boolean;
+};
+
+export type ShellBlockKind =
+  | "start-btn"
+  | "search-btn"
+  | "apps"
+  | "tray"
+  | "lang"
+  | "mic"
+  | "quick"
+  | "clock"
+  | "sensors"
+  | "prayer"
+  | "ups"
+  | "phone"
+  | "media";
+
+export type ShellVisibility = "toolbar" | "start-menu";
+export type ShellInlineContainer = "apps" | "tools";
+export type ShellSide = "left" | "right" | "top" | "bottom";
+export type ShellSideAlign = "start" | "center" | "end";
+
+export type ShellScreenAnchor = {
+  target: "screen";
+  edge: ShellSide | "free";
+  x: number;
+  y: number;
+};
+
+export type ShellRelativeAnchor = {
+  target: string;
+  side: ShellSide;
+  align: ShellSideAlign;
+  gap: number;
+  offset: number;
+};
+
+export type ShellAnchor = ShellScreenAnchor | ShellRelativeAnchor;
+
+export function isScreenAnchor(anchor: ShellAnchor): anchor is ShellScreenAnchor {
+  return anchor.target === "screen" && "edge" in anchor;
+}
+
+export type ShellBlockPlacement =
+  | {
+      mode: "inline";
+      container: ShellInlineContainer;
+      order: number;
+    }
+  | {
+      mode: "standalone";
+      anchor: ShellAnchor;
+      width: number;
+      height: number;
+      autoSize: boolean;
+    };
+
+export type ShellLoadMetricId = "cpu" | "ram" | "disk" | "net" | "gpu";
+
+export type ShellBlockSettings = {
+  // sensors
+  metrics?: ShellLoadMetricId[];
+  showSparklines?: boolean;
+  showSubline?: boolean;
+  compact?: boolean;
+  cardLayout?: "columns" | "rows";
+  // prayer
+  showIcon?: boolean;
+  showName?: boolean;
+  showRemaining?: boolean;
+  // ups
+  showPercent?: boolean;
+  showLoad?: boolean;
+  // phone
+  showActions?: boolean;
+  showMedia?: boolean;
+  // media
+  showCover?: boolean;
+  showProgress?: boolean;
+  showVolume?: boolean;
+  // clock
+  hour24?: boolean;
+  seconds?: boolean;
+  date?: boolean;
+  // quick
+  showNetwork?: boolean;
+  // tray
+  showHiddenInline?: boolean;
+  // notch visual merge with nearest dock panel
+  mergeNotch?: boolean;
+};
+
+export type ShellBlock = {
+  id: string;
+  kind: ShellBlockKind;
+  enabled: boolean;
+  whenVisible: ShellVisibility;
+  placement: ShellBlockPlacement;
+  settings: ShellBlockSettings;
+};
+
+export type ShellLayout = {
+  version: 1;
+  blocks: ShellBlock[];
+};
+
+export type ShellEditorBoot = {
+  dock: DockPrefs;
+  startMenu: StartMenuPrefs;
+  shellLayout: ShellLayout;
+  prayer: PrayerPrefs;
+  monitorWidth: number;
+  monitorHeight: number;
+  monitorScale: number;
+  features: Partial<Record<FeatureId, boolean>>;
 };
 
 export type DockFlyoutKind =
@@ -621,6 +749,7 @@ export const UI_THEMES = [
   { id: "liquid-glass", label: "Liquid Glass", hint: "стекло Apple" },
   { id: "apple-widgets", label: "Apple Widgets", hint: "виджеты OLED" },
   { id: "windows", label: "Windows 11", hint: "Fluent тёмная" },
+  { id: "amoled", label: "AMOLED", hint: "чистый чёрный" },
 ] as const;
 
 export type UiTheme = (typeof UI_THEMES)[number]["id"];
@@ -976,6 +1105,8 @@ export type WindowPrefs = {
   dock?: DockPrefs;
   /** Кастомное меню «Пуск». */
   startMenu?: StartMenuPrefs;
+  /** Единая раскладка блоков тулбара и меню «Пуск». */
+  shellLayout?: ShellLayout | null;
   theme?: string;
   clipboardLayout?: string;
   /** Попап буфера прячется после вставки. Нет поля = вкл. */

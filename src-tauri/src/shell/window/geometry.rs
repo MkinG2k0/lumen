@@ -18,6 +18,8 @@ pub(crate) const CLIP_MAX_W: f64 = 960.0;
 pub(crate) const CLIP_MAX_H: f64 = 900.0;
 pub(crate) const AUDIO_W: f64 = 380.0;
 pub(crate) const AUDIO_H: f64 = 480.0;
+/// Вертикальный центр шапки аудио-попапа (pt-2.5 + 26px/2 ≈ 23px).
+pub(crate) const AUDIO_HEADER_OFFSET: f64 = 23.0;
 pub(crate) const INPUT_GAP: f64 = 10.0;
 
 pub fn clamp_size(width: f64, height: f64) -> (f64, f64) {
@@ -201,6 +203,32 @@ pub fn center_on_cursor(
     )
 }
 
+/// Заголовок окна на курсоре (по горизонтали — по центру, по вертикали — смещение `header_offset`).
+/// Если курсор у нижнего/бокового края экрана, окно сдвигается внутрь рабочей области целиком.
+#[allow(clippy::too_many_arguments)]
+pub fn header_on_cursor(
+    area_left: f64,
+    area_top: f64,
+    area_right: f64,
+    area_bottom: f64,
+    cursor_x: f64,
+    cursor_y: f64,
+    width: f64,
+    height: f64,
+    header_offset: f64,
+) -> (f64, f64) {
+    clamp_in_monitor(
+        area_left,
+        area_top,
+        area_right - area_left,
+        area_bottom - area_top,
+        cursor_x - width / 2.0,
+        cursor_y - header_offset,
+        width,
+        height,
+    )
+}
+
 /// Окно у курсора, если поле не выбрано. Не влезло справа или снизу — в другую сторону.
 #[allow(clippy::too_many_arguments)]
 pub fn near_cursor(
@@ -252,9 +280,9 @@ pub fn window_fixed_size(window: &WebviewWindow) -> (f64, f64) {
 mod tests {
     use super::{
         center_on_cursor, clamp_in_monitor, clamp_size, decide_clipboard_place,
-        decide_open_place, dismiss_armed, near_cursor, near_field, place_in_bounds, prefs_size,
-        ClipPlace, OpenPlace, CLIP_H, CLIP_W, DEFAULT_H, DEFAULT_W, INPUT_GAP, MAX_H, MAX_W,
-        MIN_H, MIN_W,
+        decide_open_place, dismiss_armed, header_on_cursor, near_cursor, near_field,
+        place_in_bounds, prefs_size, ClipPlace, OpenPlace, AUDIO_HEADER_OFFSET, CLIP_H, CLIP_W,
+        DEFAULT_H, DEFAULT_W, INPUT_GAP, MAX_H, MAX_W, MIN_H, MIN_W,
     };
     use crate::core::models::WindowPrefs;
 
@@ -354,6 +382,54 @@ mod tests {
         let (x, y) = center_on_cursor(1920.0, -200.0, 3840.0, 880.0, 1930.0, -180.0, 380.0, 480.0);
         assert!((x - 1920.0).abs() < 0.01);
         assert!((y + 200.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn header_on_cursor_places_title_under_cursor_and_clamps_bottom() {
+        // Обычная позиция: курсор на заголовке (y = cursor_y - AUDIO_HEADER_OFFSET).
+        let (x, y) = header_on_cursor(
+            0.0,
+            0.0,
+            1920.0,
+            1040.0,
+            960.0,
+            300.0,
+            380.0,
+            480.0,
+            AUDIO_HEADER_OFFSET,
+        );
+        assert!((x - 770.0).abs() < 0.01);
+        assert!((y - (300.0 - AUDIO_HEADER_OFFSET)).abs() < 0.01);
+
+        // Курсор в нижней части экрана: окно полностью остаётся в пределах рабочей области.
+        let (x, y) = header_on_cursor(
+            0.0,
+            0.0,
+            1920.0,
+            1040.0,
+            960.0,
+            980.0,
+            380.0,
+            480.0,
+            AUDIO_HEADER_OFFSET,
+        );
+        assert!((x - 770.0).abs() < 0.01);
+        assert!((y - (1040.0 - 480.0)).abs() < 0.01);
+
+        // Курсор у самого верхнего левого края: не вылезает в минус.
+        let (x, y) = header_on_cursor(
+            0.0,
+            0.0,
+            1920.0,
+            1040.0,
+            10.0,
+            8.0,
+            380.0,
+            480.0,
+            AUDIO_HEADER_OFFSET,
+        );
+        assert!((x - 0.0).abs() < 0.01);
+        assert!((y - 0.0).abs() < 0.01);
     }
 
     #[test]

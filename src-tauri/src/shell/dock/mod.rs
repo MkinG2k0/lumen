@@ -4,10 +4,12 @@
 //! Календарь, сеть и звук здесь только значки: выезжающие панели не делаем.
 
 pub mod commands;
+pub mod editor;
 pub mod flyout;
 pub mod icons;
 pub mod lang;
 pub mod layout;
+pub mod modules;
 pub mod notifications;
 pub mod pins;
 pub mod preview_win;
@@ -108,7 +110,12 @@ pub struct DockSnapshot {
 pub struct DockLive {
     pub(crate) taskbar_shown: bool,
     pub(crate) dock: DockPrefs,
+    pub(crate) shell_layout: Option<serde_json::Value>,
     pub(crate) sensors_enabled: bool,
+    pub(crate) phone_enabled: bool,
+    pub(crate) media_enabled: bool,
+    pub(crate) prayer_enabled: bool,
+    pub(crate) ups_enabled: bool,
 }
 
 pub(crate) static ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -247,7 +254,7 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
         REVEALED.store(false, Ordering::SeqCst);
     }
     let taskbar_shown = crate::shell::effective_taskbar_shown(prefs);
-    let show = dock_visible(taskbar_shown, prefs.dock.enabled);
+    let show = dock_visible(taskbar_shown, prefs.dock.enabled) && !editor::is_open();
     let fresh = show && !SHOWN.swap(true, Ordering::SeqCst);
     if !show && SHOWN.swap(false, Ordering::SeqCst) {
         EPOCH.fetch_add(1, Ordering::SeqCst);
@@ -264,7 +271,9 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
         tray::stop();
         flyout::close_immediate(app);
     }
-    let show_sensors = show && prefs.dock.sensors && prefs.features.on("sensors");
+    let has_shell_layout = prefs.shell_layout.is_some();
+    let show_sensors =
+        !has_shell_layout && show && prefs.dock.sensors && prefs.features.on("sensors");
     for label in [APPS_LABEL, TOOLS_LABEL] {
         let Some(window) = app.get_webview_window(label) else {
             continue;
@@ -291,6 +300,7 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
             let _ = window.hide();
         }
     }
+    modules::sync_toolbar_modules(app, prefs, show);
     if !prefs.dock.auto_hide {
         reveal_overlay::hide();
     }
@@ -305,11 +315,21 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
     let live = DockLive {
         taskbar_shown,
         dock: prefs.dock.clone(),
+        shell_layout: prefs.shell_layout.clone(),
         sensors_enabled: prefs.features.on("sensors"),
+        phone_enabled: prefs.features.on("phone"),
+        media_enabled: prefs.features.on("media"),
+        prayer_enabled: prefs.features.on("prayer"),
+        ups_enabled: prefs.features.on("ups"),
     };
     let _ = app.emit("dock-prefs", &live);
     for label in [APPS_LABEL, TOOLS_LABEL, SENSORS_LABEL, FLYOUT_LABEL, START_LABEL] {
         if let Some(dock) = app.get_webview_window(label) {
+            let _ = dock.emit("dock-prefs", &live);
+        }
+    }
+    for mod_label in modules::all_active_module_labels() {
+        if let Some(dock) = app.get_webview_window(&mod_label) {
             let _ = dock.emit("dock-prefs", &live);
         }
     }

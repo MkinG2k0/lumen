@@ -6,7 +6,7 @@
 //! и показывает интерактивное окно `volume-osd` внизу по центру основного монитора.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -23,10 +23,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetWindowPos,
+    CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowPos,
     SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, HWND_TOPMOST,
-    KBDLLHOOKSTRUCT, LLKHF_UP, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WH_KEYBOARD_LL,
-    WM_APPCOMMAND, WM_HOTKEY, WM_KEYUP, WM_QUIT, WM_SYSKEYUP,
+    KBDLLHOOKSTRUCT, LLKHF_UP, MSG, PM_NOREMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    WH_KEYBOARD_LL, WM_APPCOMMAND, WM_HOTKEY, WM_KEYUP, WM_QUIT, WM_SYSKEYUP,
 };
 
 use super::{wasapi, with_audio};
@@ -36,9 +36,10 @@ use crate::shell::window::{hide_popup_window, place_overlay, show_overlay_window
 
 pub const VOLUME_OSD_WINDOW_LABEL: &str = "volume-osd";
 pub const VOLUME_OSD_EVENT: &str = "volume-osd-show";
+pub const VOLUME_OSD_HIDE_EVENT: &str = "volume-osd-hide";
 pub const VOLUME_OSD_W: f64 = 256.0;
 pub const VOLUME_OSD_H: f64 = 56.0;
-pub const NOTCH_OSD_W: f64 = 56.0;
+pub const NOTCH_OSD_W: f64 = 44.0;
 pub const NOTCH_OSD_H: f64 = 220.0;
 
 const VOLUME_STEP: i8 = 2;
@@ -81,6 +82,7 @@ static OSD_HOVERED: AtomicBool = AtomicBool::new(false);
 static MAIN_SUBCLASSED: AtomicBool = AtomicBool::new(false);
 static LIFECYCLE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static ACTION_TX: OnceLock<Mutex<Option<Sender<VolumeAction>>>> = OnceLock::new();
+static HOOK_DONE: OnceLock<Mutex<Option<Receiver<()>>>> = OnceLock::new();
 static LAST_LAYOUT: OnceLock<Mutex<Option<(String, String)>>> = OnceLock::new();
 
 fn last_layout() -> &'static Mutex<Option<(String, String)>> {
@@ -119,6 +121,40 @@ fn action_slot() -> &'static Mutex<Option<Sender<VolumeAction>>> {
     ACTION_TX.get_or_init(|| Mutex::new(None))
 }
 
+fn hook_done_slot() -> &'static Mutex<Option<Receiver<()>>> {
+    HOOK_DONE.get_or_init(|| Mutex::new(None))
+}
+
+fn stop_hook_and_worker() {
+    let tid = HOOK_TID.swap(0, Ordering::SeqCst);
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
+    let done_rx = hook_done_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(rx) = done_rx {
+        let _ = rx.recv_timeout(Duration::from_millis(300));
+    }
+    if let Ok(mut slot) = action_slot().lock() {
+        *slot = None;
+    }
+}
+
+pub fn restore_on_exit() {
+    let _guard = lifecycle_lock().lock().unwrap_or_else(|e| e.into_inner());
+    ENABLED.store(false, Ordering::SeqCst);
+    stop_hook_and_worker();
+}
+
+pub fn shutdown(app: &AppHandle) {
+    restore_on_exit();
+    hide_immediate(app);
+}
+
 pub fn is_enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
@@ -153,15 +189,7 @@ pub fn set_enabled(app: &AppHandle, enabled: bool) {
             start_hook_and_worker(app.clone());
         }
     } else {
-        let tid = HOOK_TID.swap(0, Ordering::SeqCst);
-        if tid != 0 {
-            unsafe {
-                let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
-            }
-        }
-        if let Ok(mut slot) = action_slot().lock() {
-            *slot = None;
-        }
+        stop_hook_and_worker();
         hide_immediate(app);
     }
 }
@@ -248,11 +276,21 @@ fn start_hook_and_worker(app: AppHandle) {
         }
     });
 
+    let (ready_tx, ready_rx) = mpsc::channel::<u32>();
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    if let Ok(mut slot) = hook_done_slot().lock() {
+        *slot = Some(done_rx);
+    }
+
     std::thread::spawn(move || {
+        let _done_signal = done_tx;
         unsafe {
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+            let mut msg = MSG::default();
+            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
             let tid = GetCurrentThreadId();
             HOOK_TID.store(tid, Ordering::SeqCst);
+            let _ = ready_tx.send(tid);
 
             let hmod = GetModuleHandleW(None).ok().map(Into::into);
             let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), hmod, 0).ok();
@@ -285,7 +323,6 @@ fn start_hook_and_worker(app: AppHandle) {
                 return;
             }
 
-            let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                 if msg.message == WM_HOTKEY && ENABLED.load(Ordering::Relaxed) {
                     match msg.wParam.0 as i32 {
@@ -317,6 +354,8 @@ fn start_hook_and_worker(app: AppHandle) {
                 .ok();
         }
     });
+
+    let _ = ready_rx.recv_timeout(Duration::from_millis(500));
 }
 
 unsafe extern "system" fn hook_proc(code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
@@ -427,18 +466,34 @@ fn present_kind(app: &AppHandle, volume: u8, muted: bool, kind: &str, label: &st
 fn schedule_hide(handle: AppHandle, gen: u64) {
     std::thread::spawn(move || {
         let tick = Duration::from_millis(50);
-        let mut elapsed = 0u32;
-        while elapsed < HIDE_DELAY_MS {
-            std::thread::sleep(tick);
+        'outer: loop {
+            let mut elapsed = 0u32;
+            while elapsed < HIDE_DELAY_MS {
+                std::thread::sleep(tick);
+                if OSD_GEN.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                if !OSD_HOVERED.load(Ordering::SeqCst) {
+                    elapsed = elapsed.saturating_add(50);
+                }
+            }
             if OSD_GEN.load(Ordering::SeqCst) != gen {
                 return;
             }
-            if !OSD_HOVERED.load(Ordering::SeqCst) {
-                elapsed = elapsed.saturating_add(50);
+            if osd_appearance(&handle).0 == "notch" {
+                let _ = handle.emit_to(VOLUME_OSD_WINDOW_LABEL, VOLUME_OSD_HIDE_EVENT, gen);
+                let retract_tick = Duration::from_millis(20);
+                for _ in 0..10 {
+                    std::thread::sleep(retract_tick);
+                    if OSD_GEN.load(Ordering::SeqCst) != gen {
+                        return;
+                    }
+                    if OSD_HOVERED.load(Ordering::SeqCst) {
+                        continue 'outer;
+                    }
+                }
             }
-        }
-        if OSD_GEN.load(Ordering::SeqCst) != gen {
-            return;
+            break;
         }
         let target = handle.clone();
         let _ = handle.run_on_main_thread(move || {

@@ -20,6 +20,7 @@ import {
   setCachedWifi,
 } from "./flyout/cache";
 import { clampDock, defaultDock, dockFace, dockParts, dockPrefsKey, formatDockDate, formatDockTime, shortTitle, type DockPrefs } from "./model";
+import { buildDockNotchPath, dockNotchContentTransform } from "./dock-notch";
 import { deriveDockThemeVars, readStoredDockThemes, upsertDockTheme } from "./themes";
 import { adjustMoveIndex, computeBarInsertIndex, computeGridInsertIndex, type RectLike } from "./tray-dnd";
 
@@ -179,6 +180,7 @@ const LIVE_SETTINGS: [keyof DockPrefs, DockPrefs[keyof DockPrefs]][] = [
   ["ups", false],
   ["minimizeActive", false],
   ["preview", false],
+  ["previewRam", false],
   ["groupApps", false],
   ["overFullscreen", true],
   ["autoHide", true],
@@ -191,6 +193,7 @@ const LIVE_SETTINGS: [keyof DockPrefs, DockPrefs[keyof DockPrefs]][] = [
   ["search", true],
   ["appsEdge", "left"],
   ["toolsPlace", "above"],
+  ["style", "notch"],
   ["accentSystem", false],
   ["accent", "#3366AA"],
   ["theme", "lumen"],
@@ -224,9 +227,29 @@ describe("dock theme derivation", () => {
   it("defaults to Windows 11 neutral dark palette", () => {
     const vars = deriveDockThemeVars(defaultDock());
     expect(vars["--dock-bg-rgb"]).toBe("32, 32, 32");
+    expect(vars["--shell-bg"]).toBe("rgba(32, 32, 32, 0.92)");
+    expect(vars["--dock-flyout-bg"]).toBe(vars["--shell-bg"]);
     expect(vars["--dock-ink"]).toBe("#f3f3f3");
     expect(vars["--dock-accent"]).toBe("#c6c6c6");
     expect(vars["--dock-accent-ink"]).toBe("#161616");
+  });
+
+  it("builds notch SVG paths and content transforms for edge-attached mode", () => {
+    const collapsed = buildDockNotchPath(360, 52, 0, 14, false);
+    expect(collapsed).toMatch(/^M [\d.]+ 0 L [\d.]+ 0 Z$/);
+
+    const open = buildDockNotchPath(360, 52, 1, 14, false);
+    expect(open).toContain("C ");
+    expect(open).toContain("A ");
+    expect(open).toContain("52.00");
+
+    const openVert = buildDockNotchPath(52, 360, 1, 14, true);
+    expect(openVert).toContain("C ");
+    expect(openVert).toContain("52.00");
+
+    expect(dockNotchContentTransform(0, "bottom", 52)).toBe("translate3d(0, 52.00px, 0)");
+    expect(dockNotchContentTransform(1, "bottom", 52)).toBe("translate3d(0, 0.00px, 0)");
+    expect(dockNotchContentTransform(0, "top", 52)).toBe("translate3d(0, -52.00px, 0)");
   });
 
   it("derives light palette and high-contrast accent ink for windows-light", () => {

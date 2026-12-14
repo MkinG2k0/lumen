@@ -1,23 +1,13 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { api } from "@shared/api";
+import { desktop } from "@shared/api";
+import { useEscapeClose } from "@shared/lib/escape-stack";
 import { notify } from "@shared/notifications";
 import type { Clip, ClipboardLayout } from "@shared/model/types";
 import { HideIcon, ReloadButton, TrashIcon } from "@shared/ui";
 import { ClipCard } from "./clip-card";
-
-const CLIP_DEFAULT_W = 360;
-const CLIP_DEFAULT_H = 480;
-const CLIP_EXPANDED_W = 560;
-const CLIP_EXPANDED_H = 640;
-const CLIP_MIN_W = 320;
-const CLIP_MIN_H = 360;
-const CLIP_MAX_W = 960;
-const CLIP_MAX_H = 900;
-
-function clampClipboardDim(value: number, min: number, max: number) {
-  return Math.round(Math.max(min, Math.min(max, value)));
-}
+import { stepClipIndex, type ClipNavCommand, type ClipNavDir } from "./nav";
 
 type Props = {
   clips: Clip[];
@@ -54,89 +44,13 @@ export function ClipboardView({
 }: Props) {
   const [query, setQuery] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState(
-    () => typeof window !== "undefined" && (window.innerWidth >= 460 || window.innerHeight >= 560),
-  );
-  const dragRef = useRef<{
-    pointerId: number;
-    startX: number;
-    startY: number;
-    startW: number;
-    startH: number;
-    lastW: number;
-    lastH: number;
-    raf: number | null;
-  } | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const shouldScrollRef = useRef(false);
 
-  useEffect(() => {
-    if (!popup) return;
-    const onResize = () => {
-      setExpanded(window.innerWidth >= 460 || window.innerHeight >= 560);
-    };
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, [popup]);
-
-  const togglePopupSize = () => {
-    const targetW = expanded ? CLIP_DEFAULT_W : CLIP_EXPANDED_W;
-    const targetH = expanded ? CLIP_DEFAULT_H : CLIP_EXPANDED_H;
-    void api.setClipboardSize(targetW, targetH);
-  };
-
-  const onResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const target = event.currentTarget;
-    target.setPointerCapture(event.pointerId);
-    dragRef.current = {
-      pointerId: event.pointerId,
-      startX: event.screenX,
-      startY: event.screenY,
-      startW: window.innerWidth,
-      startH: window.innerHeight,
-      lastW: window.innerWidth,
-      lastH: window.innerHeight,
-      raf: null,
-    };
-  };
-
-  const onResizePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    const nextW = clampClipboardDim(drag.startW + (event.screenX - drag.startX), CLIP_MIN_W, CLIP_MAX_W);
-    const nextH = clampClipboardDim(drag.startH + (event.screenY - drag.startY), CLIP_MIN_H, CLIP_MAX_H);
-    if (nextW === drag.lastW && nextH === drag.lastH) return;
-    drag.lastW = nextW;
-    drag.lastH = nextH;
-    if (drag.raf !== null) return;
-    drag.raf = window.requestAnimationFrame(() => {
-      const current = dragRef.current;
-      if (!current) return;
-      current.raf = null;
-      void api.resizeClipboardWindow(current.lastW, current.lastH);
-    });
-  };
-
-  const finishResizeDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    if (drag.raf !== null) window.cancelAnimationFrame(drag.raf);
-    dragRef.current = null;
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-    void api.setClipboardSize(drag.lastW, drag.lastH);
-  };
-
-  useEffect(() => {
-    if (!pendingSaveDir || !onDismissRememberDir) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onDismissRememberDir();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [pendingSaveDir, onDismissRememberDir]);
+  useEscapeClose(Boolean(pendingSaveDir && onDismissRememberDir), () => {
+    onDismissRememberDir?.();
+  });
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return clips;
@@ -145,6 +59,109 @@ export function ClipboardView({
       return (clip.text ?? "").toLowerCase().includes(q);
     });
   }, [clips, query]);
+
+  const effectiveActiveId = useMemo(() => {
+    if (visible.length === 0) return null;
+    if (activeId && visible.some((clip) => clip.id === activeId)) return activeId;
+    return popup ? visible[0].id : null;
+  }, [activeId, popup, visible]);
+
+  const measureColumns = useCallback(() => {
+    if (layout !== "grid") return 1;
+    const node = listRef.current;
+    if (!node) return 1;
+    const template = window.getComputedStyle(node).gridTemplateColumns.trim();
+    if (!template || template === "none") return 1;
+    return Math.max(1, template.split(/\s+/).length);
+  }, [layout]);
+
+  const handleNav = useCallback(
+    (cmd: ClipNavCommand) => {
+      if (pendingSaveDir || visible.length === 0) return;
+      if (cmd === "enter") {
+        const targetId = effectiveActiveId ?? visible[0]?.id;
+        if (targetId) onCopy(targetId);
+        return;
+      }
+      const currentIdx = effectiveActiveId
+        ? visible.findIndex((clip) => clip.id === effectiveActiveId)
+        : -1;
+      const nextIdx = stepClipIndex(currentIdx, visible.length, cmd as ClipNavDir, measureColumns());
+      const nextClip = nextIdx >= 0 ? visible[nextIdx] : undefined;
+      if (!nextClip) return;
+      shouldScrollRef.current = true;
+      setActiveId(nextClip.id);
+    },
+    [effectiveActiveId, measureColumns, onCopy, pendingSaveDir, visible],
+  );
+
+  const handleNavRef = useRef(handleNav);
+  handleNavRef.current = handleNav;
+
+  useEffect(() => {
+    if (!shouldScrollRef.current || !effectiveActiveId) return;
+    shouldScrollRef.current = false;
+    const list = listRef.current;
+    if (!list) return;
+    const cards = list.querySelectorAll<HTMLElement>("[data-clip-id]");
+    for (const card of cards) {
+      if (card.dataset.clipId === effectiveActiveId) {
+        card.scrollIntoView({ block: "nearest", inline: "nearest" });
+        break;
+      }
+    }
+  }, [effectiveActiveId]);
+
+  useEffect(() => {
+    if (!popup || !desktop()) return;
+    let alive = true;
+    const stops: Array<() => void> = [];
+    const keep = (unlisten: () => void) => {
+      if (!alive) unlisten();
+      else stops.push(unlisten);
+    };
+    void listen<ClipNavCommand>("clipboard-nav", (event) => {
+      handleNavRef.current(event.payload);
+    }).then(keep);
+    void listen("clipboard-open", () => {
+      setActiveId(null);
+      if (listRef.current) listRef.current.scrollTop = 0;
+    }).then(keep);
+    return () => {
+      alive = false;
+      stops.forEach((unlisten) => unlisten());
+    };
+  }, [popup]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || pendingSaveDir) return;
+      if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+
+      const target = event.target as HTMLElement | null;
+      const inInput =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        Boolean(target?.isContentEditable);
+
+      let cmd: ClipNavCommand | null = null;
+      if (event.key === "ArrowDown") cmd = "down";
+      else if (event.key === "ArrowUp") cmd = "up";
+      else if (event.key === "ArrowLeft" && !inInput) cmd = "left";
+      else if (event.key === "ArrowRight" && !inInput) cmd = "right";
+      else if (event.key === "Enter") {
+        if (target instanceof HTMLButtonElement) return;
+        if (!inInput && !effectiveActiveId) return;
+        cmd = "enter";
+      }
+
+      if (!cmd) return;
+      event.preventDefault();
+      handleNavRef.current(cmd);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [effectiveActiveId, pendingSaveDir]);
 
   const clearDisabled = clips.length === 0 || clips.every((clip) => clip.pinned);
   const searchInputClass =
@@ -171,53 +188,19 @@ export function ClipboardView({
           >
             Очистить все
           </button>
-          <button
-            type="button"
-            className="ml-auto inline-flex size-[26px] shrink-0 items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted outline-none focus-visible:outline-none hover:bg-[var(--color-hover)] hover:text-ink"
-            title={expanded ? "Компактный размер" : "Увеличить окно"}
-            aria-label={expanded ? "Компактный размер" : "Увеличить окно"}
-            aria-pressed={expanded}
-            onClick={togglePopupSize}
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              {expanded ? (
-                <>
-                  <path d="M4 14h6v6" />
-                  <path d="M20 10h-6V4" />
-                  <path d="m14 10 7-7" />
-                  <path d="m3 21 7-7" />
-                </>
-              ) : (
-                <>
-                  <path d="M15 3h6v6" />
-                  <path d="M9 21H3v-6" />
-                  <path d="m21 3-7 7" />
-                  <path d="m3 21 7-7" />
-                </>
-              )}
-            </svg>
-          </button>
-          <ReloadButton />
-          {onHide && (
-            <button
-              className="inline-flex size-[26px] shrink-0 items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted outline-none focus-visible:outline-none hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
-              title="Скрыть"
-              aria-label="Скрыть"
-              onClick={onHide}
-            >
-              <HideIcon />
-            </button>
-          )}
+          <span className="ml-auto flex shrink-0 items-center gap-0.5">
+            <ReloadButton />
+            {onHide && (
+              <button
+                className="inline-flex size-[26px] shrink-0 items-center justify-center rounded-[7px] border-0 bg-transparent p-0 text-muted outline-none focus-visible:outline-none hover:bg-[var(--color-hover)] hover:text-ink aria-pressed:bg-[var(--color-hover-strong)] aria-pressed:text-ink hover:aria-pressed:bg-[var(--color-hover-strong)] hover:aria-pressed:text-ink"
+                title="Скрыть"
+                aria-label="Скрыть"
+                onClick={onHide}
+              >
+                <HideIcon />
+              </button>
+            )}
+          </span>
         </header>
       ) : (
         <div className="flex items-center gap-3">
@@ -258,6 +241,7 @@ export function ClipboardView({
         </p>
       )}
       <div
+        ref={listRef}
         className={
           popup
             ? layout === "grid"
@@ -274,6 +258,7 @@ export function ClipboardView({
             clip={clip}
             layout={layout}
             open={openId === clip.id}
+            selected={effectiveActiveId === clip.id}
             onPaste={() => onCopy(clip.id)}
             onToggle={() => setOpenId((value) => (value === clip.id ? null : clip.id))}
             onPin={() => onPin(clip.id)}
@@ -340,23 +325,6 @@ export function ClipboardView({
               </div>
             </div>
           </div>
-        </div>
-      )}
-      {popup && (
-        <div
-          role="separator"
-          aria-orientation="horizontal"
-          title="Потяните, чтобы изменить размер (двойной клик — сбросить)"
-          className="absolute right-0.5 bottom-0.5 z-20 flex size-4 cursor-nwse-resize touch-none items-end justify-end p-0.5 text-faint/60 transition-colors hover:text-ink"
-          onPointerDown={onResizePointerDown}
-          onPointerMove={onResizePointerMove}
-          onPointerUp={finishResizeDrag}
-          onPointerCancel={finishResizeDrag}
-          onDoubleClick={() => void api.setClipboardSize(CLIP_DEFAULT_W, CLIP_DEFAULT_H)}
-        >
-          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-            <path d="M9 3 3 9M9 6.5 6.5 9" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
-          </svg>
         </div>
       )}
     </div>

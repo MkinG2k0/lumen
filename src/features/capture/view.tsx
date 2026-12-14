@@ -101,6 +101,7 @@ export function CaptureView({
     if (lightboxIndex === null) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        event.preventDefault();
         event.stopPropagation();
         setLightboxIndex(null);
       } else if (event.key === "ArrowLeft") {

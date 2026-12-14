@@ -10,7 +10,13 @@ import {
   type ToolsPlace,
 } from "./model";
 
-function anchorPositionClass(edge: DockEdge) {
+function anchorPositionClass(edge: DockEdge, notch: boolean) {
+  if (notch) {
+    if (edge === "top") return "top-0 left-1/2 -translate-x-1/2";
+    if (edge === "left") return "left-0 top-1/2 -translate-y-1/2";
+    if (edge === "right") return "right-0 top-1/2 -translate-y-1/2";
+    return "bottom-0 left-1/2 -translate-x-1/2";
+  }
   if (edge === "top") return "top-3 left-1/2 -translate-x-1/2";
   if (edge === "left") return "left-3 top-1/2 -translate-y-1/2";
   if (edge === "right") return "right-3 top-1/2 -translate-y-1/2";
@@ -67,6 +73,7 @@ export function EdgePreview({
   }, [dock, snap, hidden]);
 
   const side = edgeIsSide(dock.appsEdge);
+  const isNotch = dock.style === "notch";
 
   return (
     <div
@@ -77,7 +84,7 @@ export function EdgePreview({
           "radial-gradient(120% 95% at 15% 15%, rgba(44, 92, 168, 0.42), transparent 58%), radial-gradient(95% 85% at 85% 22%, rgba(92, 58, 152, 0.34), transparent 55%), radial-gradient(110% 90% at 50% 100%, rgba(24, 98, 118, 0.28), transparent 60%), linear-gradient(180deg, #0b0e14 0%, #07080b 100%)",
       }}
     >
-      <div className={`absolute ${anchorPositionClass(dock.appsEdge)}`}>
+      <div className={`absolute ${anchorPositionClass(dock.appsEdge, isNotch)}`}>
         <div
           ref={pairRef}
           className={`flex gap-2 ${pairFlexClass(dock.toolsPlace)}`}

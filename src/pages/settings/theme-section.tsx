@@ -33,6 +33,7 @@ const THEME_SWATCHES: Record<UiTheme, [string, string, string, string]> = {
   "liquid-glass": ["#131a26", "#f5f9ff", "#5c708a", "#7dd3fc"],
   "apple-widgets": ["#000000", "#f5f5f7", "#23232a", "#30d158"],
   windows: ["#202020", "#ffffff", "#2b2b2b", "#60cdff"],
+  amoled: ["#000000", "#ffffff", "#1a1a1c", "#ffffff"],
 };
 
 const DEFAULT_CUSTOM_COLORS: CustomThemeColors = {

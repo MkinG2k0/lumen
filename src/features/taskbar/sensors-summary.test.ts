@@ -44,9 +44,12 @@ describe("extractDockLoadSummary", () => {
           name: "CPU",
           hardwareType: "Cpu",
           sensors: [
-            sensor({ id: "/cpu/load", name: "CPU Total", sensorType: "Load", hardwareType: "Cpu", value: 46.2 }),
-            sensor({ id: "/cpu/temp", name: "CPU Package", sensorType: "Temperature", hardwareType: "Cpu", value: 58.4 }),
+            sensor({ id: "/cpu/load", name: "CPU Total", sensorType: "Load", hardwareType: "Cpu", value: 46.2, min: 10, avg: 32, max: 81 }),
+            sensor({ id: "/cpu/core1", name: "CPU Core #1", sensorType: "Load", hardwareType: "Cpu", value: 62 }),
+            sensor({ id: "/cpu/core2", name: "CPU Core #2", sensorType: "Load", hardwareType: "Cpu", value: 30 }),
+            sensor({ id: "/cpu/temp", name: "CPU Package", sensorType: "Temperature", hardwareType: "Cpu", value: 58.4, max: 71 }),
             sensor({ id: "/cpu/pwr", name: "CPU Package", sensorType: "Power", hardwareType: "Cpu", value: 104.3 }),
+            sensor({ id: "/cpu/volt", name: "CPU Core", sensorType: "Voltage", hardwareType: "Cpu", value: 1.245 }),
             sensor({ id: "/cpu/clk", name: "CPU Core #1", sensorType: "Clock", hardwareType: "Cpu", value: 4170 }),
           ],
         },
@@ -90,7 +93,10 @@ describe("extractDockLoadSummary", () => {
           sensors: [
             sensor({ id: "/gpu/load", name: "GPU Core", sensorType: "Load", hardwareType: "GpuNvidia", value: 45 }),
             sensor({ id: "/gpu/temp", name: "GPU Core", sensorType: "Temperature", hardwareType: "GpuNvidia", value: 36 }),
+            sensor({ id: "/gpu/hot", name: "GPU Hot Spot", sensorType: "Temperature", hardwareType: "GpuNvidia", value: 47 }),
             sensor({ id: "/gpu/pwr", name: "GPU Package", sensorType: "Power", hardwareType: "GpuNvidia", value: 69 }),
+            sensor({ id: "/gpu/vram-used", name: "GPU Memory Used", sensorType: "SmallData", hardwareType: "GpuNvidia", value: 4096 }),
+            sensor({ id: "/gpu/vram-total", name: "GPU Memory Total", sensorType: "SmallData", hardwareType: "GpuNvidia", value: 16384 }),
           ],
         },
       ],
@@ -103,6 +109,17 @@ describe("extractDockLoadSummary", () => {
     expect(metrics[2]).toMatchObject({ primary: "4.9", unit: "MB/s", subline: "Акт. 1%" });
     expect(metrics[3]).toMatchObject({ primary: "31", unit: "KB/s", subline: "↓16K ↑15K" });
     expect(metrics[4]).toMatchObject({ primary: "45", unit: "%", subline: "36° · 69W" });
+    expect(metrics[0].cores).toEqual([62, 30]);
+    expect(metrics[0].sessionRange).toEqual({ min: "10%", avg: "32%", max: "81%" });
+    expect(metrics[0].stats?.some((s) => s.label === "Напряжение" && s.value === "1.245 V")).toBe(true);
+    expect(metrics[1].bars?.[0]?.label).toBe("Физическая ОЗУ");
+    expect(metrics[2].stats?.some((s) => s.label === "Чтение")).toBe(true);
+    expect(metrics[2].stats?.some((s) => s.label === "Запись")).toBe(true);
+    expect(metrics[4].bars?.[0]).toMatchObject({
+      label: "Видеопамять (VRAM)",
+      value: "4.0 / 16.0 GB",
+      percent: 25,
+    });
   });
 
   it("caps history length per metric", () => {
@@ -132,5 +149,37 @@ describe("extractDockLoadSummary", () => {
     }
     expect(history.cpu.length).toBeLessThanOrEqual(28);
     expect(history.cpu[history.cpu.length - 1]).toBe(50);
+  });
+
+  it("marks disk available when only Used Space sensor is reported", () => {
+    const snap: HwMonSnapshot = {
+      ts: 1,
+      connected: true,
+      elevated: true,
+      helperFound: true,
+      motherboardDetected: true,
+      error: null,
+      hardware: [
+        {
+          id: "/nvme/0",
+          parentId: null,
+          name: "Samsung SSD",
+          hardwareType: "Storage",
+          sensors: [
+            sensor({
+              id: "/nvme/used",
+              name: "Used Space",
+              sensorType: "Load",
+              hardwareType: "Storage",
+              value: 64.4,
+            }),
+          ],
+        },
+      ],
+    };
+    const metrics = extractDockLoadSummary(snap);
+    const disk = metrics.find((m) => m.id === "disk");
+    expect(disk).toBeDefined();
+    expect(disk).toMatchObject({ primary: "64", unit: "%", subline: "Занято", available: true });
   });
 });

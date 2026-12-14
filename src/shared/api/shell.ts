@@ -1,4 +1,3 @@
-import { LogicalSize } from "@tauri-apps/api/dpi";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import type {
@@ -21,6 +20,8 @@ import type {
   Features,
   ImportConfigResult,
   NotificationPrefs,
+  ShellEditorBoot,
+  ShellLayout,
   StartMenuBoot,
   StartMenuCatalogSnapshot,
   StartMenuPin,
@@ -88,8 +89,6 @@ export const shellApi = {
     call<WindowPrefs>("set_clipboard_show_save_button", { value }),
   setClipboardSaveDir: (value: string | null) =>
     call<WindowPrefs>("set_clipboard_save_dir", { value }),
-  resizeClipboardWindow: (width: number, height: number) =>
-    desktop() ? getCurrentWindow().setSize(new LogicalSize(width, height)) : Promise.resolve(),
   setClipboardSize: (width: number, height: number) =>
     desktop()
       ? call<WindowPrefs>("set_clipboard_size", { width, height })
@@ -154,19 +153,59 @@ export const shellApi = {
     desktop()
       ? call<WindowPrefs>("set_start_menu", { value })
       : Promise.resolve(patchSampleWindowPrefs({ startMenu: value })),
+  dockEditorBoot: () =>
+    desktop()
+      ? call<ShellEditorBoot>("dock_editor_boot")
+      : Promise.resolve({
+          dock: getSampleWindowPrefs().dock!,
+          startMenu: getSampleWindowPrefs().startMenu!,
+          shellLayout: getSampleWindowPrefs().shellLayout ?? { version: 1, blocks: [] },
+          prayer: getSampleWindowPrefs().prayer!,
+          monitorWidth: window.innerWidth || 1920,
+          monitorHeight: window.innerHeight || 1080,
+          monitorScale: window.devicePixelRatio || 1,
+          features: getSampleWindowPrefs().features,
+        } satisfies ShellEditorBoot),
+  dockEditorOpen: () =>
+    desktop() ? call<void>("dock_editor_open") : Promise.resolve(),
+  dockEditorClose: () =>
+    desktop() ? call<void>("dock_editor_close") : Promise.resolve(),
+  setShellLayout: (payload: {
+    shellLayout: ShellLayout;
+    dock?: DockPrefs;
+    startMenu?: StartMenuPrefs;
+    prayerShowInToolbar?: boolean;
+  }) =>
+    desktop()
+      ? call<WindowPrefs>("set_shell_layout", {
+          shellLayout: payload.shellLayout,
+          dock: payload.dock ?? null,
+          startMenu: payload.startMenu ?? null,
+          prayerShowInToolbar: payload.prayerShowInToolbar ?? null,
+        })
+      : Promise.resolve(
+          patchSampleWindowPrefs({
+            shellLayout: payload.shellLayout,
+            ...(payload.dock ? { dock: payload.dock } : {}),
+            ...(payload.startMenu ? { startMenu: payload.startMenu } : {}),
+          }),
+        ),
+  dockModulePlace: (blockId: string, width: number, height: number) =>
+    desktop() ? call<void>("dock_module_place", { blockId, width, height }) : Promise.resolve(),
   startMenuBoot: () =>
     desktop()
       ? call<StartMenuBoot>("start_menu_boot")
-      : Promise.resolve({
+      : Promise.resolve<StartMenuBoot>({
           startMenu: getSampleWindowPrefs().startMenu!,
           dock: getSampleWindowPrefs().dock!,
+          shellLayout: getSampleWindowPrefs().shellLayout ?? null,
           userName: "Камал Муталимов",
           userAvatar: "",
           userAvatarColor: "#0078D4",
           open: true,
           phoneEnabled: true,
           mediaEnabled: true,
-        } satisfies StartMenuBoot),
+        }),
   startMenuToggle: () =>
     desktop() ? call<boolean>("start_menu_toggle") : Promise.resolve(true),
   startMenuClose: () =>

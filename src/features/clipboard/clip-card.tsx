@@ -12,6 +12,7 @@ export function ClipCard({
   clip,
   layout,
   open,
+  selected = false,
   onPaste,
   onToggle,
   onPin,
@@ -24,6 +25,7 @@ export function ClipCard({
   clip: Clip;
   layout: ClipboardLayout;
   open: boolean;
+  selected?: boolean;
   onPaste: () => void;
   onToggle: () => void;
   onPin: () => void;
@@ -68,9 +70,14 @@ export function ClipCard({
 
   return (
     <article
+      data-clip-id={clip.id}
+      data-selected={selected ? "true" : undefined}
+      aria-selected={selected}
       className={[
-        "cursor-pointer rounded-[14px] border outline-none transition-[border-color,background-color] duration-150",
-        "bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)]",
+        "cursor-pointer rounded-[14px] border outline-none transition-[border-color,background-color,box-shadow] duration-150",
+        selected
+          ? "bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-panel)]"
+          : "bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)]",
         "hover:bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-panel)]",
         "focus-visible:bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-panel)]",
         layout === "grid"
@@ -79,9 +86,11 @@ export function ClipCard({
             ? "px-3 pt-2.5 pb-2"
             : "px-3 pt-3 pb-2",
         open && layout === "grid" ? "col-span-full" : "",
-        clip.pinned
-          ? "border-[color-mix(in_srgb,var(--color-signal)_28%,transparent)] hover:border-[color-mix(in_srgb,var(--color-signal)_28%,transparent)] focus-visible:border-[color-mix(in_srgb,var(--color-signal)_28%,transparent)]"
-          : "border-line hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))] focus-visible:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]",
+        selected
+          ? "border-[color-mix(in_srgb,var(--color-signal)_65%,var(--color-line))] ring-1 ring-[color-mix(in_srgb,var(--color-signal)_35%,transparent)]"
+          : clip.pinned
+            ? "border-[color-mix(in_srgb,var(--color-signal)_28%,transparent)] hover:border-[color-mix(in_srgb,var(--color-signal)_28%,transparent)] focus-visible:border-[color-mix(in_srgb,var(--color-signal)_28%,transparent)]"
+            : "border-line hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))] focus-visible:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]",
       ].join(" ")}
       role="button"
       tabIndex={0}

@@ -1,5 +1,6 @@
-import { useCallback, useEffect } from "react";
+import { useCallback } from "react";
 
+import { useEscapeClose } from "@shared/lib/escape-stack";
 import type { UpsSample } from "@shared/lib/ups-history";
 import { seriesStats, type UpsPoint } from "@shared/lib/ups-series";
 import type { UpsStatus } from "@shared/model/types";
@@ -17,13 +18,7 @@ export function UpsDetail({
   samples: UpsSample[];
   onClose: () => void;
 }) {
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useEscapeClose(true, onClose);
 
   const formatPoint = useCallback(
     (point: UpsPoint) => formatMetricPoint(metric, point),

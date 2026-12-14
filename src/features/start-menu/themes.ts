@@ -1,4 +1,4 @@
-import { resolveDockThemeColors } from "@features/taskbar/themes";
+import { resolveDockThemeColors, resolveShellBg } from "@features/taskbar/themes";
 import type { DockPrefs, DockThemeColors, StartMenuPrefs, StartMenuThemeId } from "@shared/model/types";
 
 export const START_MENU_THEMES: readonly {
@@ -36,6 +36,12 @@ export const START_MENU_THEMES: readonly {
     label: "Полночь",
     hint: "холодный синий",
     colors: { bg: "#0f172a", ink: "#e8eefc", surface: "#1e293b", accent: "#7aa2f7" },
+  },
+  {
+    id: "amoled",
+    label: "AMOLED",
+    hint: "чистый чёрный",
+    colors: { bg: "#000000", ink: "#ffffff", surface: "#121212", accent: "#ffffff" },
   },
 ] as const;
 
@@ -213,9 +219,14 @@ export function deriveStartMenuThemeVars(
   const bgRgb = parseRgb(bg);
   const effectiveOpacity = prefs.syncDockTheme && dock ? dock.opacity : prefs.opacity;
   const alpha = Math.max(0.3, Math.min(1, effectiveOpacity / 100));
+  const shell = dock
+    ? resolveShellBg(dock)
+    : {
+        bgRgb: `${bgRgb.r}, ${bgRgb.g}, ${bgRgb.b}`,
+        alpha,
+        shellBg: `rgba(${bgRgb.r}, ${bgRgb.g}, ${bgRgb.b}, ${alpha})`,
+      };
 
-  const upperLift = light ? rgba("#ffffff", 0.55) : rgba(surface, 0.24);
-  const footerWell = light ? rgba(mixHex(bg, surface, 0.45), 0.72) : rgba(mixHex(bg, "#000000", 0.55), 0.46);
   const pillBg = light ? rgba("#000000", 0.06) : rgba("#ffffff", 0.06);
   const darkPillBg = light ? rgba("#ffffff", 0.85) : rgba("#050707", 0.42);
   const catBg = light ? rgba("#ffffff", 0.65) : rgba(surface, 0.52);
@@ -226,10 +237,11 @@ export function deriveStartMenuThemeVars(
   const avatarInk = relativeLuminance(avatarBg) > 0.42 ? "#161616" : "#ffffff";
 
   return {
-    "--sm-bg-rgb": `${bgRgb.r}, ${bgRgb.g}, ${bgRgb.b}`,
-    "--sm-alpha": String(alpha),
-    "--sm-upper-bg": upperLift,
-    "--sm-footer-bg": footerWell,
+    "--shell-bg": shell.shellBg,
+    "--sm-bg-rgb": shell.bgRgb,
+    "--sm-alpha": String(shell.alpha),
+    "--sm-upper-bg": "transparent",
+    "--sm-footer-bg": "transparent",
     "--sm-pill-bg": pillBg,
     "--sm-dark-pill-bg": darkPillBg,
     "--sm-cat-bg": catBg,
@@ -241,6 +253,8 @@ export function deriveStartMenuThemeVars(
     "--sm-border-soft": rgba(ink, light ? 0.08 : 0.055),
     "--sm-hover": rgba(ink, light ? 0.06 : 0.075),
     "--sm-active": rgba(ink, light ? 0.11 : 0.12),
+    "--sm-surface": rgba(ink, light ? 0.045 : 0.05),
+    "--sm-surface-strong": rgba(ink, light ? 0.14 : 0.16),
     "--sm-accent": accent,
     "--sm-accent-ink": accentInk,
     "--sm-radius": `${prefs.radius}px`,

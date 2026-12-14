@@ -68,8 +68,13 @@ describe("start-menu model", () => {
     const synced = deriveStartMenuThemeVars({ ...sm, syncDockTheme: true }, dock, "#0078d4");
     expect(synced["--sm-bg-rgb"]).toBe("15, 23, 42");
     expect(synced["--sm-alpha"]).toBe("0.75");
+    expect(synced["--shell-bg"]).toBe("rgba(15, 23, 42, 0.75)");
+    expect(synced["--sm-upper-bg"]).toBe("transparent");
+    expect(synced["--sm-footer-bg"]).toBe("transparent");
     expect(synced["--sm-avatar-bg"]).toBe("#0078D4");
     expect(synced["--sm-avatar-ink"]).toBe("#ffffff");
+    const unsynced = deriveStartMenuThemeVars({ ...sm, syncDockTheme: false }, dock, "#0078d4");
+    expect(unsynced["--shell-bg"]).toBe("rgba(15, 23, 42, 0.75)");
     expect(startMenuPrefsKey(sm)).toBe(startMenuPrefsKey(clampStartMenu(sm)));
   });
 });

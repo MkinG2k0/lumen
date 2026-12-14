@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
+import { defaultStartMenu } from "@features/start-menu";
 import { api, desktop } from "@shared/api";
 import type {
   DockApp,
@@ -10,6 +11,8 @@ import type {
   DockTrayDragEvent,
   HwMonSnapshot,
   PrayerStatus,
+  ShellLayout,
+  StartMenuEvent,
   UpsStatus,
 } from "@shared/model/types";
 import { appOrderKey, reorderAppsByKeys } from "./apps-dnd";
@@ -30,6 +33,7 @@ import { SENSORS_FLYOUT_DEFAULT_HEIGHT, SENSORS_FLYOUT_WIDTH } from "./flyout/se
 import { trayFlyoutSize } from "./flyout/tray-flyout";
 import { UPS_FLYOUT_HEIGHT, UPS_FLYOUT_WIDTH } from "./flyout/ups-flyout";
 import { SAMPLE_DOCK, clampDock, defaultDock, dockPrefsKey, edgeIsSide, type DockLive, type DockPrefs, type DockSnapshot } from "./model";
+import { clampShellLayout, computeExplicitNotchJoins } from "./shell-layout";
 import { adjustMoveIndex, computeBarInsertIndex, pointInRect } from "./tray-dnd";
 import "./dock.css";
 
@@ -53,6 +57,8 @@ function LiveDock() {
   const trayRef = useRef<HTMLDivElement>(null);
   const chevronRef = useRef<HTMLButtonElement>(null);
   const [prefs, setPrefs] = useState<DockPrefs>(defaultDock);
+  const [shellLayout, setShellLayout] = useState<ShellLayout | null>(null);
+  const [startMenuOpen, setStartMenuOpen] = useState(false);
   const [shown, setShown] = useState(true);
   const [sensorsEnabled, setSensorsEnabled] = useState(false);
   const [snap, setSnap] = useState<DockSnapshot>(SAMPLE_DOCK);
@@ -92,8 +98,24 @@ function LiveDock() {
     void api.dockFlyoutToggle("tray", width, height, "left");
   };
 
+  const hasInlineKind = (kind: string) =>
+    Boolean(
+      shellLayout?.blocks.some(
+        (b) =>
+          b.enabled &&
+          b.kind === kind &&
+          b.placement.mode === "inline" &&
+          b.placement.container === role,
+      ),
+    );
+  const needUps = role === "tools" || hasInlineKind("ups");
+  const needPrayer = role === "tools" || hasInlineKind("prayer");
+  const needSensors =
+    (role === "sensors" && prefs.sensors && sensorsEnabled) ||
+    (sensorsEnabled && hasInlineKind("sensors"));
+
   useEffect(() => {
-    if (role !== "tools") return;
+    if (!needUps) return;
     let stop = false;
     void api
       .upsStatus()
@@ -112,10 +134,10 @@ function LiveDock() {
       stop = true;
       if (unlisten) void unlisten.then((stopListen) => stopListen());
     };
-  }, [role]);
+  }, [needUps]);
 
   useEffect(() => {
-    if (role !== "tools") return;
+    if (!needPrayer) return;
     let stop = false;
     void api
       .prayerStatus()
@@ -142,11 +164,10 @@ function LiveDock() {
       window.clearInterval(tick);
       if (unlisten) void unlisten.then((stopListen) => stopListen());
     };
-  }, [role]);
+  }, [needPrayer]);
 
   useEffect(() => {
-    if (role !== "sensors") return;
-    if (!prefs.sensors || !sensorsEnabled) return;
+    if (!needSensors) return;
     let stop = false;
     let lastTickAt = 0;
     const ingest = (hw: HwMonSnapshot) => {
@@ -183,7 +204,7 @@ function LiveDock() {
       if (fallbackId !== null) window.clearInterval(fallbackId);
       if (unlisten) void unlisten.then((stopListen) => stopListen());
     };
-  }, [role, prefs.sensors, sensorsEnabled]);
+  }, [needSensors]);
 
   useEffect(() => {
     let stop = false;
@@ -192,6 +213,7 @@ function LiveDock() {
         if (stop) return;
         const next = clampDock(live.dock);
         const nextSensorsEnabled = live.sensorsEnabled ?? false;
+        setShellLayout(live.shellLayout ?? null);
         if (
           dockPrefsKey(next) !== dockPrefsKey(prefsRef.current) ||
           live.taskbarShown !== shownRef.current ||
@@ -203,7 +225,16 @@ function LiveDock() {
     };
     pull();
     const unlisten = listen<DockLive>("dock-prefs", (event) => {
-      if (!stop) applyLive(event.payload, setPrefs, setShown, setSensorsEnabled);
+      if (!stop) {
+        setShellLayout(event.payload.shellLayout ?? null);
+        applyLive(event.payload, setPrefs, setShown, setSensorsEnabled);
+      }
+    });
+    const unlistenShellLayout = listen<ShellLayout | null>("shell-layout", (event) => {
+      if (!stop) setShellLayout(event.payload ?? null);
+    });
+    const unlistenStartOpen = listen<StartMenuEvent>("start-menu-open", (event) => {
+      if (!stop) setStartMenuOpen(Boolean(event.payload?.open));
     });
     const unlistenFlyout = listen<DockFlyoutEvent>("dock-flyout", (event) => {
       if (!stop) setActiveFlyout(event.payload.kind);
@@ -326,6 +357,8 @@ function LiveDock() {
       window.clearInterval(snapId);
       window.clearInterval(prefsId);
       void unlisten.then((drop) => drop());
+      void unlistenShellLayout.then((drop) => drop());
+      void unlistenStartOpen.then((drop) => drop());
       void unlistenFlyout.then((drop) => drop());
       void unlistenTrayChanged.then((drop) => drop());
       if (unlistenAppsChanged) void unlistenAppsChanged.then((drop) => drop());
@@ -338,7 +371,7 @@ function LiveDock() {
     !shown &&
     prefs.enabled &&
     !cover &&
-    (role !== "sensors" || (prefs.sensors && sensorsEnabled));
+    (role !== "sensors" || (prefs.sensors && sensorsEnabled && !shellLayout));
   const placeSeq = useRef(Date.now());
   const hoverOpenTimer = useRef<number | null>(null);
   const hoverOffTimer = useRef<number | null>(null);
@@ -374,6 +407,14 @@ function LiveDock() {
     void win.setIgnoreCursorEvents(!visible);
   }, [visible]);
 
+  const notchJoin =
+    prefs.style === "notch" && shellLayout
+      ? computeExplicitNotchJoins(
+          clampShellLayout(shellLayout, prefs, defaultStartMenu()),
+          prefs,
+        )[role]
+      : undefined;
+
   const shape = [
     prefs.height,
     prefs.icon,
@@ -384,6 +425,9 @@ function LiveDock() {
     prefs.search,
     prefs.appsEdge,
     prefs.toolsPlace,
+    prefs.style,
+    notchJoin?.joinStart ? "js1" : "js0",
+    notchJoin?.joinEnd ? "je1" : "je0",
     prefs.date,
     prefs.seconds,
     prefs.hour24,
@@ -405,6 +449,23 @@ function LiveDock() {
       : "",
     [...snap.apps.map((app) => `${app.hwnd}:${app.windows?.length ?? 0}`)].sort().join("|"),
     snap.tray.map((icon) => `${icon.id}:${icon.hidden ? 1 : 0}`).join("|"),
+    shellLayout?.blocks.some(
+      (b) =>
+        b.enabled &&
+        b.placement.mode === "inline" &&
+        b.placement.container === role &&
+        b.whenVisible === "start-menu",
+    )
+      ? startMenuOpen
+        ? "sm1"
+        : "sm0"
+      : "sm-",
+    shellLayout
+      ? shellLayout.blocks
+          .filter((b) => b.enabled && b.placement.mode === "inline" && b.placement.container === role)
+          .map((b) => `${b.id}:${b.placement.mode === "inline" ? b.placement.order : 0}:${b.whenVisible}:${JSON.stringify(b.settings)}`)
+          .join(",")
+      : "legacy",
   ].join("~");
 
   const lastSizeRef = useRef<{ natural: number; thick: number } | null>(null);
@@ -429,6 +490,11 @@ function LiveDock() {
       const natural =
         Math.ceil(Math.max(side ? el.scrollHeight : el.scrollWidth, side ? rect.height : rect.width)) +
         2;
+      if (natural < 18) {
+        el.style.width = prevW;
+        el.style.height = prevH;
+        return;
+      }
       const thick = Math.ceil(
         Math.max(side ? el.offsetWidth : el.offsetHeight, prefs.height),
       );
@@ -535,7 +601,9 @@ function LiveDock() {
           onOpenMetric={(metricId) => {
             const measured = Math.round(barRef.current?.getBoundingClientRect().width ?? 0);
             const width =
-              !edgeIsSide(prefs.appsEdge) && measured >= 160 ? measured : SENSORS_FLYOUT_WIDTH;
+              !edgeIsSide(prefs.appsEdge) && measured >= SENSORS_FLYOUT_WIDTH
+                ? measured
+                : SENSORS_FLYOUT_WIDTH;
             void api.dockFlyoutToggle(
               `sensors:${metricId}`,
               width,
@@ -590,13 +658,26 @@ function LiveDock() {
             })
             .catch(() => undefined);
         }}
-        ups={role === "tools" && prefs.ups ? ups : null}
+        ups={needUps ? ups : null}
         onOpenUps={() => {
           void api.dockFlyoutToggle("ups", UPS_FLYOUT_WIDTH, UPS_FLYOUT_HEIGHT, "right");
         }}
-        prayer={role === "tools" ? prayer : null}
+        prayer={needPrayer ? prayer : null}
         onOpenPrayer={() => {
           void api.dockFlyoutToggle("prayer", PRAYER_FLYOUT_WIDTH, PRAYER_FLYOUT_HEIGHT, "right");
+        }}
+        shellLayout={shellLayout}
+        startMenuOpen={startMenuOpen}
+        loadMetrics={loadState.metrics}
+        notchJoin={notchJoin}
+        onOpenSensors={(metricId) => {
+          const kind = metricId ? (`sensors:${metricId}` as DockFlyoutKind) : "sensors";
+          void api.dockFlyoutToggle(
+            kind,
+            SENSORS_FLYOUT_WIDTH,
+            SENSORS_FLYOUT_DEFAULT_HEIGHT,
+            "right",
+          );
         }}
         onTrayContext={(id) => {
           void api.dockTrayAction(id, "right");

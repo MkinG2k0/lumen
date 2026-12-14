@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -108,7 +108,6 @@ pub(crate) fn place_dock(
     let Some(monitor) = dock_monitor(window, &prefs.monitor) else {
         return None;
     };
-    SLIDE_GEN.fetch_add(1, Ordering::SeqCst);
     let label = window.label().to_string();
     let (edge, end) = bar_place(&label, prefs);
     let pos = monitor.position();
@@ -119,6 +118,8 @@ pub(crate) fn place_dock(
     } else {
         1.0
     };
+    let eff_margin = prefs.effective_margin();
+    let is_notch = prefs.is_notch();
     let (mut x, mut y, w, h, logical) = dock_bounds(
         pos.x,
         pos.y,
@@ -127,7 +128,7 @@ pub(crate) fn place_dock(
         scale,
         width,
         height,
-        prefs.margin,
+        eff_margin,
         edge,
         end,
     );
@@ -153,10 +154,16 @@ pub(crate) fn place_dock(
             edge = edge_from(apps.edge);
         }
     }
-    let margin_px = dock_margin_px(prefs.margin, scale, edge, size.width, size.height, w, h);
-    let peek_px = dock_peek_px(prefs.peek, scale);
+    let margin_px = dock_margin_px(eff_margin, scale, edge, size.width, size.height, w, h);
+    let peek_px = if is_notch {
+        0
+    } else {
+        dock_peek_px(prefs.peek, scale)
+    };
     let revealed = !prefs.auto_hide || REVEALED.load(Ordering::SeqCst);
-    let (applied_x, applied_y, applied_w, applied_h) = if is_companion {
+    let (applied_x, applied_y, applied_w, applied_h) = if is_notch {
+        (x, y, w.max(1), h.max(1))
+    } else if is_companion {
         if let Some(apps) = placed_get(APPS_LABEL) {
             follow_apps(&apps, (x, y, w, h), prefs.auto_hide, revealed)
         } else {
@@ -193,6 +200,25 @@ pub(crate) fn place_dock(
             h: applied_h,
         },
     };
+    let unchanged = placed_get(&label).is_some_and(|prev| {
+        prev.rest_x == placed.rest_x
+            && prev.rest_y == placed.rest_y
+            && prev.rest_w == placed.rest_w
+            && prev.rest_h == placed.rest_h
+            && prev.margin_px == placed.margin_px
+            && prev.peek_px == placed.peek_px
+            && prev.edge == placed.edge
+            && prev.mon_x == placed.mon_x
+            && prev.mon_y == placed.mon_y
+            && prev.mon_w == placed.mon_w
+            && prev.mon_h == placed.mon_h
+            && prev.zone_px == placed.zone_px
+            && prev.zone_width_pct == placed.zone_width_pct
+    });
+    if unchanged && prefs.auto_hide {
+        return Some(logical);
+    }
+    SLIDE_GEN.fetch_add(1, Ordering::SeqCst);
     placed_set(&label, placed);
     if let Ok(foreign) = window.hwnd() {
         hwnd_labels()
@@ -242,12 +268,16 @@ fn stick_companion(
     comp.zone_width_pct = apps.zone_width_pct;
     comp.edge = apps.edge;
     let revealed = !prefs.auto_hide || REVEALED.load(Ordering::SeqCst);
-    let (ax, ay, aw, ah) = follow_apps(
-        apps,
-        (x, y, comp.rest_w, comp.rest_h),
-        prefs.auto_hide,
-        revealed,
-    );
+    let (ax, ay, aw, ah) = if prefs.is_notch() {
+        (x, y, comp.rest_w.max(1), comp.rest_h.max(1))
+    } else {
+        follow_apps(
+            apps,
+            (x, y, comp.rest_w, comp.rest_h),
+            prefs.auto_hide,
+            revealed,
+        )
+    };
     comp.bounds = Bounds {
         x: ax,
         y: ay,
@@ -260,7 +290,7 @@ fn stick_companion(
     }
 }
 
-fn follow_apps(
+pub(crate) fn follow_apps(
     apps: &Placed,
     tools: (i32, i32, i32, i32),
     auto_hide: bool,
@@ -291,7 +321,10 @@ pub(crate) fn arm_hotzone(app: &AppHandle) {
         let mut hide_at: Option<Instant> = None;
         loop {
             std::thread::sleep(Duration::from_millis(40));
-            if !SHOWN.load(Ordering::SeqCst) {
+            if !SHOWN.load(Ordering::SeqCst)
+                || super::editor::is_open()
+                || crate::features::screenshot::is_overlay_active()
+            {
                 hide_at = None;
                 continue;
             }
@@ -536,7 +569,7 @@ pub(crate) async fn reveal_preview_spec(
             scale,
             apps_w,
             h_logical,
-            prefs_fallback.margin,
+            prefs_fallback.effective_margin(),
             edge,
             false,
         );
@@ -548,7 +581,7 @@ pub(crate) async fn reveal_preview_spec(
             scale,
             tools_w,
             h_logical,
-            prefs_fallback.margin,
+            prefs_fallback.effective_margin(),
             edge,
             false,
         );
@@ -570,7 +603,7 @@ pub(crate) async fn reveal_preview_spec(
                 scale,
                 sensors_w,
                 h_logical,
-                prefs_fallback.margin,
+                prefs_fallback.effective_margin(),
                 edge,
                 false,
             );
@@ -644,6 +677,9 @@ pub(crate) fn sync_dock_for_start_menu(app: &AppHandle, opening: bool) -> Option
         return None;
     }
     if opening {
+        if crate::features::screenshot::is_overlay_active() {
+            return None;
+        }
         if !REVEALED.swap(true, Ordering::SeqCst) {
             slide_dock(app, true, ms, true);
             return Some(ms);
@@ -670,6 +706,9 @@ pub(crate) fn sync_dock_for_start_menu(app: &AppHandle, opening: bool) -> Option
 fn post_slide(app: &AppHandle, open: bool) {
     let app = app.clone();
     let _ = app.clone().run_on_main_thread(move || {
+        if open && crate::features::screenshot::is_overlay_active() {
+            return;
+        }
         if REVEALED.load(Ordering::SeqCst) != open {
             return;
         }
@@ -722,7 +761,7 @@ pub(crate) fn dock_monitor(window: &tauri::WebviewWindow, which: &str) -> Option
         .or_else(|| monitors.into_iter().next())
 }
 
-fn apply_bounds(window: &tauri::WebviewWindow, bounds: Bounds) {
+pub(crate) fn apply_bounds(window: &tauri::WebviewWindow, bounds: Bounds) {
     if !bounds_match(window, bounds) {
         let _ = window.set_size(PhysicalSize::new(
             bounds.w.max(1) as u32,
@@ -1234,6 +1273,9 @@ pub(crate) fn present_without_focus(window: &tauri::WebviewWindow) {
 }
 
 pub(crate) fn show_placed(app: &AppHandle, window: &tauri::WebviewWindow) {
+    if super::editor::is_open() || crate::features::screenshot::is_overlay_active() {
+        return;
+    }
     let Some(slot) = placed_get(window.label()) else {
         return;
     };
@@ -1301,10 +1343,164 @@ fn snap_back(app: &AppHandle) {
 }
 
 pub(crate) fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) {
+    if super::editor::is_open() || (open && crate::features::screenshot::is_overlay_active()) {
+        return;
+    }
     let gen = SLIDE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let is_notch = app
+        .try_state::<AppState>()
+        .is_some_and(|state| guard(&state.prefs).dock.is_notch());
     let mut motions = Vec::new();
     let mut hide_at_end = auto_hide && !open;
-    for label in [APPS_LABEL, TOOLS_LABEL, SENSORS_LABEL] {
+    let apps_slot = placed_get(APPS_LABEL);
+    let mod_labels = super::modules::all_active_module_labels();
+    let mut sliding_mods = Vec::new();
+    let mut fading_mods = Vec::new();
+    for mlabel in mod_labels {
+        let slides = placed_get(&mlabel)
+            .is_some_and(|slot| super::modules::module_slides_with_dock(&slot, apps_slot.as_ref()));
+        if slides {
+            sliding_mods.push(mlabel);
+        } else {
+            fading_mods.push(mlabel);
+        }
+    }
+
+    if is_notch {
+        if let Some(state) = app.try_state::<AppState>() {
+            let prefs_snap = guard(&state.prefs).clone();
+            if let Some(layout) = super::modules::parse_layout(&prefs_snap.shell_layout) {
+                super::modules::emit_explicit_notch_joins(app, &layout, &prefs_snap);
+            }
+        }
+        let mod_open = !auto_hide || open;
+        let slide_mod_payload = serde_json::json!({ "open": true, "ms": 0 });
+        let mut edge_labels: Vec<String> = vec![
+            APPS_LABEL.to_string(),
+            TOOLS_LABEL.to_string(),
+            SENSORS_LABEL.to_string(),
+        ];
+        edge_labels.extend(sliding_mods.iter().cloned());
+        for label in &edge_labels {
+            let Some(window) = app.get_webview_window(label) else {
+                continue;
+            };
+            let Some(mut slot) = placed_get(label) else {
+                continue;
+            };
+            let was_visible = window.is_visible().unwrap_or(false);
+            if mod_open {
+                slot.bounds = Bounds {
+                    x: slot.rest_x,
+                    y: slot.rest_y,
+                    w: slot.rest_w.max(1),
+                    h: slot.rest_h.max(1),
+                };
+                placed_set(label, slot);
+                if let Ok(foreign) = window.hwnd() {
+                    unsafe {
+                        let _ = SetWindowPos(
+                            HWND(foreign.0),
+                            Some(HWND_TOPMOST),
+                            slot.rest_x,
+                            slot.rest_y,
+                            slot.rest_w.max(1),
+                            slot.rest_h.max(1),
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                    }
+                }
+            }
+            if label.starts_with(super::modules::MOD_PREFIX) {
+                let _ = app.emit_to(label, "dock-modules-reveal", &slide_mod_payload);
+            }
+            let _ = app.emit_to(
+                label,
+                "dock-notch-reveal",
+                serde_json::json!({ "open": mod_open, "ms": ms, "fresh": mod_open && !was_visible }),
+            );
+        }
+        let fade_payload = serde_json::json!({ "open": mod_open, "ms": ms });
+        for mlabel in &fading_mods {
+            if let Some(mwin) = app.get_webview_window(mlabel) {
+                if mod_open && !mwin.is_visible().unwrap_or(false) {
+                    if let (Some(slot), Ok(foreign)) = (placed_get(mlabel), mwin.hwnd()) {
+                        unsafe {
+                            let _ = SetWindowPos(
+                                HWND(foreign.0),
+                                Some(HWND_TOPMOST),
+                                slot.rest_x,
+                                slot.rest_y,
+                                slot.rest_w.max(1),
+                                slot.rest_h.max(1),
+                                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                            );
+                        }
+                    }
+                }
+                let _ = app.emit_to(mlabel, "dock-modules-reveal", &fade_payload);
+            }
+        }
+        if auto_hide && !open {
+            if ms == 0 {
+                hide_dock_windows(app);
+            } else {
+                let hide_app = app.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(u64::from(ms) + 25));
+                    if SLIDE_GEN.load(Ordering::SeqCst) != gen {
+                        return;
+                    }
+                    let target = hide_app.clone();
+                    let _ = hide_app.run_on_main_thread(move || {
+                        if SLIDE_GEN.load(Ordering::SeqCst) == gen {
+                            hide_dock_windows(&target);
+                        }
+                    });
+                });
+            }
+        }
+        return;
+    }
+
+    let slide_mod_payload = serde_json::json!({ "open": true, "ms": 0 });
+    for mlabel in &sliding_mods {
+        if let Some(mwin) = app.get_webview_window(mlabel) {
+            let _ = mwin.emit("dock-modules-reveal", &slide_mod_payload);
+        }
+    }
+
+    let mod_open = !auto_hide || open;
+    let mod_payload = serde_json::json!({ "open": mod_open, "ms": ms });
+    for mlabel in &fading_mods {
+        if let Some(mwin) = app.get_webview_window(mlabel) {
+            if mod_open && !mwin.is_visible().unwrap_or(false) {
+                if let (Some(slot), Ok(foreign)) = (placed_get(mlabel), mwin.hwnd()) {
+                    unsafe {
+                        let _ = SetWindowPos(
+                            HWND(foreign.0),
+                            Some(HWND_TOPMOST),
+                            slot.rest_x,
+                            slot.rest_y,
+                            slot.rest_w.max(1),
+                            slot.rest_h.max(1),
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                    }
+                }
+            }
+            let _ = mwin.emit("dock-modules-reveal", &mod_payload);
+        }
+    }
+
+    let mut labels: Vec<String> = vec![
+        APPS_LABEL.to_string(),
+        TOOLS_LABEL.to_string(),
+        SENSORS_LABEL.to_string(),
+    ];
+    labels.extend(sliding_mods.iter().cloned());
+    for label_str in labels {
+        let label = label_str.as_str();
         let Some(window) = app.get_webview_window(label) else {
             continue;
         };
@@ -1315,8 +1511,8 @@ pub(crate) fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) 
             hide_at_end = false;
         }
         let revealed = !auto_hide || open;
-        let is_companion = label == TOOLS_LABEL || label == SENSORS_LABEL;
-        let (to_x, to_y, _, _) = match (is_companion, placed_get(APPS_LABEL)) {
+        let is_companion = label != APPS_LABEL;
+        let (to_x, to_y, _, _) = match (is_companion, apps_slot) {
             (true, Some(apps)) => follow_apps(
                 &apps,
                 (slot.rest_x, slot.rest_y, slot.rest_w, slot.rest_h),
@@ -1360,7 +1556,11 @@ pub(crate) fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) 
         }
         motions.push((label.to_string(), (from_x, from_y), (to_x, to_y)));
     }
+    let hide_fading_at_end = auto_hide && !open && !fading_mods.is_empty();
     if motions.is_empty() {
+        if hide_fading_at_end {
+            schedule_hide_module_windows(app, fading_mods, ms, gen);
+        }
         return;
     }
     let settled = motions
@@ -1373,7 +1573,17 @@ pub(crate) fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) 
             .collect();
         move_dock_frame(app, &final_pos);
         if hide_at_end {
-            hide_dock_windows(app);
+            for label in [APPS_LABEL, TOOLS_LABEL, SENSORS_LABEL] {
+                if let Some(window) = app.get_webview_window(label) {
+                    if let Ok(foreign) = window.hwnd() {
+                        hide_dock_hwnd(HWND(foreign.0));
+                    }
+                }
+            }
+            hide_module_windows_for(app, &sliding_mods);
+        }
+        if hide_fading_at_end {
+            schedule_hide_module_windows(app, fading_mods, ms, gen);
         }
         return;
     }
@@ -1399,13 +1609,18 @@ pub(crate) fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) 
                 .collect();
             let done = t >= 1.0;
             let step = app.clone();
+            let fading_done = if done { fading_mods.clone() } else { Vec::new() };
             let _ = app.run_on_main_thread(move || {
                 if SLIDE_GEN.load(Ordering::SeqCst) != gen {
                     return;
                 }
                 move_dock_frame(&step, &frame);
-                if done && hide_at_end {
-                    hide_dock_windows(&step);
+                if done {
+                    if hide_at_end {
+                        hide_dock_windows(&step);
+                    } else if hide_fading_at_end {
+                        hide_module_windows_for(&step, &fading_done);
+                    }
                 }
             });
             if done {
@@ -1416,6 +1631,44 @@ pub(crate) fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) 
     });
 }
 
+fn schedule_hide_module_windows(app: &AppHandle, labels: Vec<String>, ms: u32, gen: u64) {
+    if labels.is_empty() {
+        return;
+    }
+    if ms == 0 {
+        hide_module_windows_for(app, &labels);
+        return;
+    }
+    let hide_app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(u64::from(ms) + 25));
+        if SLIDE_GEN.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        let target = hide_app.clone();
+        let _ = hide_app.run_on_main_thread(move || {
+            if SLIDE_GEN.load(Ordering::SeqCst) == gen {
+                hide_module_windows_for(&target, &labels);
+            }
+        });
+    });
+}
+
+fn hide_module_windows_for(app: &AppHandle, labels: &[String]) {
+    for label in labels {
+        if let Some(window) = app.get_webview_window(label) {
+            if let Ok(foreign) = window.hwnd() {
+                hide_dock_hwnd(HWND(foreign.0));
+            }
+        }
+    }
+}
+
+fn hide_module_windows(app: &AppHandle) {
+    let labels = super::modules::all_active_module_labels();
+    hide_module_windows_for(app, &labels);
+}
+
 fn hide_dock_windows(app: &AppHandle) {
     for label in [APPS_LABEL, TOOLS_LABEL, SENSORS_LABEL] {
         if let Some(window) = app.get_webview_window(label) {
@@ -1424,6 +1677,7 @@ fn hide_dock_windows(app: &AppHandle) {
             }
         }
     }
+    hide_module_windows(app);
 }
 
 fn window_frame(window: &tauri::WebviewWindow) -> Option<RECT> {

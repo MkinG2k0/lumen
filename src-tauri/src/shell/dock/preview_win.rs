@@ -1,7 +1,8 @@
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tauri::{AppHandle, Manager};
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -15,8 +16,9 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect,
     LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
-    DT_VCENTER, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_NULL, PS_SOLID, SRCCOPY, TRANSPARENT,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
+    DT_SINGLELINE, DT_VCENTER, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_NULL, PS_SOLID, SRCCOPY,
+    TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
@@ -33,6 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
+use super::icons::{hosted_pid, is_frame_host};
 use super::layout::{edge_from, DockEdge};
 use super::win32::{focus_window, parse_hwnd, process_path};
 use super::{placed_get, APPS_LABEL, SHOWN};
@@ -45,6 +48,7 @@ const OUTER_PAD: f64 = 8.0;
 const CARD_GAP: f64 = 8.0;
 const CARD_PAD: f64 = 4.0;
 const HEADER_H: f64 = 34.0;
+const FOOTER_H: f64 = 28.0;
 const CARD_H: f64 = 162.0;
 const GAP: f64 = 10.0;
 const MAX_PREVIEW_CARDS: usize = 8;
@@ -52,6 +56,8 @@ const MAX_PREVIEW_CARDS: usize = 8;
 const WM_APP_WAKE: u32 = 0x8001;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const HIDE_TIMER_ID: usize = 1;
+const STATS_TIMER_ID: usize = 2;
+const STATS_REFRESH_MS: u32 = 1200;
 
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,6 +93,7 @@ enum PreviewCmd {
         anchor: (f64, f64),
         scale: f64,
         palette: PreviewPalette,
+        show_ram: bool,
     },
     ScheduleHide {
         delay_ms: u32,
@@ -95,10 +102,19 @@ enum PreviewCmd {
     Shutdown,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+struct CardStats {
+    cpu_pct: f32,
+    ram_bytes: u64,
+    cpu_label: String,
+    ram_label: String,
+}
+
 struct PreviewCard {
     target_hwnd: isize,
     title: String,
     active: bool,
+    stats: CardStats,
     thumb: isize,
     icon_raw: isize,
     icon_owned: bool,
@@ -106,6 +122,7 @@ struct PreviewCard {
     box_rect: RECT,
     thumb_rect: RECT,
     close_rect: RECT,
+    footer_rect: RECT,
 }
 
 struct PreviewState {
@@ -117,6 +134,7 @@ struct PreviewState {
     anchor: (f64, f64),
     scale: f64,
     palette: PreviewPalette,
+    show_ram: bool,
     hovered_card: Option<usize>,
     hovered_close: Option<usize>,
     tracking_leave: bool,
@@ -133,11 +151,185 @@ impl Default for PreviewState {
             anchor: (0.0, 0.0),
             scale: 1.0,
             palette: theme_palette("windows", None),
+            show_ram: true,
             hovered_card: None,
             hovered_close: None,
             tracking_leave: false,
         }
     }
+}
+
+struct ProcessStatsSampler {
+    system: System,
+    last_refresh: Option<Instant>,
+    cpu_count: f32,
+}
+
+impl ProcessStatsSampler {
+    fn new() -> Self {
+        let cpu_count = std::thread::available_parallelism()
+            .map(|n| n.get() as f32)
+            .unwrap_or(1.0)
+            .max(1.0);
+        Self {
+            system: System::new(),
+            last_refresh: None,
+            cpu_count,
+        }
+    }
+
+    fn refresh_if_stale(&mut self, max_age: Duration) {
+        let stale = self
+            .last_refresh
+            .map(|t| t.elapsed() >= max_age)
+            .unwrap_or(true);
+        if stale {
+            let kind = ProcessRefreshKind::nothing()
+                .with_memory()
+                .with_cpu()
+                .with_exe(UpdateKind::OnlyIfNotSet);
+            self.system
+                .refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+            self.last_refresh = Some(Instant::now());
+        }
+    }
+
+    fn measure_window_stats(&self, target: HWND) -> CardStats {
+        let mut pid = 0u32;
+        unsafe {
+            let _ = GetWindowThreadProcessId(target, Some(&mut pid));
+        }
+        if pid == 0 {
+            return CardStats::default();
+        }
+        let mut target_exe = process_path(pid).unwrap_or_default();
+        if is_frame_host(&target_exe) {
+            if let Some(child_pid) = hosted_pid(target, pid) {
+                pid = child_pid;
+                target_exe = process_path(pid).unwrap_or_default();
+            }
+        }
+        let norm_exe = target_exe.trim().to_ascii_lowercase();
+        let target_pid = Pid::from_u32(pid);
+        let (ram_bytes, raw_cpu) = if !norm_exe.is_empty() && !is_frame_host(&norm_exe) {
+            let mut total_mem = 0u64;
+            let mut total_cpu = 0.0f32;
+            let mut saw_target = false;
+            for (proc_pid, proc_info) in self.system.processes() {
+                let matches_exe = proc_info
+                    .exe()
+                    .map(|p| p.to_string_lossy().trim().to_ascii_lowercase() == norm_exe)
+                    .unwrap_or(false);
+                if matches_exe {
+                    total_mem = total_mem.saturating_add(proc_info.memory());
+                    total_cpu += proc_info.cpu_usage();
+                    if *proc_pid == target_pid {
+                        saw_target = true;
+                    }
+                }
+            }
+            if !saw_target {
+                if let Some(proc_info) = self.system.process(target_pid) {
+                    total_mem = total_mem.saturating_add(proc_info.memory());
+                    total_cpu += proc_info.cpu_usage();
+                }
+            }
+            if total_mem > 0 || total_cpu > 0.0 {
+                (total_mem, total_cpu)
+            } else {
+                self.system
+                    .process(target_pid)
+                    .map(|p| (p.memory(), p.cpu_usage()))
+                    .unwrap_or((0, 0.0))
+            }
+        } else {
+            self.system
+                .process(target_pid)
+                .map(|p| (p.memory(), p.cpu_usage()))
+                .unwrap_or((0, 0.0))
+        };
+
+        let cpu_pct = if raw_cpu.is_finite() {
+            (raw_cpu / self.cpu_count).clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        let ram_label = format_ram_bytes(ram_bytes);
+        let cpu_label = if ram_bytes > 0 || cpu_pct > 0.0 {
+            format_cpu_pct(cpu_pct)
+        } else {
+            String::new()
+        };
+        CardStats {
+            cpu_pct,
+            ram_bytes,
+            cpu_label,
+            ram_label,
+        }
+    }
+}
+
+fn stats_sampler_cell() -> &'static Mutex<ProcessStatsSampler> {
+    static CELL: OnceLock<Mutex<ProcessStatsSampler>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(ProcessStatsSampler::new()))
+}
+
+pub(crate) fn format_cpu_pct(pct: f32) -> String {
+    let clamped = if pct.is_finite() {
+        pct.clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    if clamped < 0.05 {
+        return "0%".into();
+    }
+    if clamped < 10.0 {
+        return format!("{clamped:.1}%");
+    }
+    format!("{}%", clamped.round() as u32)
+}
+
+pub(crate) fn format_ram_bytes(bytes: u64) -> String {
+    if bytes == 0 {
+        return String::new();
+    }
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    if bytes < 1024 * 1024 {
+        let kb = ((bytes as f64) / KIB).round().max(1.0) as u64;
+        return format!("{kb} КБ");
+    }
+    let mb = (bytes as f64) / MIB;
+    if mb.round() < 1024.0 {
+        return format!("{} МБ", mb.round().max(1.0) as u64);
+    }
+    let gb = (bytes as f64) / GIB;
+    format!("{gb:.1} ГБ")
+}
+
+fn measure_cards_stats(hwnds: &[isize], max_age: Duration) -> Vec<CardStats> {
+    let mut sampler = stats_sampler_cell()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    sampler.refresh_if_stale(max_age);
+    hwnds
+        .iter()
+        .map(|&raw| {
+            if raw == 0 {
+                CardStats::default()
+            } else {
+                sampler.measure_window_stats(as_hwnd(raw))
+            }
+        })
+        .collect()
+}
+
+fn prime_stats_sampler() {
+    let mut sampler = stats_sampler_cell()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    sampler.refresh_if_stale(Duration::from_millis(0));
 }
 
 fn as_hwnd(raw: isize) -> HWND {
@@ -202,6 +394,44 @@ fn shift_color(color: u32, delta: i16) -> u32 {
     let g = (i16::from(((color >> 8) & 0xFF) as u8) + delta).clamp(0, 255) as u8;
     let b = (i16::from(((color >> 16) & 0xFF) as u8) + delta).clamp(0, 255) as u8;
     rgb(r, g, b)
+}
+
+fn blend_color(base: u32, accent: u32, weight: f32) -> u32 {
+    let w = weight.clamp(0.0, 1.0);
+    let inv = 1.0 - w;
+    let r = (f32::from((base & 0xFF) as u8) * inv + f32::from((accent & 0xFF) as u8) * w)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let g = (f32::from(((base >> 8) & 0xFF) as u8) * inv
+        + f32::from(((accent >> 8) & 0xFF) as u8) * w)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let b = (f32::from(((base >> 16) & 0xFF) as u8) * inv
+        + f32::from(((accent >> 16) & 0xFF) as u8) * w)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    rgb(r, g, b)
+}
+
+pub(crate) fn cpu_accent_color(cpu_pct: f32) -> u32 {
+    if cpu_pct >= 50.0 {
+        rgb(0xF4, 0x3F, 0x5E)
+    } else if cpu_pct >= 15.0 {
+        rgb(0xF5, 0x9E, 0x0B)
+    } else {
+        rgb(0x22, 0xD3, 0xEE)
+    }
+}
+
+pub(crate) fn ram_accent_color(ram_bytes: u64) -> u32 {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    if ram_bytes >= 3 * GIB {
+        rgb(0xF4, 0x3F, 0x5E)
+    } else if ram_bytes >= GIB {
+        rgb(0xF5, 0x9E, 0x0B)
+    } else {
+        rgb(0xA7, 0x8B, 0xFA)
+    }
 }
 
 fn point_in_rect(rc: RECT, x: i32, y: i32) -> bool {
@@ -280,7 +510,7 @@ pub(crate) fn theme_palette(theme: &str, custom: Option<&DockThemeColors>) -> Pr
     }
 }
 
-pub(crate) fn preview_strip_rect(
+pub(crate) fn preview_strip_rect_ex(
     slot_rect: (i32, i32, i32, i32),
     mon: (i32, i32, i32, i32),
     scale: f64,
@@ -288,6 +518,7 @@ pub(crate) fn preview_strip_rect(
     anchor_x: f64,
     anchor_y: f64,
     count: usize,
+    show_ram: bool,
 ) -> (i32, i32, i32, i32) {
     let scale = if scale.is_finite() {
         scale.max(0.5)
@@ -300,7 +531,8 @@ pub(crate) fn preview_strip_rect(
     let gap = (GAP * scale).round() as i32;
     let margin = (8.0 * scale).round() as i32;
     let natural_w = OUTER_PAD * 2.0 + (count as f64) * CARD_W + ((count - 1) as f64) * CARD_GAP;
-    let natural_h = OUTER_PAD * 2.0 + CARD_H;
+    let extra_h = if show_ram { FOOTER_H } else { 0.0 };
+    let natural_h = OUTER_PAD * 2.0 + CARD_H + extra_h;
     let max_w = (mw - 2 * margin).max((MIN_CARD_W * scale).round() as i32).max(1);
     let w = ((natural_w * scale).round() as i32).min(max_w).max(1);
     let h = (natural_h * scale).round().max(1.0) as i32;
@@ -325,6 +557,19 @@ pub(crate) fn preview_strip_rect(
 }
 
 #[cfg(test)]
+pub(crate) fn preview_strip_rect(
+    slot_rect: (i32, i32, i32, i32),
+    mon: (i32, i32, i32, i32),
+    scale: f64,
+    edge: DockEdge,
+    anchor_x: f64,
+    anchor_y: f64,
+    count: usize,
+) -> (i32, i32, i32, i32) {
+    preview_strip_rect_ex(slot_rect, mon, scale, edge, anchor_x, anchor_y, count, false)
+}
+
+#[cfg(test)]
 pub(crate) fn preview_rect(
     slot_rect: (i32, i32, i32, i32),
     mon: (i32, i32, i32, i32),
@@ -333,15 +578,16 @@ pub(crate) fn preview_rect(
     anchor_x: f64,
     anchor_y: f64,
 ) -> (i32, i32, i32, i32) {
-    preview_strip_rect(slot_rect, mon, scale, edge, anchor_x, anchor_y, 1)
+    preview_strip_rect_ex(slot_rect, mon, scale, edge, anchor_x, anchor_y, 1, false)
 }
 
-pub(crate) fn layout_cards(
+pub(crate) fn layout_cards_ex(
     count: usize,
     total_w: i32,
     total_h: i32,
     scale: f64,
-) -> Vec<(RECT, RECT, RECT)> {
+    show_ram: bool,
+) -> Vec<(RECT, RECT, RECT, RECT)> {
     if count == 0 {
         return Vec::new();
     }
@@ -354,13 +600,18 @@ pub(crate) fn layout_cards(
     let gap = (CARD_GAP * scale).round() as i32;
     let in_pad = (CARD_PAD * scale).round() as i32;
     let header_h = (HEADER_H * scale).round() as i32;
+    let footer_h = if show_ram {
+        (FOOTER_H * scale).round() as i32
+    } else {
+        0
+    };
     let close_sz = (22.0 * scale).round() as i32;
     let count_i = count as i32;
     let avail_w = (total_w - outer * 2 - gap * (count_i - 1)).max(count_i);
     let base_w = avail_w / count_i;
     let extra = avail_w % count_i;
     let card_top = outer;
-    let card_bottom = (total_h - outer).max(card_top + header_h + in_pad + 2);
+    let card_bottom = (total_h - outer).max(card_top + header_h + footer_h + in_pad + 2);
 
     let mut out = Vec::with_capacity(count);
     let mut x = outer;
@@ -380,16 +631,40 @@ pub(crate) fn layout_cards(
             right: close_right,
             bottom: close_top + close_sz,
         };
+        let box_bottom = (card_rect.bottom - in_pad - footer_h).max(card_rect.top + header_h + 1);
         let box_rect = RECT {
             left: card_rect.left + in_pad,
             top: card_rect.top + header_h,
             right: (card_rect.right - in_pad).max(card_rect.left + in_pad + 1),
-            bottom: (card_rect.bottom - in_pad).max(card_rect.top + header_h + 1),
+            bottom: box_bottom,
         };
-        out.push((card_rect, box_rect, close_rect));
+        let footer_rect = if footer_h > 0 {
+            RECT {
+                left: card_rect.left + in_pad,
+                top: box_bottom + (4.0 * scale).round() as i32,
+                right: (card_rect.right - in_pad).max(card_rect.left + in_pad + 1),
+                bottom: card_rect.bottom - (2.0 * scale).round() as i32,
+            }
+        } else {
+            RECT::default()
+        };
+        out.push((card_rect, box_rect, close_rect, footer_rect));
         x += cw + gap;
     }
     out
+}
+
+#[cfg(test)]
+pub(crate) fn layout_cards(
+    count: usize,
+    total_w: i32,
+    total_h: i32,
+    scale: f64,
+) -> Vec<(RECT, RECT, RECT)> {
+    layout_cards_ex(count, total_w, total_h, scale, false)
+        .into_iter()
+        .map(|(card, box_rc, close, _)| (card, box_rc, close))
+        .collect()
 }
 
 pub(crate) fn fit_thumbnail_rect(src_w: i32, src_h: i32, box_rect: RECT) -> RECT {
@@ -560,6 +835,7 @@ fn run_preview_loop(rx: mpsc::Receiver<PreviewCmd>, ready_tx: mpsc::SyncSender<i
         }
         PREVIEW_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
         let _ = ready_tx.send(hwnd.0 as isize);
+        prime_stats_sampler();
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -586,7 +862,10 @@ unsafe fn drain_commands(rx: &mpsc::Receiver<PreviewCmd>) {
                 anchor,
                 scale,
                 palette,
-            } => handle_show(windows, slot_rect, mon_rect, edge, anchor, scale, palette),
+                show_ram,
+            } => handle_show(
+                windows, slot_rect, mon_rect, edge, anchor, scale, palette, show_ram,
+            ),
             PreviewCmd::ScheduleHide { delay_ms } => handle_schedule_hide(delay_ms),
             PreviewCmd::HideNow => hide_internal(),
             PreviewCmd::Shutdown => {
@@ -640,6 +919,7 @@ unsafe fn hide_internal() {
     if hwnd_raw != 0 {
         let hwnd = as_hwnd(hwnd_raw);
         let _ = KillTimer(Some(hwnd), HIDE_TIMER_ID);
+        let _ = KillTimer(Some(hwnd), STATS_TIMER_ID);
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
     for card in &mut cards {
@@ -751,6 +1031,7 @@ unsafe fn handle_show(
     anchor: (f64, f64),
     scale: f64,
     palette: PreviewPalette,
+    show_ram: bool,
 ) {
     let live_specs: Vec<PreviewTargetSpec> = windows
         .into_iter()
@@ -764,7 +1045,14 @@ unsafe fn handle_show(
         return;
     }
 
-    let (x, y, w, h) = preview_strip_rect(
+    let card_stats: Vec<CardStats> = if show_ram {
+        let target_hwnds: Vec<isize> = live_specs.iter().map(|s| s.target_hwnd).collect();
+        measure_cards_stats(&target_hwnds, Duration::from_millis(250))
+    } else {
+        vec![CardStats::default(); live_specs.len()]
+    };
+
+    let (x, y, w, h) = preview_strip_rect_ex(
         slot_rect,
         mon_rect,
         scale,
@@ -772,8 +1060,9 @@ unsafe fn handle_show(
         anchor.0,
         anchor.1,
         live_specs.len(),
+        show_ram,
     );
-    let rects = layout_cards(live_specs.len(), w, h, scale);
+    let rects = layout_cards_ex(live_specs.len(), w, h, scale, show_ram);
 
     let (hwnd, border_changed, mut recycled, mut old_cards) = {
         let mut st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
@@ -785,6 +1074,7 @@ unsafe fn handle_show(
         let border_changed = st.palette.border != palette.border;
         st.scale = scale;
         st.palette = palette;
+        st.show_ram = show_ram;
         st.slot_rect = slot_rect;
         st.mon_rect = mon_rect;
         st.edge = edge;
@@ -819,7 +1109,11 @@ unsafe fn handle_show(
     }
 
     let mut new_cards = Vec::with_capacity(live_specs.len());
-    for (spec, (card_rect, box_rect, close_rect)) in live_specs.iter().zip(rects) {
+    for ((spec, stats), (card_rect, box_rect, close_rect, footer_rect)) in live_specs
+        .iter()
+        .zip(card_stats)
+        .zip(rects)
+    {
         let reused = recycled
             .iter()
             .position(|c| c.target_hwnd == spec.target_hwnd)
@@ -828,9 +1122,11 @@ unsafe fn handle_show(
             Some(mut c) => {
                 c.title = spec.title.clone();
                 c.active = spec.active;
+                c.stats = stats;
                 c.card_rect = card_rect;
                 c.box_rect = box_rect;
                 c.close_rect = close_rect;
+                c.footer_rect = footer_rect;
                 c
             }
             None => {
@@ -841,6 +1137,7 @@ unsafe fn handle_show(
                     target_hwnd: spec.target_hwnd,
                     title: spec.title.clone(),
                     active: spec.active,
+                    stats,
                     thumb,
                     icon_raw: icon.0 as isize,
                     icon_owned: owned,
@@ -848,6 +1145,7 @@ unsafe fn handle_show(
                     box_rect,
                     thumb_rect: box_rect,
                     close_rect,
+                    footer_rect,
                 }
             }
         };
@@ -872,6 +1170,12 @@ unsafe fn handle_show(
         h.max(1),
         SWP_NOACTIVATE | SWP_SHOWWINDOW,
     );
+
+    if show_ram {
+        let _ = SetTimer(Some(hwnd), STATS_TIMER_ID, STATS_REFRESH_MS, None);
+    } else {
+        let _ = KillTimer(Some(hwnd), STATS_TIMER_ID);
+    }
 
     update_card_thumbnails(&mut new_cards);
     let tracked: Vec<isize> = new_cards.iter().map(|c| c.target_hwnd).collect();
@@ -908,7 +1212,8 @@ unsafe fn remove_card_and_reflow(hwnd: HWND, idx: usize) {
             None
         } else {
             let count = st.cards.len();
-            let (x, y, w, h) = preview_strip_rect(
+            let show_ram = st.show_ram;
+            let (x, y, w, h) = preview_strip_rect_ex(
                 st.slot_rect,
                 st.mon_rect,
                 st.scale,
@@ -916,12 +1221,16 @@ unsafe fn remove_card_and_reflow(hwnd: HWND, idx: usize) {
                 st.anchor.0,
                 st.anchor.1,
                 count,
+                show_ram,
             );
-            let rects = layout_cards(count, w, h, st.scale);
-            for (card, (card_rect, box_rect, close_rect)) in st.cards.iter_mut().zip(rects) {
+            let rects = layout_cards_ex(count, w, h, st.scale, show_ram);
+            for (card, (card_rect, box_rect, close_rect, footer_rect)) in
+                st.cards.iter_mut().zip(rects)
+            {
                 card.card_rect = card_rect;
                 card.box_rect = box_rect;
                 card.close_rect = close_rect;
+                card.footer_rect = footer_rect;
             }
             update_card_thumbnails(&mut st.cards);
             let tracked: Vec<isize> = st.cards.iter().map(|c| c.target_hwnd).collect();
@@ -1019,6 +1328,40 @@ unsafe extern "system" fn preview_wnd_proc(
                 if !cursor_in_window(hwnd) {
                     hide_internal();
                 }
+            } else if wparam.0 == STATS_TIMER_ID {
+                let target_hwnds: Vec<isize> = {
+                    let st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
+                    if st.show_ram && PREVIEW_VISIBLE.load(Ordering::SeqCst) {
+                        st.cards.iter().map(|c| c.target_hwnd).collect()
+                    } else {
+                        Vec::new()
+                    }
+                };
+                if target_hwnds.is_empty() {
+                    let _ = KillTimer(Some(hwnd), STATS_TIMER_ID);
+                } else {
+                    let next_stats =
+                        measure_cards_stats(&target_hwnds, Duration::from_millis(700));
+                    let mut changed = false;
+                    {
+                        let mut st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
+                        for (card, next) in st.cards.iter_mut().zip(next_stats) {
+                            if card.stats.cpu_label != next.cpu_label
+                                || card.stats.ram_label != next.ram_label
+                                || cpu_accent_color(card.stats.cpu_pct)
+                                    != cpu_accent_color(next.cpu_pct)
+                                || ram_accent_color(card.stats.ram_bytes)
+                                    != ram_accent_color(next.ram_bytes)
+                            {
+                                card.stats = next;
+                                changed = true;
+                            }
+                        }
+                    }
+                    if changed {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -1092,6 +1435,111 @@ unsafe extern "system" fn preview_wnd_proc(
     }
 }
 
+unsafe fn draw_metric_pill(
+    mem: windows::Win32::Graphics::Gdi::HDC,
+    rc: RECT,
+    label: &str,
+    value: &str,
+    accent: u32,
+    palette: PreviewPalette,
+    scale: f64,
+    label_font: windows::Win32::Graphics::Gdi::HFONT,
+    val_font: windows::Win32::Graphics::Gdi::HFONT,
+) {
+    let pw = rc.right - rc.left;
+    let ph = rc.bottom - rc.top;
+    if pw < 16 || ph < 10 || value.is_empty() {
+        return;
+    }
+
+    let fill_col = blend_color(palette.well, accent, if palette.is_dark { 0.09 } else { 0.11 });
+    let border_col = blend_color(
+        palette.border,
+        accent,
+        if palette.is_dark { 0.28 } else { 0.34 },
+    );
+    let label_col = if palette.is_dark {
+        shift_color(palette.ink, -88)
+    } else {
+        shift_color(palette.ink, 78)
+    };
+
+    let pill_rad = (6.0 * scale).round() as i32;
+    let brush = CreateSolidBrush(COLORREF(fill_col));
+    let pen = CreatePen(PS_SOLID, 1, COLORREF(border_col));
+    let old_b = SelectObject(mem, brush.into());
+    let old_p = SelectObject(mem, pen.into());
+    let _ = RoundRect(mem, rc.left, rc.top, rc.right, rc.bottom, pill_rad, pill_rad);
+    let _ = SelectObject(mem, old_b);
+    let _ = SelectObject(mem, old_p);
+    let _ = DeleteObject(brush.into());
+    let _ = DeleteObject(pen.into());
+
+    // Crisp vertical accent bar on the left side of the pill
+    let bar_w = (2.5 * scale).round().max(2.0) as i32;
+    let bar_h = (10.0 * scale).round().max(6.0).min((ph - 6).max(4) as f64) as i32;
+    let bar_x = rc.left + (6.0 * scale).round() as i32;
+    let bar_y = rc.top + (ph - bar_h) / 2;
+    let bar_brush = CreateSolidBrush(COLORREF(accent));
+    let null_pen = CreatePen(PS_NULL, 0, COLORREF(0));
+    let old_b2 = SelectObject(mem, bar_brush.into());
+    let old_p2 = SelectObject(mem, null_pen.into());
+    let _ = RoundRect(
+        mem,
+        bar_x,
+        bar_y,
+        bar_x + bar_w + 1,
+        bar_y + bar_h + 1,
+        bar_w,
+        bar_w,
+    );
+    let _ = SelectObject(mem, old_b2);
+    let _ = SelectObject(mem, old_p2);
+    let _ = DeleteObject(bar_brush.into());
+    let _ = DeleteObject(null_pen.into());
+
+    let pad_x = (6.0 * scale).round() as i32;
+    let text_left = bar_x + bar_w + (5.0 * scale).round() as i32;
+    let text_right = (rc.right - pad_x).max(text_left + 1);
+    let show_label = pw >= (84.0 * scale).round() as i32 && !label.is_empty();
+
+    if show_label {
+        let prev_f = SelectObject(mem, label_font.into());
+        let _ = SetTextColor(mem, COLORREF(label_col));
+        let mut label_rc = RECT {
+            left: text_left,
+            top: rc.top,
+            right: text_right,
+            bottom: rc.bottom,
+        };
+        let mut label_wide: Vec<u16> = label.encode_utf16().collect();
+        let _ = DrawTextW(
+            mem,
+            &mut label_wide,
+            &mut label_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        let _ = SelectObject(mem, prev_f);
+    }
+
+    let prev_f = SelectObject(mem, val_font.into());
+    let _ = SetTextColor(mem, COLORREF(palette.ink));
+    let mut val_rc = RECT {
+        left: text_left,
+        top: rc.top,
+        right: text_right,
+        bottom: rc.bottom,
+    };
+    let mut val_wide: Vec<u16> = value.encode_utf16().collect();
+    let _ = DrawTextW(
+        mem,
+        &mut val_wide,
+        &mut val_rc,
+        DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+    );
+    let _ = SelectObject(mem, prev_f);
+}
+
 unsafe fn paint_preview(hwnd: HWND) {
     let mut ps = PAINTSTRUCT::default();
     let hdc = BeginPaint(hwnd, &mut ps);
@@ -1108,13 +1556,15 @@ unsafe fn paint_preview(hwnd: HWND) {
     struct CardDraw {
         title: String,
         active: bool,
+        stats: CardStats,
         icon_raw: isize,
         card_rect: RECT,
         thumb_rect: RECT,
         close_rect: RECT,
+        footer_rect: RECT,
     }
 
-    let (cards, scale, palette, hovered_card, hovered_close) = {
+    let (cards, scale, palette, show_ram, hovered_card, hovered_close) = {
         let st = state_cell().lock().unwrap_or_else(|err| err.into_inner());
         let cards: Vec<CardDraw> = st
             .cards
@@ -1122,16 +1572,19 @@ unsafe fn paint_preview(hwnd: HWND) {
             .map(|c| CardDraw {
                 title: c.title.clone(),
                 active: c.active,
+                stats: c.stats.clone(),
                 icon_raw: c.icon_raw,
                 card_rect: c.card_rect,
                 thumb_rect: c.thumb_rect,
                 close_rect: c.close_rect,
+                footer_rect: c.footer_rect,
             })
             .collect();
         (
             cards,
             st.scale,
             st.palette,
+            st.show_ram,
             st.hovered_card,
             st.hovered_close,
         )
@@ -1154,6 +1607,40 @@ unsafe fn paint_preview(hwnd: HWND) {
         0,
         0,
         400,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY,
+        0,
+        w!("Segoe UI"),
+    );
+    let pill_label_h = -((10.5 * scale).round() as i32);
+    let pill_label_font = CreateFontW(
+        pill_label_h,
+        0,
+        0,
+        0,
+        500,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY,
+        0,
+        w!("Segoe UI"),
+    );
+    let pill_val_h = -((11.0 * scale).round() as i32);
+    let pill_val_font = CreateFontW(
+        pill_val_h,
+        0,
+        0,
+        0,
+        600,
         0,
         0,
         0,
@@ -1282,10 +1769,56 @@ unsafe fn paint_preview(hwnd: HWND) {
         let _ = LineTo(mem, cx - arm - 1, cy + arm + 1);
         let _ = SelectObject(mem, old_p);
         let _ = DeleteObject(x_pen.into());
+
+        if show_ram
+            && (!card.stats.cpu_label.is_empty() || !card.stats.ram_label.is_empty())
+            && card.footer_rect.right > card.footer_rect.left
+            && card.footer_rect.bottom > card.footer_rect.top
+        {
+            let pill_gap = (6.0 * scale).round() as i32;
+            let total_w = card.footer_rect.right - card.footer_rect.left;
+            let cpu_w = ((total_w - pill_gap) as f64 * 0.45).round() as i32;
+            let cpu_rc = RECT {
+                left: card.footer_rect.left,
+                top: card.footer_rect.top,
+                right: (card.footer_rect.left + cpu_w).min(card.footer_rect.right),
+                bottom: card.footer_rect.bottom,
+            };
+            let ram_rc = RECT {
+                left: (cpu_rc.right + pill_gap).min(card.footer_rect.right),
+                top: card.footer_rect.top,
+                right: card.footer_rect.right,
+                bottom: card.footer_rect.bottom,
+            };
+            draw_metric_pill(
+                mem,
+                cpu_rc,
+                "CPU",
+                &card.stats.cpu_label,
+                cpu_accent_color(card.stats.cpu_pct),
+                palette,
+                scale,
+                pill_label_font,
+                pill_val_font,
+            );
+            draw_metric_pill(
+                mem,
+                ram_rc,
+                "ОЗУ",
+                &card.stats.ram_label,
+                ram_accent_color(card.stats.ram_bytes),
+                palette,
+                scale,
+                pill_label_font,
+                pill_val_font,
+            );
+        }
     }
 
     let _ = SelectObject(mem, old_font);
     let _ = DeleteObject(font.into());
+    let _ = DeleteObject(pill_label_font.into());
+    let _ = DeleteObject(pill_val_font.into());
 
     let _ = BitBlt(hdc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
     let _ = SelectObject(mem, old_bmp);
@@ -1377,6 +1910,7 @@ pub async fn dock_preview_show(
             anchor: (anchor_x, anchor_y),
             scale,
             palette,
+            show_ram: prefs.preview_ram,
         });
         return Ok(true);
     }
@@ -1493,6 +2027,70 @@ mod tests {
             if i > 0 {
                 assert!(card.left > rects[i - 1].0.right);
             }
+        }
+    }
+
+    #[test]
+    fn format_ram_bytes_formats_kb_mb_and_gb_cleanly() {
+        assert_eq!(format_ram_bytes(0), "");
+        assert_eq!(format_ram_bytes(512 * 1024), "512 КБ");
+        assert_eq!(format_ram_bytes(128 * 1024 * 1024), "128 МБ");
+        assert_eq!(format_ram_bytes(1023 * 1024 * 1024), "1023 МБ");
+        assert_eq!(format_ram_bytes(1024 * 1024 * 1024), "1.0 ГБ");
+        assert_eq!(format_ram_bytes(1536 * 1024 * 1024), "1.5 ГБ");
+    }
+
+    #[test]
+    fn format_cpu_pct_and_accent_thresholds_work_as_expected() {
+        assert_eq!(format_cpu_pct(0.0), "0%");
+        assert_eq!(format_cpu_pct(0.02), "0%");
+        assert_eq!(format_cpu_pct(4.24), "4.2%");
+        assert_eq!(format_cpu_pct(14.6), "15%");
+        assert_eq!(format_cpu_pct(150.0), "100%");
+        assert_eq!(format_cpu_pct(f32::NAN), "0%");
+
+        assert_eq!(cpu_accent_color(5.0), rgb(0x22, 0xD3, 0xEE));
+        assert_eq!(cpu_accent_color(25.0), rgb(0xF5, 0x9E, 0x0B));
+        assert_eq!(cpu_accent_color(60.0), rgb(0xF4, 0x3F, 0x5E));
+
+        let gib = 1024 * 1024 * 1024;
+        assert_eq!(ram_accent_color(400 * 1024 * 1024), rgb(0xA7, 0x8B, 0xFA));
+        assert_eq!(ram_accent_color(2 * gib), rgb(0xF5, 0x9E, 0x0B));
+        assert_eq!(ram_accent_color(4 * gib), rgb(0xF4, 0x3F, 0x5E));
+    }
+
+    #[test]
+    fn preview_strip_and_layout_reserve_footer_when_show_ram_enabled() {
+        let mon = (0, 0, 1920, 1080);
+        let (_, _, w_off, h_off) = preview_strip_rect_ex(
+            (400, 1020, 800, 52),
+            mon,
+            1.0,
+            DockEdge::Bottom,
+            100.0,
+            26.0,
+            1,
+            false,
+        );
+        let (_, _, w_on, h_on) = preview_strip_rect_ex(
+            (400, 1020, 800, 52),
+            mon,
+            1.0,
+            DockEdge::Bottom,
+            100.0,
+            26.0,
+            1,
+            true,
+        );
+        assert_eq!(w_off, w_on);
+        assert_eq!(h_on, h_off + FOOTER_H as i32);
+
+        let rects = layout_cards_ex(2, 488, h_on, 1.0, true);
+        assert_eq!(rects.len(), 2);
+        for &(card, box_rc, _close, footer) in &rects {
+            assert!(footer.bottom > footer.top);
+            assert!(footer.top >= box_rc.bottom);
+            assert!(footer.bottom <= card.bottom);
         }
     }
 }

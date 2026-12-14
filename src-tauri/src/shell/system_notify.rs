@@ -29,9 +29,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, FindWindowExW, GetClassNameW, GetMessageW, GetWindowLongW, GetWindowTextW,
     GetWindowThreadProcessId, IsWindow, IsWindowVisible, PeekMessageW, PostThreadMessageW,
     SetWindowPos, ShowWindowAsync, TranslateMessage, EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW,
-    GWL_EXSTYLE, HWND_BOTTOM, MSG, OBJID_WINDOW, PM_NOREMOVE, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_APP, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
+    GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, MSG, OBJID_WINDOW, PM_NOREMOVE, SWP_ASYNCWINDOWPOS,
+    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNA,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
 };
 
 use crate::shell::dock::notifications::parse_toast_xml;
@@ -83,6 +83,21 @@ const EXCLUDED_SHELL_TITLES: &[&str] = &[
     "сеть",
     "volume",
     "громкость",
+    "sound",
+    "звук",
+    "audio",
+    "аудио",
+    "brightness",
+    "яркость",
+    "hardware",
+    "confirmator",
+    "osd",
+    "flyout",
+    "media",
+    "медиа",
+    "shell host",
+    "shell experience",
+    "xaml",
     "start",
     "пуск",
     "search",
@@ -126,6 +141,50 @@ static CACHED_HOST_PID_MS: AtomicU64 = AtomicU64::new(0);
 static START_LOCK: Mutex<()> = Mutex::new(());
 static HOOK_TX: OnceLock<Sender<HookCmd>> = OnceLock::new();
 static WATCH_TX: OnceLock<Sender<WatchCmd>> = OnceLock::new();
+static HIDDEN_HWNDS: OnceLock<Mutex<Vec<isize>>> = OnceLock::new();
+
+fn hidden_hwnds() -> &'static Mutex<Vec<isize>> {
+    HIDDEN_HWNDS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn remember_hidden_window(hwnd: HWND) {
+    let raw = hwnd.0 as isize;
+    if raw == 0 {
+        return;
+    }
+    let mut list = hidden_hwnds().lock().unwrap_or_else(|e| e.into_inner());
+    if !list.contains(&raw) {
+        list.push(raw);
+    }
+}
+
+fn restore_hidden_windows() {
+    let hwnds: Vec<isize> = {
+        let mut list = hidden_hwnds().lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *list)
+    };
+    unsafe {
+        for raw in hwnds {
+            if raw == 0 {
+                continue;
+            }
+            let hwnd = HWND(raw as *mut std::ffi::c_void);
+            if !IsWindow(Some(hwnd)).as_bool() || IsWindowVisible(hwnd).as_bool() {
+                continue;
+            }
+            let _ = ShowWindowAsync(hwnd, SW_SHOWNA);
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_ASYNCWINDOWPOS | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    }
+}
 
 pub fn init(app: AppHandle) {
     let _ = APP.set(app);
@@ -165,6 +224,12 @@ pub fn sync(app: &AppHandle, enabled: bool) {
             let _ = ack_rx.recv_timeout(Duration::from_secs(2));
         }
     }
+    restore_hidden_windows();
+}
+
+pub fn restore_on_exit() {
+    ENABLED.store(false, Ordering::SeqCst);
+    restore_hidden_windows();
 }
 
 pub fn shutdown() {
@@ -179,6 +244,7 @@ pub fn shutdown() {
             let _ = ack_rx.recv_timeout(Duration::from_millis(300));
         }
     }
+    restore_hidden_windows();
 }
 
 fn ensure_workers() -> Result<(), String> {
@@ -242,6 +308,9 @@ fn classify_toast_candidate(exe_path: &str, class_name: &str, title: &str, ex_st
         return false;
     }
     let normalized = title.trim().to_lowercase();
+    if normalized.is_empty() {
+        return false;
+    }
     if KNOWN_TOAST_TITLES.iter().any(|t| normalized == *t) {
         return true;
     }
@@ -336,6 +405,7 @@ fn is_windows_toast_hwnd(hwnd: HWND) -> bool {
 }
 
 fn hide_toast_window(hwnd: HWND) {
+    remember_hidden_window(hwnd);
     unsafe {
         let _ = ShowWindowAsync(hwnd, SW_HIDE);
         let _ = SetWindowPos(
@@ -839,6 +909,32 @@ mod tests {
             "ShellExperienceHost.exe",
             "Windows.UI.Core.CoreWindow",
             "Быстрые настройки",
+            toast_ex,
+        ));
+
+        // Системные flyout-окна (громкость, яркость, HardwareConfirmator, пустой заголовок) не скрываем
+        assert!(!classify_toast_candidate(
+            "ShellHost.exe",
+            "Windows.UI.Core.CoreWindow",
+            "",
+            toast_ex,
+        ));
+        assert!(!classify_toast_candidate(
+            "ShellHost.exe",
+            "Windows.UI.Core.CoreWindow",
+            "HardwareConfirmator",
+            toast_ex,
+        ));
+        assert!(!classify_toast_candidate(
+            "ShellExperienceHost.exe",
+            "Windows.UI.Core.CoreWindow",
+            "DesktopWindowXamlSource",
+            toast_ex,
+        ));
+        assert!(!classify_toast_candidate(
+            "ShellHost.exe",
+            "Windows.UI.Core.CoreWindow",
+            "Звук",
             toast_ex,
         ));
 

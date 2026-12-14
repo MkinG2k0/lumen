@@ -128,11 +128,19 @@ export function StartMenuPhoneSidebar({
   dockPrefs,
   open,
   onCloseMenu,
+  width,
+  height,
+  showActions: _showActions = true,
+  showMedia: _showMedia = true,
 }: {
   prefs: StartMenuPrefs;
   dockPrefs: DockPrefs;
   open: boolean;
-  onCloseMenu: () => void;
+  onCloseMenu?: () => void;
+  width?: number;
+  height?: number;
+  showActions?: boolean;
+  showMedia?: boolean;
 }) {
   const [snapshot, setSnapshot] = useState(getPhoneSidebarSnapshot);
   const { compInfo, live, media } = snapshot;
@@ -162,9 +170,11 @@ export function StartMenuPhoneSidebar({
     () =>
       ({
         ...themeVars,
-        "--sm-h": `${prefs.height}px`,
+        "--sm-h": `${height ?? prefs.height}px`,
+        ...(width ? { width: `${width}px`, minWidth: `${width}px` } : {}),
+        ...(height ? { height: `${height}px` } : {}),
       }) as CSSProperties,
-    [themeVars, prefs.height],
+    [themeVars, prefs.height, width, height],
   );
 
   const filteredMedia = useMemo(
@@ -365,7 +375,7 @@ export function StartMenuPhoneSidebar({
       setFeedback(openAfter ? "Открыто на ПК" : "Сохранено в Загрузки/Lumen");
       if (openAfter) {
         setPreviewId(null);
-        onCloseMenu();
+        onCloseMenu?.();
       }
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : "Ошибка скачивания");
@@ -398,7 +408,7 @@ export function StartMenuPhoneSidebar({
               onClick={() => setPreviewId(null)}
             />
             <div
-              className="relative z-[1] flex max-h-[min(88vh,500px)] w-full max-w-[440px] flex-col overflow-hidden rounded-[20px] border border-[var(--sm-border)] bg-[rgba(var(--sm-bg-rgb,20,23,22),0.96)] text-[var(--sm-ink)] shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-2xl"
+              className="relative z-[1] flex max-h-[min(88vh,500px)] w-full max-w-[440px] flex-col overflow-hidden rounded-[20px] border border-[var(--sm-border)] bg-[var(--shell-bg,rgba(32,32,32,0.92))] text-[var(--sm-ink)] shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-2xl"
               role="dialog"
               aria-modal="true"
               aria-label={previewItem.filename}

@@ -49,7 +49,12 @@ pub fn dock_boot(state: State<'_, AppState>) -> DockLive {
     DockLive {
         taskbar_shown: crate::shell::effective_taskbar_shown(&prefs),
         dock: prefs.dock.clone(),
+        shell_layout: prefs.shell_layout.clone(),
         sensors_enabled: prefs.features.on("sensors"),
+        phone_enabled: prefs.features.on("phone"),
+        media_enabled: prefs.features.on("media"),
+        prayer_enabled: prefs.features.on("prayer"),
+        ups_enabled: prefs.features.on("ups"),
     }
 }
 
@@ -64,13 +69,23 @@ pub async fn dock_place(
     let label = window.label().to_string();
     let handle = app.clone();
     crate::shell::run_on_main(&app, move || {
+        if super::editor::is_open() {
+            if let Some(window) = handle.get_webview_window(&label) {
+                let _ = window.hide();
+            }
+            return 0.0;
+        }
         if !claim_place_seq(&label, seq) {
             return remembered_logical(&label);
         }
         let state = handle.state::<AppState>();
-        let (prefs, allow_sensors) = {
+        let (full_prefs, prefs, allow_sensors) = {
             let guard_prefs = guard(&state.prefs);
-            (guard_prefs.dock.clone(), sensors_dock_visible(&guard_prefs))
+            (
+                guard_prefs.clone(),
+                guard_prefs.dock.clone(),
+                sensors_dock_visible(&guard_prefs) && guard_prefs.shell_layout.is_none(),
+            )
         };
         let Some(window) = handle.get_webview_window(&label) else {
             return 0.0;
@@ -88,6 +103,13 @@ pub async fn dock_place(
         if SHOWN.load(Ordering::SeqCst) {
             show_placed(&handle, &window);
         }
+        if (label == APPS_LABEL || label == TOOLS_LABEL) && full_prefs.shell_layout.is_some() {
+            let show = super::layout::dock_visible(
+                crate::shell::effective_taskbar_shown(&full_prefs),
+                full_prefs.dock.enabled,
+            ) && !super::editor::is_open();
+            super::modules::sync_toolbar_modules(&handle, &full_prefs, show);
+        }
         logical
     })
     .await
@@ -97,6 +119,9 @@ pub async fn dock_place(
 pub async fn dock_reveal(app: AppHandle, open: bool, ms: u32) -> Result<(), String> {
     let handle = app.clone();
     crate::shell::run_on_main(&app, move || {
+        if super::editor::is_open() || (open && crate::features::screenshot::is_overlay_active()) {
+            return;
+        }
         let state = handle.state::<AppState>();
         let auto_hide = guard(&state.prefs).dock.auto_hide;
         let ms = ms.min(10000);

@@ -1,6 +1,8 @@
 import {
   Fragment,
+  useCallback,
   useEffect,
+  useRef,
   useState,
   type CSSProperties,
   type Ref,
@@ -15,10 +17,19 @@ import type {
   DockPrefs,
   DockSnapshot,
   PrayerStatus,
+  ShellBlock,
+  ShellLayout,
   UpsStatus,
 } from "@shared/model/types";
 import { APP_REORDER_SPRING, appOrderKey } from "./apps-dnd";
+import { DockNotchBody, type DockNotchJoin } from "./dock-notch";
 import { dockParts, formatDockDate, formatDockTime } from "./model";
+import {
+  SAMPLE_DOCK_LOAD_METRICS,
+  type DockLoadMetric,
+  type DockLoadMetricId,
+} from "./sensors-summary";
+import { inlineBlocksFor } from "./shell-layout";
 import { deriveDockThemeVars } from "./themes";
 import { beginTrayPointerDrag } from "./tray-dnd";
 import "./dock.css";
@@ -69,6 +80,14 @@ type Props = {
   onOpenUps?: () => void;
   prayer?: PrayerStatus | null;
   onOpenPrayer?: () => void;
+  shellLayout?: ShellLayout | null;
+  startMenuOpen?: boolean;
+  showAllBlocks?: boolean;
+  loadMetrics?: DockLoadMetric[];
+  onOpenSensors?: (metricId?: DockLoadMetricId) => void;
+  selectedBlockId?: string | null;
+  onSelectBlock?: (blockId: string) => void;
+  notchJoin?: DockNotchJoin;
 };
 
 export function DockBar({
@@ -111,6 +130,14 @@ export function DockBar({
   onOpenUps,
   prayer = null,
   onOpenPrayer,
+  shellLayout = null,
+  startMenuOpen = false,
+  showAllBlocks = false,
+  loadMetrics = SAMPLE_DOCK_LOAD_METRICS,
+  onOpenSensors,
+  selectedBlockId = null,
+  onSelectBlock,
+  notchJoin,
 }: Props) {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -135,14 +162,430 @@ export function DockBar({
     "--dock-alpha": String(prefs.opacity / 100),
   } as CSSProperties;
 
-  return (
-    <div
-      ref={barRef}
-      className={`dock${prefs.blur ? " is-blur" : ""}${interactive ? "" : " is-preview"}${side ? " is-side" : ""}${role === "tools" ? " is-tools" : ""}`}
-      style={dockStyle}
-      onContextMenu={(event) => event.preventDefault()}
-    >
-      {parts.map((part, index) => (
+  const inlineBlocks = shellLayout
+    ? inlineBlocksFor(shellLayout, role, { startMenuOpen, showAll: showAllBlocks })
+    : null;
+
+  const renderInlineBlock = (block: ShellBlock) => {
+    const isSelected = selectedBlockId === block.id;
+    const wrap = (node: React.ReactNode) =>
+      onSelectBlock ? (
+        <span
+          key={block.id}
+          data-shell-block={block.id}
+          onClick={(event) => {
+            event.stopPropagation();
+            onSelectBlock(block.id);
+          }}
+          className={`inline-flex items-center rounded-md transition-shadow ${
+            isSelected
+              ? "ring-2 ring-[var(--color-signal)] bg-[color-mix(in_srgb,var(--color-signal)_14%,transparent)]"
+              : "hover:ring-1 hover:ring-white/45"
+          }`}
+        >
+          {node}
+        </span>
+      ) : (
+        <Fragment key={block.id}>{node}</Fragment>
+      );
+
+    switch (block.kind) {
+      case "start-btn":
+        return wrap(
+          <button
+            type="button"
+            className="dock-start"
+            title="Пуск"
+            aria-label="Пуск"
+            onClick={interactive ? onStart : undefined}
+          >
+            <WinMark />
+          </button>,
+        );
+      case "search-btn":
+        return wrap(
+          <button
+            type="button"
+            className="dock-start"
+            title="Поиск"
+            aria-label="Поиск"
+            onClick={interactive ? onSearch : undefined}
+          >
+            <SearchMark />
+          </button>,
+        );
+      case "apps":
+        return wrap(
+          interactive && onAppReorder && snapshot.apps.length > 1 ? (
+            <Reorder.Group
+              ref={appsRef}
+              as="div"
+              axis={side ? "y" : "x"}
+              values={snapshot.apps.map(appOrderKey)}
+              onReorder={onAppReorder}
+              className="dock-apps"
+            >
+              {snapshot.apps.map((app) => {
+                const pinnedOnly = app.hwnd.startsWith("pin:");
+                const running = !pinnedOnly;
+                const winCount = app.windows?.length ?? (running ? 1 : 0);
+                const grouped = running && winCount > 1;
+                const key = appOrderKey(app);
+                const isDragged = draggingAppKey === key;
+                const dragIconStyle = isDragged ? { transform: "scale(1.06)" } : undefined;
+                return (
+                  <Reorder.Item
+                    as="button"
+                    key={key}
+                    value={key}
+                    type="button"
+                    data-app-key={key}
+                    dragConstraints={appsRef}
+                    dragElastic={0.08}
+                    layout="position"
+                    transition={APP_REORDER_SPRING}
+                    whileDrag={{ scale: 1.04, zIndex: 20, cursor: "grabbing" }}
+                    onDragStart={() => onAppDragStart?.(key)}
+                    onDragEnd={() => onAppDragEnd?.(key)}
+                    className={`dock-app select-none${running ? " is-running" : ""}${grouped ? " is-grouped" : ""}${app.active ? " is-active" : ""}`}
+                    style={isDragged ? { zIndex: 20 } : undefined}
+                    title={
+                      draggingAppKey || (running && prefs.preview && interactive)
+                        ? undefined
+                        : app.title
+                    }
+                    aria-label={app.title}
+                    onMouseEnter={(event) => {
+                      if (draggingAppKey || !running || !prefs.preview || !onAppHover) return;
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      onAppHover(app, rect.left + rect.width / 2, rect.top + rect.height / 2);
+                    }}
+                    onMouseLeave={() => {
+                      if (running) onAppLeave?.();
+                    }}
+                    onClick={(event) => {
+                      if (pinnedOnly) onLaunch?.(app.launch ?? "");
+                      else if (grouped && onAppGroupClick) {
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        onAppGroupClick(app, rect.left + rect.width / 2, rect.top + rect.height / 2);
+                      } else onActivate?.(app.hwnd, app.active);
+                    }}
+                    onAuxClick={(event) => {
+                      if (event.button === 1 && !pinnedOnly) onClose?.(app.hwnd);
+                    }}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      if (draggingAppKey || !onAppContextMenu) return;
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      onAppContextMenu(app, rect.left + rect.width / 2, rect.top + rect.height / 2);
+                    }}
+                  >
+                    {app.icon ? (
+                      <img src={app.icon} alt="" draggable={false} style={dragIconStyle} />
+                    ) : (
+                      <span className="dock-fallback" style={dragIconStyle}>
+                        {app.title.slice(0, 1)}
+                      </span>
+                    )}
+                    {running ? <span className="dock-indicator" aria-hidden="true" /> : null}
+                  </Reorder.Item>
+                );
+              })}
+            </Reorder.Group>
+          ) : (
+            <div ref={appsRef} className="dock-apps">
+              {snapshot.apps.map((app) => {
+                const pinnedOnly = app.hwnd.startsWith("pin:");
+                const running = !pinnedOnly;
+                const winCount = app.windows?.length ?? (running ? 1 : 0);
+                const grouped = running && winCount > 1;
+                const key = appOrderKey(app);
+                return (
+                  <button
+                    key={key}
+                    data-app-key={key}
+                    type="button"
+                    className={`dock-app select-none${running ? " is-running" : ""}${grouped ? " is-grouped" : ""}${app.active ? " is-active" : ""}`}
+                    title={running && prefs.preview && interactive ? undefined : app.title}
+                    aria-label={app.title}
+                    onClick={
+                      interactive
+                        ? (event) => {
+                            if (pinnedOnly) onLaunch?.(app.launch ?? "");
+                            else if (grouped && onAppGroupClick) {
+                              const rect = event.currentTarget.getBoundingClientRect();
+                              onAppGroupClick(app, rect.left + rect.width / 2, rect.top + rect.height / 2);
+                            } else onActivate?.(app.hwnd, app.active);
+                          }
+                        : undefined
+                    }
+                  >
+                    {app.icon ? (
+                      <img src={app.icon} alt="" draggable={false} />
+                    ) : (
+                      <span className="dock-fallback">{app.title.slice(0, 1)}</span>
+                    )}
+                    {running ? <span className="dock-indicator" aria-hidden="true" /> : null}
+                  </button>
+                );
+              })}
+            </div>
+          ),
+        );
+      case "tray": {
+        const showInlineHidden = Boolean(block.settings.showHiddenInline) || prefs.trayHidden;
+        const visibleTray = snapshot.tray.filter((icon) => showHidden || showInlineHidden || !icon.hidden);
+        return wrap(
+          <div
+            ref={trayRef}
+            className={`dock-tray${trayDrag && trayDrag.insertIndex !== null ? " is-drop-target" : ""}`}
+          >
+            <button
+              ref={chevronRef}
+              type="button"
+              className={`dock-sys dock-chevron${trayExpanded ? " is-open" : ""}${trayDrag?.chevronDrop ? " is-drop-target" : ""}`}
+              title="Скрытые значки"
+              aria-label="Скрытые значки"
+              aria-pressed={trayExpanded}
+              onClick={interactive ? () => (onOpenTray ? onOpenTray() : onToggleHidden?.()) : undefined}
+            >
+              <Chevron flipped={trayExpanded} />
+            </button>
+            {visibleTray.map((icon, idx) => (
+              <Fragment key={icon.id}>
+                {trayDrag?.insertIndex === idx ? (
+                  <span className="dock-tray-drop-line" aria-hidden="true" />
+                ) : null}
+                <button
+                  data-tray-id={icon.id}
+                  type="button"
+                  className={`dock-tray-btn${trayDrag?.dragId === icon.id ? " is-dragging" : ""}`}
+                  title={icon.tip || "Значок"}
+                  aria-label={icon.tip || "Значок"}
+                  onPointerDown={
+                    interactive && onTrayDragStart
+                      ? (event) =>
+                          beginTrayPointerDrag(
+                            event,
+                            () => onTrayDragStart(icon.id, icon.icon),
+                            () => onTraySuppressClick?.(),
+                          )
+                      : undefined
+                  }
+                  onClick={interactive ? () => onTray?.(icon.id) : undefined}
+                  onContextMenu={
+                    interactive && onTrayContext
+                      ? (event) => {
+                          event.preventDefault();
+                          onTrayContext(icon.id);
+                        }
+                      : undefined
+                  }
+                >
+                  {icon.icon ? <img src={icon.icon} alt="" draggable={false} /> : <span className="dock-dot" />}
+                </button>
+              </Fragment>
+            ))}
+            {trayDrag?.insertIndex === visibleTray.length ? (
+              <span className="dock-tray-drop-line" aria-hidden="true" />
+            ) : null}
+          </div>,
+        );
+      }
+      case "lang":
+        return wrap(
+          <button
+            type="button"
+            className={`dock-lang${activeFlyout === "lang" ? " is-open" : ""}`}
+            title="Раскладка клавиатуры"
+            aria-label="Раскладка клавиатуры"
+            aria-pressed={activeFlyout === "lang"}
+            onClick={interactive ? onOpenLang : undefined}
+          >
+            {snapshot.lang || "РУС"}
+          </button>,
+        );
+      case "mic":
+        if (interactive && !snapshot.micAvailable) return null;
+        return wrap(
+          <button
+            type="button"
+            className={`dock-sys dock-mic${snapshot.micMuted ? " is-muted" : ""}`}
+            title={snapshot.micMuted ? "Микрофон выключен" : "Микрофон включён"}
+            aria-label="Микрофон"
+            aria-pressed={snapshot.micMuted}
+            onClick={interactive ? onToggleMic : undefined}
+          >
+            <DockMic muted={Boolean(snapshot.micMuted)} />
+          </button>,
+        );
+      case "quick": {
+        const showNet = block.settings.showNetwork !== false;
+        const showVol = block.settings.showVolume !== false;
+        if (!showNet && !showVol) return null;
+        return wrap(
+          <button
+            type="button"
+            className={`dock-quick${activeFlyout === "quick" ? " is-open" : ""}`}
+            title="Сеть и звук"
+            aria-label="Сеть и звук"
+            aria-pressed={activeFlyout === "quick"}
+            onClick={interactive ? onOpenQuick : undefined}
+          >
+            {showNet ? (
+              <span className="dock-quick-glyph">
+                <Wifi on={snapshot.online} />
+              </span>
+            ) : null}
+            {showVol ? (
+              <span className="dock-quick-glyph">
+                <Speaker level={snapshot.volume} muted={snapshot.muted} />
+              </span>
+            ) : null}
+          </button>,
+        );
+      }
+      case "prayer": {
+        const showIcon = block.settings.showIcon !== false;
+        const showName = Boolean(block.settings.showName);
+        const showRem = Boolean(block.settings.showRemaining);
+        const nextTime = prayer?.nextTime ?? "17:41";
+        const nextName = prayer?.nextPrayer ? PRAYER_LABELS[prayer.nextPrayer] : "Магриб";
+        const remText = prayer ? formatRemaining(prayer.remainingSeconds) : "25м";
+        if (interactive && (!prayer || !prayer.nextPrayer)) return null;
+        return wrap(
+          <button
+            type="button"
+            className={`dock-prayer${activeFlyout === "prayer" ? " is-open" : ""}`}
+            title={`${nextName} в ${nextTime}`}
+            aria-label={`Следующий намаз: ${nextName} в ${nextTime}`}
+            aria-pressed={activeFlyout === "prayer"}
+            onClick={interactive ? onOpenPrayer : undefined}
+          >
+            {showIcon ? <PrayerMark /> : null}
+            {showName ? <span className="text-[11px] opacity-80">{nextName}</span> : null}
+            <b>{showRem ? remText : nextTime}</b>
+          </button>,
+        );
+      }
+      case "ups": {
+        if (interactive && !ups) return null;
+        const charge = ups?.charge ?? 100;
+        const onBat = Boolean(ups?.onBattery);
+        const lowBat = Boolean(ups?.lowBattery);
+        const showIcon = block.settings.showIcon !== false;
+        const showPct = block.settings.showPercent !== false;
+        const showLoad = Boolean(block.settings.showLoad) && ups?.load != null;
+        return wrap(
+          <button
+            type="button"
+            className={`dock-ups${onBat ? " is-battery" : ""}${lowBat ? " is-low" : ""}${activeFlyout === "ups" ? " is-open" : ""}`}
+            title={`ИБП ${charge}%`}
+            aria-label={`ИБП ${charge}%`}
+            aria-pressed={activeFlyout === "ups"}
+            onClick={interactive ? onOpenUps : undefined}
+          >
+            {showIcon ? <BatteryMark charge={charge} onBattery={onBat} /> : null}
+            {showPct ? <b>{charge}%</b> : null}
+            {showLoad ? <small className="text-[10px] opacity-75">{Math.round(ups!.load!)}%</small> : null}
+          </button>,
+        );
+      }
+      case "clock": {
+        const hour24 = block.settings.hour24 ?? prefs.hour24;
+        const seconds = block.settings.seconds ?? prefs.seconds;
+        const showDate = block.settings.date ?? prefs.date;
+        return wrap(
+          <button
+            type="button"
+            className={`dock-clock${activeFlyout === "calendar" ? " is-open" : ""}`}
+            title="Дата, время и уведомления"
+            aria-label="Дата, время и уведомления"
+            aria-pressed={activeFlyout === "calendar"}
+            onClick={interactive ? onOpenCalendar : undefined}
+          >
+            <b>{formatDockTime(now, hour24, seconds)}</b>
+            {showDate ? <small>{formatDockDate(now)}</small> : null}
+          </button>,
+        );
+      }
+      case "sensors": {
+        const allowed = block.settings.metrics;
+        const visible =
+          allowed && allowed.length > 0
+            ? allowed
+                .map((id) => loadMetrics.find((m) => m.id === id))
+                .filter((m): m is DockLoadMetric => Boolean(m))
+            : loadMetrics.slice(0, 3);
+        return wrap(
+          <button
+            type="button"
+            className="dock-prayer gap-2 px-2"
+            title="Нагрузка ПК"
+            onClick={interactive ? () => onOpenSensors?.(visible[0]?.id ?? "cpu") : undefined}
+          >
+            {visible.map((m) => (
+              <span key={m.id} className="inline-flex items-center gap-1 text-[11px]">
+                <i
+                  className="inline-block size-1.5 rounded-full"
+                  style={{ background: m.accent }}
+                  aria-hidden="true"
+                />
+                <span className="opacity-70">{m.label}</span>
+                <b>
+                  {m.primary}
+                  {m.unit ?? ""}
+                </b>
+              </span>
+            ))}
+          </button>,
+        );
+      }
+      case "media":
+        return wrap(
+          <button
+            type="button"
+            className="dock-prayer gap-1.5 px-2"
+            title="Медиа"
+            onClick={interactive ? onStart : undefined}
+          >
+            <span className="text-[11px]">♫</span>
+            <b className="text-[11px]">Медиа</b>
+          </button>,
+        );
+      case "phone":
+        return wrap(
+          <button
+            type="button"
+            className="dock-prayer gap-1.5 px-2"
+            title="Телефон"
+            onClick={interactive ? onStart : undefined}
+          >
+            <span className="text-[11px]">📱</span>
+            <b className="text-[11px]">Телефон</b>
+          </button>,
+        );
+      default:
+        return null;
+    }
+  };
+
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const attachRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      hostRef.current = node;
+      if (typeof barRef === "function") barRef(node);
+      else if (barRef && "current" in barRef) (barRef as { current: HTMLDivElement | null }).current = node;
+    },
+    [barRef],
+  );
+  const isNotch = prefs.style === "notch";
+
+  const body = inlineBlocks ? (
+    inlineBlocks.map((block) => renderInlineBlock(block))
+  ) : (
+    parts.map((part, index) => (
         <Fragment key={part}>
           {index > 0 && part !== "clock" ? <i className="dock-sep" /> : null}
           {part === "start" ? (
@@ -454,7 +897,29 @@ export function DockBar({
             </>
           ) : null}
         </Fragment>
-      ))}
+      ))
+  );
+
+  return (
+    <div
+      ref={attachRef}
+      className={`dock${prefs.blur ? " is-blur" : ""}${interactive ? "" : " is-preview"}${side ? " is-side" : ""}${role === "tools" ? " is-tools" : ""}${isNotch ? " is-notch" : ""}`}
+      style={dockStyle}
+      onContextMenu={(event) => event.preventDefault()}
+    >
+      {isNotch ? (
+        <DockNotchBody
+          hostRef={hostRef}
+          edge={prefs.appsEdge}
+          radius={prefs.radius}
+          interactive={interactive}
+          join={notchJoin}
+        >
+          {body}
+        </DockNotchBody>
+      ) : (
+        body
+      )}
     </div>
   );
 }

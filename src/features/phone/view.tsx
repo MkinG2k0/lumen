@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 
 import { useMainState } from "@entities/app";
 import { api, desktop } from "@shared/api";
+import { useEscapeClose } from "@shared/lib/escape-stack";
 import type {
   CompanionMediaItem,
   DiscoveredCompanion,
@@ -345,13 +346,12 @@ export function PhoneView() {
     [filteredMedia, previewIndex],
   );
 
+  useEscapeClose(Boolean(previewItem), () => setPreviewId(null));
+
   useEffect(() => {
     if (!previewItem) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setPreviewId(null);
-      } else if (event.key === "ArrowLeft") {
+      if (event.key === "ArrowLeft") {
         event.preventDefault();
         stepPreview(-1);
       } else if (event.key === "ArrowRight") {

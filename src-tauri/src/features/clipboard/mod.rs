@@ -2,19 +2,82 @@ pub mod paste;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use arboard::{Clipboard, ImageData};
+use arboard::Clipboard;
 use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, RgbaImage};
 use tauri::{AppHandle, Emitter, Manager, State};
-use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
+use windows::core::w;
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
+};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 
 use crate::core::models::{fnv, new_id, now_ms, ClipDisk, ClipDto, ClipStore};
 use crate::core::state::{guard, AppState, ClipboardState};
+
+const CF_DIB: u32 = 8;
+const CF_UNICODETEXT: u32 = 13;
+const CLIPBOARD_WRITE_ATTEMPTS: usize = 10;
+
+static WATCHER_PAUSED: AtomicUsize = AtomicUsize::new(0);
+static IGNORED_SEQ: AtomicU32 = AtomicU32::new(0);
+static CLIPBOARD_OP_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn clipboard_op_lock() -> &'static Mutex<()> {
+    CLIPBOARD_OP_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+struct WatcherPauseGuard;
+
+impl WatcherPauseGuard {
+    fn acquire() -> Self {
+        WATCHER_PAUSED.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+
+    fn mark_current_seq(&self) {
+        let seq = unsafe { GetClipboardSequenceNumber() };
+        if seq != 0 {
+            IGNORED_SEQ.store(seq, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Drop for WatcherPauseGuard {
+    fn drop(&mut self) {
+        WATCHER_PAUSED.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn should_skip_watcher_seq(seq: u32, last: u32, ignored: u32) -> bool {
+    seq == 0 || seq == last || (ignored != 0 && seq == ignored)
+}
+
+fn is_png_bytes(bytes: &[u8]) -> bool {
+    bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n"
+}
+
+fn encode_utf16_nul(text: &str) -> Vec<u8> {
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut bytes = Vec::with_capacity(wide.len() * 2);
+    for unit in wide {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+
+enum ClipPayload {
+    Text(String),
+    Image { dib: Vec<u8>, png: Option<Vec<u8>> },
+}
 
 fn thumb_cache() -> &'static Mutex<HashMap<String, String>> {
     static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
@@ -275,14 +338,37 @@ pub fn spawn(app: AppHandle) {
         let mut last = unsafe { GetClipboardSequenceNumber() };
         loop {
             thread::sleep(Duration::from_millis(450));
+            if WATCHER_PAUSED.load(Ordering::SeqCst) > 0 {
+                continue;
+            }
             let seq = unsafe { GetClipboardSequenceNumber() };
-            if seq == 0 || seq == last {
+            let ignored = IGNORED_SEQ.load(Ordering::SeqCst);
+            if should_skip_watcher_seq(seq, last, ignored) {
+                if seq != 0 && ignored != 0 && seq == ignored {
+                    last = seq;
+                }
                 continue;
             }
-            last = seq;
             if !crate::core::catalog::enabled(&app, "clipboard") {
+                last = seq;
                 continue;
             }
+            let Ok(_op_guard) = clipboard_op_lock().try_lock() else {
+                // Идёт запись в буфер — не конкурируем за OpenClipboard.
+                continue;
+            };
+            if WATCHER_PAUSED.load(Ordering::SeqCst) > 0 {
+                continue;
+            }
+            let current_seq = unsafe { GetClipboardSequenceNumber() };
+            let current_ignored = IGNORED_SEQ.load(Ordering::SeqCst);
+            if should_skip_watcher_seq(current_seq, last, current_ignored) {
+                if current_seq != 0 {
+                    last = current_seq;
+                }
+                continue;
+            }
+            last = current_seq;
             if let Err(err) = ingest(&app) {
                 crate::core::debug::note("warn", format!("clipboard: {err}"));
             } else {
@@ -312,7 +398,11 @@ pub fn clipboard_list(
     Ok(sorted(&state.root, &store))
 }
 
-fn write_clip(state: &AppState, clips: &ClipboardState, id: &str) -> Result<Option<String>, String> {
+fn prepare_clip_payload(
+    state: &AppState,
+    clips: &ClipboardState,
+    id: &str,
+) -> Result<ClipPayload, String> {
     let store = guard(&clips.clips);
     let item = store
         .items
@@ -321,47 +411,168 @@ fn write_clip(state: &AppState, clips: &ClipboardState, id: &str) -> Result<Opti
         .cloned()
         .ok_or("Запись буфера не найдена")?;
     drop(store);
-    let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
     if item.kind == "image" {
         let raw_name = item.image_file.ok_or("У записи нет файла")?;
         let name = safe_basename(&raw_name).ok_or("У записи нет файла")?;
-        let image = image::open(state.root.join("images").join(name))
-            .map_err(|e| e.to_string())?
+        let path = state.root.join("images").join(name);
+        let raw_bytes = std::fs::read(&path)
+            .map_err(|e| format!("Не удалось прочитать изображение из истории: {e}"))?;
+        let image = image::load_from_memory(&raw_bytes)
+            .map_err(|e| format!("Не удалось декодировать изображение: {e}"))?
             .to_rgba8();
-        clipboard
-            .set_image(ImageData {
-                width: image.width() as usize,
-                height: image.height() as usize,
-                bytes: image.into_raw().into(),
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(None)
+        let dib = crate::features::phone_companion::build_cf_dib(
+            image.width(),
+            image.height(),
+            image.as_raw(),
+        )?;
+        let png = is_png_bytes(&raw_bytes).then_some(raw_bytes);
+        Ok(ClipPayload::Image { dib, png })
     } else {
-        let text = item.text.unwrap_or_default();
-        clipboard.set_text(&text).map_err(|e| e.to_string())?;
-        Ok(Some(text))
+        Ok(ClipPayload::Text(item.text.unwrap_or_default()))
     }
 }
 
-#[tauri::command]
-pub fn clipboard_copy(
-    state: State<'_, AppState>,
-    clips: State<'_, ClipboardState>,
-    id: String,
+unsafe fn alloc_and_set_clipboard_data(format: u32, data: &[u8]) -> Result<(), String> {
+    let hmem: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, data.len())
+        .map_err(|e| format!("Ошибка выделения памяти буфера: {e}"))?;
+    let ptr = GlobalLock(hmem);
+    if ptr.is_null() {
+        let _ = GlobalFree(Some(hmem));
+        return Err("Не удалось заблокировать память буфера".into());
+    }
+    std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
+    let _ = GlobalUnlock(hmem);
+    if let Err(err) = SetClipboardData(format, Some(HANDLE(hmem.0))) {
+        let _ = GlobalFree(Some(hmem));
+        return Err(format!("SetClipboardData не удался: {err}"));
+    }
+    Ok(())
+}
+
+fn write_payload_to_clipboard(
+    app: &AppHandle,
+    payload: ClipPayload,
+    ignore_in_watcher: bool,
 ) -> Result<(), String> {
-    crate::core::catalog::require(&state, "clipboard")?;
-    write_clip(&state, &clips, &id)?;
+    let pause = WatcherPauseGuard::acquire();
+    let _op_guard = guard(clipboard_op_lock());
+    let owner_hwnd = app
+        .get_webview_window("main")
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| HWND(h.0));
+
+    let text_bytes = match &payload {
+        ClipPayload::Text(text) => Some(encode_utf16_nul(text)),
+        ClipPayload::Image { .. } => None,
+    };
+
+    let mut last_err = String::from("Буфер обмена занят");
+    for attempt in 0..CLIPBOARD_WRITE_ATTEMPTS {
+        let use_owner = owner_hwnd.filter(|_| attempt + 2 < CLIPBOARD_WRITE_ATTEMPTS);
+        let opened = unsafe {
+            match OpenClipboard(use_owner) {
+                Ok(()) => Ok(()),
+                Err(err) => {
+                    if use_owner.is_some() && attempt + 3 >= CLIPBOARD_WRITE_ATTEMPTS {
+                        OpenClipboard(None).map_err(|e| e.to_string())
+                    } else {
+                        Err(err.to_string())
+                    }
+                }
+            }
+        };
+        if let Err(err) = opened {
+            last_err = format!("Буфер обмена занят: {err}");
+            thread::sleep(Duration::from_millis((20 + attempt as u64 * 10).min(60)));
+            continue;
+        }
+
+        let write_res = unsafe {
+            let res = (|| -> Result<(), String> {
+                EmptyClipboard().map_err(|e| format!("Не удалось очистить буфер: {e}"))?;
+                match &payload {
+                    ClipPayload::Image { dib, png } => {
+                        alloc_and_set_clipboard_data(CF_DIB, dib)?;
+                        if let Some(png_bytes) = png.as_deref() {
+                            let png_fmt = RegisterClipboardFormatW(w!("PNG"));
+                            if png_fmt != 0 {
+                                let _ = alloc_and_set_clipboard_data(png_fmt, png_bytes);
+                            }
+                        }
+                    }
+                    ClipPayload::Text(_) => {
+                        if let Some(bytes) = text_bytes.as_deref() {
+                            alloc_and_set_clipboard_data(CF_UNICODETEXT, bytes)?;
+                        }
+                    }
+                }
+                Ok(())
+            })();
+            let _ = CloseClipboard();
+            res
+        };
+
+        match write_res {
+            Ok(()) => {
+                if ignore_in_watcher {
+                    pause.mark_current_seq();
+                }
+                return Ok(());
+            }
+            Err(err) => {
+                last_err = err;
+                thread::sleep(Duration::from_millis((20 + attempt as u64 * 10).min(60)));
+            }
+        }
+    }
+
+    Err(last_err)
+}
+
+#[tauri::command]
+pub async fn clipboard_copy(app: AppHandle, id: String) -> Result<(), String> {
+    let handle = app.clone();
+    let payload = crate::shell::off_ui(move || {
+        let state = handle.state::<AppState>();
+        let clips = handle.state::<ClipboardState>();
+        crate::core::catalog::require(&state, "clipboard")?;
+        prepare_clip_payload(&state, &clips, &id)
+    })
+    .await??;
+
+    let main_handle = app.clone();
+    crate::shell::run_on_main(&app, move || {
+        write_payload_to_clipboard(&main_handle, payload, true)
+    })
+    .await??;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn clipboard_paste(app: AppHandle, id: String) -> Result<(), String> {
     let handle = app.clone();
-    let (hwnd, close_popup, plan) = crate::shell::off_ui(move || {
+    let payload = crate::shell::off_ui(move || {
         let state = handle.state::<AppState>();
         let clips = handle.state::<ClipboardState>();
         crate::core::catalog::require(&state, "clipboard")?;
-        let text = write_clip(&state, &clips, &id)?;
+        prepare_clip_payload(&state, &clips, &id)
+    })
+    .await??;
+
+    let text = match &payload {
+        ClipPayload::Text(value) => Some(value.clone()),
+        ClipPayload::Image { .. } => None,
+    };
+
+    let main_handle = app.clone();
+    crate::shell::run_on_main(&app, move || {
+        write_payload_to_clipboard(&main_handle, payload, true)
+    })
+    .await??;
+
+    let handle = app.clone();
+    let (hwnd, close_popup, plan) = crate::shell::off_ui(move || {
+        let state = handle.state::<AppState>();
         let hwnd = *guard(&state.paste_hwnd);
         let focus = *guard(&state.paste_focus);
         let stream = std::mem::take(&mut *guard(&state.paste_stream));
@@ -384,13 +595,16 @@ pub async fn clipboard_paste(app: AppHandle, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn clipboard_write(text: String) -> Result<(), String> {
-    let trimmed = text.trim();
+pub async fn clipboard_write(app: AppHandle, text: String) -> Result<(), String> {
+    let trimmed = text.trim().to_string();
     if trimmed.is_empty() {
         return Err("Нечего копировать".into());
     }
-    let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
-    clipboard.set_text(trimmed).map_err(|e| e.to_string())?;
+    let main_handle = app.clone();
+    crate::shell::run_on_main(&app, move || {
+        write_payload_to_clipboard(&main_handle, ClipPayload::Text(trimmed), false)
+    })
+    .await??;
     Ok(())
 }
 
@@ -657,5 +871,44 @@ mod tests {
         assert_eq!(std::fs::read(&saved_img).unwrap(), b"png-bytes");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn watcher_seq_skip_ignores_zero_last_and_self_written_seq() {
+        assert!(super::should_skip_watcher_seq(0, 10, 0));
+        assert!(super::should_skip_watcher_seq(10, 10, 0));
+        assert!(super::should_skip_watcher_seq(11, 10, 11));
+        assert!(!super::should_skip_watcher_seq(12, 10, 11));
+    }
+
+    #[test]
+    fn png_signature_and_utf16_encoding_are_valid() {
+        assert!(super::is_png_bytes(b"\x89PNG\r\n\x1a\nrest"));
+        assert!(!super::is_png_bytes(b"not-png"));
+        assert!(!super::is_png_bytes(b"\x89PNG"));
+
+        let encoded = super::encode_utf16_nul("Привет");
+        let units: Vec<u16> = encoded
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        assert_eq!(units.last(), Some(&0));
+        assert_eq!(String::from_utf16(&units[..units.len() - 1]).unwrap(), "Привет");
+    }
+
+    #[test]
+    fn watcher_pause_guard_tracks_nested_acquisitions() {
+        use std::sync::atomic::Ordering;
+        let before = super::WATCHER_PAUSED.load(Ordering::SeqCst);
+        {
+            let _g1 = super::WatcherPauseGuard::acquire();
+            assert_eq!(super::WATCHER_PAUSED.load(Ordering::SeqCst), before + 1);
+            {
+                let _g2 = super::WatcherPauseGuard::acquire();
+                assert_eq!(super::WATCHER_PAUSED.load(Ordering::SeqCst), before + 2);
+            }
+            assert_eq!(super::WATCHER_PAUSED.load(Ordering::SeqCst), before + 1);
+        }
+        assert_eq!(super::WATCHER_PAUSED.load(Ordering::SeqCst), before);
     }
 }

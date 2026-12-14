@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 
+import { useEscapeClose } from "@shared/lib/escape-stack";
 import type { FanCurveConfig } from "@shared/model/types";
 import {
   evaluateCurveLocal,
@@ -37,6 +38,8 @@ export function CurveEditorModal({
   }));
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+
+  useEscapeClose(true, onClose);
 
   const minT = Math.min(draft.MinimumTemperature, draft.MaximumTemperature - 5);
   const maxT = Math.max(draft.MaximumTemperature, minT + 5);

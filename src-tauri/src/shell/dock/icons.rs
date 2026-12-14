@@ -89,7 +89,7 @@ unsafe extern "system" fn pick_hosted(hwnd: HWND, lparam: LPARAM) -> BOOL {
     BOOL(1)
 }
 
-pub(crate) fn hosted_exe(frame: HWND, host: u32) -> Option<String> {
+pub(crate) fn hosted_pid(frame: HWND, host: u32) -> Option<u32> {
     let mut pick = HostPick { host, pid: 0 };
     unsafe {
         let _ = EnumChildWindows(
@@ -98,10 +98,12 @@ pub(crate) fn hosted_exe(frame: HWND, host: u32) -> Option<String> {
             LPARAM(&mut pick as *mut HostPick as isize),
         );
     }
-    if pick.pid == 0 {
-        return None;
-    }
-    let path = process_path(pick.pid)?;
+    (pick.pid != 0).then_some(pick.pid)
+}
+
+pub(crate) fn hosted_exe(frame: HWND, host: u32) -> Option<String> {
+    let pid = hosted_pid(frame, host)?;
+    let path = process_path(pid)?;
     (!is_frame_host(&path)).then_some(path)
 }
 
