@@ -281,7 +281,7 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
         if show {
             let (width, _) = remembered_size(label, prefs.dock.height);
             let height = prefs.dock.height as f64;
-            if place_dock(&window, &prefs.dock, width, height).is_some() {
+            if place_dock(&window, &prefs.dock, width, height, prefs.shell_layout.as_ref()).is_some() {
                 show_placed(app, &window);
             }
         } else {
@@ -292,7 +292,7 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
         if show_sensors {
             let (width, _) = remembered_size(SENSORS_LABEL, prefs.dock.height);
             let height = prefs.dock.height as f64;
-            if place_dock(&window, &prefs.dock, width, height).is_some() {
+            if place_dock(&window, &prefs.dock, width, height, prefs.shell_layout.as_ref()).is_some() {
                 show_placed(app, &window);
             }
         } else {

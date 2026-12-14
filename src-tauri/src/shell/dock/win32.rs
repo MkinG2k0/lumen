@@ -101,6 +101,7 @@ pub(crate) fn place_dock(
     prefs: &DockPrefs,
     width: f64,
     height: f64,
+    shell_layout: Option<&serde_json::Value>,
 ) -> Option<f64> {
     if !width.is_finite() || !height.is_finite() || width < 8.0 || height < 8.0 {
         return None;
@@ -120,7 +121,7 @@ pub(crate) fn place_dock(
     };
     let eff_margin = prefs.effective_margin();
     let is_notch = prefs.is_notch();
-    let (mut x, mut y, w, h, logical) = dock_bounds(
+    let (mut x, mut y, mut w, mut h, logical) = dock_bounds(
         pos.x,
         pos.y,
         size.width,
@@ -134,15 +135,47 @@ pub(crate) fn place_dock(
     );
     let apps_slot = placed_get(APPS_LABEL);
     let mut edge = edge;
+    let tools_panel = shell_layout
+        .and_then(|v| super::modules::parse_layout(&Some(v.clone())))
+        .and_then(|l| l.tools_panel);
     let is_companion = label == TOOLS_LABEL || label == SENSORS_LABEL;
-    if is_companion {
+    if label == TOOLS_LABEL {
+        if let Some(tp) = &tools_panel {
+            let (rx, ry, rw, rh) = super::modules::resolve_tools_panel_standalone_px(
+                tp,
+                w,
+                h,
+                pos.x,
+                pos.y,
+                size.width.max(1) as i32,
+                size.height.max(1) as i32,
+                scale,
+                prefs,
+                apps_slot.as_ref(),
+            );
+            x = rx;
+            y = ry;
+            w = rw;
+            h = rh;
+            if let Some(apps) = apps_slot {
+                edge = edge_from(apps.edge);
+            }
+        } else if let Some(apps) = apps_slot {
+            let gap = (8.0 * scale).round().max(4.0) as i32;
+            let (bx, by) = dock_beside(
+                (apps.rest_x, apps.rest_y, apps.rest_w, apps.rest_h),
+                (w, h),
+                parse_place(&prefs.tools_place),
+                gap,
+            );
+            x = bx;
+            y = by;
+            edge = edge_from(apps.edge);
+        }
+    } else if label == SENSORS_LABEL {
         if let Some(apps) = apps_slot {
             let gap = (8.0 * scale).round().max(4.0) as i32;
-            let place = if label == SENSORS_LABEL {
-                sensors_place(edge_from(apps.edge), parse_place(&prefs.tools_place))
-            } else {
-                parse_place(&prefs.tools_place)
-            };
+            let place = sensors_place(edge_from(apps.edge), parse_place(&prefs.tools_place));
             let (bx, by) = dock_beside(
                 (apps.rest_x, apps.rest_y, apps.rest_w, apps.rest_h),
                 (w, h),
@@ -161,22 +194,11 @@ pub(crate) fn place_dock(
         dock_peek_px(prefs.peek, scale)
     };
     let revealed = !prefs.auto_hide || REVEALED.load(Ordering::SeqCst);
-    let (applied_x, applied_y, applied_w, applied_h) = if is_notch {
-        (x, y, w.max(1), h.max(1))
-    } else if is_companion {
-        if let Some(apps) = placed_get(APPS_LABEL) {
-            follow_apps(&apps, (x, y, w, h), prefs.auto_hide, revealed)
-        } else {
-            dock_applied_rect(x, y, w, h, edge, margin_px, peek_px, prefs.auto_hide, revealed)
-        }
-    } else {
-        dock_applied_rect(x, y, w, h, edge, margin_px, peek_px, prefs.auto_hide, revealed)
-    };
     let span = size.height.max(size.width).max(1) as f64;
     let zone_px = (prefs.reveal_zone as f64 * scale)
         .round()
         .clamp(1.0, span) as i32;
-    let placed = Placed {
+    let mut placed = Placed {
         scale,
         logical_w: width,
         logical_h: height,
@@ -194,11 +216,33 @@ pub(crate) fn place_dock(
         zone_width_pct: prefs.reveal_width.clamp(10, 500),
         edge: edge as u8,
         bounds: Bounds {
-            x: applied_x,
-            y: applied_y,
-            w: applied_w,
-            h: applied_h,
+            x,
+            y,
+            w: w.max(1),
+            h: h.max(1),
         },
+    };
+    let slides_with_dock = if label == TOOLS_LABEL && tools_panel.is_some() {
+        super::modules::module_slides_with_dock(&placed, apps_slot.as_ref())
+    } else {
+        true
+    };
+    let (applied_x, applied_y, applied_w, applied_h) = if is_notch || !slides_with_dock {
+        (x, y, w.max(1), h.max(1))
+    } else if is_companion {
+        if let Some(apps) = placed_get(APPS_LABEL) {
+            follow_apps(&apps, (x, y, w, h), prefs.auto_hide, revealed)
+        } else {
+            dock_applied_rect(x, y, w, h, edge, margin_px, peek_px, prefs.auto_hide, revealed)
+        }
+    } else {
+        dock_applied_rect(x, y, w, h, edge, margin_px, peek_px, prefs.auto_hide, revealed)
+    };
+    placed.bounds = Bounds {
+        x: applied_x,
+        y: applied_y,
+        w: applied_w,
+        h: applied_h,
     };
     let unchanged = placed_get(&label).is_some_and(|prev| {
         prev.rest_x == placed.rest_x
@@ -229,8 +273,8 @@ pub(crate) fn place_dock(
     }
     apply_bounds(window, placed.bounds);
     if label == APPS_LABEL {
-        stick_companion(window, TOOLS_LABEL, &placed, prefs, scale);
-        stick_companion(window, SENSORS_LABEL, &placed, prefs, scale);
+        stick_companion(window, TOOLS_LABEL, &placed, prefs, scale, tools_panel.as_ref());
+        stick_companion(window, SENSORS_LABEL, &placed, prefs, scale, None);
     }
     Some(logical)
 }
@@ -241,25 +285,51 @@ fn stick_companion(
     apps: &Placed,
     prefs: &DockPrefs,
     scale: f64,
+    tools_panel: Option<&super::modules::ParsedToolsPanel>,
 ) {
     let Some(mut comp) = placed_get(companion_label) else {
         return;
     };
-    let gap = (8.0 * scale).round().max(4.0) as i32;
-    let place = if companion_label == SENSORS_LABEL {
-        sensors_place(edge_from(apps.edge), parse_place(&prefs.tools_place))
+    let (x, y, rw, rh) = if companion_label == TOOLS_LABEL {
+        if let Some(tp) = tools_panel {
+            super::modules::resolve_tools_panel_standalone_px(
+                tp,
+                comp.rest_w,
+                comp.rest_h,
+                apps.mon_x,
+                apps.mon_y,
+                apps.mon_w,
+                apps.mon_h,
+                scale,
+                prefs,
+                Some(apps),
+            )
+        } else {
+            let gap = (8.0 * scale).round().max(4.0) as i32;
+            let (bx, by) = dock_beside(
+                (apps.rest_x, apps.rest_y, apps.rest_w, apps.rest_h),
+                (comp.rest_w, comp.rest_h),
+                parse_place(&prefs.tools_place),
+                gap,
+            );
+            (bx, by, comp.rest_w, comp.rest_h)
+        }
     } else {
-        parse_place(&prefs.tools_place)
+        let gap = (8.0 * scale).round().max(4.0) as i32;
+        let place = sensors_place(edge_from(apps.edge), parse_place(&prefs.tools_place));
+        let (bx, by) = dock_beside(
+            (apps.rest_x, apps.rest_y, apps.rest_w, apps.rest_h),
+            (comp.rest_w, comp.rest_h),
+            place,
+            gap,
+        );
+        (bx, by, comp.rest_w, comp.rest_h)
     };
-    let (x, y) = dock_beside(
-        (apps.rest_x, apps.rest_y, apps.rest_w, apps.rest_h),
-        (comp.rest_w, comp.rest_h),
-        place,
-        gap,
-    );
     comp.scale = scale;
     comp.rest_x = x;
     comp.rest_y = y;
+    comp.rest_w = rw;
+    comp.rest_h = rh;
     comp.mon_x = apps.mon_x;
     comp.mon_y = apps.mon_y;
     comp.mon_w = apps.mon_w;
@@ -268,7 +338,12 @@ fn stick_companion(
     comp.zone_width_pct = apps.zone_width_pct;
     comp.edge = apps.edge;
     let revealed = !prefs.auto_hide || REVEALED.load(Ordering::SeqCst);
-    let (ax, ay, aw, ah) = if prefs.is_notch() {
+    let slides_with_dock = if companion_label == TOOLS_LABEL && tools_panel.is_some() {
+        super::modules::module_slides_with_dock(&comp, Some(apps))
+    } else {
+        true
+    };
+    let (ax, ay, aw, ah) = if prefs.is_notch() || !slides_with_dock {
         (x, y, comp.rest_w.max(1), comp.rest_h.max(1))
     } else {
         follow_apps(
@@ -1333,9 +1408,12 @@ fn snap_back(app: &AppHandle) {
             continue;
         }
         if let Some(state) = app.try_state::<AppState>() {
-            let prefs = guard(&state.prefs).dock.clone();
+            let (prefs, shell_layout) = {
+                let g = guard(&state.prefs);
+                (g.dock.clone(), g.shell_layout.clone())
+            };
             let (width, height) = remembered_size(label, prefs.height);
-            if place_dock(&window, &prefs, width, height).is_some() {
+            if place_dock(&window, &prefs, width, height, shell_layout.as_ref()).is_some() {
                 show_placed(app, &window);
             }
         }

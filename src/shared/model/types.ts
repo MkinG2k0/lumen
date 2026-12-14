@@ -327,9 +327,15 @@ export type ShellBlock = {
   settings: ShellBlockSettings;
 };
 
+export type ShellToolsPanel = {
+  anchor: ShellAnchor;
+  mergeNotch?: boolean;
+};
+
 export type ShellLayout = {
   version: 1;
   blocks: ShellBlock[];
+  toolsPanel?: ShellToolsPanel;
 };
 
 export type ShellEditorBoot = {

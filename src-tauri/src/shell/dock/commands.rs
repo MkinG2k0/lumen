@@ -97,7 +97,13 @@ pub async fn dock_place(
         }
         // Высоту берём из сохранённых настроек: замер окна часто ещё старый и откатывал ползунок.
         let height = prefer_saved_height(prefs.height, height);
-        let Some(logical) = place_dock(&window, &prefs, width, height) else {
+        let Some(logical) = place_dock(
+            &window,
+            &prefs,
+            width,
+            height,
+            full_prefs.shell_layout.as_ref(),
+        ) else {
             return 0.0;
         };
         if SHOWN.load(Ordering::SeqCst) {

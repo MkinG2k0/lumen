@@ -21,9 +21,19 @@ pub(crate) const MOD_PREFIX: &str = "dock-mod-";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct ParsedToolsPanel {
+    pub anchor: ParsedAnchor,
+    #[serde(default)]
+    pub merge_notch: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct ParsedShellLayout {
     #[serde(default)]
     pub blocks: Vec<ParsedShellBlock>,
+    #[serde(default)]
+    pub tools_panel: Option<ParsedToolsPanel>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -424,6 +434,113 @@ fn ensure_module_window(
     Some((win, true))
 }
 
+pub(crate) fn compute_tools_panel_px(
+    tp: &ParsedToolsPanel,
+    w: i32,
+    h: i32,
+    mon_x: i32,
+    mon_y: i32,
+    mon_w: i32,
+    mon_h: i32,
+    scale: f64,
+    prefs: &DockPrefs,
+    resolved: &HashMap<String, LogicalRect>,
+) -> (i32, i32, i32, i32) {
+    let screen_w = mon_w as f64 / scale;
+    let screen_h = mon_h as f64 / scale;
+    let rect = resolve_anchor_rect(
+        &tp.anchor,
+        w as f64 / scale,
+        h as f64 / scale,
+        resolved,
+        screen_w,
+        screen_h,
+        prefs.effective_margin() as f64,
+        prefs.is_notch() && tp.merge_notch,
+    );
+    let mut rest_x = mon_x + (rect.x * scale).round() as i32;
+    let mut rest_y = mon_y + (rect.y * scale).round() as i32;
+    let mut rest_w = w.max(1);
+    let mut rest_h = h.max(1);
+    if prefs.is_notch() && tp.merge_notch {
+        if let ParsedAnchor::Relative { target, side, .. } = &tp.anchor {
+            let target_slot = match target.as_str() {
+                "apps" => placed_get(APPS_LABEL),
+                "tools" => None,
+                other => placed_get(&module_label(other)),
+            };
+            if let Some(t) = target_slot {
+                match side.as_str() {
+                    "left" => {
+                        rest_y = t.rest_y;
+                        rest_h = t.rest_h;
+                        rest_x = t.rest_x - rest_w + 1;
+                    }
+                    "right" => {
+                        rest_y = t.rest_y;
+                        rest_h = t.rest_h;
+                        rest_x = t.rest_x + t.rest_w - 1;
+                    }
+                    "top" => {
+                        rest_x = t.rest_x;
+                        rest_w = t.rest_w;
+                        rest_y = t.rest_y - rest_h + 1;
+                    }
+                    "bottom" => {
+                        rest_x = t.rest_x;
+                        rest_w = t.rest_w;
+                        rest_y = t.rest_y + t.rest_h - 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    (rest_x, rest_y, rest_w, rest_h)
+}
+
+pub(crate) fn resolve_tools_panel_standalone_px(
+    tp: &ParsedToolsPanel,
+    w: i32,
+    h: i32,
+    mon_x: i32,
+    mon_y: i32,
+    mon_w: i32,
+    mon_h: i32,
+    scale: f64,
+    prefs: &DockPrefs,
+    apps: Option<&Placed>,
+) -> (i32, i32, i32, i32) {
+    let mut resolved = HashMap::new();
+    if let Some(a) = apps {
+        resolved.insert(
+            "apps".to_string(),
+            LogicalRect {
+                x: (a.rest_x - mon_x) as f64 / scale,
+                y: (a.rest_y - mon_y) as f64 / scale,
+                w: a.rest_w as f64 / scale,
+                h: a.rest_h as f64 / scale,
+            },
+        );
+    }
+    if let ParsedAnchor::Relative { target, .. } = &tp.anchor {
+        if target != "apps" && target != "tools" && target != "start-menu" {
+            if let Some(slot) = placed_get(&module_label(target)) {
+                resolved.insert(
+                    target.clone(),
+                    LogicalRect {
+                        x: (slot.rest_x - mon_x) as f64 / scale,
+                        y: (slot.rest_y - mon_y) as f64 / scale,
+                        w: slot.rest_w as f64 / scale,
+                        h: slot.rest_h as f64 / scale,
+                    },
+                );
+            }
+        }
+    }
+    compute_tools_panel_px(tp, w, h, mon_x, mon_y, mon_w, mon_h, scale, prefs, &resolved)
+}
+
 /// Synchronizes all standalone `whenVisible == "toolbar"` module windows (`dock-mod-*`).
 pub(crate) fn sync_toolbar_modules(app: &AppHandle, prefs: &WindowPrefs, show: bool) {
     let Some(layout) = parse_layout(&prefs.shell_layout) else {
@@ -522,7 +639,11 @@ pub(crate) fn sync_toolbar_modules(app: &AppHandle, prefs: &WindowPrefs, show: b
         },
     );
 
-    let resolved = resolve_standalone_rects(&layout, prefs, "toolbar", base, screen_w, screen_h);
+    let resolved = resolve_standalone_rects(&layout, prefs, "toolbar", base.clone(), screen_w, screen_h);
+    let mut resolved_map = base;
+    for (block, rect) in &resolved {
+        resolved_map.insert(block.id.clone(), *rect);
+    }
     let mut keep_labels = HashSet::new();
     let edge = apps_placed
         .map(|a| edge_from(a.edge))
@@ -703,6 +824,66 @@ pub(crate) fn sync_toolbar_modules(app: &AppHandle, prefs: &WindowPrefs, show: b
         active.insert(label);
     }
     drop(active);
+
+    if let Some(tp) = &layout.tools_panel {
+        if let (Some(mut tools_slot), Some(tools_win)) =
+            (placed_get(TOOLS_LABEL), app.get_webview_window(TOOLS_LABEL))
+        {
+            let (rx, ry, rw, rh) = compute_tools_panel_px(
+                tp,
+                tools_slot.rest_w,
+                tools_slot.rest_h,
+                mon_x,
+                mon_y,
+                mon_w,
+                mon_h,
+                scale,
+                &prefs.dock,
+                &resolved_map,
+            );
+            let changed = tools_slot.rest_x != rx
+                || tools_slot.rest_y != ry
+                || tools_slot.rest_w != rw
+                || tools_slot.rest_h != rh;
+            tools_slot.rest_x = rx;
+            tools_slot.rest_y = ry;
+            tools_slot.rest_w = rw;
+            tools_slot.rest_h = rh;
+            let slides = module_slides_with_dock(&tools_slot, apps_placed.as_ref());
+            let (ax, ay, aw, ah) = if prefs.dock.is_notch() || !slides {
+                (rx, ry, rw.max(1), rh.max(1))
+            } else if let Some(apps) = apps_placed {
+                follow_apps(&apps, (rx, ry, rw, rh), prefs.dock.auto_hide, revealed)
+            } else {
+                dock_applied_rect(
+                    rx,
+                    ry,
+                    rw,
+                    rh,
+                    edge,
+                    tools_slot.margin_px,
+                    tools_slot.peek_px,
+                    prefs.dock.auto_hide,
+                    revealed,
+                )
+            };
+            let bounds_changed = tools_slot.bounds.x != ax
+                || tools_slot.bounds.y != ay
+                || tools_slot.bounds.w != aw
+                || tools_slot.bounds.h != ah;
+            tools_slot.bounds = Bounds {
+                x: ax,
+                y: ay,
+                w: aw,
+                h: ah,
+            };
+            if changed || bounds_changed {
+                placed_set(TOOLS_LABEL, tools_slot);
+                apply_bounds(&tools_win, tools_slot.bounds);
+            }
+        }
+    }
+
     emit_explicit_notch_joins(app, &layout, prefs);
 }
 
@@ -758,6 +939,36 @@ pub(crate) fn emit_explicit_notch_joins(
             } else if is_after {
                 joins.entry(self_label).or_insert((false, false)).0 = true;
                 joins.entry(target_label).or_insert((false, false)).1 = true;
+            }
+        }
+        if let Some(tp) = &layout.tools_panel {
+            if tp.merge_notch {
+                if let ParsedAnchor::Relative { target, side, .. } = &tp.anchor {
+                    let target_label = match target.as_str() {
+                        "apps" => APPS_LABEL.to_string(),
+                        "tools" => TOOLS_LABEL.to_string(),
+                        other => module_label(other),
+                    };
+                    if target_label != TOOLS_LABEL {
+                        let is_before = if vertical {
+                            side == "top"
+                        } else {
+                            side == "left"
+                        };
+                        let is_after = if vertical {
+                            side == "bottom"
+                        } else {
+                            side == "right"
+                        };
+                        if is_before {
+                            joins.entry(TOOLS_LABEL.to_string()).or_insert((false, false)).1 = true;
+                            joins.entry(target_label).or_insert((false, false)).0 = true;
+                        } else if is_after {
+                            joins.entry(TOOLS_LABEL.to_string()).or_insert((false, false)).0 = true;
+                            joins.entry(target_label).or_insert((false, false)).1 = true;
+                        }
+                    }
+                }
             }
         }
     }

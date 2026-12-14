@@ -466,6 +466,7 @@ function LiveDock() {
           .map((b) => `${b.id}:${b.placement.mode === "inline" ? b.placement.order : 0}:${b.whenVisible}:${JSON.stringify(b.settings)}`)
           .join(",")
       : "legacy",
+    role === "tools" && shellLayout?.toolsPanel ? JSON.stringify(shellLayout.toolsPanel) : "",
   ].join("~");
 
   const lastSizeRef = useRef<{ natural: number; thick: number } | null>(null);
@@ -477,6 +478,7 @@ function LiveDock() {
     const side = edgeIsSide(edge);
     let cancel = false;
 
+    const isNotch = prefs.style === "notch";
     const measureAndPlace = (force: boolean) => {
       const el = barRef.current;
       if (!el || cancel || appDragActiveRef.current) return;
@@ -489,7 +491,7 @@ function LiveDock() {
       const rect = el.getBoundingClientRect();
       const natural =
         Math.ceil(Math.max(side ? el.scrollHeight : el.scrollWidth, side ? rect.height : rect.width)) +
-        2;
+        (isNotch ? 0 : 2);
       if (natural < 18) {
         el.style.width = prevW;
         el.style.height = prevH;
@@ -504,15 +506,32 @@ function LiveDock() {
         lastSizeRef.current.natural === natural &&
         lastSizeRef.current.thick === thick
       ) {
-        el.style.width = prevW;
-        el.style.height = prevH;
+        el.style.width = isNotch && !side ? "100%" : prevW;
+        el.style.height = isNotch && side ? "100vh" : prevH;
         return;
       }
       lastSizeRef.current = { natural, thick };
+      if (isNotch) {
+        if (side) {
+          el.style.width = `${prefs.height}px`;
+          el.style.height = "100vh";
+        } else {
+          el.style.width = "100%";
+          el.style.height = "";
+        }
+      }
       const seq = ++placeSeq.current;
       void place(natural, thick, seq).then((capped) => {
         if (cancel || seq !== placeSeq.current || !barRef.current) return;
-        if (capped > 0 && natural > capped + 1) {
+        if (isNotch) {
+          if (side) {
+            barRef.current.style.width = `${prefs.height}px`;
+            barRef.current.style.height = "100vh";
+          } else {
+            barRef.current.style.width = "100%";
+            barRef.current.style.height = "";
+          }
+        } else if (capped > 0 && natural > capped + 1) {
           if (side) barRef.current.style.height = `${Math.round(capped)}px`;
           else barRef.current.style.width = `${Math.round(capped)}px`;
         }
@@ -568,10 +587,16 @@ function LiveDock() {
     dragStartIndexRef.current = -1;
   };
 
+  const isSide = edgeIsSide(prefs.appsEdge);
+
   return (
     <div
       className="dock-host"
-      style={{ opacity: visible ? 1 : 0 }}
+      style={{
+        opacity: visible ? 1 : 0,
+        width: prefs.style === "notch" && !isSide ? "100%" : undefined,
+        height: prefs.style === "notch" && isSide ? "100vh" : undefined,
+      }}
       onContextMenu={(event) => event.preventDefault()}
     >
       {role === "sensors" ? (

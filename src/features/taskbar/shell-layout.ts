@@ -13,6 +13,7 @@ import {
   type ShellLoadMetricId,
   type ShellSide,
   type ShellSideAlign,
+  type ShellToolsPanel,
   type ShellVisibility,
   type StartMenuPrefs,
 } from "@shared/model/types";
@@ -622,6 +623,37 @@ function sanitizePlacement(
   };
 }
 
+export function defaultToolsPanel(dock: DockPrefs): ShellToolsPanel {
+  const side = edgeIsSide(dock.appsEdge);
+  const anchorSide: ShellSide = side
+    ? dock.toolsPlace === "above"
+      ? "top"
+      : "bottom"
+    : dock.toolsPlace === "left"
+      ? "left"
+      : "right";
+  return {
+    anchor: {
+      target: "apps",
+      side: anchorSide,
+      align: "center",
+      gap: 8,
+      offset: 0,
+    },
+    mergeNotch: false,
+  };
+}
+
+function sanitizeToolsPanel(raw: unknown): ShellToolsPanel | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const tp = raw as Record<string, unknown>;
+  let anchor = sanitizeAnchor(tp.anchor, "apps");
+  if (!isScreenAnchor(anchor) && anchor.target === "tools") {
+    anchor = { ...anchor, target: "apps" };
+  }
+  return tp.mergeNotch ? { anchor, mergeNotch: true } : { anchor };
+}
+
 export function clampShellLayout(
   raw: Partial<ShellLayout> | null | undefined,
   dock: DockPrefs,
@@ -672,7 +704,8 @@ export function clampShellLayout(
     }
   }
 
-  return { version: 1, blocks };
+  const toolsPanel = sanitizeToolsPanel(raw.toolsPanel);
+  return toolsPanel ? { version: 1, blocks, toolsPanel } : { version: 1, blocks };
 }
 
 /**
@@ -700,8 +733,24 @@ export function syncLegacyFromShellLayout(
   const phone = byKind("phone");
   const media = byKind("media");
 
+  let nextToolsPlace = dock.toolsPlace;
+  if (
+    layout.toolsPanel &&
+    !isScreenAnchor(layout.toolsPanel.anchor) &&
+    layout.toolsPanel.anchor.target === "apps"
+  ) {
+    const isSide = edgeIsSide(dock.appsEdge);
+    const s = layout.toolsPanel.anchor.side;
+    if (isSide && (s === "top" || s === "bottom")) {
+      nextToolsPlace = s === "top" ? "above" : "below";
+    } else if (!isSide && (s === "left" || s === "right")) {
+      nextToolsPlace = s;
+    }
+  }
+
   const nextDock: DockPrefs = {
     ...dock,
+    toolsPlace: nextToolsPlace,
     start: startBtn ? startBtn.enabled : dock.start,
     search: searchBtn ? searchBtn.enabled : dock.search,
     tray: tray ? tray.enabled : dock.tray,
@@ -968,9 +1017,11 @@ export function resolveShellLayout(input: {
 
   const resolved: Record<string, ShellRect> = {
     apps: base.apps,
-    tools: base.tools,
     "start-menu": base["start-menu"],
   };
+  if (!layout.toolsPanel) {
+    resolved.tools = base.tools;
+  }
 
   const standalone = layout.blocks.filter(
     (b): b is ShellBlock & { placement: Extract<ShellBlockPlacement, { mode: "standalone" }> } =>
@@ -981,6 +1032,31 @@ export function resolveShellLayout(input: {
 
   const isNotch = dock.style === "notch";
   const effMargin = isNotch ? 0 : dock.margin;
+
+  const resolveTools = () => {
+    if (resolved.tools || !layout.toolsPanel) return;
+    if (visiting.has("tools")) {
+      resolved.tools = base.tools;
+      return;
+    }
+    visiting.add("tools");
+    const anchor = layout.toolsPanel.anchor;
+    if (!isScreenAnchor(anchor) && !resolved[anchor.target]) {
+      const dep = byId.get(anchor.target);
+      if (dep) resolveOne(dep);
+    }
+    resolved.tools = resolveAnchorRect(
+      anchor,
+      { w: base.tools.w, h: base.tools.h },
+      resolved,
+      screenW,
+      screenH,
+      effMargin,
+      isNotch && Boolean(layout.toolsPanel.mergeNotch),
+    );
+    visiting.delete("tools");
+  };
+
   const resolveOne = (block: ShellBlock & { placement: Extract<ShellBlockPlacement, { mode: "standalone" }> }) => {
     if (resolved[block.id]) return;
     if (visiting.has(block.id)) {
@@ -993,8 +1069,12 @@ export function resolveShellLayout(input: {
 
     const anchor = block.placement.anchor;
     if (anchor.target !== "screen" && !resolved[anchor.target]) {
-      const dep = byId.get(anchor.target);
-      if (dep) resolveOne(dep);
+      if (anchor.target === "tools") {
+        resolveTools();
+      } else {
+        const dep = byId.get(anchor.target);
+        if (dep) resolveOne(dep);
+      }
     }
 
     const size = blockSize(block, dock, measured);
@@ -1010,6 +1090,9 @@ export function resolveShellLayout(input: {
     visiting.delete(block.id);
   };
 
+  if (layout.toolsPanel) {
+    resolveTools();
+  }
   for (const block of standalone) {
     resolveOne(block);
   }
@@ -1274,7 +1357,28 @@ export function removeShellBlock(
       return b;
     });
 
-  return { ...layout, blocks: nextBlocks };
+  let nextToolsPanel = layout.toolsPanel;
+  if (
+    nextToolsPanel &&
+    !isScreenAnchor(nextToolsPanel.anchor) &&
+    nextToolsPanel.anchor.target === blockId
+  ) {
+    const r = rects?.tools;
+    nextToolsPanel = {
+      ...nextToolsPanel,
+      mergeNotch: false,
+      anchor: {
+        target: "screen",
+        edge: "free",
+        x: r ? Math.round(r.x) : 40,
+        y: r ? Math.round(r.y) : 40,
+      },
+    };
+  }
+
+  return nextToolsPanel
+    ? { ...layout, blocks: nextBlocks, toolsPanel: nextToolsPanel }
+    : { ...layout, blocks: nextBlocks };
 }
 
 export function describeAnchor(anchor: ShellAnchor, blocks?: ShellBlock[]): string {
@@ -1637,6 +1741,100 @@ export function mergeBlockWithNearestContainer(
 }
 
 /**
+ * Toggles visual notch merging for the right `tools` panel with the nearest
+ * dock panel (`apps` or a standalone toolbar block).
+ */
+export function mergeToolsPanelWithNearestContainer(
+  layout: ShellLayout,
+  dock: DockPrefs,
+  rects: Record<string, ShellRect>,
+): ShellToolsPanel {
+  const current = layout.toolsPanel ?? defaultToolsPanel(dock);
+  const side = edgeIsSide(dock.appsEdge);
+
+  if (current.mergeNotch) {
+    const prevAnchor = current.anchor;
+    const nextAnchor: ShellAnchor =
+      !isScreenAnchor(prevAnchor) && prevAnchor.gap === 0
+        ? { ...prevAnchor, gap: 8 }
+        : prevAnchor;
+    return {
+      anchor: nextAnchor,
+      mergeNotch: false,
+    };
+  }
+
+  const toolsRect = rects.tools;
+  const candidates: Array<{ id: string; rect: ShellRect }> = [];
+  if (rects.apps) {
+    candidates.push({ id: "apps", rect: rects.apps });
+  }
+  for (const b of layout.blocks) {
+    if (
+      b.enabled &&
+      b.whenVisible === "toolbar" &&
+      b.placement.mode === "standalone" &&
+      rects[b.id]
+    ) {
+      // Avoid creating an anchor cycle if this block is already anchored to `tools`
+      const a = b.placement.anchor;
+      if (!isScreenAnchor(a) && a.target === "tools") continue;
+      candidates.push({ id: b.id, rect: rects[b.id] });
+    }
+  }
+
+  let target = "apps";
+  let anchorSide: ShellSide = side
+    ? dock.toolsPlace === "above"
+      ? "top"
+      : "bottom"
+    : dock.toolsPlace === "left"
+      ? "left"
+      : "right";
+
+  if (toolsRect && candidates.length > 0) {
+    const tcx = toolsRect.x + toolsRect.w / 2;
+    const tcy = toolsRect.y + toolsRect.h / 2;
+    let best = candidates[0];
+    let bestDist = Math.hypot(
+      tcx - (best.rect.x + best.rect.w / 2),
+      tcy - (best.rect.y + best.rect.h / 2),
+    );
+    for (let i = 1; i < candidates.length; i += 1) {
+      const c = candidates[i];
+      const d = Math.hypot(
+        tcx - (c.rect.x + c.rect.w / 2),
+        tcy - (c.rect.y + c.rect.h / 2),
+      );
+      if (d < bestDist) {
+        best = c;
+        bestDist = d;
+      }
+    }
+    target = best.id;
+    if (side) {
+      anchorSide = tcy < best.rect.y + best.rect.h / 2 ? "top" : "bottom";
+    } else {
+      anchorSide = tcx < best.rect.x + best.rect.w / 2 ? "left" : "right";
+    }
+  } else if (!isScreenAnchor(current.anchor) && current.anchor.target !== "tools") {
+    target = current.anchor.target;
+    anchorSide = current.anchor.side;
+  }
+
+  return {
+    anchor: {
+      target,
+      side: anchorSide,
+      align: "center",
+      gap: 0,
+      offset: 0,
+    },
+    mergeNotch: true,
+  };
+}
+
+/**
  * Computes explicit visual notch join flags for `apps`, `tools`, and standalone
  * blocks that have `settings.mergeNotch === true`.
  */
@@ -1674,5 +1872,21 @@ export function computeExplicitNotchJoins(
       ensure(target).joinEnd = true;
     }
   }
+
+  if (layout.toolsPanel?.mergeNotch && !isScreenAnchor(layout.toolsPanel.anchor)) {
+    const { target, side } = layout.toolsPanel.anchor;
+    if (target !== "tools") {
+      const isBefore = vertical ? side === "top" : side === "left";
+      const isAfter = vertical ? side === "bottom" : side === "right";
+      if (isBefore) {
+        ensure("tools").joinEnd = true;
+        ensure(target).joinStart = true;
+      } else if (isAfter) {
+        ensure("tools").joinStart = true;
+        ensure(target).joinEnd = true;
+      }
+    }
+  }
+
   return joins;
 }

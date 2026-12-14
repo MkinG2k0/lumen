@@ -7,11 +7,13 @@ import {
   blockDisplayLabel,
   buildLegacyShellLayout,
   clampShellLayout,
+  computeExplicitNotchJoins,
   computeSnapAnchor,
   computeStartMenuBoundingBox,
   describeAnchor,
   duplicateShellBlock,
   inlineBlocksFor,
+  mergeToolsPanelWithNearestContainer,
   removeShellBlock,
   resolveShellLayout,
   SHELL_BLOCK_KINDS,
@@ -330,5 +332,99 @@ describe("shell-layout", () => {
 
     // Cannot remove the last remaining instance of a kind
     expect(removeShellBlock(afterRemove, "sensors")).toBe(afterRemove);
+  });
+
+  it("moves and merges the right tools panel with the main toolbar in notch mode", () => {
+    const dock = { ...defaultDock(), style: "notch" as const, sensors: true };
+    const sm = defaultStartMenu();
+    const baseLayout = buildLegacyShellLayout(dock, sm);
+
+    // Move toolsPanel to free screen coordinates
+    const movedLayout = clampShellLayout(
+      {
+        ...baseLayout,
+        toolsPanel: {
+          anchor: { target: "screen", edge: "free", x: 1400, y: 120 },
+        },
+      },
+      dock,
+      sm,
+    );
+    expect(movedLayout.toolsPanel?.anchor).toEqual({
+      target: "screen",
+      edge: "free",
+      x: 1400,
+      y: 120,
+    });
+    const movedRects = resolveShellLayout({
+      screenW: 1920,
+      screenH: 1080,
+      dock,
+      startMenu: sm,
+      layout: movedLayout,
+    });
+    expect(movedRects.tools.x).toBe(1400);
+    expect(movedRects.tools.y).toBe(120);
+
+    // Merge default right-side tools panel with apps in notch mode (alongside merged sensors on left)
+    const sensorsMerged = {
+      ...baseLayout,
+      blocks: baseLayout.blocks.map((b) =>
+        b.id === "sensors" ? { ...b, settings: { ...b.settings, mergeNotch: true } } : b,
+      ),
+    };
+    const initialRects = resolveShellLayout({
+      screenW: 1920,
+      screenH: 1080,
+      dock,
+      startMenu: sm,
+      layout: sensorsMerged,
+    });
+    const mergedToolsPanel = mergeToolsPanelWithNearestContainer(
+      sensorsMerged,
+      dock,
+      initialRects,
+    );
+    expect(mergedToolsPanel.mergeNotch).toBe(true);
+    expect(mergedToolsPanel.anchor).toEqual({
+      target: "apps",
+      side: "right",
+      align: "center",
+      gap: 0,
+      offset: 0,
+    });
+
+    const mergedLayout = clampShellLayout(
+      { ...sensorsMerged, toolsPanel: mergedToolsPanel },
+      dock,
+      sm,
+    );
+    const mergedRects = resolveShellLayout({
+      screenW: 1920,
+      screenH: 1080,
+      dock,
+      startMenu: sm,
+      layout: mergedLayout,
+    });
+    // Zero gap between apps and tools when merged
+    expect(mergedRects.tools.x).toBe(mergedRects.apps.x + mergedRects.apps.w);
+
+    // Notch joins cover sensors (end), apps (both start and end), and tools (start)
+    const joins = computeExplicitNotchJoins(mergedLayout, dock);
+    expect(joins.sensors).toEqual({ joinStart: false, joinEnd: true });
+    expect(joins.apps).toEqual({ joinStart: true, joinEnd: true });
+    expect(joins.tools).toEqual({ joinStart: true, joinEnd: false });
+
+    // Toggling merge again unmerges and restores gap
+    const unmergedToolsPanel = mergeToolsPanelWithNearestContainer(
+      mergedLayout,
+      dock,
+      mergedRects,
+    );
+    expect(unmergedToolsPanel.mergeNotch).toBe(false);
+    expect(isScreenAnchor(unmergedToolsPanel.anchor)).toBe(false);
+    if (!isScreenAnchor(unmergedToolsPanel.anchor)) {
+      expect(unmergedToolsPanel.anchor.gap).toBe(8);
+    }
   });
 });

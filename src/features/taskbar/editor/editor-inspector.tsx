@@ -14,6 +14,7 @@ import {
   type ShellLoadMetricId,
   type ShellSide,
   type ShellSideAlign,
+  type ShellToolsPanel,
   type StartMenuAllView,
   type StartMenuPrefs,
   type ToolsPlace,
@@ -22,6 +23,7 @@ import { clampDock, edgeIsSide } from "../model";
 import {
   ALL_LOAD_METRICS,
   blockDisplayLabel,
+  defaultToolsPanel,
   describeAnchor,
   inlineBlocksFor,
   SHELL_BLOCK_CATALOG,
@@ -42,7 +44,9 @@ type Props = {
   onDockChange: (next: DockPrefs) => void;
   onStartMenuChange: (next: StartMenuPrefs) => void;
   onBlockUpdate: (blockId: string, updater: (block: ShellBlock) => ShellBlock) => void;
+  onToolsPanelUpdate?: (updater: (panel: ShellToolsPanel) => ShellToolsPanel) => void;
   onMergeNearest?: (blockId: string) => void;
+  onMergeToolsNearest?: () => void;
   onRemoveBlock?: (blockId: string) => void;
   onReorderInline: (container: ShellInlineContainer, blockId: string, delta: -1 | 1) => void;
 };
@@ -64,7 +68,9 @@ export function EditorInspectorPanel({
   onDockChange,
   onStartMenuChange,
   onBlockUpdate,
+  onToolsPanelUpdate,
   onMergeNearest,
+  onMergeToolsNearest,
   onRemoveBlock,
   onReorderInline,
 }: Props) {
@@ -157,6 +163,8 @@ export function EditorInspectorPanel({
             layout={layout}
             container={selection.container}
             onDockChange={onDockChange}
+            onToolsPanelUpdate={onToolsPanelUpdate}
+            onMergeToolsNearest={onMergeToolsNearest}
             onSelectBlock={(id) => onSelect({ kind: "block", blockId: id })}
             onReorderInline={onReorderInline}
           />
@@ -912,6 +920,8 @@ function DockSettingsBody({
   layout,
   container,
   onDockChange,
+  onToolsPanelUpdate,
+  onMergeToolsNearest,
   onSelectBlock,
   onReorderInline,
 }: {
@@ -919,15 +929,146 @@ function DockSettingsBody({
   layout: ShellLayout;
   container: "apps" | "tools";
   onDockChange: (next: DockPrefs) => void;
+  onToolsPanelUpdate?: (updater: (panel: ShellToolsPanel) => ShellToolsPanel) => void;
+  onMergeToolsNearest?: () => void;
   onSelectBlock: (id: string) => void;
   onReorderInline: (container: ShellInlineContainer, blockId: string, delta: -1 | 1) => void;
 }) {
   const set = (patch: Partial<DockPrefs>) => onDockChange(clampDock({ ...dock, ...patch }));
   const isSide = edgeIsSide(dock.appsEdge);
   const inlineItems = inlineBlocksFor(layout, container, { showAll: true });
+  const toolsPanel = layout.toolsPanel ?? defaultToolsPanel(dock);
+  const otherStandalone = layout.blocks.filter((b) => {
+    if (!b.enabled || b.placement.mode !== "standalone") return false;
+    const a = b.placement.anchor;
+    return isScreenAnchor(a) || a.target !== "tools";
+  });
+  const toolsAnchorTargets: Array<{ id: string; label: string }> = [
+    { id: "apps", label: "Тулбар приложений" },
+    { id: "start-menu", label: "Меню «Пуск»" },
+    { id: "screen", label: "Экран (край / свободно)" },
+    ...otherStandalone.map((b) => ({
+      id: b.id,
+      label: `Блок «${blockDisplayLabel(b, layout.blocks, true)}»`,
+    })),
+  ];
+  const updateToolsAnchor = (updater: (prev: ShellAnchor) => ShellAnchor) => {
+    onToolsPanelUpdate?.((prev) => ({
+      ...prev,
+      anchor: updater(prev.anchor),
+    }));
+  };
 
   return (
     <>
+      {container === "tools" && onToolsPanelUpdate ? (
+        <Section title="Расположение и привязка">
+          {dock.style === "notch" && onMergeToolsNearest ? (
+            <button
+              type="button"
+              onClick={onMergeToolsNearest}
+              className="w-full cursor-pointer rounded-lg border border-[#eabb39]/40 bg-[#eabb39]/14 px-3 py-1.5 text-[11.5px] font-medium text-[#f7d877] transition-colors hover:bg-[#eabb39]/24"
+            >
+              {toolsPanel.mergeNotch ? "Разъединить с ближним блоком" : "Объединить с ближним блоком"}
+            </button>
+          ) : null}
+          <p className="text-[10.5px] text-white/50">
+            Сейчас:{" "}
+            <span className="text-white/85">
+              {describeAnchor(toolsPanel.anchor, layout.blocks)}
+            </span>
+          </p>
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] text-white/65">К чему привязан</span>
+            <select
+              value={toolsPanel.anchor.target}
+              onChange={(e) => {
+                const target = e.target.value;
+                if (target === "screen") {
+                  onToolsPanelUpdate(() => ({
+                    anchor: { target: "screen", edge: "free", x: 40, y: 40 },
+                    mergeNotch: false,
+                  }));
+                } else {
+                  updateToolsAnchor((prev) =>
+                    isScreenAnchor(prev)
+                      ? { target, side: "right", align: "center", gap: 8, offset: 0 }
+                      : { ...prev, target },
+                  );
+                }
+              }}
+              className="rounded-lg border border-white/12 bg-[#1a1c22] px-2.5 py-1.5 text-[12px] text-white outline-none"
+            >
+              {toolsAnchorTargets.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {!isScreenAnchor(toolsPanel.anchor) ? (
+            <>
+              <Segmented<ShellSide>
+                value={toolsPanel.anchor.side}
+                options={[
+                  { id: "left", label: "Слева" },
+                  { id: "right", label: "Справа" },
+                  { id: "top", label: "Сверху" },
+                  { id: "bottom", label: "Снизу" },
+                ]}
+                onChange={(side) =>
+                  updateToolsAnchor((prev) => (!isScreenAnchor(prev) ? { ...prev, side } : prev))
+                }
+              />
+              <Segmented<ShellSideAlign>
+                value={toolsPanel.anchor.align}
+                options={[
+                  { id: "start", label: "Начало" },
+                  { id: "center", label: "Центр" },
+                  { id: "end", label: "Конец" },
+                ]}
+                onChange={(align) =>
+                  updateToolsAnchor((prev) => (!isScreenAnchor(prev) ? { ...prev, align } : prev))
+                }
+              />
+              <SliderRow
+                label="Зазор"
+                value={toolsPanel.anchor.gap}
+                min={0}
+                max={64}
+                onChange={(gap) =>
+                  updateToolsAnchor((prev) => (!isScreenAnchor(prev) ? { ...prev, gap } : prev))
+                }
+              />
+              <SliderRow
+                label="Смещение вдоль стороны"
+                value={toolsPanel.anchor.offset}
+                min={-300}
+                max={300}
+                onChange={(offset) =>
+                  updateToolsAnchor((prev) => (!isScreenAnchor(prev) ? { ...prev, offset } : prev))
+                }
+              />
+            </>
+          ) : (
+            <Segmented<ShellSide | "free">
+              value={toolsPanel.anchor.edge}
+              options={[
+                { id: "free", label: "Свободно" },
+                { id: "left", label: "Лево" },
+                { id: "right", label: "Право" },
+                { id: "top", label: "Верх" },
+                { id: "bottom", label: "Низ" },
+              ]}
+              onChange={(edge) =>
+                updateToolsAnchor((prev) => (isScreenAnchor(prev) ? { ...prev, edge } : prev))
+              }
+            />
+          )}
+        </Section>
+      ) : null}
+
       <Section title={container === "tools" ? "Элементы в правой панели" : "Элементы в панели приложений"}>
         {inlineItems.length === 0 ? (
           <p className="text-[11px] text-white/45">Пусто — перетащи сюда блоки или добавь из каталога.</p>
@@ -996,7 +1137,28 @@ function DockSettingsBody({
                   { id: "right", label: "Значки справа" },
                 ]
           }
-          onChange={(toolsPlace) => set({ toolsPlace })}
+          onChange={(toolsPlace) => {
+            set({ toolsPlace });
+            if (layout.toolsPanel && onToolsPanelUpdate) {
+              const nextSide: ShellSide = isSide
+                ? toolsPlace === "above"
+                  ? "top"
+                  : "bottom"
+                : toolsPlace === "left"
+                  ? "left"
+                  : "right";
+              onToolsPanelUpdate((prev) => ({
+                ...prev,
+                anchor: {
+                  target: "apps",
+                  side: nextSide,
+                  align: "center",
+                  gap: prev.mergeNotch ? 0 : 8,
+                  offset: 0,
+                },
+              }));
+            }
+          }}
         />
         <Segmented<"primary" | "cursor">
           value={dock.monitor}

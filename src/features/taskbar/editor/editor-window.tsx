@@ -4,19 +4,21 @@ import { listen } from "@tauri-apps/api/event";
 import { clampStartMenu, defaultStartMenu, StartMenuCard } from "@features/start-menu";
 import { mockCatalogSnapshot } from "@features/start-menu/pins";
 import { api, desktop } from "@shared/api";
-import type {
-  DockPrefs,
-  DockSnapshot,
-  FeatureId,
-  HwMonSnapshot,
-  PrayerStatus,
-  ShellAnchor,
-  ShellBlock,
-  ShellInlineContainer,
-  ShellLayout,
-  StartMenuCatalogSnapshot,
-  StartMenuPrefs,
-  UpsStatus,
+import {
+  isScreenAnchor,
+  type DockPrefs,
+  type DockSnapshot,
+  type FeatureId,
+  type HwMonSnapshot,
+  type PrayerStatus,
+  type ShellAnchor,
+  type ShellBlock,
+  type ShellInlineContainer,
+  type ShellLayout,
+  type ShellToolsPanel,
+  type StartMenuCatalogSnapshot,
+  type StartMenuPrefs,
+  type UpsStatus,
 } from "@shared/model/types";
 import { DockBar } from "../bar";
 import { clampDock, defaultDock, edgeIsSide, SAMPLE_DOCK } from "../model";
@@ -34,10 +36,12 @@ import {
   clampShellLayout,
   computeExplicitNotchJoins,
   computeSnapAnchor,
+  defaultToolsPanel,
   describeAnchor,
   duplicateShellBlock,
   inlineBlocksFor,
   mergeBlockWithNearestContainer,
+  mergeToolsPanelWithNearestContainer,
   removeShellBlock,
   resolveShellLayout,
   SHELL_BLOCK_CATALOG,
@@ -55,6 +59,7 @@ import "@features/start-menu/start-menu.css";
 type PreviewMode = "all" | "toolbar" | "start-menu";
 
 type DragState = {
+  kind: "block" | "tools";
   blockId: string;
   startX: number;
   startY: number;
@@ -68,6 +73,16 @@ type DragState = {
   snappedLabel: string | null;
   guides: SnapGuide[];
   dropContainer: ShellInlineContainer | null;
+};
+
+type PendingToolsDrag = {
+  startX: number;
+  startY: number;
+  origX: number;
+  origY: number;
+  w: number;
+  h: number;
+  anchor: ShellAnchor;
 };
 
 type ResizeState = {
@@ -121,6 +136,8 @@ export function DockEditorScreen() {
   // Live drag / resize state
   const [drag, setDrag] = useState<DragState | null>(null);
   const [resize, setResize] = useState<ResizeState | null>(null);
+  const pendingToolsDragRef = useRef<PendingToolsDrag | null>(null);
+  const suppressToolsClickUntilRef = useRef(0);
 
   const boot = useCallback(() => {
     void api
@@ -271,6 +288,16 @@ export function DockEditorScreen() {
     [],
   );
 
+  const updateToolsPanel = useCallback(
+    (updater: (panel: ShellToolsPanel) => ShellToolsPanel) => {
+      setLayout((prev) => ({
+        ...prev,
+        toolsPanel: updater(prev.toolsPanel ?? defaultToolsPanel(dock)),
+      }));
+    },
+    [dock],
+  );
+
   const removeBlock = useCallback(
     (blockId: string) => {
       const target = layout.blocks.find((b) => b.id === blockId);
@@ -393,15 +420,42 @@ export function DockEditorScreen() {
 
   // Pointer move/up handlers on the fullscreen stage
   const handleStagePointerMove = (e: React.PointerEvent) => {
-    if (drag) {
-      const rawX = drag.origX + (e.clientX - drag.startX);
-      const rawY = drag.origY + (e.clientY - drag.startY);
-      const block = layout.blocks.find((b) => b.id === drag.blockId);
+    let activeDrag = drag;
+    if (!activeDrag && pendingToolsDragRef.current) {
+      const p = pendingToolsDragRef.current;
+      if (Math.hypot(e.clientX - p.startX, e.clientY - p.startY) >= 4) {
+        pendingToolsDragRef.current = null;
+        suppressToolsClickUntilRef.current = Date.now() + 400;
+        setSelection({ kind: "dock", container: "tools" });
+        activeDrag = {
+          kind: "tools",
+          blockId: "tools",
+          startX: p.startX,
+          startY: p.startY,
+          origX: p.origX,
+          origY: p.origY,
+          w: p.w,
+          h: p.h,
+          curX: p.origX,
+          curY: p.origY,
+          anchor: p.anchor,
+          snappedLabel: null,
+          guides: [],
+          dropContainer: null,
+        };
+      }
+    }
+
+    if (activeDrag) {
+      const rawX = activeDrag.origX + (e.clientX - activeDrag.startX);
+      const rawY = activeDrag.origY + (e.clientY - activeDrag.startY);
+      const isToolsDrag = activeDrag.kind === "tools";
+      const block = isToolsDrag ? null : layout.blocks.find((b) => b.id === activeDrag.blockId);
       const meta = block ? SHELL_BLOCK_CATALOG[block.kind] : null;
 
-      // Check if cursor is hovering over tools or apps bar for inline drop
+      // Check if cursor is hovering over tools or apps bar for inline drop (standalone blocks only)
       let dropContainer: ShellInlineContainer | null = null;
-      if (meta?.allowInline) {
+      if (!isToolsDrag && meta?.allowInline) {
         const overRect = (r?: ShellRect) =>
           r &&
           e.clientX >= r.x - 6 &&
@@ -414,23 +468,32 @@ export function DockEditorScreen() {
 
       const snapTargets: Record<string, ShellRect> = {};
       if (rects.apps) snapTargets.apps = rects.apps;
-      if (rects.tools) snapTargets.tools = rects.tools;
+      if (!isToolsDrag && rects.tools) snapTargets.tools = rects.tools;
       if (showStartMenu && rects["start-menu"]) snapTargets["start-menu"] = rects["start-menu"];
       for (const b of visibleStandalone) {
-        if (b.id !== drag.blockId && rects[b.id]) snapTargets[b.id] = rects[b.id];
+        if (b.id === activeDrag.blockId || !rects[b.id]) continue;
+        if (
+          isToolsDrag &&
+          b.placement.mode === "standalone" &&
+          !isScreenAnchor(b.placement.anchor) &&
+          b.placement.anchor.target === "tools"
+        ) {
+          continue;
+        }
+        snapTargets[b.id] = rects[b.id];
       }
 
       const snapped = computeSnapAnchor({
-        blockId: drag.blockId,
-        dragRect: { x: rawX, y: rawY, w: drag.w, h: drag.h },
+        blockId: activeDrag.blockId,
+        dragRect: { x: rawX, y: rawY, w: activeDrag.w, h: activeDrag.h },
         targets: snapTargets,
         screenW: screenSize.w,
         screenH: screenSize.h,
-        margin: dock.margin,
+        margin: dock.style === "notch" ? 0 : dock.margin,
       });
 
       setDrag({
-        ...drag,
+        ...activeDrag,
         curX: dropContainer ? rawX : snapped.x,
         curY: dropContainer ? rawY : snapped.y,
         anchor: snapped.anchor,
@@ -459,10 +522,17 @@ export function DockEditorScreen() {
   };
 
   const handleStagePointerUp = () => {
+    pendingToolsDragRef.current = null;
     if (drag) {
       const done = drag;
       setDrag(null);
-      if (done.dropContainer) {
+      if (done.kind === "tools") {
+        suppressToolsClickUntilRef.current = Date.now() + 250;
+        updateToolsPanel(() => ({
+          anchor: done.anchor,
+          mergeNotch: false,
+        }));
+      } else if (done.dropContainer) {
         const targetContainer = done.dropContainer;
         const siblings = inlineBlocksFor(layout, targetContainer, { showAll: true });
         updateBlock(done.blockId, (b) => ({
@@ -505,10 +575,19 @@ export function DockEditorScreen() {
   const selectedBlockId = selection.kind === "block" ? selection.blockId : null;
   const side = edgeIsSide(dock.appsEdge);
   const notchJoins = computeExplicitNotchJoins(layout, dock);
+  const effectiveToolsPanel = layout.toolsPanel ?? defaultToolsPanel(dock);
+  const isToolsSelected = selection.kind === "dock" && selection.container === "tools";
+  const isDraggingTools = drag?.kind === "tools";
   const handleMergeBlockWithNearest = (blockId: string) => {
     updateBlock(blockId, (b) =>
       mergeBlockWithNearestContainer(b, layout, rects, side),
     );
+  };
+  const handleMergeToolsWithNearest = () => {
+    setLayout((prev) => ({
+      ...prev,
+      toolsPanel: mergeToolsPanelWithNearestContainer(prev, dock, rects),
+    }));
   };
 
   return (
@@ -703,21 +782,35 @@ export function DockEditorScreen() {
         </span>
       </div>
 
-      {/* Taskbar Right Tools Bar */}
+      {/* Taskbar Right Tools Bar (draggable + magnetic snap + notch merge) */}
       <div
         style={{
           position: "fixed",
-          left: `${rects.tools.x}px`,
-          top: `${rects.tools.y}px`,
+          left: `${isDraggingTools ? drag.curX : rects.tools.x}px`,
+          top: `${isDraggingTools ? drag.curY : rects.tools.y}px`,
         }}
         onClick={(e) => {
           e.stopPropagation();
+          if (Date.now() < suppressToolsClickUntilRef.current) return;
           setSelection({ kind: "dock", container: "tools" });
         }}
-        className={`z-20 rounded-2xl transition-shadow ${
+        onPointerDown={(e) => {
+          if ((e.target as HTMLElement).closest("button[data-tools-action]")) return;
+          e.stopPropagation();
+          pendingToolsDragRef.current = {
+            startX: e.clientX,
+            startY: e.clientY,
+            origX: rects.tools.x,
+            origY: rects.tools.y,
+            w: rects.tools.w,
+            h: rects.tools.h,
+            anchor: effectiveToolsPanel.anchor,
+          };
+        }}
+        className={`z-20 cursor-grab rounded-2xl transition-shadow active:cursor-grabbing ${
           drag?.dropContainer === "tools"
             ? "ring-2 ring-emerald-400 shadow-[0_0_24px_rgba(52,211,153,0.45)]"
-            : selection.kind === "dock" && selection.container === "tools"
+            : isToolsSelected
               ? "ring-2 ring-[#eabb39] shadow-[0_0_0_4px_rgba(234,187,57,0.18)]"
               : "hover:ring-1 hover:ring-white/45"
         }`}
@@ -737,12 +830,42 @@ export function DockEditorScreen() {
           prayer={prayer}
           loadMetrics={loadState.metrics}
           selectedBlockId={selectedBlockId}
-          onSelectBlock={(id) => setSelection({ kind: "block", blockId: id })}
+          onSelectBlock={(id) => {
+            if (Date.now() < suppressToolsClickUntilRef.current) return;
+            setSelection({ kind: "block", blockId: id });
+          }}
           notchJoin={notchJoins.tools}
         />
-        <span className="pointer-events-none absolute -top-6 right-2 rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] text-white/80">
-          Правая панель
-        </span>
+        <div className="pointer-events-none absolute -top-6 right-1 flex items-center gap-1.5 whitespace-nowrap">
+          <span className="rounded-md bg-black/80 px-1.5 py-0.5 text-[10px] font-medium text-white">
+            Правая панель
+          </span>
+          {isDraggingTools && drag.snappedLabel ? (
+            <span className="rounded-md bg-emerald-500/90 px-1.5 py-0.5 text-[9.5px] font-medium text-black">
+              {drag.snappedLabel}
+            </span>
+          ) : isToolsSelected ? (
+            <>
+              <span className="rounded-md bg-black/70 px-1.5 py-0.5 text-[9.5px] text-white/70">
+                {describeAnchor(effectiveToolsPanel.anchor, layout.blocks)}
+              </span>
+              {dock.style === "notch" ? (
+                <button
+                  type="button"
+                  data-tools-action="merge"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleMergeToolsWithNearest();
+                  }}
+                  className="pointer-events-auto cursor-pointer rounded-md border border-[#eabb39]/45 bg-[#1b1912]/95 px-2 py-0.5 text-[9.5px] font-medium text-[#f7d877] transition-colors hover:bg-[#eabb39]/25"
+                >
+                  {effectiveToolsPanel.mergeNotch ? "Разъединить" : "Объединить с ближним"}
+                </button>
+              ) : null}
+            </>
+          ) : null}
+        </div>
       </div>
 
       {/* Standalone Modules (draggable + resizable + magnetic snap) */}
@@ -778,6 +901,7 @@ export function DockEditorScreen() {
               e.currentTarget.setPointerCapture(e.pointerId);
               setSelection({ kind: "block", blockId: block.id });
               setDrag({
+                kind: "block",
                 blockId: block.id,
                 startX: e.clientX,
                 startY: e.clientY,
@@ -912,7 +1036,9 @@ export function DockEditorScreen() {
         onDockChange={setDock}
         onStartMenuChange={setStartMenu}
         onBlockUpdate={updateBlock}
+        onToolsPanelUpdate={updateToolsPanel}
         onMergeNearest={handleMergeBlockWithNearest}
+        onMergeToolsNearest={handleMergeToolsWithNearest}
         onRemoveBlock={removeBlock}
         onReorderInline={reorderInline}
       />
