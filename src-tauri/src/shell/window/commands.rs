@@ -2,7 +2,10 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewWindow};
+use tauri::{
+    window::Color, AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder,
+};
 
 use super::geometry::{clamp_clipboard_size, clamp_size, prefs_size};
 use super::lifecycle::{
@@ -176,8 +179,30 @@ pub fn set_audio_volume_osd_side(
 pub async fn open_panel_studio(app: AppHandle) -> Result<(), String> {
     let handle = app.clone();
     crate::shell::run_on_main(&app, move || {
-        let Some(window) = handle.get_webview_window("studio") else {
-            return Err("Окно кастомизации не создалось".into());
+        let window = if let Some(existing) = handle.get_webview_window("studio") {
+            existing
+        } else {
+            let built = WebviewWindowBuilder::new(&handle, "studio", WebviewUrl::App("index.html".into()))
+                .title("Кастомизация экрана")
+                .inner_size(1680.0, 1000.0)
+                .min_inner_size(1280.0, 800.0)
+                .resizable(true)
+                .maximizable(true)
+                .decorations(true)
+                .transparent(false)
+                .visible(false)
+                .center()
+                .background_color(Color(0x10, 0x10, 0x12, 0xFF))
+                .build()
+                .map_err(|err| format!("Окно кастомизации не создалось: {err}"))?;
+            let close_handle = handle.clone();
+            built.on_window_event(move |event| {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    hide_studio(&close_handle);
+                }
+            });
+            built
         };
         let _ = window.unminimize();
         let _ = window.set_always_on_top(false);

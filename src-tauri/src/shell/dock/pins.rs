@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use windows::core::Interface;
 use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_ALL, STGM_READ};
@@ -216,7 +217,36 @@ pub(crate) fn find_matching_windows_pin_key(exe_path: &str, unpinned: &[String])
     None
 }
 
+fn pin_bindings_store() -> &'static Mutex<HashMap<String, String>> {
+    static STORE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(test)]
 fn arrange_with_pins(
+    open: Vec<OpenWindow>,
+    pins: Vec<Pin>,
+    blob: &[u8],
+    buttons: Option<Vec<TaskLabel>>,
+    custom_pins: &[DockCustomPin],
+    unpinned: &[String],
+    group_apps: bool,
+) -> ArrangeResult {
+    let mut bindings = HashMap::new();
+    arrange_with_pins_and_bindings(
+        open,
+        pins,
+        blob,
+        buttons,
+        custom_pins,
+        unpinned,
+        group_apps,
+        &mut bindings,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn arrange_with_pins_and_bindings(
     open: Vec<OpenWindow>,
     mut pins: Vec<Pin>,
     blob: &[u8],
@@ -224,11 +254,17 @@ fn arrange_with_pins(
     custom_pins: &[DockCustomPin],
     unpinned: &[String],
     group_apps: bool,
+    pin_bindings: &mut HashMap<String, String>,
 ) -> ArrangeResult {
-    let open: Vec<OpenWindow> = open
+    let mut open: Vec<OpenWindow> = open
         .into_iter()
         .filter(|window| !is_find_exe(&window.exe))
         .collect();
+    open.sort_by(|a, b| {
+        a.seen_order
+            .cmp(&b.seen_order)
+            .then_with(|| a.hwnd.cmp(&b.hwnd))
+    });
     let unpinned_set: HashSet<String> = unpinned.iter().map(|s| s.to_ascii_lowercase()).collect();
     pins.retain(|pin| !unpinned_set.contains(&pin_order_key(&pin.id)));
 
@@ -260,6 +296,8 @@ fn arrange_with_pins(
         });
     }
 
+    pin_bindings.retain(|k, _| seen_pin_keys.contains(k));
+
     let mut used = vec![false; open.len()];
     let mut rows: Vec<(usize, usize, DockApp)> = Vec::new();
     let mut targets: HashMap<String, AppTarget> = HashMap::new();
@@ -272,13 +310,36 @@ fn arrange_with_pins(
                 .map(|button| button.name.clone())
                 .collect::<Vec<_>>()
         });
-        let matched = take_best(
-            &pin.names,
-            pin.target.as_deref(),
-            avoid.as_deref().unwrap_or(&[]),
-            &open,
-            &mut used,
-        );
+        let pin_key = pin_order_key(&pin.id);
+        let bound_slot = pin_bindings.get(&pin_key).and_then(|bound_hwnd| {
+            open.iter().enumerate().find_map(|(idx, window)| {
+                if !used[idx]
+                    && window.hwnd == *bound_hwnd
+                    && bind_score(
+                        &pin.names,
+                        pin.target.as_deref(),
+                        avoid.as_deref().unwrap_or(&[]),
+                        window,
+                    ) >= 50
+                {
+                    Some(idx)
+                } else {
+                    None
+                }
+            })
+        });
+        let matched = if let Some(slot) = bound_slot {
+            used[slot] = true;
+            Some(slot)
+        } else {
+            take_best(
+                &pin.names,
+                pin.target.as_deref(),
+                avoid.as_deref().unwrap_or(&[]),
+                &open,
+                &mut used,
+            )
+        };
         let (app, target) = if let Some(slot) = matched {
             let group = if group_apps {
                 collect_same_group(slot, &open, &mut used)
@@ -287,6 +348,7 @@ fn arrange_with_pins(
             };
             let (app, hwnds, rep_idx) = build_grouped_app(&group, &open, Some(&pin.id), group_apps);
             let win = &open[rep_idx];
+            pin_bindings.insert(pin_key, win.hwnd.clone());
             let hwnd_usize = parse_hwnd(&win.hwnd).map(|h| h.0 as usize);
             let exe_path = (!win.exe.is_empty() && !is_frame_host(&win.exe))
                 .then(|| win.exe.clone())
@@ -305,6 +367,7 @@ fn arrange_with_pins(
             };
             (app, target)
         } else {
+            pin_bindings.remove(&pin_key);
             let app = pin.to_app();
             let target = AppTarget {
                 order_key: app.order_key.clone(),
@@ -402,7 +465,19 @@ pub(crate) fn arrange(
     let blob = taskband_favorites();
     let pins = pinned_ordered(&blob);
     let buttons = taskbar_buttons();
-    arrange_with_pins(open, pins, &blob, buttons, custom_pins, unpinned, group_apps)
+    let mut bindings = pin_bindings_store()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    arrange_with_pins_and_bindings(
+        open,
+        pins,
+        &blob,
+        buttons,
+        custom_pins,
+        unpinned,
+        group_apps,
+        &mut bindings,
+    )
 }
 
 fn take_best(
@@ -1321,5 +1396,75 @@ mod tests {
         let ungrouped = super::arrange_with_pins(make_open(), vec![], &[], None, &[], &[], false);
         assert_eq!(ungrouped.apps.len(), 6);
         assert!(ungrouped.apps.iter().all(|a| a.windows.len() == 1));
+    }
+
+    #[test]
+    fn pinned_app_keeps_its_bound_hwnd_when_second_window_takes_z_order_top() {
+        let make_pins = || {
+            vec![super::Pin {
+                id: "Yandex".into(),
+                path: r"C:\Yandex\Yandex.lnk".into(),
+                icon: String::new(),
+                title: "Yandex".into(),
+                names: vec!["yandex".into(), "browser".into()],
+                target: Some(r"C:\Yandex\browser.exe".into()),
+                rank: Some(0),
+                custom: false,
+            }]
+        };
+        let mut bindings = std::collections::HashMap::new();
+
+        // First poll: only window 100 is open.
+        let first = super::arrange_with_pins_and_bindings(
+            vec![super::OpenWindow {
+                hwnd: "100".into(),
+                title: "Tab 1 — Яндекс Браузер".into(),
+                icon: String::new(),
+                active: true,
+                exe: r"C:\Yandex\browser.exe".into(),
+                seen_order: 1,
+            }],
+            make_pins(),
+            &[],
+            None,
+            &[],
+            &[],
+            false,
+            &mut bindings,
+        );
+        assert_eq!(first.apps[0].hwnd, "100");
+
+        // Second poll: window 200 opens and takes Z-order top (listed before 100).
+        let second = super::arrange_with_pins_and_bindings(
+            vec![
+                super::OpenWindow {
+                    hwnd: "200".into(),
+                    title: "Tab 2 — Яндекс Браузер".into(),
+                    icon: String::new(),
+                    active: true,
+                    exe: r"C:\Yandex\browser.exe".into(),
+                    seen_order: 2,
+                },
+                super::OpenWindow {
+                    hwnd: "100".into(),
+                    title: "Tab 1 — Яндекс Браузер".into(),
+                    icon: String::new(),
+                    active: false,
+                    exe: r"C:\Yandex\browser.exe".into(),
+                    seen_order: 1,
+                },
+            ],
+            make_pins(),
+            &[],
+            None,
+            &[],
+            &[],
+            false,
+            &mut bindings,
+        );
+        assert_eq!(second.apps.len(), 2);
+        assert_eq!(second.apps[0].order_key, "pin:yandex");
+        assert_eq!(second.apps[0].hwnd, "100");
+        assert_eq!(second.apps[1].hwnd, "200");
     }
 }

@@ -148,6 +148,7 @@ pub(crate) fn close_inner(app: &AppHandle) {
     EDITOR_OPEN.store(false, Ordering::SeqCst);
     if let Some(win) = app.get_webview_window(EDITOR_LABEL) {
         let _ = win.hide();
+        let _ = win.destroy();
     }
     if let Some(state) = app.try_state::<AppState>() {
         let prefs = guard(&state.prefs).clone();

@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{window::Color, AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub(crate) use icons::icon_at;
 pub(crate) use win32::{parent_pid, process_path};
@@ -203,6 +203,37 @@ pub(crate) fn placed_remove(label: &str) {
         .remove(label);
 }
 
+fn ensure_sensors_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    if let Some(existing) = app.get_webview_window(SENSORS_LABEL) {
+        return Some(existing);
+    }
+    let win = WebviewWindowBuilder::new(app, SENSORS_LABEL, WebviewUrl::App("index.html?dock=1".into()))
+        .title("")
+        .inner_size(380.0, 52.0)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focusable(false)
+        .visible(false)
+        .shadow(false)
+        .disable_drag_drop_handler()
+        .build()
+        .ok()?;
+    let _ = win.set_background_color(Some(Color(0, 0, 0, 0)));
+    let handle = app.clone();
+    win.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            if let Some(window) = handle.get_webview_window(SENSORS_LABEL) {
+                let _ = window.hide();
+            }
+        }
+    });
+    Some(win)
+}
+
 pub(crate) fn sensors_dock_visible(prefs: &WindowPrefs) -> bool {
     let taskbar_shown = crate::shell::effective_taskbar_shown(prefs);
     dock_visible(taskbar_shown, prefs.dock.enabled)
@@ -290,17 +321,18 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
             hide_dock_window(&window);
         }
     }
-    if let Some(window) = app.get_webview_window(SENSORS_LABEL) {
-        if show_sensors {
+    if show_sensors {
+        if let Some(window) = ensure_sensors_window(app) {
             let (width, _) = remembered_size(SENSORS_LABEL, prefs.dock.height);
             let height = prefs.dock.height as f64;
             if place_dock(&window, &prefs.dock, width, height, prefs.shell_layout.as_ref()).is_some() {
                 show_placed(app, &window);
             }
-        } else {
-            placed_remove(SENSORS_LABEL);
-            hide_dock_window(&window);
         }
+    } else if let Some(window) = app.get_webview_window(SENSORS_LABEL) {
+        placed_remove(SENSORS_LABEL);
+        hide_dock_window(&window);
+        let _ = window.destroy();
     }
     modules::sync_toolbar_modules(app, prefs, show);
     if !prefs.dock.auto_hide {

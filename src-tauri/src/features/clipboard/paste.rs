@@ -15,11 +15,12 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
     KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
-    VIRTUAL_KEY, VK_A, VK_CONTROL, VK_MENU, VK_V,
+    VIRTUAL_KEY, VK_A, VK_CONTROL, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetForegroundWindow, GetGUIThreadInfo, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, SetForegroundWindow, ShowWindow, GUITHREADINFO, SW_RESTORE,
+    AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, GetGUIThreadInfo,
+    GetWindowRect, GetWindowThreadProcessId, IsIconic, SetForegroundWindow, ShowWindow,
+    SwitchToThisWindow, ASFW_ANY, GUITHREADINFO, SW_RESTORE,
 };
 
 use crate::core::state::{guard, AppState};
@@ -111,10 +112,6 @@ pub fn focus_for_paste(
     let already = unsafe { GetForegroundWindow() } == target;
     if !already {
         let _ = focus_window(target, child);
-        if unsafe { GetForegroundWindow() } != target {
-            tap_alt_locally();
-            let _ = focus_window(target, child);
-        }
     }
     let plan = apply_focused_element(stream, text, already);
     if let PastePlan::Type(value) = &plan {
@@ -174,19 +171,17 @@ fn type_password(hwnd_value: isize, text: &str) -> Result<(), String> {
     send_unicode(text)
 }
 
-fn tap_alt_locally() {
-    let foreground = unsafe { GetForegroundWindow() };
-    if foreground.0.is_null() {
+unsafe fn set_child_focus_attached(current: u32, child: HWND, child_thread: u32) {
+    if child.0.is_null() {
         return;
     }
-    let mut pid = 0u32;
-    unsafe { GetWindowThreadProcessId(foreground, Some(&mut pid)) };
-    if pid != std::process::id() {
-        return;
+    let attached = child_thread != 0
+        && child_thread != current
+        && AttachThreadInput(current, child_thread, true).as_bool();
+    let _ = SetFocus(Some(child));
+    if attached {
+        let _ = AttachThreadInput(current, child_thread, false);
     }
-    let inputs = [key(VK_MENU, false), key(VK_MENU, true)];
-    unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-    thread::sleep(Duration::from_millis(40));
 }
 
 fn focus_window(target: HWND, child: HWND) -> Result<(), String> {
@@ -201,22 +196,55 @@ fn focus_window(target: HWND, child: HWND) -> Result<(), String> {
         } else {
             GetWindowThreadProcessId(child, None)
         };
-        let _ = AttachThreadInput(current, target_thread, true);
-        if child_thread != 0 && child_thread != target_thread {
-            let _ = AttachThreadInput(current, child_thread, true);
-        }
         // SW_RESTORE у развёрнутого Chrome снимает максимизацию и роняет каретку.
         if IsIconic(target).as_bool() {
             let _ = ShowWindow(target, SW_RESTORE);
         }
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        if SetForegroundWindow(target).as_bool() && GetForegroundWindow() == target {
+            set_child_focus_attached(current, child, child_thread);
+            return Ok(());
+        }
+
+        let foreground = GetForegroundWindow();
+        let fg_thread = if !foreground.0.is_null() {
+            GetWindowThreadProcessId(foreground, None)
+        } else {
+            0
+        };
+        let attached_fg = fg_thread != 0
+            && fg_thread != current
+            && AttachThreadInput(current, fg_thread, true).as_bool();
+        let attached_target = target_thread != current
+            && target_thread != fg_thread
+            && AttachThreadInput(current, target_thread, true).as_bool();
+        let attached_child = child_thread != 0
+            && child_thread != current
+            && child_thread != target_thread
+            && child_thread != fg_thread
+            && AttachThreadInput(current, child_thread, true).as_bool();
+
         let _ = BringWindowToTop(target);
         let _ = SetForegroundWindow(target);
         if !child.0.is_null() {
             let _ = SetFocus(Some(child));
         }
-        let _ = AttachThreadInput(current, target_thread, false);
-        if child_thread != 0 && child_thread != target_thread {
+
+        if attached_child {
             let _ = AttachThreadInput(current, child_thread, false);
+        }
+        if attached_target {
+            let _ = AttachThreadInput(current, target_thread, false);
+        }
+        if attached_fg {
+            let _ = AttachThreadInput(current, fg_thread, false);
+        }
+
+        if GetForegroundWindow() != target {
+            SwitchToThisWindow(target, true);
+            if GetForegroundWindow() == target {
+                set_child_focus_attached(current, child, child_thread);
+            }
         }
     }
     Ok(())

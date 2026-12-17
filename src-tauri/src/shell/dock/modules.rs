@@ -398,6 +398,20 @@ pub(crate) fn module_slides_with_dock(slot: &Placed, apps: Option<&Placed>) -> b
     gap_to_edge <= max_gap && mod_thick <= apps_thick.saturating_mul(2).saturating_add(24)
 }
 
+pub(crate) fn destroy_all_modules(app: &AppHandle) {
+    let labels: Vec<String> = {
+        let mut active = active_labels().lock().unwrap_or_else(|e| e.into_inner());
+        active.drain().collect()
+    };
+    for label in labels {
+        placed_remove(&label);
+        if let Some(win) = app.get_webview_window(&label) {
+            hide_dock_window(&win);
+            let _ = win.destroy();
+        }
+    }
+}
+
 pub(crate) fn hide_all_modules(app: &AppHandle) {
     let labels: Vec<String> = {
         let mut active = active_labels().lock().unwrap_or_else(|e| e.into_inner());
@@ -550,11 +564,15 @@ pub(crate) fn resolve_tools_panel_standalone_px(
 /// Synchronizes all standalone `whenVisible == "toolbar"` module windows (`dock-mod-*`).
 pub(crate) fn sync_toolbar_modules(app: &AppHandle, prefs: &WindowPrefs, show: bool) {
     let Some(layout) = parse_layout(&prefs.shell_layout) else {
-        hide_all_modules(app);
+        destroy_all_modules(app);
         return;
     };
     if !show {
-        hide_all_modules(app);
+        if super::editor::is_open() {
+            hide_all_modules(app);
+        } else {
+            destroy_all_modules(app);
+        }
         return;
     }
 
@@ -823,6 +841,7 @@ pub(crate) fn sync_toolbar_modules(app: &AppHandle, prefs: &WindowPrefs, show: b
         placed_remove(&label);
         if let Some(win) = app.get_webview_window(&label) {
             hide_dock_window(&win);
+            let _ = win.destroy();
         }
         active.remove(&label);
     }

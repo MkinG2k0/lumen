@@ -45,7 +45,7 @@ pub fn spawn(app: AppHandle) {
         let mut disk_tick = 0u8;
         let mut net_tick_at = Instant::now();
         let mut cpu_name = String::new();
-        let mut previous = if crate::core::catalog::enabled(&app, "load") {
+        let mut previous = if stats_active(&app) {
             system.refresh_memory();
             system.refresh_processes_specifics(ProcessesToUpdate::All, true, proc_kind());
             read_processors()
@@ -54,7 +54,7 @@ pub fn spawn(app: AppHandle) {
         };
         loop {
             thread::sleep(Duration::from_millis(1500));
-            if !crate::core::catalog::enabled(&app, "load") {
+            if !stats_active(&app) {
                 net_tick_at = Instant::now();
                 continue;
             }
@@ -114,7 +114,7 @@ pub fn spawn(app: AppHandle) {
                 .collect();
             system.refresh_processes_specifics(ProcessesToUpdate::All, true, proc_kind());
             let gpu_procs = sensors.gpu_processes();
-            let tops = tops::collect(&mut system, &gpu_procs);
+            let tops = tops::collect(&mut system, &gpu_procs, elapsed_secs);
             let stats = MachineStats {
                 cpu,
                 cpu_name: cpu_name.clone(),
@@ -143,6 +143,7 @@ pub fn spawn(app: AppHandle) {
                 cpu_top: tops.cpu_top,
                 ram_top: tops.ram_top,
                 gpu_top: tops.gpu_top,
+                disk_top: tops.disk_top,
             };
             if let Some(state) = app.try_state::<StatsState>() {
                 *guard(&state.stats) = stats.clone();
@@ -172,7 +173,15 @@ fn gib(bytes: u64) -> String {
 }
 
 fn proc_kind() -> ProcessRefreshKind {
-    ProcessRefreshKind::nothing().with_cpu().with_memory()
+    ProcessRefreshKind::nothing()
+        .with_cpu()
+        .with_memory()
+        .with_disk_usage()
+}
+
+fn stats_active(app: &AppHandle) -> bool {
+    crate::core::catalog::enabled(app, "load")
+        || crate::core::catalog::enabled(app, "sensors")
 }
 
 fn read_processors() -> Option<Vec<ProcessorTimes>> {
@@ -353,7 +362,8 @@ pub fn stats_now(
     state: State<'_, AppState>,
     stats: State<'_, StatsState>,
 ) -> Result<MachineStats, String> {
-    crate::core::catalog::require(&state, "load")?;
+    crate::core::catalog::require(&state, "load")
+        .or_else(|_| crate::core::catalog::require(&state, "sensors"))?;
     Ok(guard(&stats.stats).clone())
 }
 
@@ -364,7 +374,7 @@ pub fn stats_snapshot(app: AppHandle) -> Option<MachineStats> {
 
 /// Panel port: empty when load is off or the cache has not been filled.
 pub fn snapshot(app: &AppHandle) -> Option<MachineStats> {
-    if !crate::core::catalog::enabled(app, "load") {
+    if !stats_active(app) {
         return None;
     }
     app.try_state::<StatsState>()

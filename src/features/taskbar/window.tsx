@@ -743,10 +743,10 @@ function LiveDock() {
         onTrayContext={(id) => {
           void api.dockTrayAction(id, "right");
         }}
-        onActivate={(hwnd, active) => {
+        onActivate={(hwnd, _active) => {
           if (Date.now() < suppressAppClickUntilRef.current) return;
           dismissPreviewNow();
-          void api.dockActivate(hwnd, prefs.minimizeActive && active);
+          void api.dockActivate(hwnd, prefs.minimizeActive);
         }}
         onAppGroupClick={
           role === "apps"

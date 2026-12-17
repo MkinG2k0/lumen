@@ -8,7 +8,9 @@ import { clampWeatherPrefs } from "./model";
 import { WeatherView } from "./view";
 
 export function WeatherScreen() {
-  const [status, setStatus] = useState<WeatherStatus>(sampleWeatherStatus);
+  const [status, setStatus] = useState<WeatherStatus | null>(() =>
+    desktop() ? null : sampleWeatherStatus,
+  );
   const [prefs, setPrefs] = useState<WeatherPrefs>({ ...DEFAULT_WEATHER_PREFS });
   const [loading, setLoading] = useState(false);
 
@@ -65,12 +67,16 @@ export function WeatherScreen() {
       .then((saved) => {
         setPrefs(clampWeatherPrefs(saved));
         if (!desktop()) {
-          setStatus((cur) => ({
-            ...cur,
-            place: clean.city || cur.place,
-            unit: clean.unit,
-            showInToolbar: clean.showInToolbar,
-          }));
+          setStatus((cur) =>
+            cur
+              ? {
+                  ...cur,
+                  place: clean.city || cur.place,
+                  unit: clean.unit,
+                  showInToolbar: clean.showInToolbar,
+                }
+              : cur,
+          );
         }
       })
       .catch(() => undefined)
@@ -95,6 +101,14 @@ export function WeatherScreen() {
       })
       .catch(() => setLoading(false));
   };
+
+  if (!status) {
+    return (
+      <p className="px-1 pt-[22px] pb-2 text-[13px] leading-normal text-muted">
+        Загружаю погоду…
+      </p>
+    );
+  }
 
   return (
     <WeatherView

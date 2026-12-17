@@ -204,6 +204,11 @@ export const sampleStats: MachineStats = {
     { name: "Nvidia overlay", cpu: 0, memory: 0, gpu: 0, gpuMem: 260_000_000 },
     { name: "Рабочий стол", cpu: 0, memory: 0, gpu: 16, gpuMem: 120_000_000 },
   ],
+  diskTop: [
+    { name: "Cursor", cpu: 0, memory: 0, gpu: 0, gpuMem: 0, diskBps: 3_400_000 },
+    { name: "Chrome", cpu: 0, memory: 0, gpu: 0, gpuMem: 0, diskBps: 1_100_000 },
+    { name: "Steam", cpu: 0, memory: 0, gpu: 0, gpuMem: 0, diskBps: 420_000 },
+  ],
 };
 
 export const sampleDebug: DebugSnapshot = {

@@ -8,9 +8,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
-    IsIconic, IsWindow, IsZoomed, PostMessageW, SendNotifyMessageW, ShowWindowAsync, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE,
+    AllowSetForegroundWindow, GetAncestor, GetCursorPos, GetForegroundWindow,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsZoomed, PostMessageW, SendNotifyMessageW,
+    ShowWindowAsync, GA_ROOTOWNER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE,
 };
 
 use super::icons::is_frame_host;
@@ -28,7 +28,9 @@ use super::win32::{
     foreground_tray_window, hide_dock_window, hwnd_key, net_online, parse_hwnd, place_dock,
     remembered_logical, show_placed, slide_dock, system_accent, volume_state, win_key,
 };
-use super::windows::{app_order_key, apply_order, list_windows, reorder_app_order};
+use super::windows::{
+    app_order_key, apply_order_with_targets, list_windows, reorder_app_order,
+};
 use super::{
     app_slot, flyout, sensors_dock_visible, sync, tray_slot, AppTarget, DockAppMenuInfo, DockLive,
     DockSnapshot, APPS_LABEL, APP_DRAGGING, FLYOUT_LABEL, ORDER, REVEALED, SENSORS_LABEL, SHOWN,
@@ -212,14 +214,14 @@ fn dock_snapshot_sync(
 ) -> DockSnapshot {
     com_init();
     let arranged = list_windows(&custom_pins, &unpinned, group_apps);
+    let apps = {
+        let mut order = ORDER.lock().unwrap_or_else(|err| err.into_inner());
+        apply_order_with_targets(&mut order, &app_order, arranged.apps, &arranged.targets)
+    };
     {
         let mut slot = app_slot().lock().unwrap_or_else(|err| err.into_inner());
         *slot = arranged.targets;
     }
-    let apps = {
-        let mut order = ORDER.lock().unwrap_or_else(|err| err.into_inner());
-        apply_order(&mut order, &app_order, arranged.apps)
-    };
     let (tray, targets) = list_tray(&visibility, &tray_order);
     {
         let mut slot = tray_slot().lock().unwrap_or_else(|err| err.into_inner());
@@ -268,14 +270,16 @@ pub async fn dock_snapshot(state: State<'_, AppState>) -> Result<DockSnapshot, S
 }
 
 #[tauri::command]
-pub async fn dock_activate(hwnd: String, minimize: bool) -> Result<(), String> {
+pub async fn dock_activate(app: AppHandle, hwnd: String, minimize: bool) -> Result<(), String> {
     crate::shell::off_ui(move || {
         let hwnd = parse_hwnd(&hwnd).ok_or("Окно уже закрыто")?;
         unsafe {
             if !IsWindow(Some(hwnd)).as_bool() {
                 return Err("Окно уже закрыто".into());
             }
-            if minimize && GetForegroundWindow() == hwnd && !IsIconic(hwnd).as_bool() {
+            let fg = GetForegroundWindow();
+            let is_active = !fg.0.is_null() && (fg == hwnd || GetAncestor(fg, GA_ROOTOWNER) == hwnd);
+            if minimize && is_active && !IsIconic(hwnd).as_bool() {
                 let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
                 return Ok(());
             }
@@ -284,9 +288,13 @@ pub async fn dock_activate(hwnd: String, minimize: bool) -> Result<(), String> {
             }
             focus_window(hwnd);
         }
-        Ok(())
+        Ok::<(), String>(())
     })
-    .await?
+    .await??;
+    if let Some(win) = app.get_webview_window(APPS_LABEL) {
+        let _ = win.emit("dock-apps-changed", ());
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_pinned_launch_in(raw: &str, base_dir: &Path) -> Result<PathBuf, String> {

@@ -37,8 +37,8 @@ export function StartMenuWeatherSidebar({
   showWeekly = true,
   weather: externalWeather = null,
 }: Props) {
-  const [liveWeather, setLiveWeather] = useState<WeatherStatus>(
-    externalWeather ?? sampleWeatherStatus,
+  const [liveWeather, setLiveWeather] = useState<WeatherStatus | null>(
+    () => externalWeather ?? (desktop() ? null : sampleWeatherStatus),
   );
 
   useEffect(() => {
@@ -68,15 +68,7 @@ export function StartMenuWeatherSidebar({
   }, [open, externalWeather]);
 
   const status = externalWeather ?? liveWeather;
-  const unit = status.unit === "f" ? "f" : "c";
-  const currentMeta = wmoMeta(status.current.weatherCode, status.current.isDay);
-  const uv = uvMeta(status.current.uvIndex);
-  const today = status.daily[0] ?? null;
   const themeVars = deriveStartMenuThemeVars(prefs, dockPrefs);
-  const compact = (height ?? 260) < 220;
-  const nextHours = status.hourly.slice(0, 5);
-  const nextDays = status.daily.slice(0, compact ? 3 : 5);
-
   const rootStyle = {
     ...themeVars,
     ...({
@@ -85,6 +77,31 @@ export function StartMenuWeatherSidebar({
     ...(width ? { width: `${width}px`, minWidth: `${width}px` } : { width: "100%" }),
     ...(height ? { height: `${height}px` } : { height: "100%" }),
   } as CSSProperties;
+
+  if (!status) {
+    return (
+      <aside
+        className={`sm-phone-shell${prefs.blur ? " is-blur" : ""}`}
+        style={rootStyle}
+        aria-label="Погода"
+      >
+        <div className="sm-phone-body justify-between">
+          <div className="flex items-center justify-between gap-2 text-[12px]">
+            <span className="font-semibold">Погода</span>
+            <span className="opacity-55">Загрузка…</span>
+          </div>
+        </div>
+      </aside>
+    );
+  }
+
+  const unit = status.unit === "f" ? "f" : "c";
+  const currentMeta = wmoMeta(status.current.weatherCode, status.current.isDay);
+  const uv = uvMeta(status.current.uvIndex);
+  const today = status.daily[0] ?? null;
+  const compact = (height ?? 260) < 220;
+  const nextHours = status.hourly.slice(0, 5);
+  const nextDays = status.daily.slice(0, compact ? 3 : 5);
 
   return (
     <aside

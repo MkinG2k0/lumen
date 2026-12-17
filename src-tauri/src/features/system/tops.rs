@@ -14,6 +14,7 @@ const RAM_MIN: u64 = 64 * 1024 * 1024;
 const NODE_MIN: u64 = 8 * 1024 * 1024;
 const GPU_UTIL_MIN: f32 = 1.0;
 const GPU_MEM_MIN: u64 = 16 * 1024 * 1024;
+const DISK_MIN_BPS: u64 = 16 * 1024;
 
 pub struct LoadTops {
     pub node_mem: u64,
@@ -21,6 +22,7 @@ pub struct LoadTops {
     pub cpu_top: Vec<LoadHit>,
     pub ram_top: Vec<LoadHit>,
     pub gpu_top: Vec<LoadHit>,
+    pub disk_top: Vec<LoadHit>,
 }
 
 struct GpuBucket {
@@ -42,11 +44,12 @@ pub fn protected_label(label: &str) -> bool {
     matches!(label, "Lumen" | "Рабочий стол")
 }
 
-pub fn collect(system: &mut System, gpu: &[GpuProc]) -> LoadTops {
+pub fn collect(system: &mut System, gpu: &[GpuProc], elapsed_secs: f64) -> LoadTops {
     refresh_node_commands(system);
     let share = 1.0 / cpu_count();
     let mut cpu: HashMap<String, f32> = HashMap::new();
     let mut ram: HashMap<String, u64> = HashMap::new();
+    let mut disk: HashMap<String, u64> = HashMap::new();
     let mut node: HashMap<String, u64> = HashMap::new();
     let mut node_mem = 0u64;
 
@@ -66,8 +69,15 @@ pub fn collect(system: &mut System, gpu: &[GpuProc]) -> LoadTops {
             program_name(&raw)
         };
         *cpu.entry(name.clone()).or_default() += process.cpu_usage() * share;
-        *ram.entry(name).or_default() += process.memory();
+        *ram.entry(name.clone()).or_default() += process.memory();
+        let io = process.disk_usage();
+        let bytes = io.read_bytes.saturating_add(io.written_bytes);
+        if bytes > 0 {
+            *disk.entry(name).or_default() += bytes;
+        }
     }
+
+    let secs = elapsed_secs.max(0.2);
 
     LoadTops {
         node_mem,
@@ -85,6 +95,20 @@ pub fn collect(system: &mut System, gpu: &[GpuProc]) -> LoadTops {
             |row| row.memory,
         ),
         gpu_top: gpu_rows(system, gpu),
+        disk_top: ranked(
+            disk.into_iter()
+                .map(|(name, bytes)| (name, ((bytes as f64) / secs).round() as u64))
+                .filter(|(_, bps)| *bps >= DISK_MIN_BPS)
+                .map(|(name, bps)| LoadHit {
+                    name,
+                    cpu: 0.0,
+                    memory: 0,
+                    gpu: 0.0,
+                    gpu_mem: 0,
+                    disk_bps: bps,
+                }),
+            |row| row.disk_bps,
+        ),
     }
 }
 
@@ -173,6 +197,7 @@ fn hit(name: &str, cpu: f32, memory: u64, gpu: f32, gpu_mem: u64) -> LoadHit {
         memory,
         gpu: gpu.round().clamp(0.0, 100.0),
         gpu_mem,
+        disk_bps: 0,
     }
 }
 

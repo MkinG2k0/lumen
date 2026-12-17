@@ -321,6 +321,7 @@ pub fn hide_studio(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("studio") {
         let _ = window.set_always_on_top(false);
         let _ = window.hide();
+        let _ = window.destroy();
     }
 }
 

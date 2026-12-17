@@ -19,18 +19,19 @@ use windows::Win32::System::Threading::{
     PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LWIN, VK_MENU,
+    GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LWIN,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BeginDeferWindowPos, BringWindowToTop, DeferWindowPos, EndDeferWindowPos, GetAncestor,
-    GetCursorPos, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindow,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, SendMessageTimeoutW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, SetWindowTextW, ShowWindow, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV,
-    HWND_TOPMOST, SC_MINIMIZE, SIZE_MINIMIZED, SMTO_ABORTIFHUNG, SMTO_BLOCK, SWP_FRAMECHANGED,
-    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    AllowSetForegroundWindow, BeginDeferWindowPos, BringWindowToTop, DeferWindowPos,
+    EndDeferWindowPos, GetAncestor, GetCursorPos, GetDesktopWindow, GetForegroundWindow,
+    GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible, SendMessageTimeoutW, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, SwitchToThisWindow, ASFW_ANY,
+    GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, HWND_TOP, HWND_TOPMOST, SC_MINIMIZE,
+    SIZE_MINIMIZED, SMTO_ABORTIFHUNG, SMTO_BLOCK, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
     SW_SHOWNOACTIVATE, WINDOWPOS, WM_NCDESTROY, WM_SIZE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGING,
     WS_CAPTION, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_NOACTIVATE, WS_EX_STATICEDGE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZE,
@@ -2121,67 +2122,66 @@ pub(crate) fn window_rect(hwnd: HWND, rect: &mut RECT) -> windows::core::Result<
     unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, rect) }
 }
 
-pub(crate) fn focus_window(target: HWND) {
+fn attach_and_foreground(target: HWND, bring_to_top: bool) -> bool {
     unsafe {
-        let current = GetCurrentThreadId();
-        let foreground = GetForegroundWindow();
-        let foreground_thread = GetWindowThreadProcessId(foreground, None);
-        let target_thread = GetWindowThreadProcessId(target, None);
-        let _ = AttachThreadInput(current, target_thread, true);
-        let _ = AttachThreadInput(foreground_thread, target_thread, true);
-        let alt_down = alt_key(false);
-        let _ = SendInput(&[alt_down], std::mem::size_of::<INPUT>() as i32);
-        let _ = BringWindowToTop(target);
-        let _ = SetForegroundWindow(target);
-        let alt_up = alt_key(true);
-        let _ = SendInput(&[alt_up], std::mem::size_of::<INPUT>() as i32);
-        let _ = AttachThreadInput(current, target_thread, false);
-        let _ = AttachThreadInput(foreground_thread, target_thread, false);
-    }
-}
-
-pub(crate) fn foreground_tray_window(target: HWND) -> bool {
-    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        if bring_to_top {
+            let _ = BringWindowToTop(target);
+        }
         if SetForegroundWindow(target).as_bool() && GetForegroundWindow() == target {
             return true;
         }
+
         let current = GetCurrentThreadId();
         let foreground = GetForegroundWindow();
-        let foreground_thread = if !foreground.0.is_null() {
+        let fg_thread = if !foreground.0.is_null() {
             GetWindowThreadProcessId(foreground, None)
         } else {
             0
         };
         let target_thread = GetWindowThreadProcessId(target, None);
-        let attached_fg = foreground_thread != 0
-            && foreground_thread != current
-            && AttachThreadInput(current, foreground_thread, true).as_bool();
+        let attached_fg = fg_thread != 0
+            && fg_thread != current
+            && AttachThreadInput(current, fg_thread, true).as_bool();
         let attached_target = target_thread != 0
             && target_thread != current
-            && target_thread != foreground_thread
+            && target_thread != fg_thread
             && AttachThreadInput(current, target_thread, true).as_bool();
 
-        let mut ok = SetForegroundWindow(target).as_bool() && GetForegroundWindow() == target;
-        if !ok {
-            let alt_down = alt_key(false);
-            let _ = SendInput(&[alt_down], std::mem::size_of::<INPUT>() as i32);
-            ok = SetForegroundWindow(target).as_bool() && GetForegroundWindow() == target;
-            let alt_up = alt_key(true);
-            let _ = SendInput(&[alt_up], std::mem::size_of::<INPUT>() as i32);
+        if bring_to_top {
+            let _ = SetWindowPos(
+                target,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE,
+            );
+            let _ = BringWindowToTop(target);
         }
+        let ok = SetForegroundWindow(target).as_bool() && GetForegroundWindow() == target;
 
         if attached_target {
             let _ = AttachThreadInput(current, target_thread, false);
         }
         if attached_fg {
-            let _ = AttachThreadInput(current, foreground_thread, false);
+            let _ = AttachThreadInput(current, fg_thread, false);
         }
         ok
     }
 }
 
-pub(crate) fn alt_key(up: bool) -> INPUT {
-    key(VK_MENU, up)
+pub(crate) fn focus_window(target: HWND) {
+    if !attach_and_foreground(target, true) {
+        unsafe {
+            SwitchToThisWindow(target, true);
+        }
+    }
+}
+
+pub(crate) fn foreground_tray_window(target: HWND) -> bool {
+    attach_and_foreground(target, false)
 }
 
 pub(crate) fn win_key(up: bool) -> INPUT {

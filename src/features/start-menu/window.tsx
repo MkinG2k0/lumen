@@ -2,26 +2,36 @@ import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 
 import {
+  appendDockLoadHistory,
   clampDock,
   defaultDock,
   dockPrefsKey,
+  EMPTY_DOCK_LOAD_HISTORY,
+  extractDockLoadSummary,
   SAMPLE_DOCK,
   StandaloneBlockView,
   clampShellLayout,
   computeStartMenuBoundingBox,
   resolveShellLayout,
   standaloneBlocksFor,
+  type DockLoadHistory,
+  type DockLoadMetric,
 } from "@features/taskbar";
 import { api, desktop } from "@shared/api";
 import type {
   DockLive,
   DockPrefs,
+  DockSnapshot,
+  HwMonSnapshot,
+  PrayerStatus,
   ShellLayout,
   StartMenuCatalogSnapshot,
   StartMenuEvent,
   StartMenuPin,
   StartMenuPrefs,
   StartMenuRecent,
+  UpsStatus,
+  WeatherStatus,
 } from "@shared/model/types";
 import { clampStartMenu, defaultStartMenu, startMenuPrefsKey } from "./model";
 import { StartMenuMediaSidebar } from "./media-sidebar";
@@ -45,6 +55,18 @@ export function StartMenuScreen() {
   const [open, setOpen] = useState(!live);
   const [phoneEnabled, setPhoneEnabled] = useState(() => !live);
   const [mediaEnabled, setMediaEnabled] = useState(() => !live);
+  const [sensorsEnabled, setSensorsEnabled] = useState(() => !live);
+  const [prayerEnabled, setPrayerEnabled] = useState(() => !live);
+  const [weatherEnabled, setWeatherEnabled] = useState(() => !live);
+  const [upsEnabled, setUpsEnabled] = useState(() => !live);
+  const [loadState, setLoadState] = useState<{
+    metrics: DockLoadMetric[];
+    history: DockLoadHistory;
+  }>({ metrics: [], history: EMPTY_DOCK_LOAD_HISTORY });
+  const [ups, setUps] = useState<UpsStatus | null>(null);
+  const [prayer, setPrayer] = useState<PrayerStatus | null>(null);
+  const [weather, setWeather] = useState<WeatherStatus | null>(null);
+  const [dockSnap, setDockSnap] = useState<DockSnapshot>(SAMPLE_DOCK);
   const [closing, setClosing] = useState(false);
   const [closeMs, setCloseMs] = useState(140);
   const [animSeq, setAnimSeq] = useState(0);
@@ -60,6 +82,7 @@ export function StartMenuScreen() {
   catalogRef.current = catalog;
   const latestSeqRef = useRef(0);
   const closeTimerRef = useRef<number | null>(null);
+  const lastHwmonTickRef = useRef(0);
 
   useEffect(() => {
     if (!live) return;
@@ -110,6 +133,18 @@ export function StartMenuScreen() {
           if (typeof boot.mediaEnabled === "boolean") {
             setMediaEnabled(boot.mediaEnabled);
           }
+          if (typeof boot.sensorsEnabled === "boolean") {
+            setSensorsEnabled(boot.sensorsEnabled);
+          }
+          if (typeof boot.prayerEnabled === "boolean") {
+            setPrayerEnabled(boot.prayerEnabled);
+          }
+          if (typeof boot.weatherEnabled === "boolean") {
+            setWeatherEnabled(boot.weatherEnabled);
+          }
+          if (typeof boot.upsEnabled === "boolean") {
+            setUpsEnabled(boot.upsEnabled);
+          }
           if (applyOpen && latestSeqRef.current === 0 && boot.open) {
             clearCloseTimer();
             setClosing(false);
@@ -127,9 +162,28 @@ export function StartMenuScreen() {
       if (!stop) setPrefs(clampStartMenu(event.payload));
     });
     const subDock = listen<DockLive>("dock-prefs", (event) => {
-      if (!stop && event.payload?.dock) setDockPrefs(clampDock(event.payload.dock));
-      if (!stop && event.payload?.shellLayout !== undefined) {
+      if (stop || !event.payload) return;
+      if (event.payload.dock) setDockPrefs(clampDock(event.payload.dock));
+      if (event.payload.shellLayout !== undefined) {
         setShellLayout(event.payload.shellLayout ?? null);
+      }
+      if (typeof event.payload.phoneEnabled === "boolean") {
+        setPhoneEnabled(event.payload.phoneEnabled);
+      }
+      if (typeof event.payload.mediaEnabled === "boolean") {
+        setMediaEnabled(event.payload.mediaEnabled);
+      }
+      if (typeof event.payload.sensorsEnabled === "boolean") {
+        setSensorsEnabled(event.payload.sensorsEnabled);
+      }
+      if (typeof event.payload.prayerEnabled === "boolean") {
+        setPrayerEnabled(event.payload.prayerEnabled);
+      }
+      if (typeof event.payload.weatherEnabled === "boolean") {
+        setWeatherEnabled(event.payload.weatherEnabled);
+      }
+      if (typeof event.payload.upsEnabled === "boolean") {
+        setUpsEnabled(event.payload.upsEnabled);
       }
     });
     const subLayout = listen<ShellLayout | null>("shell-layout", (event) => {
@@ -201,6 +255,27 @@ export function StartMenuScreen() {
   const showPhone = Boolean(prefs.showPhone && phoneEnabled);
   const showMedia = Boolean(prefs.showMedia && mediaEnabled);
 
+  const clampedLayout = shellLayout ? clampShellLayout(shellLayout, dockPrefs, prefs) : null;
+  const smBlocks = clampedLayout
+    ? standaloneBlocksFor(clampedLayout, "start-menu").filter((b) => {
+        if (b.kind === "phone" && !phoneEnabled) return false;
+        if (b.kind === "media" && !mediaEnabled) return false;
+        if (b.kind === "sensors" && !sensorsEnabled) return false;
+        if (b.kind === "prayer" && !prayerEnabled) return false;
+        if (b.kind === "weather" && !weatherEnabled) return false;
+        if (b.kind === "ups" && !upsEnabled) return false;
+        return true;
+      })
+    : [];
+
+  const hasSensors = smBlocks.some((b) => b.kind === "sensors");
+  const hasUps = smBlocks.some((b) => b.kind === "ups");
+  const hasPrayer = smBlocks.some((b) => b.kind === "prayer");
+  const hasWeather = smBlocks.some((b) => b.kind === "weather");
+  const hasSnapBlock = smBlocks.some(
+    (b) => b.kind === "tray" || b.kind === "lang" || b.kind === "mic" || b.kind === "quick",
+  );
+
   useEffect(() => {
     if (!live || !showPhone) return;
     let stop = false;
@@ -215,6 +290,143 @@ export function StartMenuScreen() {
       void subMedia.then((drop) => drop());
     };
   }, [live, showPhone]);
+
+  useEffect(() => {
+    if (!live || !hasSensors) return;
+    let stop = false;
+    const ingest = (hw: HwMonSnapshot) => {
+      lastHwmonTickRef.current = Date.now();
+      const metrics = extractDockLoadSummary(hw);
+      setLoadState((prev) => ({
+        metrics,
+        history: appendDockLoadHistory(prev.history, metrics),
+      }));
+    };
+    const pull = () => {
+      void api
+        .hwmonSnapshot()
+        .then((hw) => {
+          if (!stop) ingest(hw);
+        })
+        .catch(() => undefined);
+    };
+    pull();
+    const sub = listen<HwMonSnapshot>("hwmon-tick", (event) => {
+      if (!stop && event.payload) ingest(event.payload);
+    });
+    const fallbackId = window.setInterval(() => {
+      if (!stop && openRef.current && Date.now() - lastHwmonTickRef.current > 1800) {
+        pull();
+      }
+    }, 1500);
+    return () => {
+      stop = true;
+      window.clearInterval(fallbackId);
+      void sub.then((drop) => drop());
+    };
+  }, [live, hasSensors]);
+
+  useEffect(() => {
+    if (!live || !hasSensors || !open) return;
+    if (Date.now() - lastHwmonTickRef.current <= 1500) return;
+    let stop = false;
+    void api
+      .hwmonSnapshot()
+      .then((hw) => {
+        if (stop) return;
+        lastHwmonTickRef.current = Date.now();
+        const metrics = extractDockLoadSummary(hw);
+        setLoadState((prev) => ({
+          metrics,
+          history: appendDockLoadHistory(prev.history, metrics),
+        }));
+      })
+      .catch(() => undefined);
+    return () => {
+      stop = true;
+    };
+  }, [live, hasSensors, open]);
+
+  useEffect(() => {
+    if (!live || !hasUps || !open) return;
+    let stop = false;
+    void api
+      .upsStatus()
+      .then((next) => {
+        if (!stop) setUps(next);
+      })
+      .catch(() => undefined);
+    const sub = listen<UpsStatus | null>("ups-status", (event) => {
+      if (!stop) setUps(event.payload);
+    });
+    return () => {
+      stop = true;
+      void sub.then((drop) => drop());
+    };
+  }, [live, hasUps, open]);
+
+  useEffect(() => {
+    if (!live || !hasPrayer || !open) return;
+    let stop = false;
+    void api
+      .prayerStatus()
+      .then((next) => {
+        if (!stop) setPrayer(next);
+      })
+      .catch(() => undefined);
+    const sub = listen<PrayerStatus>("prayer-status", (event) => {
+      if (!stop) setPrayer(event.payload);
+    });
+    const tick = window.setInterval(() => {
+      setPrayer((cur) =>
+        cur && cur.remainingSeconds > 0
+          ? { ...cur, remainingSeconds: cur.remainingSeconds - 1 }
+          : cur,
+      );
+    }, 1000);
+    return () => {
+      stop = true;
+      window.clearInterval(tick);
+      void sub.then((drop) => drop());
+    };
+  }, [live, hasPrayer, open]);
+
+  useEffect(() => {
+    if (!live || !hasWeather) return;
+    let stop = false;
+    void api
+      .weatherStatus()
+      .then((next) => {
+        if (!stop) setWeather(next);
+      })
+      .catch(() => undefined);
+    const sub = listen<WeatherStatus>("weather-status", (event) => {
+      if (!stop) setWeather(event.payload);
+    });
+    return () => {
+      stop = true;
+      void sub.then((drop) => drop());
+    };
+  }, [live, hasWeather]);
+
+  useEffect(() => {
+    if (!live || !hasSnapBlock || !open) return;
+    let stop = false;
+    const tick = () => {
+      void api
+        .dockSnapshot()
+        .then((next) => {
+          if (!stop) setDockSnap(next);
+        })
+        .catch(() => undefined);
+    };
+    tick();
+    const id = window.setInterval(tick, 900);
+    return () => {
+      stop = true;
+      window.clearInterval(id);
+    };
+  }, [live, hasSnapBlock, open]);
 
   if (!open) return null;
 
@@ -256,13 +468,7 @@ export function StartMenuScreen() {
     />
   );
 
-  if (shellLayout) {
-    const clamped = clampShellLayout(shellLayout, dockPrefs, prefs);
-    const smBlocks = standaloneBlocksFor(clamped, "start-menu").filter((b) => {
-      if (b.kind === "phone" && !phoneEnabled) return false;
-      if (b.kind === "media" && !mediaEnabled) return false;
-      return true;
-    });
+  if (clampedLayout) {
     const screenW = window.screen?.width || 1920;
     const screenH = window.screen?.height || 1080;
     const rects = resolveShellLayout({
@@ -270,7 +476,7 @@ export function StartMenuScreen() {
       screenH,
       dock: dockPrefs,
       startMenu: prefs,
-      layout: clamped,
+      layout: clampedLayout,
     });
     const smRect = rects["start-menu"];
     const modRects = smBlocks
@@ -321,11 +527,43 @@ export function StartMenuScreen() {
                   block={block}
                   dockPrefs={dockPrefs}
                   startMenuPrefs={prefs}
-                  snapshot={SAMPLE_DOCK}
+                  snapshot={live && hasSnapBlock ? dockSnap : SAMPLE_DOCK}
                   interactive
                   open={open && !closing}
+                  ups={ups}
+                  prayer={prayer}
+                  weather={weather}
+                  loadMetrics={
+                    live ? (loadState.metrics.length > 0 ? loadState.metrics : undefined) : undefined
+                  }
+                  loadHistory={live ? loadState.history : undefined}
                   width={r.w}
                   height={r.h}
+                  onToggleMic={() => {
+                    if (live) void api.dockMicMute().catch(() => undefined);
+                  }}
+                  onTray={(id) => {
+                    if (live) void api.dockTrayClick(id);
+                  }}
+                  onTrayContext={(id) => {
+                    if (live) void api.dockTrayAction(id, "right");
+                  }}
+                  onOpenUps={() => {
+                    closeMenu();
+                    if (live) void api.show("ups");
+                  }}
+                  onOpenPrayer={() => {
+                    closeMenu();
+                    if (live) void api.show("prayer");
+                  }}
+                  onOpenWeather={() => {
+                    closeMenu();
+                    if (live) void api.show("weather");
+                  }}
+                  onOpenSensors={() => {
+                    closeMenu();
+                    if (live) void api.show("load");
+                  }}
                 />
               </div>
             );

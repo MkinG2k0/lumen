@@ -11,13 +11,16 @@ import {
 import { api, desktop } from "@shared/api";
 import { sampleWeatherStatus } from "@shared/api/mocks";
 import type { WeatherStatus } from "@shared/model/types";
+import { getCachedWeather, setCachedWeather } from "./cache";
 import { FlyoutCard } from "./shell";
 
 export const WEATHER_FLYOUT_WIDTH = 304;
 export const WEATHER_FLYOUT_HEIGHT = 316;
 
 export function WeatherFlyout({ seq }: { seq: number }) {
-  const [status, setStatus] = useState<WeatherStatus>(sampleWeatherStatus);
+  const [status, setStatus] = useState<WeatherStatus | null>(() =>
+    desktop() ? getCachedWeather() : sampleWeatherStatus,
+  );
 
   useEffect(() => {
     let stop = false;
@@ -25,13 +28,19 @@ export function WeatherFlyout({ seq }: { seq: number }) {
     void api
       .weatherStatus()
       .then((next) => {
-        if (!stop) setStatus(next);
+        if (!stop) {
+          setCachedWeather(next);
+          setStatus(next);
+        }
       })
       .catch(() => undefined);
 
     const sub = desktop()
       ? listen<WeatherStatus>("weather-status", (event) => {
-          if (!stop) setStatus(event.payload);
+          if (!stop) {
+            setCachedWeather(event.payload);
+            setStatus(event.payload);
+          }
         })
       : null;
 
@@ -40,6 +49,17 @@ export function WeatherFlyout({ seq }: { seq: number }) {
       if (sub) void sub.then((drop) => drop());
     };
   }, [seq]);
+
+  if (!status) {
+    return (
+      <FlyoutCard style={{ width: WEATHER_FLYOUT_WIDTH }}>
+        <div className="flyout-head">
+          <span className="flyout-title">Погода</span>
+          <span className="flyout-ups-mode">Загрузка…</span>
+        </div>
+      </FlyoutCard>
+    );
+  }
 
   const unit = status.unit === "f" ? "f" : "c";
   const currentMeta = wmoMeta(status.current.weatherCode, status.current.isDay);

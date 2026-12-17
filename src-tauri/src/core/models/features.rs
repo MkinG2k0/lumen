@@ -49,6 +49,7 @@ pub struct LoadHit {
     pub memory: u64,
     pub gpu: f32,
     pub gpu_mem: u64,
+    pub disk_bps: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -96,6 +97,7 @@ pub struct MachineStats {
     pub cpu_top: Vec<LoadHit>,
     pub ram_top: Vec<LoadHit>,
     pub gpu_top: Vec<LoadHit>,
+    pub disk_top: Vec<LoadHit>,
 }
 
 impl MachineStats {
@@ -128,6 +130,7 @@ impl MachineStats {
             cpu_top: Vec::new(),
             ram_top: Vec::new(),
             gpu_top: Vec::new(),
+            disk_top: Vec::new(),
         }
     }
 }

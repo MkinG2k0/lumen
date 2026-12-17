@@ -1,29 +1,47 @@
-import React from "react";
+import React, { Suspense, lazy } from "react";
 import ReactDOM from "react-dom/client";
 
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
-import App from "@app/App";
 import { ErrorBoundary } from "@app/error-boundary";
 import "@app/styles.css";
-import { VolumeOsdWindow } from "@features/audio";
-import { ScreenshotOverlay } from "@features/capture";
-import { HudOverlayWindow } from "@features/hud";
-import { StartMenuScreen } from "@features/start-menu";
-import {
-  DockEditorScreen,
-  DockFlyoutScreen,
-  DockModuleScreen,
-  DockScreen,
-} from "@features/taskbar";
 import { desktop } from "@shared/api";
-import { startBatterySampler } from "@shared/lib/battery-forecast";
-import { startUpsSampler } from "@shared/lib/ups-history";
 import { bindCaret } from "@shared/lib/caret";
 import { restoreThemeOnStartup, subscribeThemeSync } from "@shared/lib/theme";
-import { BrowserToastHost, NoticeWindow } from "@shared/notifications";
+
+const App = lazy(() => import("@app/App"));
+const VolumeOsdWindow = lazy(() =>
+  import("@features/audio/volume-osd").then((m) => ({ default: m.VolumeOsdWindow })),
+);
+const ScreenshotOverlay = lazy(() =>
+  import("@features/capture/overlay/screen").then((m) => ({ default: m.ScreenshotOverlay })),
+);
+const HudOverlayWindow = lazy(() =>
+  import("@features/hud/hud-overlay-window").then((m) => ({ default: m.HudOverlayWindow })),
+);
+const StartMenuScreen = lazy(() =>
+  import("@features/start-menu/window").then((m) => ({ default: m.StartMenuScreen })),
+);
+const DockEditorScreen = lazy(() =>
+  import("@features/taskbar/editor/editor-window").then((m) => ({ default: m.DockEditorScreen })),
+);
+const DockFlyoutScreen = lazy(() =>
+  import("@features/taskbar/flyout/screen").then((m) => ({ default: m.DockFlyoutScreen })),
+);
+const DockModuleScreen = lazy(() =>
+  import("@features/taskbar/module-window").then((m) => ({ default: m.DockModuleScreen })),
+);
+const DockScreen = lazy(() =>
+  import("@features/taskbar/window").then((m) => ({ default: m.DockScreen })),
+);
+const NoticeWindow = lazy(() =>
+  import("@shared/notifications/notice-window").then((m) => ({ default: m.NoticeWindow })),
+);
+const BrowserToastHost = lazy(() =>
+  import("@shared/notifications/browser-toast-host").then((m) => ({ default: m.BrowserToastHost })),
+);
 
 restoreThemeOnStartup();
 
@@ -135,8 +153,8 @@ const sideSurface =
   document.documentElement.classList.contains("dock-flyout-win") ||
   document.documentElement.classList.contains("start-menu-win");
 if (!sideSurface) {
-  startBatterySampler();
-  startUpsSampler();
+  void import("@shared/lib/battery-forecast").then((m) => m.startBatterySampler());
+  void import("@shared/lib/ups-history").then((m) => m.startUpsSampler());
 }
 if (!dockWin && !dockFlyoutWin && !startMenuWin && !dockEditorWin && !dockModuleId) {
   subscribeThemeSync();
@@ -145,30 +163,32 @@ if (!dockWin && !dockFlyoutWin && !startMenuWin && !dockEditorWin && !dockModule
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <ErrorBoundary>
-      {noticeWin ? (
-        <NoticeWindow />
-      ) : hudWin ? (
-        <HudOverlayWindow />
-      ) : volumeOsdWin ? (
-        <VolumeOsdWindow />
-      ) : screenshotWin ? (
-        <ScreenshotOverlay />
-      ) : startMenuWin ? (
-        <StartMenuScreen />
-      ) : dockFlyoutWin ? (
-        <DockFlyoutScreen />
-      ) : dockEditorWin ? (
-        <DockEditorScreen />
-      ) : dockModuleId ? (
-        <DockModuleScreen blockId={dockModuleId} />
-      ) : dockWin ? (
-        <DockScreen />
-      ) : (
-        <>
-          <App />
-          {!desktop() ? <BrowserToastHost /> : null}
-        </>
-      )}
+      <Suspense fallback={null}>
+        {noticeWin ? (
+          <NoticeWindow />
+        ) : hudWin ? (
+          <HudOverlayWindow />
+        ) : volumeOsdWin ? (
+          <VolumeOsdWindow />
+        ) : screenshotWin ? (
+          <ScreenshotOverlay />
+        ) : startMenuWin ? (
+          <StartMenuScreen />
+        ) : dockFlyoutWin ? (
+          <DockFlyoutScreen />
+        ) : dockEditorWin ? (
+          <DockEditorScreen />
+        ) : dockModuleId ? (
+          <DockModuleScreen blockId={dockModuleId} />
+        ) : dockWin ? (
+          <DockScreen />
+        ) : (
+          <>
+            <App />
+            {!desktop() ? <BrowserToastHost /> : null}
+          </>
+        )}
+      </Suspense>
     </ErrorBoundary>
   </React.StrictMode>,
 );

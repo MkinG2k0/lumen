@@ -2,10 +2,24 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { listen } from "@tauri-apps/api/event";
 
 import { api, desktop } from "@shared/api";
-import type { DockFlyoutEvent, DockFlyoutKind, DockPrefs, HwMonSnapshot } from "@shared/model/types";
+import type {
+  DockFlyoutEvent,
+  DockFlyoutKind,
+  DockPrefs,
+  HwMonSnapshot,
+  MachineStats,
+  WeatherStatus,
+} from "@shared/model/types";
 import { clampDock, defaultDock } from "../model";
 import { deriveDockThemeVars } from "../themes";
-import { ingestCachedSensors, prewarmFlyoutCache, selectTrayIcons, setCachedTray } from "./cache";
+import {
+  ingestCachedSensors,
+  prewarmFlyoutCache,
+  selectTrayIcons,
+  setCachedStats,
+  setCachedTray,
+  setCachedWeather,
+} from "./cache";
 import { AppMenuFlyout } from "./app-menu-flyout";
 import { CalendarFlyout } from "./calendar-flyout";
 import { LangFlyout } from "./lang-flyout";
@@ -126,6 +140,12 @@ export function DockFlyoutScreen() {
     const subHwmon = listen<HwMonSnapshot>("hwmon-tick", (event) => {
       if (!stop && event.payload) ingestCachedSensors(event.payload);
     });
+    const subStats = listen<MachineStats>("stats-tick", (event) => {
+      if (!stop && event.payload) setCachedStats(event.payload);
+    });
+    const subWeather = listen<WeatherStatus>("weather-status", (event) => {
+      if (!stop && event.payload) setCachedWeather(event.payload);
+    });
     const subFlyout = listen<DockFlyoutEvent>("dock-flyout", (event) => {
       if (stop) return;
       const nextKind = event.payload.kind;
@@ -157,6 +177,8 @@ export function DockFlyoutScreen() {
       window.clearInterval(warmTrayId);
       void subPrefs.then((drop) => drop());
       void subHwmon.then((drop) => drop());
+      void subStats.then((drop) => drop());
+      void subWeather.then((drop) => drop());
       void subFlyout.then((drop) => drop());
     };
   }, [live]);

@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
-use tauri::{window::Color, AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri::{
+    window::Color, AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST,
@@ -140,15 +143,48 @@ pub fn apply_window_styles(window: &WebviewWindow, edit_mode: bool) {
     }
 }
 
+fn ensure_hud_window(app: &AppHandle) -> Option<WebviewWindow> {
+    if let Some(existing) = app.get_webview_window(HUD_WINDOW_LABEL) {
+        return Some(existing);
+    }
+    let built = WebviewWindowBuilder::new(
+        app,
+        HUD_WINDOW_LABEL,
+        WebviewUrl::App("index.html?hud=1".into()),
+    )
+    .title("Игровой оверлей")
+    .inner_size(1280.0, 720.0)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focusable(false)
+    .visible(false)
+    .shadow(false)
+    .disable_drag_drop_handler()
+    .build()
+    .ok()?;
+    let _ = built.set_background_color(Some(Color(0, 0, 0, 0)));
+    let handle = app.clone();
+    built.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            hide_immediate(&handle);
+        }
+    });
+    Some(built)
+}
+
 /// Синхронизирует видимость, размер на весь выбранный монитор и режим click-through окна `"hud"`.
 pub fn sync_window(app: &AppHandle, cfg: &HudConfig, feature_enabled: bool) {
-    let Some(window) = app.get_webview_window(HUD_WINDOW_LABEL) else {
-        return;
-    };
     if !feature_enabled || !cfg.visible {
         hide_immediate(app);
         return;
     }
+    let Some(window) = ensure_hud_window(app) else {
+        return;
+    };
 
     if let Some(mon) = pick_monitor(&window, &cfg.monitor) {
         let pos = mon.position();
@@ -198,5 +234,6 @@ pub fn hide_immediate(app: &AppHandle) {
             }
         }
         let _ = window.hide();
+        let _ = window.destroy();
     }
 }

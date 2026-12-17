@@ -31,6 +31,14 @@ export {
 export { DockFlyoutScreen } from "./flyout/screen";
 export { DockEditorScreen } from "./editor/editor-window";
 export { DockModuleScreen } from "./module-window";
+export {
+  appendDockLoadHistory,
+  EMPTY_DOCK_LOAD_HISTORY,
+  extractDockLoadSummary,
+  type DockLoadHistory,
+  type DockLoadMetric,
+  type DockLoadMetricId,
+} from "./sensors-summary";
 export { StandaloneBlockView } from "./standalone-block";
 export {
   ALL_LOAD_METRICS,

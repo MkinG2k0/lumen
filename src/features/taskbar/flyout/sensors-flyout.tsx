@@ -2,7 +2,10 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 
 import { api, desktop } from "@shared/api";
-import type { HwMonSnapshot } from "@shared/model/types";
+import { sampleStats } from "@shared/api/mocks";
+import { formatBytes, formatRate } from "@shared/lib/format";
+import type { HwMonSnapshot, MachineStats } from "@shared/model/types";
+import { appColor } from "@shared/ui";
 import {
   EMPTY_DOCK_LOAD_HISTORY,
   SAMPLE_DOCK_LOAD_HISTORY,
@@ -13,11 +16,101 @@ import {
   type DockLoadMetricId,
   type DockLoadStatTile,
 } from "../sensors-summary";
-import { getCachedSensors, ingestCachedSensors } from "./cache";
+import { getCachedSensors, getCachedStats, ingestCachedSensors, setCachedStats } from "./cache";
 import { FlyoutCard, FlyoutFooter, FlyoutFooterLink } from "./shell";
 
 export const SENSORS_FLYOUT_WIDTH = 340;
-export const SENSORS_FLYOUT_DEFAULT_HEIGHT = 416;
+export const SENSORS_FLYOUT_DEFAULT_HEIGHT = 520;
+
+export type FlyoutTopApp = {
+  name: string;
+  value: string;
+  sharePct: number;
+  closable: boolean;
+};
+
+export type FlyoutTopSection = {
+  title: string;
+  items: FlyoutTopApp[];
+};
+
+const PROTECTED_APPS = new Set(["Lumen", "Рабочий стол"]);
+const MAX_TOP_APPS = 6;
+
+export function selectTopAppsForMetric(
+  metricId: DockLoadMetricId | null,
+  stats: MachineStats | null,
+  combinedKind: "cpu" | "ram" = "cpu",
+): FlyoutTopSection | null {
+  if (metricId === "net") return null;
+  const kind = metricId ?? combinedKind;
+
+  if (kind === "ram") {
+    const rows = (stats?.ramTop ?? []).filter((r) => r.memory > 0).slice(0, MAX_TOP_APPS);
+    return {
+      title: "Топ по ОЗУ",
+      items: rows.map((row) => ({
+        name: row.name,
+        value: formatBytes(row.memory),
+        sharePct:
+          stats && stats.memTotal > 0 ? Math.min(100, (row.memory / stats.memTotal) * 100) : 0,
+        closable: !PROTECTED_APPS.has(row.name),
+      })),
+    };
+  }
+
+  if (kind === "cpu") {
+    const rows = (stats?.cpuTop ?? []).filter((r) => r.cpu >= 1).slice(0, MAX_TOP_APPS);
+    return {
+      title: "Топ по CPU",
+      items: rows.map((row) => ({
+        name: row.name,
+        value: `${Math.round(row.cpu)}%`,
+        sharePct: Math.min(100, row.cpu),
+        closable: !PROTECTED_APPS.has(row.name),
+      })),
+    };
+  }
+
+  if (kind === "gpu") {
+    const rows = (stats?.gpuTop ?? [])
+      .filter((r) => r.gpu >= 1 || r.gpuMem > 0)
+      .slice(0, MAX_TOP_APPS);
+    return {
+      title: "Топ по GPU",
+      items: rows.map((row) => {
+        const parts = [
+          row.gpu >= 1 ? `${Math.round(row.gpu)}%` : "",
+          row.gpuMem > 0 ? formatBytes(row.gpuMem) : "",
+        ].filter(Boolean);
+        const sharePct =
+          row.gpu >= 1
+            ? Math.min(100, row.gpu)
+            : stats && stats.gpuMemTotal > 0
+              ? Math.min(100, (row.gpuMem / stats.gpuMemTotal) * 100)
+              : 0;
+        return {
+          name: row.name,
+          value: parts.join(" · "),
+          sharePct,
+          closable: !PROTECTED_APPS.has(row.name),
+        };
+      }),
+    };
+  }
+
+  const rows = (stats?.diskTop ?? []).filter((r) => (r.diskBps ?? 0) > 0).slice(0, MAX_TOP_APPS);
+  const peak = Math.max(...rows.map((r) => r.diskBps ?? 0), 1);
+  return {
+    title: "Топ по диску",
+    items: rows.map((row) => ({
+      name: row.name,
+      value: formatRate(row.diskBps ?? 0),
+      sharePct: Math.min(100, ((row.diskBps ?? 0) / peak) * 100),
+      closable: !PROTECTED_APPS.has(row.name),
+    })),
+  };
+}
 
 const METRIC_TITLES: Record<DockLoadMetricId, string> = {
   cpu: "Нагрузка CPU",
@@ -137,6 +230,107 @@ export function SensorsFlyout({
     };
   }, []);
 
+  const [stats, setStats] = useState<MachineStats | null>(() =>
+    desktop() ? getCachedStats() : sampleStats,
+  );
+  const [combinedTopKind, setCombinedTopKind] = useState<"cpu" | "ram">("cpu");
+  const [busyApp, setBusyApp] = useState<string | null>(null);
+  const [statusNote, setStatusNote] = useState<{ text: string; isError?: boolean } | null>(null);
+  const statusTimerRef = useRef<number | null>(null);
+  const refreshTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (statusTimerRef.current !== null) window.clearTimeout(statusTimerRef.current);
+      if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!desktop()) return;
+    let stop = false;
+    void api
+      .statsSnapshot()
+      .then((next) => {
+        if (!stop && next) {
+          setCachedStats(next);
+          setStats(next);
+        }
+      })
+      .catch(() => undefined);
+    const unlisten = listen<MachineStats>("stats-tick", (event) => {
+      if (!stop && event.payload) {
+        setCachedStats(event.payload);
+        setStats(event.payload);
+      }
+    });
+    return () => {
+      stop = true;
+      void unlisten.then((drop) => drop());
+    };
+  }, []);
+
+  const showStatusNote = (text: string, isError = false) => {
+    if (statusTimerRef.current !== null) {
+      window.clearTimeout(statusTimerRef.current);
+    }
+    setStatusNote({ text, isError });
+    statusTimerRef.current = window.setTimeout(() => {
+      statusTimerRef.current = null;
+      if (mountedRef.current) setStatusNote(null);
+    }, 2500);
+  };
+
+  const handleCloseApp = (name: string) => {
+    if (busyApp !== null) return;
+    setBusyApp(name);
+    void api
+      .killProgram(name)
+      .then((res) => {
+        if (!mountedRef.current) return;
+        showStatusNote(res.message);
+        if (res.killed > 0) {
+          setStats((prev) => {
+            if (!prev) return prev;
+            const next: MachineStats = {
+              ...prev,
+              cpuTop: prev.cpuTop.filter((r) => r.name !== name),
+              ramTop: prev.ramTop.filter((r) => r.name !== name),
+              gpuTop: prev.gpuTop.filter((r) => r.name !== name),
+              diskTop: prev.diskTop?.filter((r) => r.name !== name),
+            };
+            setCachedStats(next);
+            return next;
+          });
+          if (desktop()) {
+            if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
+            refreshTimerRef.current = window.setTimeout(() => {
+              refreshTimerRef.current = null;
+              void api
+                .statsSnapshot()
+                .then((fresh) => {
+                  if (mountedRef.current && fresh) {
+                    setCachedStats(fresh);
+                    setStats(fresh);
+                  }
+                })
+                .catch(() => undefined);
+            }, 350);
+          }
+        }
+      })
+      .catch((err: unknown) => {
+        if (!mountedRef.current) return;
+        showStatusNote(err instanceof Error ? err.message : String(err), true);
+      })
+      .finally(() => {
+        if (mountedRef.current) setBusyApp(null);
+      });
+  };
+
   const metrics = state.metrics.length > 0 ? state.metrics : SAMPLE_DOCK_LOAD_METRICS;
   const visibleMetrics = metricId
     ? metrics.filter((metric) => metric.id === metricId)
@@ -145,6 +339,7 @@ export function SensorsFlyout({
   const current = shownMetrics[0];
   const singleMode = Boolean(metricId) && shownMetrics.length === 1;
   const title = metricId ? METRIC_TITLES[metricId] : "Нагрузка ПК";
+  const topSection = selectTopAppsForMetric(metricId, stats, combinedTopKind);
 
   // Fixed height for single-metric flyouts so switching tabs in the toolbar never resizes or flickers the window.
   useLayoutEffect(() => {
@@ -230,6 +425,17 @@ export function SensorsFlyout({
               compact={!singleMode}
             />
           ))}
+          {topSection ? (
+            <TopAppsCard
+              section={topSection}
+              accent={current?.accent ?? "#60a5fa"}
+              busyApp={busyApp}
+              statusNote={statusNote}
+              combinedKind={metricId === null ? combinedTopKind : null}
+              onChangeCombinedKind={setCombinedTopKind}
+              onCloseApp={handleCloseApp}
+            />
+          ) : null}
         </div>
 
         {/* Footer */}
@@ -516,5 +722,124 @@ function FlyoutSparkline({
         <circle cx={last.x} cy={last.y} r="2.75" fill={accent} />
       ) : null}
     </svg>
+  );
+}
+
+function TopAppsCard({
+  section,
+  accent,
+  busyApp,
+  statusNote,
+  combinedKind,
+  onChangeCombinedKind,
+  onCloseApp,
+}: {
+  section: FlyoutTopSection;
+  accent: string;
+  busyApp: string | null;
+  statusNote: { text: string; isError?: boolean } | null;
+  combinedKind: "cpu" | "ram" | null;
+  onChangeCombinedKind: (kind: "cpu" | "ram") => void;
+  onCloseApp: (name: string) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.025] px-3 py-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[10.5px] font-medium opacity-65">{section.title}</span>
+        {statusNote ? (
+          <span
+            className={`truncate text-[10px] font-medium ${
+              statusNote.isError ? "text-rose-400" : "text-emerald-300"
+            }`}
+          >
+            {statusNote.text}
+          </span>
+        ) : combinedKind !== null ? (
+          <div className="flex items-center gap-1">
+            {(
+              [
+                ["cpu", "CPU"],
+                ["ram", "ОЗУ"],
+              ] as const
+            ).map(([id, label]) => {
+              const active = combinedKind === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => onChangeCombinedKind(id)}
+                  className={`cursor-pointer rounded-md border px-1.5 py-0.5 text-[9.5px] font-medium transition-colors ${
+                    active
+                      ? "border-white/20 bg-white/10 opacity-95"
+                      : "border-transparent bg-transparent opacity-50 hover:opacity-80"
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
+
+      {section.items.length === 0 ? (
+        <div className="py-1 text-[11px] opacity-45">Нет активных приложений</div>
+      ) : (
+        <ul className="m-0 flex list-none flex-col gap-1 p-0">
+          {section.items.map((item) => {
+            const pct = Math.max(0, Math.min(100, item.sharePct));
+            const dotColor = appColor(item.name);
+            return (
+              <li key={item.name} className="min-w-0">
+                <div className="relative flex items-center gap-2 overflow-hidden rounded-lg px-1.5 py-1 transition-colors hover:bg-white/[0.04]">
+                  {pct > 0 ? (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute bottom-0 left-1.5 h-[1.5px] rounded-full opacity-55"
+                      style={{
+                        width: `calc((100% - 12px) * ${(pct / 100).toFixed(3)})`,
+                        background: accent,
+                      }}
+                    />
+                  ) : null}
+                  <i
+                    className="size-1.5 shrink-0 rounded-full"
+                    style={{ background: dotColor }}
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 flex-1 truncate text-[11.5px] leading-tight">
+                    {item.name}
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] leading-tight tabular-nums opacity-75">
+                    {busyApp === item.name ? "…" : item.value}
+                  </span>
+                  {item.closable ? (
+                    <button
+                      type="button"
+                      className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent p-0 opacity-50 transition-colors hover:bg-rose-500/20 hover:text-rose-300 hover:opacity-100 disabled:cursor-default disabled:opacity-30"
+                      title={`Закрыть ${item.name}`}
+                      aria-label={`Закрыть ${item.name}`}
+                      disabled={busyApp !== null}
+                      onClick={() => onCloseApp(item.name)}
+                    >
+                      <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                        <path
+                          d="M2.2 2.2l5.6 5.6M7.8 2.2L2.2 7.8"
+                          stroke="currentColor"
+                          strokeWidth="1.4"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </button>
+                  ) : (
+                    <span className="inline-flex size-5 shrink-0" aria-hidden="true" />
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
   );
 }

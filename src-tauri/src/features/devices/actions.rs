@@ -6,14 +6,15 @@ use std::thread;
 
 use tauri::AppHandle;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
-    VIRTUAL_KEY, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME,
-    VK_INSERT, VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
-    VK_MEDIA_STOP, VK_MENU, VK_NEXT, VK_NUMPAD0, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
-    VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
+    MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
+    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL,
+    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, VIRTUAL_KEY, VK_BACK, VK_CAPITAL, VK_DELETE,
+    VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT,
+    VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MEDIA_STOP, VK_NEXT,
+    VK_NUMPAD0, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP,
+    VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -66,19 +67,19 @@ pub fn parse_hotkey_tokens(raw: &str) -> Option<HotkeySequence> {
     let mut modifiers = Vec::new();
     if ctrl {
         modifiers.push(KeyStep {
-            vk: VK_CONTROL.0,
+            vk: VK_LCONTROL.0,
             extended: false,
         });
     }
     if alt {
         modifiers.push(KeyStep {
-            vk: VK_MENU.0,
+            vk: VK_LMENU.0,
             extended: false,
         });
     }
     if shift {
         modifiers.push(KeyStep {
-            vk: VK_SHIFT.0,
+            vk: VK_LSHIFT.0,
             extended: false,
         });
     }
@@ -249,12 +250,13 @@ fn kbd_input(step: KeyStep, up: bool) -> INPUT {
     if up {
         flags |= KEYEVENTF_KEYUP;
     }
+    let scan = unsafe { MapVirtualKeyW(u32::from(step.vk), MAPVK_VK_TO_VSC) } as u16;
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: VIRTUAL_KEY(step.vk),
-                wScan: 0,
+                wScan: scan,
                 dwFlags: flags,
                 time: 0,
                 dwExtraInfo: 0,
@@ -263,13 +265,11 @@ fn kbd_input(step: KeyStep, up: bool) -> INPUT {
     }
 }
 
-fn send_inputs(inputs: &[INPUT]) {
+fn send_inputs(inputs: &[INPUT]) -> u32 {
     if inputs.is_empty() {
-        return;
+        return 0;
     }
-    unsafe {
-        let _ = SendInput(inputs, std::mem::size_of::<INPUT>() as i32);
-    }
+    unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) }
 }
 
 pub fn send_hotkey(seq: &HotkeySequence) {
@@ -282,7 +282,20 @@ pub fn send_hotkey(seq: &HotkeySequence) {
     for m in seq.modifiers.iter().rev() {
         inputs.push(kbd_input(*m, true));
     }
-    send_inputs(&inputs);
+    let sent = send_inputs(&inputs) as usize;
+    if sent > 0 && sent < inputs.len() {
+        let mut cleanup = Vec::new();
+        let mods_len = seq.modifiers.len();
+        if sent > mods_len && sent <= mods_len + 1 {
+            cleanup.push(kbd_input(seq.key, true));
+        }
+        let pressed_mods = sent.min(mods_len);
+        let released_mods = sent.saturating_sub(mods_len + 2);
+        for m in seq.modifiers[..pressed_mods].iter().rev().skip(released_mods) {
+            cleanup.push(kbd_input(*m, true));
+        }
+        let _ = send_inputs(&cleanup);
+    }
 }
 
 pub fn send_media(cmd: MediaCommand) {
@@ -552,5 +565,32 @@ mod tests {
 
         assert!(parse_hotkey_tokens("").is_none());
         assert!(parse_hotkey_tokens("ctrl+unknown_key_xyz").is_none());
+    }
+
+    #[test]
+    fn uses_side_specific_left_modifiers_for_alt_ctrl_shift() {
+        let alt_v = parse_hotkey_tokens("alt+v").expect("alt+v");
+        assert_eq!(
+            alt_v.modifiers,
+            vec![KeyStep {
+                vk: VK_LMENU.0,
+                extended: false,
+            }]
+        );
+
+        let ctrl_shift_t = parse_hotkey_tokens("ctrl+shift+t").expect("ctrl+shift+t");
+        assert_eq!(
+            ctrl_shift_t.modifiers,
+            vec![
+                KeyStep {
+                    vk: VK_LCONTROL.0,
+                    extended: false,
+                },
+                KeyStep {
+                    vk: VK_LSHIFT.0,
+                    extended: false,
+                },
+            ]
+        );
     }
 }

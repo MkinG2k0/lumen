@@ -624,6 +624,7 @@ export type MachineStats = {
   cpuTop: LoadHit[];
   ramTop: LoadHit[];
   gpuTop: LoadHit[];
+  diskTop?: LoadHit[];
 };
 
 export type LoadHit = {
@@ -632,6 +633,7 @@ export type LoadHit = {
   memory: number;
   gpu: number;
   gpuMem: number;
+  diskBps?: number;
 };
 
 export type DeviceBattery = {

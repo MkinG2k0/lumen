@@ -64,7 +64,9 @@ fn netstat_bin() -> PathBuf {
 
 #[tauri::command]
 pub fn kill_program(state: State<'_, AppState>, name: String) -> Result<KillResult, String> {
-    crate::core::catalog::require(&state, "dispatcher")?;
+    crate::core::catalog::require(&state, "dispatcher")
+        .or_else(|_| crate::core::catalog::require(&state, "load"))
+        .or_else(|_| crate::core::catalog::require(&state, "sensors"))?;
     let name = validate_program(&name)?;
 
     let killed = kill_labeled(name);

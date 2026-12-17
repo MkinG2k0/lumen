@@ -75,6 +75,7 @@ struct KeyState {
     lwin: WinState,
     rwin: WinState,
     consumed_vk: Option<u32>,
+    forwarded_vk: Option<u32>,
     consumed_ctrl_esc: bool,
     inj_lwin: WinState,
     inj_rwin: WinState,
@@ -88,6 +89,7 @@ impl KeyState {
             lwin: WinState::Up,
             rwin: WinState::Up,
             consumed_vk: None,
+            forwarded_vk: None,
             consumed_ctrl_esc: false,
             inj_lwin: WinState::Up,
             inj_rwin: WinState::Up,
@@ -100,6 +102,7 @@ impl KeyState {
         !matches!(self.lwin, WinState::Up)
             || !matches!(self.rwin, WinState::Up)
             || self.consumed_vk.is_some()
+            || self.forwarded_vk.is_some()
             || self.consumed_ctrl_esc
             || !matches!(self.inj_lwin, WinState::Up)
             || !matches!(self.inj_rwin, WinState::Up)
@@ -157,6 +160,11 @@ enum HookDecision {
         scan: u32,
         extended: bool,
     },
+    ReleaseKey {
+        vk: u32,
+        scan: u32,
+        extended: bool,
+    },
     ReleaseWin(Side),
 }
 
@@ -179,8 +187,14 @@ enum SendOp {
         suppress_start: bool,
     },
     StartChord {
+        seq: u64,
         lwin: bool,
         rwin: bool,
+        vk: u32,
+        scan: u32,
+        extended: bool,
+    },
+    ReleaseKey {
         vk: u32,
         scan: u32,
         extended: bool,
@@ -196,6 +210,8 @@ static FORWARDED: AtomicU8 = AtomicU8::new(0);
 static HOOK_TID: AtomicU32 = AtomicU32::new(0);
 static EPOCH: OnceLock<Instant> = OnceLock::new();
 static LAST_HANDLED_MS: AtomicU64 = AtomicU64::new(0);
+static START_CHORD_QUEUED: AtomicU64 = AtomicU64::new(0);
+static START_CHORD_SENT: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     static KEYS: Cell<KeyState> = const { Cell::new(KeyState::new()) };
@@ -378,6 +394,7 @@ fn handle_injected(
     HookDecision::Pass
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn handle_key_at(
     keys: &mut KeyState,
@@ -393,6 +410,29 @@ fn handle_key_at(
     alt: bool,
     shift: bool,
     now_ms: u64,
+) -> HookDecision {
+    handle_key_with_flight(
+        keys, timing, block, chords, vk, scan, up, extended, injected, ctrl, alt, shift, now_ms,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_key_with_flight(
+    keys: &mut KeyState,
+    timing: &mut KeyTiming,
+    block: bool,
+    chords: &[ChordBinding],
+    vk: u32,
+    scan: u32,
+    up: bool,
+    extended: bool,
+    injected: bool,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    now_ms: u64,
+    start_in_flight: bool,
 ) -> HookDecision {
     if !block && chords.is_empty() {
         return HookDecision::Pass;
@@ -428,7 +468,7 @@ fn handle_key_at(
             let prev_up = *last_up_ms;
             *last_up_ms = now_ms;
             *pending_ms = 0;
-            return match *state {
+            let decision = match *state {
                 WinState::Up => {
                     if block {
                         if prev_up > 0 && now_ms.saturating_sub(prev_up) <= WIN_BOUNCE_UP_MS {
@@ -461,6 +501,10 @@ fn handle_key_at(
                     HookDecision::Pass
                 }
             };
+            if !start_in_flight && keys.lwin == WinState::Up && keys.rwin == WinState::Up {
+                keys.forwarded_vk = None;
+            }
+            return decision;
         }
         if block {
             if *state == WinState::Up {
@@ -521,6 +565,12 @@ fn handle_key_at(
         if keys.consumed_vk == Some(vk) {
             keys.consumed_vk = None;
             return HookDecision::Swallow;
+        }
+        if keys.forwarded_vk == Some(vk) {
+            keys.forwarded_vk = None;
+            if start_in_flight {
+                return HookDecision::ReleaseKey { vk, scan, extended };
+            }
         }
         return HookDecision::Pass;
     }
@@ -587,6 +637,7 @@ fn handle_key_at(
             keys.rwin = WinState::Forwarded;
             timing.rwin_pending_ms = 0;
         }
+        keys.forwarded_vk = Some(vk);
         return HookDecision::StartChord {
             lwin,
             rwin,
@@ -774,6 +825,7 @@ fn sender_loop(rx: Receiver<SendOp>) {
                 }
             }
             SendOp::StartChord {
+                seq,
                 lwin,
                 rwin,
                 vk,
@@ -794,6 +846,15 @@ fn sender_loop(rx: Receiver<SendOp>) {
                 };
                 inputs.push(input_scan(VIRTUAL_KEY(vk as u16), scan as u16, flags));
                 let _ = send(&inputs);
+                START_CHORD_SENT.store(seq, Ordering::Release);
+            }
+            SendOp::ReleaseKey { vk, scan, extended } => {
+                let flags = if extended {
+                    KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP
+                } else {
+                    KEYEVENTF_KEYUP
+                };
+                let _ = send(&[input_scan(VIRTUAL_KEY(vk as u16), scan as u16, flags)]);
             }
             SendOp::ReleaseWin(side) => {
                 let _ = send(&[
@@ -957,8 +1018,7 @@ fn should_enter_hook(
     is_win || any_active || maybe_ctrl_esc || maybe_standalone
 }
 
-/// Если WM_KEYUP потерялся (модалка, UAC, переключение на elevated окно),
-/// сбрасываем залипшее состояние по реальному аппаратному GetAsyncKeyState.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn clear_stale_state(
     keys: &mut KeyState,
@@ -970,6 +1030,35 @@ fn clear_stale_state(
     rwin_down: bool,
     current_vk_down: bool,
     esc_down: bool,
+) {
+    clear_stale_state_with_flight(
+        keys,
+        timing,
+        is_win,
+        up,
+        vk,
+        lwin_down,
+        rwin_down,
+        current_vk_down,
+        esc_down,
+        false,
+    );
+}
+
+/// Если WM_KEYUP потерялся (модалка, UAC, переключение на elevated окно),
+/// сбрасываем залипшее состояние по реальному аппаратному GetAsyncKeyState.
+#[allow(clippy::too_many_arguments)]
+fn clear_stale_state_with_flight(
+    keys: &mut KeyState,
+    timing: &mut KeyTiming,
+    is_win: bool,
+    up: bool,
+    vk: u32,
+    lwin_down: bool,
+    rwin_down: bool,
+    current_vk_down: bool,
+    esc_down: bool,
+    start_in_flight: bool,
 ) {
     if is_win || up {
         return;
@@ -993,6 +1082,15 @@ fn clear_stale_state(
         && keys.consumed_vk.is_some_and(|prev| prev != vk || !current_vk_down)
     {
         keys.consumed_vk = None;
+    }
+    if !start_in_flight
+        && keys.lwin == WinState::Up
+        && keys.rwin == WinState::Up
+        && keys
+            .forwarded_vk
+            .is_some_and(|prev| prev != vk || !current_vk_down)
+    {
+        keys.forwarded_vk = None;
     }
     if keys.inj_lwin == WinState::Up
         && keys.inj_rwin == WinState::Up
@@ -1048,13 +1146,15 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
     let esc_down = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } < 0;
 
     let now_ms = monotonic_ms();
+    let start_in_flight =
+        START_CHORD_SENT.load(Ordering::Acquire) < START_CHORD_QUEUED.load(Ordering::Acquire);
     let decision = LOCAL_CHORDS.with(|chords_cell| {
         let chords = chords_cell.borrow();
         KEYS.with(|cell| {
             TIMING.with(|timing_cell| {
                 let mut keys = cell.get();
                 let mut timing = timing_cell.get();
-                clear_stale_state(
+                clear_stale_state_with_flight(
                     &mut keys,
                     &mut timing,
                     is_win,
@@ -1064,8 +1164,9 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
                     rwin_down,
                     current_vk_down,
                     esc_down,
+                    start_in_flight,
                 );
-                let decision = handle_key_at(
+                let decision = handle_key_with_flight(
                     &mut keys,
                     &mut timing,
                     block,
@@ -1079,6 +1180,7 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
                     alt,
                     shift,
                     now_ms,
+                    start_in_flight,
                 );
                 cell.set(keys);
                 timing_cell.set(timing);
@@ -1108,6 +1210,7 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
             HookDecision::Tap => Some("Tap"),
             HookDecision::Chord { .. } => Some("Chord"),
             HookDecision::StartChord { .. } => Some("StartChord"),
+            HookDecision::ReleaseKey { .. } => Some("ReleaseKey"),
             HookDecision::ReleaseWin(_) => Some("ReleaseWin"),
         };
         if let Some(tag) = trace_decision {
@@ -1115,7 +1218,9 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
                 || trace_search
                 || matches!(
                     decision,
-                    HookDecision::StartChord { .. } | HookDecision::Chord { .. }
+                    HookDecision::StartChord { .. }
+                        | HookDecision::ReleaseKey { .. }
+                        | HookDecision::Chord { .. }
                 );
             let _ = tx.send(SendOp::Trace(TraceEvent {
                 vk: info.vkCode,
@@ -1159,13 +1264,21 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
             extended,
         } => {
             if let Some(tx) = SEND_TX.get() {
+                let seq = START_CHORD_QUEUED.fetch_add(1, Ordering::AcqRel) + 1;
                 let _ = tx.send(SendOp::StartChord {
+                    seq,
                     lwin,
                     rwin,
                     vk,
                     scan,
                     extended,
                 });
+            }
+            LRESULT(1)
+        }
+        HookDecision::ReleaseKey { vk, scan, extended } => {
+            if let Some(tx) = SEND_TX.get() {
+                let _ = tx.send(SendOp::ReleaseKey { vk, scan, extended });
             }
             LRESULT(1)
         }
@@ -2025,5 +2138,113 @@ mod tests {
             }
         );
         assert_eq!(s.lwin, WinState::Forwarded);
+    }
+
+    #[test]
+    fn start_chord_alt_release_while_in_flight_is_serialized() {
+        let mut s = KeyState::new();
+        let mut timing = KeyTiming::new();
+
+        assert_eq!(
+            super::handle_key_with_flight(&mut s, &mut timing, true, &[], 0x5B, 0x5B, false, true, false, false, false, false, 1000, false),
+            HookDecision::Swallow
+        );
+        assert_eq!(
+            super::handle_key_with_flight(&mut s, &mut timing, true, &[], 0xA4, 0x38, false, false, false, false, false, false, 1010, false),
+            HookDecision::StartChord {
+                lwin: true,
+                rwin: false,
+                vk: 0xA4,
+                scan: 0x38,
+                extended: false,
+            }
+        );
+        assert_eq!(s.forwarded_vk, Some(0xA4));
+
+        assert_eq!(
+            super::handle_key_with_flight(&mut s, &mut timing, true, &[], 0xA4, 0x38, true, false, false, false, false, false, 1015, true),
+            HookDecision::ReleaseKey {
+                vk: 0xA4,
+                scan: 0x38,
+                extended: false,
+            }
+        );
+        assert_eq!(s.forwarded_vk, None);
+    }
+
+    #[test]
+    fn start_chord_alt_release_after_win_up_while_in_flight_still_enters_and_serializes() {
+        let mut s = KeyState::new();
+        let mut timing = KeyTiming::new();
+
+        assert_eq!(
+            super::handle_key_with_flight(&mut s, &mut timing, true, &[], 0x5B, 0x5B, false, true, false, false, false, false, 1000, false),
+            HookDecision::Swallow
+        );
+        assert_eq!(
+            super::handle_key_with_flight(&mut s, &mut timing, true, &[], 0xA4, 0x38, false, false, false, false, false, false, 1010, false),
+            HookDecision::StartChord {
+                lwin: true,
+                rwin: false,
+                vk: 0xA4,
+                scan: 0x38,
+                extended: false,
+            }
+        );
+        assert_eq!(
+            super::handle_key_with_flight(&mut s, &mut timing, true, &[], 0x5B, 0x5B, true, true, false, false, false, false, 1012, true),
+            HookDecision::ReleaseWin(Side::Left)
+        );
+        assert!(s.any_win_active());
+
+        assert_eq!(
+            super::handle_key_with_flight(&mut s, &mut timing, true, &[], 0xA4, 0x38, true, false, false, false, false, false, 1015, true),
+            HookDecision::ReleaseKey {
+                vk: 0xA4,
+                scan: 0x38,
+                extended: false,
+            }
+        );
+        assert_eq!(s.forwarded_vk, None);
+        assert!(!s.any_win_active());
+    }
+
+    #[test]
+    fn start_chord_alt_release_after_send_completes_passes_through() {
+        let mut s = KeyState::new();
+        let mut timing = KeyTiming::new();
+
+        assert_eq!(
+            super::handle_key_with_flight(&mut s, &mut timing, true, &[], 0x5B, 0x5B, false, true, false, false, false, false, 1000, false),
+            HookDecision::Swallow
+        );
+        assert_eq!(
+            super::handle_key_with_flight(&mut s, &mut timing, true, &[], 0xA4, 0x38, false, false, false, false, false, false, 1010, false),
+            HookDecision::StartChord {
+                lwin: true,
+                rwin: false,
+                vk: 0xA4,
+                scan: 0x38,
+                extended: false,
+            }
+        );
+        assert_eq!(
+            super::handle_key_with_flight(&mut s, &mut timing, true, &[], 0xA4, 0x38, true, false, false, false, false, false, 1020, false),
+            HookDecision::Pass
+        );
+        assert_eq!(s.forwarded_vk, None);
+    }
+
+    #[test]
+    fn stale_forwarded_vk_clears_only_when_not_in_flight() {
+        let mut s = KeyState::new();
+        let mut timing = KeyTiming::new();
+        s.forwarded_vk = Some(0xA4);
+
+        super::clear_stale_state_with_flight(&mut s, &mut timing, false, false, 0x41, false, false, true, false, true);
+        assert_eq!(s.forwarded_vk, Some(0xA4));
+
+        super::clear_stale_state_with_flight(&mut s, &mut timing, false, false, 0x41, false, false, true, false, false);
+        assert_eq!(s.forwarded_vk, None);
     }
 }

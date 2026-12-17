@@ -5,16 +5,17 @@ use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
+    EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    GWL_EXSTYLE, GW_OWNER, WINDOW_EX_STYLE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    GA_ROOTOWNER, GWL_EXSTYLE, GW_OWNER, WINDOW_EX_STYLE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
 };
 
 use super::icons::{cached_icon, hosted_exe, is_frame_host, window_icon};
 use super::pins::{arrange, ArrangeResult, OpenWindow};
 use super::profiles::with_profile_badge;
 use super::win32::{hwnd_key, process_path, window_rect};
-use super::DockApp;
+use super::{AppTarget, DockApp};
 use crate::core::models::DockCustomPin;
 
 pub(crate) fn app_order_key(app: &DockApp) -> &str {
@@ -25,7 +26,29 @@ pub(crate) fn app_order_key(app: &DockApp) -> &str {
     }
 }
 
+fn app_family_key(order_key: &str, targets: &HashMap<String, AppTarget>) -> Option<String> {
+    let exe = targets
+        .get(order_key)
+        .and_then(|target| target.exe_path.as_deref())?
+        .trim()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    if exe.is_empty() || is_frame_host(&exe) {
+        return None;
+    }
+    Some(exe)
+}
+
 fn sync_session_order(order: &mut Vec<String>, saved: &[String], live: &[String]) {
+    sync_session_order_with_targets(order, saved, live, &HashMap::new());
+}
+
+fn sync_session_order_with_targets(
+    order: &mut Vec<String>,
+    saved: &[String],
+    live: &[String],
+    targets: &HashMap<String, AppTarget>,
+) {
     let live_set: HashSet<&str> = live.iter().map(String::as_str).collect();
     let mut seen: HashSet<String> = HashSet::new();
 
@@ -40,22 +63,42 @@ fn sync_session_order(order: &mut Vec<String>, saved: &[String], live: &[String]
     }
 
     for key in live {
-        if seen.insert(key.clone()) {
-            order.push(key.clone());
+        if !seen.insert(key.clone()) {
+            continue;
         }
+        if let Some(fam) = app_family_key(key, targets) {
+            if let Some(pos) = order
+                .iter()
+                .rposition(|existing| app_family_key(existing, targets).as_deref() == Some(fam.as_str()))
+            {
+                order.insert(pos + 1, key.clone());
+                continue;
+            }
+        }
+        order.push(key.clone());
     }
 }
 
+#[cfg(test)]
 pub(crate) fn apply_order(
     order: &mut Vec<String>,
     saved: &[String],
+    apps: Vec<DockApp>,
+) -> Vec<DockApp> {
+    apply_order_with_targets(order, saved, apps, &HashMap::new())
+}
+
+pub(crate) fn apply_order_with_targets(
+    order: &mut Vec<String>,
+    saved: &[String],
     mut apps: Vec<DockApp>,
+    targets: &HashMap<String, AppTarget>,
 ) -> Vec<DockApp> {
     let live: Vec<String> = apps
         .iter()
         .map(|app| app_order_key(app).to_string())
         .collect();
-    sync_session_order(order, saved, &live);
+    sync_session_order_with_targets(order, saved, &live, targets);
     apps.sort_by_key(|app| {
         let key = app_order_key(app);
         order
@@ -116,6 +159,18 @@ fn assign_seen_orders(open: &mut [OpenWindow]) {
     }
 }
 
+fn active_root_hwnd(foreground: HWND) -> HWND {
+    if foreground.0.is_null() {
+        return foreground;
+    }
+    let owner = unsafe { GetAncestor(foreground, GA_ROOTOWNER) };
+    if owner.0.is_null() {
+        foreground
+    } else {
+        owner
+    }
+}
+
 pub(crate) fn list_windows(
     custom_pins: &[DockCustomPin],
     unpinned: &[String],
@@ -129,6 +184,7 @@ pub(crate) fn list_windows(
         );
     }
     let foreground = unsafe { GetForegroundWindow() };
+    let active_root = active_root_hwnd(foreground);
     let mine = std::process::id();
     let mut open = Vec::new();
     for hwnd in found {
@@ -163,7 +219,7 @@ pub(crate) fn list_windows(
             hwnd: hwnd_key(hwnd),
             title,
             icon,
-            active: hwnd == foreground,
+            active: hwnd == foreground || hwnd == active_root,
             exe: path,
             seen_order: 0,
         });
@@ -427,5 +483,69 @@ mod tests {
         }
         assert!(!is_shell_class("CASCADIA_HOSTING_WINDOW_CLASS"));
         assert!(!is_shell_class("Qt672QWindowIcon"));
+    }
+
+    #[test]
+    fn new_window_of_same_app_inserts_next_to_existing_sibling() {
+        use std::collections::HashMap;
+        use super::apply_order_with_targets;
+        use crate::shell::dock::AppTarget;
+
+        let make_target = |key: &str, exe: &str| {
+            (
+                key.to_string(),
+                AppTarget {
+                    order_key: key.to_string(),
+                    hwnd: None,
+                    hwnds: Vec::new(),
+                    title: key.to_string(),
+                    icon: String::new(),
+                    exe_path: Some(exe.to_string()),
+                    lnk_path: None,
+                    pinned: key.starts_with("pin:"),
+                    custom_pin: false,
+                },
+            )
+        };
+
+        let mut order = vec![
+            "pin:yandex".to_string(),
+            "pin:explorer".to_string(),
+            "pin:cursor".to_string(),
+        ];
+        let mut targets = HashMap::new();
+        targets.insert(
+            "pin:yandex".to_string(),
+            make_target("pin:yandex", r"C:\Yandex\browser.exe").1,
+        );
+        targets.insert(
+            "pin:explorer".to_string(),
+            make_target("pin:explorer", r"C:\Windows\explorer.exe").1,
+        );
+        targets.insert(
+            "pin:cursor".to_string(),
+            make_target("pin:cursor", r"C:\Cursor\Cursor.exe").1,
+        );
+        targets.insert(
+            "hwnd:0x200".to_string(),
+            make_target("hwnd:0x200", r"C:\Yandex\browser.exe").1,
+        );
+
+        let result = apply_order_with_targets(
+            &mut order,
+            &[],
+            vec![
+                pinned_app("0x100", "Yandex"),
+                pinned_app("pin:Explorer", "Explorer"),
+                pinned_app("pin:Cursor", "Cursor"),
+                app("0x200"),
+            ],
+            &targets,
+        );
+        let keys: Vec<&str> = result.iter().map(|a| a.order_key.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec!["pin:yandex", "hwnd:0x200", "pin:explorer", "pin:cursor"]
+        );
     }
 }

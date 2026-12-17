@@ -8,6 +8,8 @@ import type {
   DockTray,
   DockWifiNetwork,
   HwMonSnapshot,
+  MachineStats,
+  WeatherStatus,
 } from "@shared/model/types";
 import {
   EMPTY_DOCK_LOAD_HISTORY,
@@ -33,6 +35,8 @@ type FlyoutCacheState = {
   outputs: AudioDevice[] | null;
   notifs: DockNotificationsSnapshot | null;
   sensors: CachedSensorsState | null;
+  stats: MachineStats | null;
+  weather: WeatherStatus | null;
 };
 
 const cache: FlyoutCacheState = {
@@ -44,6 +48,8 @@ const cache: FlyoutCacheState = {
   outputs: null,
   notifs: null,
   sensors: null,
+  stats: null,
+  weather: null,
 };
 
 export function selectTrayIcons(icons: DockTray[]): DockTray[] {
@@ -110,6 +116,22 @@ export function getCachedSensors(): CachedSensorsState | null {
   return cache.sensors;
 }
 
+export function getCachedStats(): MachineStats | null {
+  return cache.stats;
+}
+
+export function setCachedStats(next: MachineStats | null) {
+  cache.stats = next;
+}
+
+export function getCachedWeather(): WeatherStatus | null {
+  return cache.weather;
+}
+
+export function setCachedWeather(next: WeatherStatus | null) {
+  cache.weather = next;
+}
+
 export function ingestCachedSensors(snap: HwMonSnapshot): CachedSensorsState {
   const metrics = extractDockLoadSummary(snap);
   const prevHistory = cache.sensors?.history ?? EMPTY_DOCK_LOAD_HISTORY;
@@ -132,6 +154,8 @@ export function resetFlyoutCache() {
   cache.outputs = null;
   cache.notifs = null;
   cache.sensors = null;
+  cache.stats = null;
+  cache.weather = null;
 }
 
 export function prewarmFlyoutCache() {
@@ -157,5 +181,15 @@ export function prewarmFlyoutCache() {
     .then((snap) => {
       ingestCachedSensors(snap);
     })
+    .catch(() => undefined);
+  void api
+    .statsSnapshot()
+    .then((next) => {
+      if (next) setCachedStats(next);
+    })
+    .catch(() => undefined);
+  void api
+    .weatherStatus()
+    .then(setCachedWeather)
     .catch(() => undefined);
 }
