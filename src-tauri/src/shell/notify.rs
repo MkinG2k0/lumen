@@ -33,6 +33,73 @@ static NOTICE_SEQ: AtomicU64 = AtomicU64::new(0);
 static NOTICE_HOVERED: AtomicBool = AtomicBool::new(false);
 static TICKER_RUNNING: AtomicBool = AtomicBool::new(false);
 static COLLAPSE_GEN: AtomicU64 = AtomicU64::new(0);
+static NOTICE_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn ensure_notice_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    if let Some(existing) = app.get_webview_window(NOTICE_WINDOW_LABEL) {
+        return Some(existing);
+    }
+    let built = tauri::WebviewWindowBuilder::new(
+        app,
+        NOTICE_WINDOW_LABEL,
+        tauri::WebviewUrl::App("index.html?notice=1".into()),
+    )
+    .title("Уведомление")
+    .inner_size(NOTICE_W, NOTICE_H)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focusable(false)
+    .visible(false)
+    .shadow(false)
+    .disable_drag_drop_handler()
+    .build()
+    .ok()?;
+    let _ = built.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+    let handle = app.clone();
+    built.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            hide_immediate(&handle);
+        }
+    });
+    Some(built)
+}
+
+fn schedule_idle_destroy(app: &AppHandle) {
+    let gen = NOTICE_IDLE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(25));
+        if NOTICE_IDLE_GEN.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        let target = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            if NOTICE_IDLE_GEN.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            destroy_if_idle(&target);
+        });
+    });
+}
+
+pub fn destroy_if_idle(app: &AppHandle) {
+    let empty = stack_store()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .is_empty();
+    if !empty {
+        return;
+    }
+    if let Some(win) = app.get_webview_window(NOTICE_WINDOW_LABEL) {
+        if !win.is_visible().unwrap_or(false) {
+            let _ = win.destroy();
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -124,7 +191,7 @@ struct NoticePayload {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct NoticeStackPayload {
+pub struct NoticeStackPayload {
     items: Vec<NoticePayload>,
     expanded: bool,
     position: String,
@@ -323,6 +390,7 @@ fn sync_after_mutation(app: &AppHandle) {
         COLLAPSE_GEN.fetch_add(1, Ordering::SeqCst);
         emit_stack(app, &prefs, Vec::new(), false, None);
         hide_popup_window(app, NOTICE_WINDOW_LABEL);
+        schedule_idle_destroy(app);
         return;
     }
     let expanded = NOTICE_HOVERED.load(Ordering::SeqCst) && items.len() > 1;
@@ -392,6 +460,21 @@ pub fn hide_immediate(app: &AppHandle) {
     let prefs = read_prefs(app);
     emit_stack(app, &prefs, Vec::new(), false, None);
     hide_popup_window(app, NOTICE_WINDOW_LABEL);
+    schedule_idle_destroy(app);
+}
+
+#[tauri::command]
+pub fn notify_snapshot(app: AppHandle) -> NoticeStackPayload {
+    let prefs = read_prefs(&app);
+    let items = snapshot_payloads(&prefs);
+    let expanded = NOTICE_HOVERED.load(Ordering::SeqCst) && items.len() > 1;
+    NoticeStackPayload {
+        items,
+        expanded,
+        position: prefs.position,
+        compact: prefs.compact,
+        sound_id: None,
+    }
 }
 
 fn present(app: &AppHandle, request: NoticeRequest) {
@@ -404,7 +487,8 @@ fn present(app: &AppHandle, request: NoticeRequest) {
     if title.is_empty() && body.is_empty() {
         return;
     }
-    if app.get_webview_window(NOTICE_WINDOW_LABEL).is_none() {
+    NOTICE_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
+    if ensure_notice_window(app).is_none() {
         return;
     }
 

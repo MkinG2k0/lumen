@@ -190,15 +190,21 @@ pub fn list_windowed_processes(custom_ignored: &[String]) -> Vec<HudProcessInfo>
     out
 }
 
+fn alloc_trace_properties_buf(total_bytes: usize) -> Vec<u64> {
+    let word = std::mem::size_of::<u64>();
+    vec![0u64; total_bytes.div_ceil(word)]
+}
+
 /// Останавливает зависшую или активную ETW-сессию `LumenHudFpsSession`.
 pub fn stop_session() {
     let mut name_wide = to_wide(SESSION_NAME);
     let props_size = std::mem::size_of::<EVENT_TRACE_PROPERTIES>();
     let total_size = props_size + name_wide.len() * 2 + 64;
-    let mut buf = vec![0u8; total_size];
+    let mut buf = alloc_trace_properties_buf(total_size);
+    let buf_bytes = (buf.len() * std::mem::size_of::<u64>()) as u32;
     unsafe {
         let props = &mut *(buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES);
-        props.Wnode.BufferSize = total_size as u32;
+        props.Wnode.BufferSize = buf_bytes;
         props.LoggerNameOffset = props_size as u32;
         let _ = ControlTraceW(
             CONTROLTRACE_HANDLE { Value: 0 },
@@ -279,12 +285,13 @@ pub fn run_etw_loop(
     let name_wide = to_wide(SESSION_NAME);
     let props_size = std::mem::size_of::<EVENT_TRACE_PROPERTIES>();
     let total_size = props_size + name_wide.len() * 2 + 64;
-    let mut buf = vec![0u8; total_size];
+    let mut buf = alloc_trace_properties_buf(total_size);
+    let buf_bytes = (buf.len() * std::mem::size_of::<u64>()) as u32;
 
     let mut session_handle = CONTROLTRACE_HANDLE { Value: 0 };
     let start_err = unsafe {
         let props = &mut *(buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES);
-        props.Wnode.BufferSize = total_size as u32;
+        props.Wnode.BufferSize = buf_bytes;
         props.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
         props.Wnode.ClientContext = 1; // QPC high-resolution timestamps
         props.BufferSize = 64; // 64 KB buffers
@@ -412,7 +419,9 @@ pub fn run_etw_loop(
         let _ = CloseTrace(trace_handle);
         drop(Box::from_raw(cb_ptr));
     }
-    stop_session();
+    if !stop_flag.load(Ordering::Relaxed) {
+        stop_session();
+    }
     on_status(EtwStatus::Stopped, None);
 }
 
@@ -454,4 +463,19 @@ pub fn mono_now_ms() -> f64 {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
     let start = EPOCH.get_or_init(Instant::now);
     start.elapsed().as_secs_f64() * 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::alloc_trace_properties_buf;
+    use windows::Win32::System::Diagnostics::Etw::EVENT_TRACE_PROPERTIES;
+
+    #[test]
+    fn trace_properties_buffer_is_properly_aligned_and_sized() {
+        let requested = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() + 13;
+        let buf = alloc_trace_properties_buf(requested);
+        let align = std::mem::align_of::<EVENT_TRACE_PROPERTIES>();
+        assert_eq!((buf.as_ptr() as usize) % align, 0);
+        assert!(buf.len() * std::mem::size_of::<u64>() >= requested);
+    }
 }

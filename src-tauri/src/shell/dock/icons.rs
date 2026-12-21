@@ -26,11 +26,36 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::icon_cache;
 use super::win32::{hwnd_key, process_path};
 
-const ICON_PX: i32 = 128;
-const TRAY_MAX: i32 = 128;
+const ICON_PX: i32 = 64;
+const TRAY_MAX: i32 = 48;
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
 const ICON_VER: u32 = 0x0003_0000;
+
+pub(crate) fn cache_stats() -> (usize, usize) {
+    let mut count = 0usize;
+    let mut bytes = 0usize;
+    if let Ok(cache) = icon_cache().lock() {
+        count += cache.len();
+        bytes += cache.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>();
+    }
+    if let Ok(cache) = path_icons().lock() {
+        count += cache.len();
+        bytes += cache.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>();
+    }
+    (count, bytes)
+}
+
+pub(crate) fn clear_caches() {
+    if let Ok(mut cache) = icon_cache().lock() {
+        cache.clear();
+        cache.shrink_to_fit();
+    }
+    if let Ok(mut cache) = path_icons().lock() {
+        cache.clear();
+        cache.shrink_to_fit();
+    }
+}
 
 pub(crate) fn cached_icon(key: &str, build: impl FnOnce() -> String) -> String {
     {
@@ -41,7 +66,7 @@ pub(crate) fn cached_icon(key: &str, build: impl FnOnce() -> String) -> String {
     }
     let icon = build();
     let mut cache = icon_cache().lock().unwrap_or_else(|err| err.into_inner());
-    if cache.len() > 180 {
+    if cache.len() > 96 {
         cache.clear();
     }
     cache.insert(key.to_string(), icon.clone());
@@ -159,7 +184,7 @@ pub(crate) fn file_icon_cached(path: &str) -> Option<String> {
     if let Some(hit) = cache.get(path) {
         return Some(hit.clone());
     }
-    if cache.len() > 80 {
+    if cache.len() > 48 {
         cache.clear();
     }
     let icon = file_icon(path)?;

@@ -44,6 +44,7 @@ export function defaultStartMenu(): StartMenuPrefs {
     syncDockTheme: false,
     showPhone: false,
     showMedia: false,
+    showCalendar: false,
     theme: "glass",
     customTheme: null,
   };
@@ -91,6 +92,7 @@ export function clampStartMenu(value: Partial<StartMenuPrefs> | null | undefined
   next.syncDockTheme = Boolean(next.syncDockTheme);
   next.showPhone = Boolean(next.showPhone);
   next.showMedia = Boolean(next.showMedia);
+  next.showCalendar = Boolean(next.showCalendar);
   next.theme = isStartMenuThemeId(next.theme) ? next.theme : "glass";
   next.customTheme = sanitizeStartMenuThemeColors(next.customTheme);
   return next;

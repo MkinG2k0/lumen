@@ -16,7 +16,7 @@ import type {
   UpsStatus,
   WeatherStatus,
 } from "@shared/model/types";
-import { appOrderKey, reorderAppsByKeys } from "./apps-dnd";
+import { appOrderKey, reorderAppsByKeys, shouldSuppressAppClickAfterDrag } from "./apps-dnd";
 import { DockBar, type DockTrayDragState } from "./bar";
 import { DockSensorsBar } from "./sensors-bar";
 import {
@@ -120,6 +120,12 @@ function LiveDock() {
   const needSensors =
     (role === "sensors" && prefs.sensors && sensorsEnabled) ||
     (sensorsEnabled && hasInlineKind("sensors"));
+  const needApps = role === "apps" || hasInlineKind("apps");
+  const needTray = role === "tools" || hasInlineKind("tray");
+  const needAppsRef = useRef(needApps);
+  const needTrayRef = useRef(needTray);
+  needAppsRef.current = needApps;
+  needTrayRef.current = needTray;
 
   useEffect(() => {
     if (!needUps) return;
@@ -276,7 +282,10 @@ function LiveDock() {
       snapBusy = true;
       const epoch = snapEpochRef.current;
       void api
-        .dockSnapshot()
+        .dockSnapshot({
+          includeApps: needAppsRef.current,
+          includeTray: needTrayRef.current,
+        })
         .then((next) => {
           if (!stop && !appDragActiveRef.current && epoch === snapEpochRef.current) {
             setSnap(next);
@@ -289,8 +298,8 @@ function LiveDock() {
     };
     tickRef.current = tick;
     tick();
-    const snapId = window.setInterval(tick, 700);
-    const prefsId = window.setInterval(pull, 5000);
+    const snapId = window.setInterval(tick, 1000);
+    const prefsId = window.setInterval(pull, 15000);
     const unlistenTrayChanged = listen("dock-tray-changed", () => {
       if (!stop) tick();
     });
@@ -602,14 +611,23 @@ function LiveDock() {
     }));
   };
 
-  const handleAppDragEnd = (key: string) => {
-    suppressAppClickUntilRef.current = Date.now() + 350;
+  const handleAppDragEnd = (key: string, offset?: { x: number; y: number }) => {
     appDragActiveRef.current = false;
     setDraggingAppKey(null);
     void api.dockAppsDragging(false);
     const ordered = latestOrderedKeysRef.current ?? snapRef.current.apps.map(appOrderKey);
     const finalIndex = ordered.indexOf(key);
     latestOrderedKeysRef.current = null;
+    if (
+      shouldSuppressAppClickAfterDrag(
+        dragStartIndexRef.current,
+        finalIndex,
+        offset?.x ?? 0,
+        offset?.y ?? 0,
+      )
+    ) {
+      suppressAppClickUntilRef.current = Date.now() + 350;
+    }
     if (finalIndex >= 0 && finalIndex !== dragStartIndexRef.current) {
       snapEpochRef.current += 1;
       void api.dockAppsReorder(key, finalIndex).finally(() => {

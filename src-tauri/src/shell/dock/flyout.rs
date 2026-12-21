@@ -591,6 +591,7 @@ fn show_flyout_with_meta(handle: &AppHandle, kind: String, mut meta: FlyoutMeta)
             prayer_enabled: prefs.features.on("prayer"),
             weather_enabled: prefs.features.on("weather"),
             ups_enabled: prefs.features.on("ups"),
+            fullscreen: super::win32::foreground_covers(),
         }
     });
     if let Some(live) = live {

@@ -63,6 +63,8 @@ export const shellApi = {
     call<WindowPrefs>("set_audio_volume_osd_side", { value }),
   volumeOsdHover: (hovered: boolean) =>
     desktop() ? call<void>("volume_osd_hover", { hovered }) : Promise.resolve(),
+  volumeOsdSnapshot: () =>
+    desktop() ? call<Record<string, unknown> | null>("volume_osd_snapshot") : Promise.resolve(null),
   volumeOsdSetLevel: (level: number, kind?: "volume" | "mic") =>
     desktop() ? call<void>("volume_osd_set_level", { level, kind: kind ?? null }) : Promise.resolve(),
   volumeOsdToggleMute: (kind?: "volume" | "mic") =>
@@ -117,6 +119,8 @@ export const shellApi = {
     desktop() ? call<void>("notify_dismiss", { id: id ?? null }) : Promise.resolve(),
   notifyHover: (hovered: boolean) =>
     desktop() ? call<void>("notify_hover", { hovered }) : Promise.resolve(),
+  notifySnapshot: () =>
+    desktop() ? call<Record<string, unknown> | null>("notify_snapshot") : Promise.resolve(null),
   setNotificationsPrefs: (value: NotificationPrefs) =>
     desktop()
       ? call<WindowPrefs>("set_notifications_prefs", { value })
@@ -236,8 +240,13 @@ export const shellApi = {
   startMenuQuickAction: (action: StartMenuQuickAction) =>
     desktop() ? call<void>("start_menu_quick_action", { action }) : Promise.resolve(),
   dockBoot: () => call<DockLive>("dock_boot"),
-  dockSnapshot: () =>
-    desktop() ? call<DockSnapshot>("dock_snapshot") : Promise.resolve(sampleDockSnapshot),
+  dockSnapshot: (opts?: { includeApps?: boolean; includeTray?: boolean }) =>
+    desktop()
+      ? call<DockSnapshot>("dock_snapshot", {
+          includeApps: opts?.includeApps ?? true,
+          includeTray: opts?.includeTray ?? true,
+        })
+      : Promise.resolve(sampleDockSnapshot),
   dockActivate: (hwnd: string, minimize: boolean) =>
     call<void>("dock_activate", { hwnd, minimize }),
   dockLaunch: (path: string) => call<void>("dock_launch", { path }),

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -24,9 +24,9 @@ use super::tray::{
     sync_registry_promotion,
 };
 use super::win32::{
-    claim_place_seq, com_init, current_lang, focus_window, foreground_covers,
-    foreground_tray_window, hide_dock_window, hwnd_key, net_online, parse_hwnd, place_dock,
-    remembered_logical, show_placed, slide_dock, system_accent, volume_state, win_key,
+    claim_place_seq, com_init, current_lang, foreground_covers, foreground_tray_window,
+    hide_dock_window, hwnd_key, net_online, parse_hwnd, place_dock, remembered_logical,
+    restore_and_focus_window, show_placed, slide_dock, system_accent, volume_state, win_key,
 };
 use super::windows::{
     app_order_key, apply_order_with_targets, list_windows, reorder_app_order,
@@ -39,6 +39,8 @@ use super::{
 use crate::core::models::{DockCustomPin, DockPrefs, WindowPrefs};
 use crate::core::state::{guard, AppState};
 use crate::shell::window;
+
+static LAST_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 
 fn app_menu_slot() -> &'static Mutex<Option<DockAppMenuInfo>> {
     static SLOT: OnceLock<Mutex<Option<DockAppMenuInfo>>> = OnceLock::new();
@@ -58,6 +60,7 @@ pub fn dock_boot(state: State<'_, AppState>) -> DockLive {
         prayer_enabled: prefs.features.on("prayer"),
         weather_enabled: prefs.features.on("weather"),
         ups_enabled: prefs.features.on("ups"),
+        fullscreen: foreground_covers(),
     }
 }
 
@@ -211,22 +214,34 @@ fn dock_snapshot_sync(
     custom_pins: Vec<DockCustomPin>,
     unpinned: Vec<String>,
     group_apps: bool,
+    include_apps: bool,
+    include_tray: bool,
 ) -> DockSnapshot {
     com_init();
-    let arranged = list_windows(&custom_pins, &unpinned, group_apps);
-    let apps = {
-        let mut order = ORDER.lock().unwrap_or_else(|err| err.into_inner());
-        apply_order_with_targets(&mut order, &app_order, arranged.apps, &arranged.targets)
+    let apps = if include_apps {
+        let arranged = list_windows(&custom_pins, &unpinned, group_apps);
+        let apps = {
+            let mut order = ORDER.lock().unwrap_or_else(|err| err.into_inner());
+            apply_order_with_targets(&mut order, &app_order, arranged.apps, &arranged.targets)
+        };
+        {
+            let mut slot = app_slot().lock().unwrap_or_else(|err| err.into_inner());
+            *slot = arranged.targets;
+        }
+        apps
+    } else {
+        Vec::new()
     };
-    {
-        let mut slot = app_slot().lock().unwrap_or_else(|err| err.into_inner());
-        *slot = arranged.targets;
-    }
-    let (tray, targets) = list_tray(&visibility, &tray_order);
-    {
-        let mut slot = tray_slot().lock().unwrap_or_else(|err| err.into_inner());
-        *slot = targets;
-    }
+    let tray = if include_tray {
+        let (tray, targets) = list_tray(&visibility, &tray_order);
+        {
+            let mut slot = tray_slot().lock().unwrap_or_else(|err| err.into_inner());
+            *slot = targets;
+        }
+        tray
+    } else {
+        Vec::new()
+    };
     let (volume, muted) = volume_state();
     let (mic_available, _mic_level, mic_muted) = crate::features::audio::dock_mic_state();
     DockSnapshot {
@@ -244,7 +259,14 @@ fn dock_snapshot_sync(
 }
 
 #[tauri::command]
-pub async fn dock_snapshot(state: State<'_, AppState>) -> Result<DockSnapshot, String> {
+pub async fn dock_snapshot(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    include_apps: Option<bool>,
+    include_tray: Option<bool>,
+) -> Result<DockSnapshot, String> {
+    let want_apps = include_apps.unwrap_or(true);
+    let want_tray = include_tray.unwrap_or(true);
     let (visibility, tray_order, app_order, custom_pins, unpinned, group_apps) = {
         let prefs = guard(&state.prefs);
         (
@@ -256,7 +278,7 @@ pub async fn dock_snapshot(state: State<'_, AppState>) -> Result<DockSnapshot, S
             prefs.dock.group_apps,
         )
     };
-    crate::shell::off_ui(move || {
+    let snap = crate::shell::off_ui(move || {
         dock_snapshot_sync(
             visibility,
             tray_order,
@@ -264,9 +286,20 @@ pub async fn dock_snapshot(state: State<'_, AppState>) -> Result<DockSnapshot, S
             custom_pins,
             unpinned,
             group_apps,
+            want_apps,
+            want_tray,
         )
     })
-    .await
+    .await?;
+    let prev = LAST_FULLSCREEN.swap(snap.fullscreen, Ordering::SeqCst);
+    if snap.fullscreen != prev {
+        for label in super::modules::all_active_module_labels() {
+            if let Some(win) = app.get_webview_window(&label) {
+                let _ = win.emit("dock-fullscreen", snap.fullscreen);
+            }
+        }
+    }
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -283,10 +316,17 @@ pub async fn dock_activate(app: AppHandle, hwnd: String, minimize: bool) -> Resu
                 let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
                 return Ok(());
             }
-            if IsIconic(hwnd).as_bool() {
-                let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+            let was_iconic = IsIconic(hwnd).as_bool();
+            restore_and_focus_window(hwnd);
+            if was_iconic && IsIconic(hwnd).as_bool() {
+                crate::core::debug::note(
+                    "debug",
+                    format!(
+                        "dock_activate: hwnd=0x{:x} remained iconic after restore",
+                        hwnd.0 as usize
+                    ),
+                );
             }
-            focus_window(hwnd);
         }
         Ok::<(), String>(())
     })
@@ -954,15 +994,15 @@ pub async fn dock_app_menu_action(
                         }
                         "restore" => {
                             for &hwnd in &hwnds {
-                                if IsIconic(hwnd).as_bool() {
+                                if hwnd != primary && IsIconic(hwnd).as_bool() {
                                     let _ = ShowWindowAsync(hwnd, SW_RESTORE);
                                 }
                             }
-                            focus_window(primary);
+                            restore_and_focus_window(primary);
                         }
                         "maximize" => {
                             let _ = ShowWindowAsync(primary, SW_MAXIMIZE);
-                            focus_window(primary);
+                            restore_and_focus_window(primary);
                         }
                         "close" => {
                             for hwnd in hwnds {

@@ -82,9 +82,9 @@ export function NoticeWindow() {
       return;
     }
 
-    const unlistenStack = listen<Partial<NoticeStackPayload>>("notice-stack", (event) => {
-      const p = event.payload;
-      if (!p) return;
+    let alive = true;
+    const applyStack = (p: Partial<NoticeStackPayload> | null | undefined) => {
+      if (!alive || !p) return;
       const nextItems = Array.isArray(p.items) ? p.items.map(normalizePayload) : [];
       const nextPos: NotificationPosition =
         isString(p.position) && isNotificationPosition(p.position)
@@ -102,9 +102,18 @@ export function NoticeWindow() {
           playNoticeChime(target.tone);
         }
       }
+    };
+
+    const unlistenStack = listen<Partial<NoticeStackPayload>>("notice-stack", (event) => {
+      applyStack(event.payload);
     });
+    void api
+      .notifySnapshot()
+      .then((snap) => applyStack(snap))
+      .catch(() => undefined);
 
     return () => {
+      alive = false;
       void unlistenStack.then((stop) => stop());
     };
   }, []);

@@ -336,6 +336,29 @@ export const SHELL_BLOCK_CATALOG: Record<ShellBlockKind, ShellBlockMeta> = {
       date: true,
     },
   },
+  calendar: {
+    kind: "calendar",
+    label: "Календарь",
+    shortLabel: "Календарь",
+    description: "Виджет календаря с живыми часами, переключением месяцев и выделением дат.",
+    category: "system",
+    allowInline: false,
+    allowStandalone: true,
+    allowStartMenuVisibility: true,
+    resizable: true,
+    defaultSize: { w: 300, h: 320 },
+    minSize: { w: 236, h: 248 },
+    maxSize: { w: 420, h: 480 },
+    defaultVisibility: "start-menu",
+    defaultContainer: "tools",
+    defaultSettings: {
+      showClock: true,
+      hour24: true,
+      seconds: false,
+      showTodayButton: true,
+      compact: false,
+    },
+  },
 };
 
 export const SHELL_BLOCK_KINDS = Object.keys(SHELL_BLOCK_CATALOG) as ShellBlockKind[];
@@ -420,6 +443,14 @@ export function sanitizeBlockSettings(
         hour24: Boolean(s.hour24),
         seconds: Boolean(s.seconds),
         date: s.date !== false,
+      });
+    case "calendar":
+      return withCommon({
+        showClock: s.showClock !== false,
+        hour24: s.hour24 !== false,
+        seconds: Boolean(s.seconds),
+        showTodayButton: s.showTodayButton !== false,
+        compact: Boolean(s.compact),
       });
     case "quick":
       return withCommon({
@@ -614,6 +645,26 @@ export function buildLegacyShellLayout(
       },
       settings: sanitizeBlockSettings("phone"),
     },
+    {
+      id: "calendar",
+      kind: "calendar",
+      enabled: startMenu.showCalendar,
+      whenVisible: "start-menu",
+      placement: {
+        mode: "standalone",
+        anchor: {
+          target: "start-menu",
+          side: "right",
+          align: "start",
+          gap: 12,
+          offset: 0,
+        },
+        width: 300,
+        height: 320,
+        autoSize: false,
+      },
+      settings: sanitizeBlockSettings("calendar"),
+    },
   ];
 
   return { version: 1, blocks };
@@ -789,6 +840,7 @@ export function syncLegacyFromShellLayout(
   const weather = byKind("weather");
   const phone = byKind("phone");
   const media = byKind("media");
+  const calendar = byKind("calendar");
 
   let nextToolsPlace = dock.toolsPlace;
   if (
@@ -828,6 +880,7 @@ export function syncLegacyFromShellLayout(
     ...startMenu,
     showPhone: phone ? phone.enabled : startMenu.showPhone,
     showMedia: media ? media.enabled : startMenu.showMedia,
+    showCalendar: calendar ? calendar.enabled : startMenu.showCalendar,
   };
 
   return {
@@ -1289,10 +1342,10 @@ export function duplicateShellBlock(
   } else {
     width = meta.defaultSize.w;
     height =
-      source.kind === "phone" || source.kind === "media"
+      source.kind === "phone" || source.kind === "media" || source.kind === "calendar"
         ? meta.defaultSize.h
         : clampNum(dockHeight, meta.minSize.h, meta.maxSize.h);
-    autoSize = source.kind !== "phone";
+    autoSize = source.kind !== "phone" && source.kind !== "calendar";
   }
 
   const refRect =

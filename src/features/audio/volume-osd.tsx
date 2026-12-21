@@ -137,9 +137,9 @@ export function VolumeOsdWindow() {
       return;
     }
 
-    const unlistenOsd = listen<Partial<VolumeOsdPayload>>("volume-osd-show", (event) => {
-      const p = event.payload;
-      if (!p) return;
+    let alive = true;
+    const applyOsd = (p: Partial<VolumeOsdPayload> | null | undefined) => {
+      if (!alive || !p) return;
       const next: VolumeOsdPayload = {
         id: typeof p.id === "number" ? p.id : Date.now(),
         volume: typeof p.volume === "number" ? Math.max(0, Math.min(100, Math.round(p.volume))) : 0,
@@ -163,13 +163,22 @@ export function VolumeOsdWindow() {
       } else if (next.fresh) {
         setAnimKey((k) => k + 1);
       }
+    };
+
+    const unlistenOsd = listen<Partial<VolumeOsdPayload>>("volume-osd-show", (event) => {
+      applyOsd(event.payload);
     });
+    void api
+      .volumeOsdSnapshot()
+      .then((snap) => applyOsd(snap))
+      .catch(() => undefined);
 
     const unlistenHide = listen("volume-osd-hide", () => {
       animateNotch(0, notchSideRef.current);
     });
 
     return () => {
+      alive = false;
       if (notchRafRef.current != null) {
         cancelAnimationFrame(notchRafRef.current);
         notchRafRef.current = null;

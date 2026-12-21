@@ -84,6 +84,27 @@ fn thumb_cache() -> &'static Mutex<HashMap<String, String>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+pub(crate) fn cache_stats(store: &ClipStore) -> (usize, usize) {
+    let mut entries = store.items.len();
+    let mut bytes: usize = store
+        .items
+        .iter()
+        .map(|it| it.text.as_ref().map_or(0, String::len) + it.id.len())
+        .sum();
+    if let Ok(cache) = thumb_cache().lock() {
+        entries += cache.len();
+        bytes += cache.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>();
+    }
+    (entries, bytes)
+}
+
+pub(crate) fn clear_thumb_cache() {
+    if let Ok(mut cache) = thumb_cache().lock() {
+        cache.clear();
+        cache.shrink_to_fit();
+    }
+}
+
 fn safe_basename(raw: &str) -> Option<String> {
     let name = Path::new(raw).file_name()?.to_str()?.trim();
     (!name.is_empty() && name != "." && name != "..").then(|| name.to_string())

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { clampStartMenu, defaultStartMenu } from "@features/start-menu";
 import { api, desktop } from "@shared/api";
@@ -45,6 +46,7 @@ export function DockModuleScreen({ blockId }: { blockId: string }) {
   const [snap, setSnap] = useState<DockSnapshot>(SAMPLE_DOCK);
   const [activeFlyout, setActiveFlyout] = useState<DockFlyoutKind | null>(null);
   const [revealed, setRevealed] = useState(true);
+  const [fullscreen, setFullscreen] = useState(false);
   const [fadeMs, setFadeMs] = useState(180);
   const [ups, setUps] = useState<UpsStatus | null>(null);
   const [prayer, setPrayer] = useState<PrayerStatus | null>(null);
@@ -63,6 +65,9 @@ export function DockModuleScreen({ blockId }: { blockId: string }) {
           if (stop) return;
           setDockPrefs(clampDock(live.dock));
           setShellLayout(live.shellLayout ?? null);
+          if (typeof live.fullscreen === "boolean") {
+            setFullscreen(live.fullscreen);
+          }
         })
         .catch(() => undefined);
       void api
@@ -82,6 +87,12 @@ export function DockModuleScreen({ blockId }: { blockId: string }) {
       if (event.payload.shellLayout !== undefined) {
         setShellLayout(event.payload.shellLayout ?? null);
       }
+      if (typeof event.payload.fullscreen === "boolean") {
+        setFullscreen(event.payload.fullscreen);
+      }
+    });
+    const subFullscreen = listen<boolean>("dock-fullscreen", (event) => {
+      if (!stop) setFullscreen(Boolean(event.payload));
     });
     const subLayout = listen<ShellLayout | null>("shell-layout", (event) => {
       if (!stop) setShellLayout(event.payload ?? null);
@@ -118,6 +129,7 @@ export function DockModuleScreen({ blockId }: { blockId: string }) {
       stop = true;
       cancelRevealRaf();
       void subDock.then((drop) => drop());
+      void subFullscreen.then((drop) => drop());
       void subLayout.then((drop) => drop());
       void subSm.then((drop) => drop());
       void subFlyout.then((drop) => drop());
@@ -236,6 +248,14 @@ export function DockModuleScreen({ blockId }: { blockId: string }) {
     return () => obs.disconnect();
   }, [block, autoSize, loadState.metrics.length, dockPrefs.height]);
 
+  const cover = fullscreen && !dockPrefs.overFullscreen;
+  const effectiveRevealed = revealed && !cover;
+
+  useEffect(() => {
+    if (!desktop()) return;
+    void getCurrentWindow().setIgnoreCursorEvents(!effectiveRevealed);
+  }, [effectiveRevealed]);
+
   if (!block || !block.enabled || block.placement.mode !== "standalone") {
     return null;
   }
@@ -284,13 +304,13 @@ export function DockModuleScreen({ blockId }: { blockId: string }) {
     <div
       className={`flex h-screen w-screen ${notchAlignClass} overflow-hidden bg-transparent`}
       style={{
-        opacity: revealed ? 1 : 0,
-        transform: revealed ? "translate3d(0, 0, 0) scale(1)" : hiddenTransform,
+        opacity: effectiveRevealed ? 1 : 0,
+        transform: effectiveRevealed ? "translate3d(0, 0, 0) scale(1)" : hiddenTransform,
         transition:
           fadeMs > 0
             ? `opacity ${fadeMs}ms cubic-bezier(0.33, 1, 0.68, 1), transform ${fadeMs}ms cubic-bezier(0.33, 1, 0.68, 1)`
             : "none",
-        pointerEvents: revealed ? "auto" : "none",
+        pointerEvents: effectiveRevealed ? "auto" : "none",
       }}
     >
       <div

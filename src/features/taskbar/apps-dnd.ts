@@ -38,6 +38,20 @@ export function reorderAppsByKeys<T extends Pick<DockApp, "hwnd" | "orderKey">>(
   return next;
 }
 
+export const APP_DRAG_SUPPRESS_DISTANCE = 8;
+
+export function shouldSuppressAppClickAfterDrag(
+  startIndex: number,
+  finalIndex: number,
+  offsetX: number,
+  offsetY: number,
+): boolean {
+  if (startIndex >= 0 && finalIndex >= 0 && finalIndex !== startIndex) {
+    return true;
+  }
+  return Math.hypot(offsetX, offsetY) >= APP_DRAG_SUPPRESS_DISTANCE;
+}
+
 export function reorderArray<T>(
   items: readonly T[],
   fromIndex: number,

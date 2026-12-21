@@ -72,6 +72,24 @@ fn thumb_cache() -> &'static Mutex<HashMap<String, ThumbCacheEntry>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+pub(crate) fn cache_stats() -> (usize, usize) {
+    let Ok(cache) = thumb_cache().lock() else {
+        return (0, 0);
+    };
+    let bytes = cache
+        .iter()
+        .map(|(k, (a, b, c))| k.len() + a.len() + b.len() + c.as_ref().map_or(0, String::len))
+        .sum();
+    (cache.len(), bytes)
+}
+
+pub(crate) fn clear_thumb_cache() {
+    if let Ok(mut cache) = thumb_cache().lock() {
+        cache.clear();
+        cache.shrink_to_fit();
+    }
+}
+
 struct ComGuard {
     should_uninit: bool,
 }

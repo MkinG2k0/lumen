@@ -49,6 +49,22 @@ export function DebugView() {
       });
   };
 
+  const trimMemory = () => {
+    setBusy(true);
+    void api
+      .debugTrimMemory()
+      .then(() => {
+        notify.success("Память освобождена", "Неиспользуемые окна и кеши очищены", {
+          source: "Отладка",
+        });
+        refresh();
+      })
+      .catch((reason: unknown) => {
+        notify.fromError(reason, "Не удалось освободить память", { source: "Отладка" });
+        setBusy(false);
+      });
+  };
+
   if (!snap && !error) {
     return <p className="px-1 pt-[22px] pb-2 text-[13px] leading-normal text-muted">Собираю диагностику…</p>;
   }
@@ -80,6 +96,9 @@ export function DebugView() {
         </button>
         <button className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-glyph-edge bg-gradient-to-b from-soft-btn to-glyph px-3 py-[7px] text-[12px] tracking-[0.01em] text-ink shadow-[inset_0_1px_0_var(--color-sheen)] transition-[border-color,background-color,color] duration-150 enabled:hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]" onClick={clearLogs}>
           Очистить логи
+        </button>
+        <button className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-glyph-edge bg-gradient-to-b from-soft-btn to-glyph px-3 py-[7px] text-[12px] tracking-[0.01em] text-ink shadow-[inset_0_1px_0_var(--color-sheen)] transition-[border-color,background-color,color] duration-150 enabled:hover:border-[color-mix(in_srgb,var(--color-ink)_22%,var(--color-line))]" disabled={busy} onClick={trimMemory}>
+          Освободить память
         </button>
       </div>
 
@@ -166,6 +185,111 @@ export function DebugView() {
             </div>
           </section>
 
+          {snap.modules && snap.modules.length > 0 && (() => {
+            const procModules = snap.modules.filter((m) => m.category !== "cache");
+            const cacheModules = snap.modules.filter((m) => m.category === "cache");
+            const maxProcMem = Math.max(1, ...procModules.map((m) => m.memoryBytes));
+            const maxCacheMem = Math.max(1, ...cacheModules.map((m) => m.memoryBytes));
+            return (
+              <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
+                <div className="mb-3 flex items-center justify-between gap-3">
+                  <h2 className="m-0 text-[13px] tracking-tight text-ink">Ресурсы по модулям</h2>
+                  <span className="font-mono text-[11px] tabular-nums text-faint">
+                    {formatBytes(snap.lumenMemory)}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-2.5">
+                  {procModules.map((mod) => {
+                    const pct = Math.min(100, Math.round((mod.memoryBytes / maxProcMem) * 100));
+                    return (
+                      <div key={mod.id} className="flex flex-col gap-1">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="min-w-0 truncate text-[12px] text-ink">{mod.label}</span>
+                          <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted">
+                            {Math.round(mod.cpuPct * 10) / 10}% · {formatBytes(mod.memoryBytes)}
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-raised">
+                          <div
+                            className={`h-full rounded-full ${mod.category === "webview" ? "bg-signal" : "bg-ink/70"}`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <span className="text-[10px] text-faint">{mod.detail}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+                {cacheModules.length > 0 && (
+                  <div className="mt-3 border-t border-line pt-2.5">
+                    <p className="m-0 mb-2 text-[11px] tracking-[0.01em] text-faint">
+                      кеши внутри процесса Rust
+                    </p>
+                    <div className="flex flex-col gap-1.5">
+                      {cacheModules.map((mod) => {
+                        const pct =
+                          mod.memoryBytes > 0
+                            ? Math.max(2, Math.min(100, Math.round((mod.memoryBytes / maxCacheMem) * 100)))
+                            : 0;
+                        return (
+                          <div key={mod.id} className="flex flex-col gap-0.5">
+                            <div className="flex items-baseline justify-between gap-2 text-[11.5px]">
+                              <span className="min-w-0 truncate text-ink/90">{mod.label}</span>
+                              <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-muted">
+                                {mod.detail} · {formatBytes(mod.memoryBytes)}
+                              </span>
+                            </div>
+                            {pct > 0 && (
+                              <div className="h-1 w-full overflow-hidden rounded-full bg-raised">
+                                <div
+                                  className="h-full rounded-full bg-muted/60"
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </section>
+            );
+          })()}
+
+          {snap.windowDetails && snap.windowDetails.length > 0 && (
+            <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
+              <div className="mb-2.5 flex items-center justify-between gap-3">
+                <h2 className="m-0 text-[13px] tracking-tight text-ink">Окна WebView2</h2>
+                <span className="text-[11px] text-faint">{snap.windowDetails.length}</span>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {snap.windowDetails.map((w) => (
+                  <div
+                    key={w.label}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-line bg-raised px-2.5 py-1.5 text-[11.5px]"
+                  >
+                    <span className="min-w-0 truncate font-mono text-ink">{w.label}</span>
+                    <span className="flex shrink-0 items-center gap-2 font-mono text-[10.5px] tabular-nums">
+                      <span className="text-faint">
+                        {w.width}×{w.height}
+                      </span>
+                      <span
+                        className={
+                          w.visible
+                            ? "rounded-full bg-[color-mix(in_srgb,var(--color-signal)_16%,transparent)] px-1.5 py-0.5 text-[10px] text-signal"
+                            : "rounded-full bg-[var(--color-hover)] px-1.5 py-0.5 text-[10px] text-faint"
+                        }
+                      >
+                        {w.visible ? "видимо" : "скрыто"}
+                      </span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
           <section className="rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3">
             <div className="mb-3 flex items-center justify-between gap-3">
               <h2 className="m-0 text-[13px] tracking-tight text-ink">Процессы</h2>
@@ -178,9 +302,16 @@ export function DebugView() {
               {snap.processes.map((proc) => (
                 <div key={`${proc.pid}-${proc.name}`} className="border-b border-line pb-2 last:border-b-0 last:pb-0">
                   <div className="flex items-baseline justify-between gap-2">
-                    <span className="truncate text-[13px] text-ink">
-                      {proc.name}
-                      {proc.selfProcess ? " · этот" : ""}
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate text-[13px] text-ink">
+                        {proc.name}
+                        {proc.selfProcess ? " · этот" : ""}
+                      </span>
+                      {proc.role ? (
+                        <span className="shrink-0 rounded-md border border-line bg-panel px-1.5 py-0.5 font-mono text-[9.5px] text-faint">
+                          {proc.role}
+                        </span>
+                      ) : null}
                     </span>
                     <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted">
                       {Math.round(proc.cpu)}% · {formatBytes(proc.memory)}

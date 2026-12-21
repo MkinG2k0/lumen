@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { appOrderKey, reorderAppsByKeys, reorderArray } from "./apps-dnd";
+import {
+  appOrderKey,
+  reorderAppsByKeys,
+  reorderArray,
+  shouldSuppressAppClickAfterDrag,
+} from "./apps-dnd";
 
 describe("apps-dnd", () => {
   it("resolves stable order key with hwnd fallback", () => {
@@ -27,5 +32,15 @@ describe("apps-dnd", () => {
     expect(reorderArray(["a", "b", "c", "d"], 3, 1)).toEqual(["a", "d", "b", "c"]);
     expect(reorderArray(["a", "b", "c", "d"], 1, 1)).toEqual(["a", "b", "c", "d"]);
     expect(reorderArray(["a", "b", "c"], 0, 99)).toEqual(["b", "c", "a"]);
+  });
+
+  it("suppresses app click only after an actual reorder or meaningful drag distance", () => {
+    expect(shouldSuppressAppClickAfterDrag(1, 1, 0, 0)).toBe(false);
+    expect(shouldSuppressAppClickAfterDrag(1, 1, 3, 4)).toBe(false);
+    expect(shouldSuppressAppClickAfterDrag(1, 1, 7.9, 0)).toBe(false);
+    expect(shouldSuppressAppClickAfterDrag(1, 1, 8, 0)).toBe(true);
+    expect(shouldSuppressAppClickAfterDrag(1, 1, 6, 6)).toBe(true);
+    expect(shouldSuppressAppClickAfterDrag(1, 2, 0, 0)).toBe(true);
+    expect(shouldSuppressAppClickAfterDrag(0, 0, 2, 1)).toBe(false);
   });
 });

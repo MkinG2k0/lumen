@@ -293,7 +293,7 @@ pub(crate) fn resolve_standalone_rects(
             if let Some((mw, mh)) = measured.get(&block.id) {
                 (mw.max(40.0), mh.max(32.0))
             } else {
-                let default_h = if block.kind == "phone" || block.kind == "media" {
+                let default_h = if block.kind == "phone" || block.kind == "media" || block.kind == "calendar" {
                     *height
                 } else {
                     dock.height as f64

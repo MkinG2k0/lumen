@@ -111,6 +111,35 @@ export function ScreenshotOverlay() {
     }
   }, []);
 
+  const releaseCanvases = useCallback(() => {
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    const canvas = canvasRef.current;
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    const base = baseCanvasRef.current;
+    if (base) {
+      base.width = 0;
+      base.height = 0;
+    }
+    baseCanvasRef.current = null;
+    basePromiseRef.current = null;
+    baseSeqRef.current = 0;
+    loadedSeqRef.current = 0;
+    metaRef.current = null;
+    selectionRef.current = null;
+    hoveredRef.current = null;
+    annotationsRef.current = [];
+    redoRef.current = [];
+    draftRef.current = null;
+    dragRef.current = null;
+    setReady(false);
+  }, []);
+
   const syncUndoCounts = useCallback(() => {
     setUndoCount(annotationsRef.current.length);
     setRedoCount(redoRef.current.length);
@@ -279,6 +308,9 @@ export function ScreenshotOverlay() {
         schedulePaint();
       }
     });
+    const subClear = listen("screenshot-clear", () => {
+      if (active) releaseCanvases();
+    });
     void api.screenshotPending().then((pending) => {
       if (active && pending) void loadSession(pending);
     });
@@ -286,8 +318,9 @@ export function ScreenshotOverlay() {
       active = false;
       void subSession.then((stop) => stop());
       void subTargets.then((stop) => stop());
+      void subClear.then((stop) => stop());
     };
-  }, [loadSession, schedulePaint]);
+  }, [loadSession, releaseCanvases, schedulePaint]);
 
   const toImagePoint = useCallback((clientX: number, clientY: number): Point => {
     const canvas = canvasRef.current;

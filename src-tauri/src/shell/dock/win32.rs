@@ -19,23 +19,26 @@ use windows::Win32::System::Threading::{
     PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LWIN,
+    GetKeyboardLayout, IsWindowEnabled, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LWIN,
 };
-use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, RemoveWindowSubclass, SHQueryUserNotificationState, SetWindowSubclass,
+    QUNS_RUNNING_D3D_FULL_SCREEN,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BeginDeferWindowPos, BringWindowToTop, DeferWindowPos,
     EndDeferWindowPos, GetAncestor, GetCursorPos, GetDesktopWindow, GetForegroundWindow,
-    GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId,
-    IsIconic, IsWindow, IsWindowVisible, SendMessageTimeoutW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, SwitchToThisWindow, ASFW_ANY,
-    GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, HWND_TOP, HWND_TOPMOST, SC_MINIMIZE,
-    SIZE_MINIMIZED, SMTO_ABORTIFHUNG, SMTO_BLOCK, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
-    SW_SHOWNOACTIVATE, WINDOWPOS, WM_NCDESTROY, WM_SIZE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGING,
-    WS_CAPTION, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_NOACTIVATE, WS_EX_STATICEDGE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZE,
-    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    GetLastActivePopup, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, SendMessageTimeoutW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    ShowWindowAsync, SwitchToThisWindow, ASFW_ANY, GA_ROOT, GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE,
+    GW_HWNDPREV, HWND_TOP, HWND_TOPMOST, SC_MINIMIZE, SC_RESTORE, SIZE_MINIMIZED, SMTO_ABORTIFHUNG,
+    SMTO_BLOCK, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOWNOACTIVATE, WINDOWPOS, WM_NCDESTROY,
+    WM_SIZE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGING, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE,
+    WS_EX_NOACTIVATE, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_WINDOWEDGE,
+    WS_MAXIMIZEBOX, WS_MINIMIZE, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 use super::layout::{
@@ -430,12 +433,13 @@ pub(crate) fn arm_hotzone(app: &AppHandle) {
             let Some(state) = app.try_state::<AppState>() else {
                 continue;
             };
-            let (auto, shown, enabled) = {
+            let (auto, shown, enabled, over_fullscreen) = {
                 let prefs = guard(&state.prefs);
                 (
                     prefs.dock.auto_hide,
                     crate::shell::effective_taskbar_shown(&prefs),
                     prefs.dock.enabled,
+                    prefs.dock.over_fullscreen,
                 )
             };
             if !dock_visible(shown, enabled) {
@@ -463,6 +467,14 @@ pub(crate) fn arm_hotzone(app: &AppHandle) {
                 if !REVEALED.load(Ordering::SeqCst) {
                     REVEALED.store(true, Ordering::SeqCst);
                     post_slide(&app, true);
+                }
+                continue;
+            }
+            if !over_fullscreen && foreground_covers() {
+                hide_at = None;
+                if REVEALED.load(Ordering::SeqCst) {
+                    REVEALED.store(false, Ordering::SeqCst);
+                    post_slide(&app, false);
                 }
                 continue;
             }
@@ -2057,6 +2069,26 @@ pub(crate) fn system_accent() -> String {
     }
 }
 
+pub(crate) fn is_fullscreen_window_style(
+    style: u32,
+    zoomed: bool,
+    covers_monitor: bool,
+    d3d_fullscreen: bool,
+) -> bool {
+    if !covers_monitor {
+        return false;
+    }
+    if d3d_fullscreen {
+        return true;
+    }
+    if zoomed {
+        return false;
+    }
+    let has_caption = (style & WS_CAPTION.0) == WS_CAPTION.0;
+    let has_thickframe = (style & WS_THICKFRAME.0) != 0;
+    !(has_caption || has_thickframe)
+}
+
 pub(crate) fn foreground_covers() -> bool {
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -2113,13 +2145,65 @@ pub(crate) fn foreground_covers() -> bool {
                 return false;
             }
         }
-        (window.right - window.left) >= (mon.right - mon.left) - 2
-            && (window.bottom - window.top) >= (mon.bottom - mon.top) - 2
+        let covers_monitor = window.left <= mon.left + 2
+            && window.top <= mon.top + 2
+            && window.right >= mon.right - 2
+            && window.bottom >= mon.bottom - 2;
+        if !covers_monitor {
+            return false;
+        }
+        let d3d_fullscreen =
+            SHQueryUserNotificationState().is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN);
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let zoomed = IsZoomed(hwnd).as_bool();
+        is_fullscreen_window_style(style, zoomed, covers_monitor, d3d_fullscreen)
     }
 }
 
 pub(crate) fn window_rect(hwnd: HWND, rect: &mut RECT) -> windows::core::Result<()> {
     unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, rect) }
+}
+
+pub(crate) fn is_foreground_satisfied(target_iconic: bool, fg_matches_target: bool) -> bool {
+    !target_iconic && fg_matches_target
+}
+
+unsafe fn is_foreground_target(target: HWND, root: HWND) -> bool {
+    let iconic = IsIconic(target).as_bool() || IsIconic(root).as_bool();
+    let fg = GetForegroundWindow();
+    let fg_matches = !fg.0.is_null()
+        && (fg == target
+            || fg == root
+            || GetAncestor(fg, GA_ROOTOWNER) == root
+            || GetAncestor(target, GA_ROOTOWNER) == fg);
+    is_foreground_satisfied(iconic, fg_matches)
+}
+
+unsafe fn resolve_focus_target(target: HWND) -> HWND {
+    let popup = GetLastActivePopup(target);
+    if !popup.0.is_null()
+        && popup != target
+        && IsWindow(Some(popup)).as_bool()
+        && IsWindowVisible(popup).as_bool()
+        && IsWindowEnabled(popup).as_bool()
+    {
+        popup
+    } else {
+        target
+    }
+}
+
+unsafe fn wait_until_not_iconic(hwnd: HWND, max_ms: u64) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(max_ms);
+    loop {
+        if !IsIconic(hwnd).as_bool() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn attach_and_foreground(target: HWND, bring_to_top: bool) -> bool {
@@ -2128,7 +2212,7 @@ fn attach_and_foreground(target: HWND, bring_to_top: bool) -> bool {
         if bring_to_top {
             let _ = BringWindowToTop(target);
         }
-        if SetForegroundWindow(target).as_bool() && GetForegroundWindow() == target {
+        if SetForegroundWindow(target).as_bool() && is_foreground_target(target, target) {
             return true;
         }
 
@@ -2148,7 +2232,7 @@ fn attach_and_foreground(target: HWND, bring_to_top: bool) -> bool {
             && target_thread != fg_thread
             && AttachThreadInput(current, target_thread, true).as_bool();
 
-        if bring_to_top {
+        if bring_to_top && !IsIconic(target).as_bool() {
             let _ = SetWindowPos(
                 target,
                 Some(HWND_TOP),
@@ -2160,7 +2244,7 @@ fn attach_and_foreground(target: HWND, bring_to_top: bool) -> bool {
             );
             let _ = BringWindowToTop(target);
         }
-        let ok = SetForegroundWindow(target).as_bool() && GetForegroundWindow() == target;
+        let ok = SetForegroundWindow(target).as_bool() && is_foreground_target(target, target);
 
         if attached_target {
             let _ = AttachThreadInput(current, target_thread, false);
@@ -2176,6 +2260,42 @@ pub(crate) fn focus_window(target: HWND) {
     if !attach_and_foreground(target, true) {
         unsafe {
             SwitchToThisWindow(target, true);
+        }
+    }
+}
+
+pub(crate) fn restore_and_focus_window(target: HWND) {
+    unsafe {
+        if !IsWindow(Some(target)).as_bool() {
+            return;
+        }
+        if IsIconic(target).as_bool() {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            let _ = ShowWindowAsync(target, SW_RESTORE);
+            if !wait_until_not_iconic(target, 60) {
+                let _ = send_timeout(
+                    target,
+                    WM_SYSCOMMAND,
+                    WPARAM(SC_RESTORE as usize),
+                    LPARAM(0),
+                );
+                if !wait_until_not_iconic(target, 40) {
+                    SwitchToThisWindow(target, true);
+                    let _ = wait_until_not_iconic(target, 60);
+                }
+            }
+        }
+        let focus_target = resolve_focus_target(target);
+        if focus_target != target && IsIconic(focus_target).as_bool() {
+            let _ = ShowWindowAsync(focus_target, SW_RESTORE);
+            let _ = wait_until_not_iconic(focus_target, 40);
+        }
+        focus_window(focus_target);
+        if IsIconic(target).as_bool() || !is_foreground_target(focus_target, target) {
+            SwitchToThisWindow(focus_target, true);
+            if focus_target != target && IsIconic(target).as_bool() {
+                SwitchToThisWindow(target, true);
+            }
         }
     }
 }
@@ -2231,9 +2351,13 @@ pub(crate) fn send_timeout(
 #[cfg(test)]
 mod tests {
     use super::{
-        is_desktop_cover_class, is_desktop_or_shell_class, lang_name, should_restore_dock_slot,
+        is_desktop_cover_class, is_desktop_or_shell_class, is_foreground_satisfied,
+        is_fullscreen_window_style, lang_name, should_restore_dock_slot,
     };
     use crate::shell::dock::{Bounds, Placed};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WS_CAPTION, WS_MAXIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    };
 
     fn sample_slot(peek_px: i32) -> Placed {
         Placed {
@@ -2346,5 +2470,32 @@ mod tests {
         assert!(is_desktop_cover_class("Progman"));
         assert!(!is_desktop_cover_class("Shell_TrayWnd"));
         assert!(!is_desktop_cover_class("Chrome_WidgetWin_1"));
+    }
+
+    #[test]
+    fn foreground_is_never_satisfied_while_window_is_iconic() {
+        assert!(!is_foreground_satisfied(true, true));
+        assert!(!is_foreground_satisfied(true, false));
+        assert!(!is_foreground_satisfied(false, false));
+        assert!(is_foreground_satisfied(false, true));
+    }
+
+    #[test]
+    fn fullscreen_detection_ignores_maximized_and_framed_windows() {
+        let normal_style = WS_CAPTION.0 | WS_THICKFRAME.0 | WS_SYSMENU.0 | WS_MAXIMIZEBOX.0;
+        let frameless_style = WS_POPUP.0;
+
+        // Maximized standard desktop app (Explorer, browser, editor) when taskbar is hidden.
+        assert!(!is_fullscreen_window_style(normal_style, true, true, false));
+        // Zones-snapped framed window filling the monitor.
+        assert!(!is_fullscreen_window_style(normal_style, false, true, false));
+        // Maximized frameless Electron / Chromium window.
+        assert!(!is_fullscreen_window_style(frameless_style, true, true, false));
+        // Non-covering window is never fullscreen, even if D3D flag is set.
+        assert!(!is_fullscreen_window_style(frameless_style, false, false, true));
+        // Borderless fullscreen game or F11 / video fullscreen.
+        assert!(is_fullscreen_window_style(frameless_style, false, true, false));
+        // Explicit D3D fullscreen covering the monitor.
+        assert!(is_fullscreen_window_style(normal_style, true, true, true));
     }
 }

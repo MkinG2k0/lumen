@@ -34,6 +34,7 @@ import type {
   WeatherStatus,
 } from "@shared/model/types";
 import { clampStartMenu, defaultStartMenu, startMenuPrefsKey } from "./model";
+import { StartMenuCalendarSidebar } from "./calendar-sidebar";
 import { StartMenuMediaSidebar } from "./media-sidebar";
 import { StartMenuPhoneSidebar } from "./phone-sidebar";
 import { markPhoneMediaDirty, refreshPhoneSidebarCache } from "./phone-sidebar-cache";
@@ -595,6 +596,15 @@ export function StartMenuScreen() {
               dockPrefs={dockPrefs}
               open={open && !closing}
               onCloseMenu={closeMenu}
+            />
+          ) : null}
+          {prefs.showCalendar ? (
+            <StartMenuCalendarSidebar
+              prefs={prefs}
+              dockPrefs={dockPrefs}
+              open={open && !closing}
+              width={300}
+              height={prefs.height}
             />
           ) : null}
         </div>

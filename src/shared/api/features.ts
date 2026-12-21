@@ -346,6 +346,8 @@ export const featuresApi = {
       ? call<string>("debug_report")
       : Promise.resolve("Lumen debug (browser mock)\n"),
   debugClearLogs: () => (desktop() ? call<void>("debug_clear_logs") : Promise.resolve()),
+  debugTrimMemory: () =>
+    desktop() ? call<number>("debug_trim_memory") : Promise.resolve(0),
   debugLog: (level: string, message: string) =>
     desktop() ? call<void>("debug_log", { level, message }) : Promise.resolve(),
   killNode: () =>

@@ -43,10 +43,24 @@ export function CalendarFlyout({ seq }: { seq: number }) {
   const [notifs, setNotifs] = useState<DockNotificationsSnapshot>(
     () => getCachedNotifs() ?? { dnd: false, items: [] },
   );
+  const notifGenRef = useRef(0);
 
   const applyNotifs = (snap: DockNotificationsSnapshot) => {
     setCachedNotifs(snap);
     setNotifs(snap);
+  };
+
+  const runNotifMutation = (
+    action: () => Promise<DockNotificationsSnapshot>,
+    optimistic?: DockNotificationsSnapshot,
+  ) => {
+    const gen = ++notifGenRef.current;
+    if (optimistic) applyNotifs(optimistic);
+    void action()
+      .then((snap) => {
+        if (notifGenRef.current === gen) applyNotifs(snap);
+      })
+      .catch(() => undefined);
   };
 
   useEffect(() => {
@@ -65,10 +79,11 @@ export function CalendarFlyout({ seq }: { seq: number }) {
     if (!desktop()) return;
     let stop = false;
     const pull = () => {
+      const gen = notifGenRef.current;
       void api
         .dockNotificationsList()
         .then((snap) => {
-          if (!stop) applyNotifs(snap);
+          if (!stop && notifGenRef.current === gen) applyNotifs(snap);
         })
         .catch(() => undefined);
     };
@@ -99,7 +114,12 @@ export function CalendarFlyout({ seq }: { seq: number }) {
               <button
                 type="button"
                 className="flyout-clear-btn"
-                onClick={() => void api.dockNotificationsClear().then(applyNotifs)}
+                onClick={() =>
+                  runNotifMutation(
+                    () => api.dockNotificationsClear(),
+                    { ...notifs, items: [] },
+                  )
+                }
               >
                 Очистить все
               </button>
@@ -110,7 +130,7 @@ export function CalendarFlyout({ seq }: { seq: number }) {
               title={notifs.dnd ? "Не беспокоить: вкл" : "Не беспокоить"}
               aria-label="Не беспокоить"
               aria-pressed={notifs.dnd}
-              onClick={() => void api.dockDndSet(!notifs.dnd).then(applyNotifs)}
+              onClick={() => runNotifMutation(() => api.dockDndSet(!notifs.dnd))}
             >
               <BellDndIcon />
             </button>
@@ -133,7 +153,7 @@ export function CalendarFlyout({ seq }: { seq: number }) {
                     className="flyout-notif-dismiss"
                     title="Скрыть уведомление"
                     aria-label="Скрыть уведомление"
-                    onClick={() => void api.dockNotificationDismiss(item.id).then(applyNotifs)}
+                    onClick={() => runNotifMutation(() => api.dockNotificationDismiss(item.id))}
                   >
                     ×
                   </button>

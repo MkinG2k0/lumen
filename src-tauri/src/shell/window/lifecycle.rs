@@ -142,6 +142,7 @@ pub fn hide_main(app: &AppHandle) {
         }
     }
     let _ = window.hide();
+    crate::core::debug::trim_working_set();
 }
 
 fn clipboard_blocked(app: &AppHandle, mode: &str) -> bool {
@@ -162,10 +163,119 @@ pub(crate) fn hide_popup_window(app: &AppHandle, label: &str) {
     }
 }
 
+fn ensure_clipboard_window(app: &AppHandle) -> Option<WebviewWindow> {
+    if let Some(existing) = app.get_webview_window("clipboard") {
+        return Some(existing);
+    }
+    let built = tauri::WebviewWindowBuilder::new(
+        app,
+        "clipboard",
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title("Буфер")
+    .inner_size(360.0, 480.0)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focusable(false)
+    .visible(false)
+    .shadow(false)
+    .disable_drag_drop_handler()
+    .build()
+    .ok()?;
+    fit_shape(&built, true);
+    let handle = app.clone();
+    built.on_window_event(move |event| match event {
+        tauri::WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            hide_clipboard(&handle);
+        }
+        tauri::WindowEvent::Resized(_) => {
+            if let Some(win) = handle.get_webview_window("clipboard") {
+                fit_shape(&win, true);
+            }
+        }
+        _ => {}
+    });
+    Some(built)
+}
+
+fn ensure_audio_window(app: &AppHandle) -> Option<WebviewWindow> {
+    if let Some(existing) = app.get_webview_window("audio") {
+        return Some(existing);
+    }
+    let built = tauri::WebviewWindowBuilder::new(
+        app,
+        "audio",
+        tauri::WebviewUrl::App("index.html?audio=1".into()),
+    )
+    .title("Аудио")
+    .inner_size(380.0, 480.0)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focusable(false)
+    .visible(false)
+    .shadow(false)
+    .disable_drag_drop_handler()
+    .build()
+    .ok()?;
+    fit_shape(&built, true);
+    let handle = app.clone();
+    built.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            hide_audio(&handle);
+        }
+    });
+    Some(built)
+}
+
+fn schedule_popup_idle_destroy(
+    app: &AppHandle,
+    label: &'static str,
+    counter: &'static AtomicU64,
+) {
+    let gen = counter.fetch_add(1, Ordering::SeqCst) + 1;
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(30));
+        if counter.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        let target = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            if counter.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            if let Some(win) = target.get_webview_window(label) {
+                if !win.is_visible().unwrap_or(false) {
+                    let _ = win.destroy();
+                }
+            }
+        });
+    });
+}
+
+pub fn destroy_idle_popups(app: &AppHandle) {
+    for label in ["clipboard", "audio"] {
+        if let Some(win) = app.get_webview_window(label) {
+            if !win.is_visible().unwrap_or(false) {
+                let _ = win.destroy();
+            }
+        }
+    }
+}
+
 pub fn hide_clipboard(app: &AppHandle) {
     CLIP_LAST_OPEN_MS.store(0, Ordering::SeqCst);
     super::clipboard_nav::stop();
     hide_popup_window(app, "clipboard");
+    schedule_popup_idle_destroy(app, "clipboard", &CLIP_WATCH);
 }
 
 fn watch_popup_dismiss(
@@ -234,7 +344,7 @@ pub fn open_clipboard(app: &AppHandle) {
         // Не трогаем open_mode main — попап живёт отдельно.
         *guard(&state.blur_after) = Instant::now() + Duration::from_millis(500);
     }
-    let Some(window) = app.get_webview_window("clipboard") else {
+    let Some(window) = ensure_clipboard_window(app) else {
         return;
     };
     CLIP_LAST_OPEN_MS.store(crate::shell::winkey::monotonic_ms(), Ordering::SeqCst);
@@ -269,6 +379,7 @@ pub fn toggle_clipboard(app: &AppHandle) {
 
 pub fn hide_audio(app: &AppHandle) {
     hide_popup_window(app, "audio");
+    schedule_popup_idle_destroy(app, "audio", &AUDIO_WATCH);
 }
 
 /// Alt+A: компактное окно выхода и микшера, центр на курсоре.
@@ -279,7 +390,7 @@ pub fn open_audio(app: &AppHandle) {
     {
         return;
     }
-    let Some(window) = app.get_webview_window("audio") else {
+    let Some(window) = ensure_audio_window(app) else {
         return;
     };
     place_audio_at_cursor(&window);

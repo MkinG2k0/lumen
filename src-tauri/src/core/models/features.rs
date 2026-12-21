@@ -178,6 +178,29 @@ pub struct DebugProcess {
     pub memory: u64,
     pub path: String,
     pub self_process: bool,
+    #[serde(default)]
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DebugModuleUsage {
+    pub id: String,
+    pub label: String,
+    pub category: String,
+    pub active: bool,
+    pub memory_bytes: u64,
+    pub cpu_pct: f32,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DebugWindowInfo {
+    pub label: String,
+    pub visible: bool,
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -209,6 +232,10 @@ pub struct DebugSnapshot {
     pub panel_frame_err: Option<String>,
     pub shortcut_error: Option<String>,
     pub windows: Vec<String>,
+    #[serde(default)]
+    pub window_details: Vec<DebugWindowInfo>,
+    #[serde(default)]
+    pub modules: Vec<DebugModuleUsage>,
     pub lumen_process_count: u32,
     pub lumen_memory: u64,
     pub lumen_cpu: f32,

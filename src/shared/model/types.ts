@@ -55,6 +55,7 @@ export type StartMenuPrefs = {
   syncDockTheme: boolean;
   showPhone: boolean;
   showMedia: boolean;
+  showCalendar: boolean;
   theme: string;
   customTheme: DockThemeColors | null;
 };
@@ -228,6 +229,7 @@ export type DockLive = {
   prayerEnabled?: boolean;
   weatherEnabled?: boolean;
   upsEnabled?: boolean;
+  fullscreen?: boolean;
 };
 
 export type ShellBlockKind =
@@ -239,6 +241,7 @@ export type ShellBlockKind =
   | "mic"
   | "quick"
   | "clock"
+  | "calendar"
   | "sensors"
   | "prayer"
   | "weather"
@@ -315,10 +318,12 @@ export type ShellBlockSettings = {
   showCover?: boolean;
   showProgress?: boolean;
   showVolume?: boolean;
-  // clock
+  // clock / calendar
   hour24?: boolean;
   seconds?: boolean;
   date?: boolean;
+  showClock?: boolean;
+  showTodayButton?: boolean;
   // quick
   showNetwork?: boolean;
   // tray
@@ -698,6 +703,24 @@ export type DebugProcess = {
   memory: number;
   path: string;
   selfProcess: boolean;
+  role?: string;
+};
+
+export type DebugModuleUsage = {
+  id: string;
+  label: string;
+  category: string;
+  active: boolean;
+  memoryBytes: number;
+  cpuPct: number;
+  detail: string;
+};
+
+export type DebugWindowInfo = {
+  label: string;
+  visible: boolean;
+  width: number;
+  height: number;
 };
 
 export type DebugFeatureFlag = {
@@ -732,6 +755,8 @@ export type DebugSnapshot = {
   panelFrameErr: string | null;
   shortcutError: string | null;
   windows: string[];
+  windowDetails?: DebugWindowInfo[];
+  modules?: DebugModuleUsage[];
   lumenProcessCount: number;
   lumenMemory: number;
   lumenCpu: number;

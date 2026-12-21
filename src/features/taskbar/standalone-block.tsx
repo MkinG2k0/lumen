@@ -1,5 +1,6 @@
 import type { CSSProperties, Ref } from "react";
 
+import { StartMenuCalendarSidebar } from "@features/start-menu/calendar-sidebar";
 import { StartMenuMediaSidebar } from "@features/start-menu/media-sidebar";
 import { StartMenuPhoneSidebar } from "@features/start-menu/phone-sidebar";
 import { StartMenuWeatherSidebar } from "@features/start-menu/weather-sidebar";
@@ -166,6 +167,36 @@ export function StandaloneBlockView({
           showCover={block.settings.showCover !== false}
           showProgress={block.settings.showProgress !== false}
           showVolume={block.settings.showVolume !== false}
+        />
+      </div>
+    );
+  }
+
+  if (block.kind === "calendar") {
+    const customSm: StartMenuPrefs = {
+      ...startMenuPrefs,
+      height: height ?? startMenuPrefs.height,
+    };
+    return (
+      <div
+        ref={barRef}
+        style={{
+          ...sizeStyle,
+          pointerEvents: interactive ? "auto" : "none",
+          overflow: "hidden",
+        }}
+      >
+        <StartMenuCalendarSidebar
+          prefs={customSm}
+          dockPrefs={dockPrefs}
+          open={open}
+          width={width}
+          height={height}
+          showClock={block.settings.showClock !== false}
+          hour24={block.settings.hour24 !== false}
+          seconds={Boolean(block.settings.seconds)}
+          showTodayButton={block.settings.showTodayButton !== false}
+          compact={Boolean(block.settings.compact)}
         />
       </div>
     );

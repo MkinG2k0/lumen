@@ -117,6 +117,7 @@ pub struct DockLive {
     pub(crate) prayer_enabled: bool,
     pub(crate) weather_enabled: bool,
     pub(crate) ups_enabled: bool,
+    pub(crate) fullscreen: bool,
 }
 
 pub(crate) static ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -356,6 +357,7 @@ pub fn sync(app: &AppHandle, prefs: &WindowPrefs) {
         prayer_enabled: prefs.features.on("prayer"),
         weather_enabled: prefs.features.on("weather"),
         ups_enabled: prefs.features.on("ups"),
+        fullscreen: win32::foreground_covers(),
     };
     let _ = app.emit("dock-prefs", &live);
     for label in [APPS_LABEL, TOOLS_LABEL, SENSORS_LABEL, FLYOUT_LABEL, START_LABEL] {

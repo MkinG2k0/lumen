@@ -65,7 +65,7 @@ type Props = {
   onAppContextMenu?: (app: DockApp, anchorX: number, anchorY: number) => void;
   onAppReorder?: (nextKeys: string[]) => void;
   onAppDragStart?: (key: string) => void;
-  onAppDragEnd?: (key: string) => void;
+  onAppDragEnd?: (key: string, offset?: { x: number; y: number }) => void;
   onStart?: () => void;
   onSearch?: () => void;
   onTray?: (id: string) => void;
@@ -252,7 +252,7 @@ export function DockBar({
                     transition={APP_REORDER_SPRING}
                     whileDrag={{ scale: 1.04, zIndex: 20, cursor: "grabbing" }}
                     onDragStart={() => onAppDragStart?.(key)}
-                    onDragEnd={() => onAppDragEnd?.(key)}
+                    onDragEnd={(_, info) => onAppDragEnd?.(key, info.offset)}
                     className={`dock-app select-none${running ? " is-running" : ""}${grouped ? " is-grouped" : ""}${app.active ? " is-active" : ""}`}
                     style={isDragged ? { zIndex: 20 } : undefined}
                     title={
@@ -600,6 +600,8 @@ export function DockBar({
             <b className="text-[11px]">Телефон</b>
           </button>,
         );
+      case "calendar":
+        return null;
       default:
         return null;
     }
@@ -679,7 +681,7 @@ export function DockBar({
                       transition={APP_REORDER_SPRING}
                       whileDrag={{ scale: 1.04, zIndex: 20, cursor: "grabbing" }}
                       onDragStart={() => onAppDragStart?.(key)}
-                      onDragEnd={() => onAppDragEnd?.(key)}
+                      onDragEnd={(_, info) => onAppDragEnd?.(key, info.offset)}
                       className={`dock-app select-none${running ? " is-running" : ""}${grouped ? " is-grouped" : ""}${app.active ? " is-active" : ""}`}
                       style={isDragged ? { zIndex: 20 } : undefined}
                       title={

@@ -221,6 +221,35 @@ struct CachedAvatar {
 
 static AVATAR_CACHE: OnceLock<Mutex<Option<CachedAvatar>>> = OnceLock::new();
 
+pub(crate) fn cache_stats() -> (usize, usize) {
+    let mut entries = 0usize;
+    let mut bytes = 0usize;
+    if let Ok(guard) = store().lock() {
+        entries += guard.apps.len() + guard.recent.len();
+        for app in &guard.apps {
+            bytes += app.public.id.len()
+                + app.public.name.len()
+                + app.public.icon.len()
+                + app.public.category.len();
+        }
+        for rec in &guard.recent {
+            bytes += rec.public.id.len()
+                + rec.public.name.len()
+                + rec.public.detail.len()
+                + rec.public.icon.len();
+        }
+    }
+    if let Some(cache) = AVATAR_CACHE.get() {
+        if let Ok(guard) = cache.lock() {
+            if let Some(av) = guard.as_ref() {
+                entries += 1;
+                bytes += av.data_url.len();
+            }
+        }
+    }
+    (entries, bytes)
+}
+
 fn to_wide_z(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }

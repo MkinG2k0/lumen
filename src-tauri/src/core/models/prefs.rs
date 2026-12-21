@@ -633,6 +633,8 @@ pub struct StartMenuPrefs {
     pub show_phone: bool,
     #[serde(default)]
     pub show_media: bool,
+    #[serde(default)]
+    pub show_calendar: bool,
     #[serde(default = "default_start_theme")]
     pub theme: String,
     #[serde(default)]
@@ -665,6 +667,7 @@ impl Default for StartMenuPrefs {
             sync_dock_theme: false,
             show_phone: false,
             show_media: false,
+            show_calendar: false,
             theme: default_start_theme(),
             custom_theme: None,
         }

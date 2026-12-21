@@ -640,6 +640,11 @@ export function StartMenuCustomizeView({
           on={prefs.showSearch}
           onToggle={() => set({ showSearch: !prefs.showSearch })}
         />
+        <Flag
+          label="Виджет календаря"
+          on={prefs.showCalendar}
+          onToggle={() => set({ showCalendar: !prefs.showCalendar })}
+        />
         {live ? (
           <div className="mt-1.5 flex flex-wrap items-center gap-2 border-t border-line px-2.5 pt-2.5 pb-1">
             <button

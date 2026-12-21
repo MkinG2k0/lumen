@@ -26,18 +26,18 @@ use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_S
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, DrawIconEx,
     GetClassLongPtrW, GetClientRect, GetCursorPos, GetMessageW, GetWindowThreadProcessId,
-    IsIconic, IsWindow, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SendMessageTimeoutW, SetCursor, SetTimer, SetWindowPos, ShowWindow, ShowWindowAsync,
-    TranslateMessage, CS_HREDRAW, CS_VREDRAW, DI_NORMAL, GCLP_HICON, GCLP_HICONSM, HCURSOR,
-    HICON, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MSG, SMTO_ABORTIFHUNG, SMTO_BLOCK,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, WM_CLOSE, WM_DESTROY, WM_GETICON,
-    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    IsWindow, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SendMessageTimeoutW, SetCursor, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
+    CS_HREDRAW, CS_VREDRAW, DI_NORMAL, GCLP_HICON, GCLP_HICONSM, HCURSOR, HICON, HTCLIENT,
+    HWND_TOPMOST, IDC_ARROW, IDC_HAND, MSG, SMTO_ABORTIFHUNG, SMTO_BLOCK, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SW_HIDE, WM_CLOSE, WM_DESTROY, WM_GETICON, WM_LBUTTONUP, WM_MBUTTONUP,
+    WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::icons::{hosted_pid, is_frame_host};
 use super::layout::{edge_from, DockEdge};
-use super::win32::{focus_window, parse_hwnd, process_path};
+use super::win32::{parse_hwnd, process_path, restore_and_focus_window};
 use super::{placed_get, APPS_LABEL, SHOWN};
 use crate::core::models::{DockPrefs, DockThemeColors};
 use crate::core::state::{guard, AppState};
@@ -1396,13 +1396,9 @@ unsafe extern "system" fn preview_wnd_proc(
                 ClickHit::Focus(target_raw) => {
                     hide_internal();
                     if target_raw != 0 {
-                        let target = as_hwnd(target_raw);
-                        if IsWindow(Some(target)).as_bool() {
-                            if IsIconic(target).as_bool() {
-                                let _ = ShowWindowAsync(target, SW_RESTORE);
-                            }
-                            focus_window(target);
-                        }
+                        std::thread::spawn(move || {
+                            restore_and_focus_window(as_hwnd(target_raw));
+                        });
                     }
                 }
                 ClickHit::None => {}

@@ -221,9 +221,16 @@ fn build_telemetry(state: &HudState) -> HudTelemetrySnapshot {
     }
 }
 
+fn emit_hud_event<T: Serialize + Clone>(app: &AppHandle, event: &str, payload: T) {
+    let _ = app.emit_to("main", event, payload.clone());
+    if overlay::is_active_for_events(app) {
+        let _ = app.emit_to(HUD_WINDOW_LABEL, event, payload);
+    }
+}
+
 /// Read visibility when the UI task runs, not when it is queued. A quick
 /// off/on must not let an older queued hide override the currently saved state.
-fn queue_overlay_sync(app: &AppHandle) {
+pub(crate) fn queue_overlay_sync(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let Some(state) = handle.try_state::<HudState>() else {
@@ -233,6 +240,28 @@ fn queue_overlay_sync(app: &AppHandle) {
         let enabled = crate::core::catalog::enabled(&handle, "hud");
         overlay::sync_window(&handle, &cfg, enabled);
     });
+}
+
+pub(crate) fn hide_from_window_close(app: &AppHandle) {
+    let cfg = {
+        let Some(state) = app.try_state::<HudState>() else {
+            overlay::hide_immediate(app);
+            return;
+        };
+        let mut cfg = guard(&state.config);
+        cfg.visible = false;
+        cfg.edit_mode = false;
+        cfg.clone()
+    };
+    if let Some(app_state) = app.try_state::<AppState>() {
+        let root = app_state.root.clone();
+        let cfg_save = cfg.clone();
+        thread::spawn(move || {
+            let _ = config::save(&root, &cfg_save);
+        });
+    }
+    emit_hud_event(app, "hud-config", cfg);
+    overlay::hide_immediate(app);
 }
 
 pub fn spawn(app: AppHandle) {
@@ -274,7 +303,10 @@ pub fn spawn(app: AppHandle) {
             }
 
             let telemetry = build_telemetry(&state);
-            let _ = app.emit("hud-telemetry", telemetry);
+            let _ = app.emit_to("main", "hud-telemetry", telemetry.clone());
+            if guard(&state.config).visible && overlay::is_active_for_events(&app) {
+                let _ = app.emit_to(HUD_WINDOW_LABEL, "hud-telemetry", telemetry);
+            }
 
             thread::sleep(Duration::from_millis(250));
         }
@@ -312,22 +344,35 @@ fn stop_etw(state: &HudState) {
     }
 }
 
+fn stop_etw_async(state: &HudState) {
+    if let Some(flag) = guard(&state.etw_stop).take() {
+        flag.store(true, Ordering::Relaxed);
+    }
+    {
+        let mut lock = state.collector.lock().unwrap_or_else(|e| e.into_inner());
+        if lock.status == EtwStatus::Running {
+            lock.status = EtwStatus::Stopped;
+        }
+    }
+    thread::spawn(etw::stop_session);
+}
+
 pub fn shutdown(app: &AppHandle) {
     if let Some(state) = app.try_state::<HudState>() {
         state.shutdown_flag.store(true, Ordering::Relaxed);
         stop_etw(&state);
     }
-    overlay::hide_immediate(app);
+    overlay::destroy_immediate(app);
 }
 
 pub fn sync_feature(app: &AppHandle, enabled: bool) {
     if !enabled {
         if let Some(state) = app.try_state::<HudState>() {
-            stop_etw(&state);
+            stop_etw_async(&state);
         }
     } else if let Some(state) = app.try_state::<HudState>() {
         let cfg = guard(&state.config).clone();
-        let _ = app.emit("hud-config", cfg);
+        emit_hud_event(app, "hud-config", cfg);
     }
     queue_overlay_sync(app);
 }
@@ -349,7 +394,7 @@ pub fn toggle_overlay_hotkey(app: &AppHandle) {
         let _ = config::save(&app_state.root, &cloned);
         cloned
     };
-    let _ = app.emit("hud-config", cfg);
+    emit_hud_event(app, "hud-config", cfg);
     queue_overlay_sync(app);
 }
 
@@ -375,7 +420,7 @@ pub fn cycle_scene_hotkey(app: &AppHandle) {
         let _ = config::save(&app_state.root, &cloned);
         cloned
     };
-    let _ = app.emit("hud-config", cfg);
+    emit_hud_event(app, "hud-config", cfg);
 }
 
 pub fn reset_stats_hotkey(app: &AppHandle) {
@@ -386,7 +431,7 @@ pub fn reset_stats_hotkey(app: &AppHandle) {
         }
         drop(lock);
         let snap = build_telemetry(&state);
-        let _ = app.emit("hud-telemetry", snap);
+        emit_hud_event(app, "hud-telemetry", snap);
     }
 }
 
@@ -398,17 +443,23 @@ pub fn hud_config(app: AppHandle, state: State<'_, HudState>) -> Result<HudConfi
 }
 
 #[tauri::command]
-pub fn hud_save_config(
+pub async fn hud_save_config(
     app: AppHandle,
-    state: State<'_, HudState>,
     config: HudConfig,
 ) -> Result<HudConfig, String> {
-    let app_state = app.state::<AppState>();
-    crate::core::catalog::require(&app_state, "hud")?;
+    let root = {
+        let app_state = app.state::<AppState>();
+        crate::core::catalog::require(&app_state, "hud")?;
+        app_state.root.clone()
+    };
     let clean = config::sanitize(config);
-    config::save(&app_state.root, &clean)?;
-    *guard(&state.config) = clean.clone();
-    let _ = app.emit("hud-config", clean.clone());
+    let clean_save = clean.clone();
+    crate::shell::off_ui(move || config::save(&root, &clean_save)).await??;
+    {
+        let state = app.state::<HudState>();
+        *guard(&state.config) = clean.clone();
+    }
+    emit_hud_event(&app, "hud-config", clean.clone());
     queue_overlay_sync(&app);
     Ok(clean)
 }
@@ -424,47 +475,53 @@ pub fn hud_telemetry(
 }
 
 #[tauri::command]
-pub fn hud_set_visible(
+pub async fn hud_set_visible(
     app: AppHandle,
-    state: State<'_, HudState>,
     visible: bool,
 ) -> Result<HudConfig, String> {
-    let app_state = app.state::<AppState>();
-    crate::core::catalog::require(&app_state, "hud")?;
+    let root = {
+        let app_state = app.state::<AppState>();
+        crate::core::catalog::require(&app_state, "hud")?;
+        app_state.root.clone()
+    };
     let clean = {
+        let state = app.state::<HudState>();
         let mut cfg = guard(&state.config);
         cfg.visible = visible;
         if !visible {
             cfg.edit_mode = false;
         }
-        let cloned = cfg.clone();
-        config::save(&app_state.root, &cloned)?;
-        cloned
+        cfg.clone()
     };
-    let _ = app.emit("hud-config", clean.clone());
+    let clean_save = clean.clone();
+    crate::shell::off_ui(move || config::save(&root, &clean_save)).await??;
+    emit_hud_event(&app, "hud-config", clean.clone());
     queue_overlay_sync(&app);
     Ok(clean)
 }
 
 #[tauri::command]
-pub fn hud_set_edit_mode(
+pub async fn hud_set_edit_mode(
     app: AppHandle,
-    state: State<'_, HudState>,
     edit_mode: bool,
 ) -> Result<HudConfig, String> {
-    let app_state = app.state::<AppState>();
-    crate::core::catalog::require(&app_state, "hud")?;
+    let root = {
+        let app_state = app.state::<AppState>();
+        crate::core::catalog::require(&app_state, "hud")?;
+        app_state.root.clone()
+    };
     let clean = {
+        let state = app.state::<HudState>();
         let mut cfg = guard(&state.config);
         cfg.edit_mode = edit_mode;
         if edit_mode {
             cfg.visible = true;
         }
-        let cloned = cfg.clone();
-        config::save(&app_state.root, &cloned)?;
-        cloned
+        cfg.clone()
     };
-    let _ = app.emit("hud-config", clean.clone());
+    let clean_save = clean.clone();
+    crate::shell::off_ui(move || config::save(&root, &clean_save)).await??;
+    emit_hud_event(&app, "hud-config", clean.clone());
     queue_overlay_sync(&app);
     Ok(clean)
 }

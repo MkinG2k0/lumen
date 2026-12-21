@@ -32,6 +32,8 @@ pub(crate) const PHONE_SIDEBAR_W: f64 = 310.0;
 pub(crate) const PHONE_SIDEBAR_GAP: f64 = 12.0;
 pub(crate) const MEDIA_SIDEBAR_W: f64 = 310.0;
 pub(crate) const MEDIA_SIDEBAR_GAP: f64 = 12.0;
+pub(crate) const CALENDAR_SIDEBAR_W: f64 = 300.0;
+pub(crate) const CALENDAR_SIDEBAR_GAP: f64 = 12.0;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -361,11 +363,15 @@ fn position_window(app: &AppHandle, focusable: bool) -> bool {
     } else {
         0.0
     };
-    let extra_right = if sm_prefs.show_phone && phone_enabled {
+    let extra_right = (if sm_prefs.show_phone && phone_enabled {
         PHONE_SIDEBAR_GAP + PHONE_SIDEBAR_W
     } else {
         0.0
-    };
+    }) + (if sm_prefs.show_calendar {
+        CALENDAR_SIDEBAR_GAP + CALENDAR_SIDEBAR_W
+    } else {
+        0.0
+    });
     let total_w = sm_prefs.width as f64 + extra_left + extra_right;
 
     {
@@ -712,6 +718,7 @@ pub(crate) fn open_with_options(app: &AppHandle, focus_search: bool) -> bool {
                     prayer_enabled: prefs.features.on("prayer"),
                     weather_enabled: prefs.features.on("weather"),
                     ups_enabled: prefs.features.on("ups"),
+                    fullscreen: super::win32::foreground_covers(),
                 },
             );
         }
@@ -798,6 +805,7 @@ pub(crate) fn sync_prefs(app: &AppHandle, prefs: &WindowPrefs) {
                 prayer_enabled: prefs.features.on("prayer"),
                 weather_enabled: prefs.features.on("weather"),
                 ups_enabled: prefs.features.on("ups"),
+                fullscreen: super::win32::foreground_covers(),
             },
         );
     }
@@ -836,7 +844,58 @@ pub async fn set_start_menu(
         let state = handle.state::<AppState>();
         let snapshot = {
             let mut prefs = guard(&state.prefs);
-            prefs.start_menu = value.clamped();
+            let prev_show_calendar = prefs.start_menu.show_calendar;
+            let next_sm = value.clamped();
+            if next_sm.show_calendar != prev_show_calendar {
+                if let Some(layout_val) = prefs.shell_layout.as_mut() {
+                    if let Some(blocks) = layout_val
+                        .get_mut("blocks")
+                        .and_then(|v| v.as_array_mut())
+                    {
+                        let mut found = false;
+                        for block in blocks.iter_mut() {
+                            if block.get("kind").and_then(|k| k.as_str()) == Some("calendar") {
+                                if let Some(obj) = block.as_object_mut() {
+                                    obj.insert(
+                                        "enabled".into(),
+                                        serde_json::Value::Bool(next_sm.show_calendar),
+                                    );
+                                    found = true;
+                                }
+                            }
+                        }
+                        if !found && next_sm.show_calendar {
+                            blocks.push(serde_json::json!({
+                                "id": "calendar",
+                                "kind": "calendar",
+                                "enabled": true,
+                                "whenVisible": "start-menu",
+                                "placement": {
+                                    "mode": "standalone",
+                                    "anchor": {
+                                        "target": "start-menu",
+                                        "side": "right",
+                                        "align": "start",
+                                        "gap": 12,
+                                        "offset": 0
+                                    },
+                                    "width": 300,
+                                    "height": 320,
+                                    "autoSize": false
+                                },
+                                "settings": {
+                                    "showClock": true,
+                                    "hour24": true,
+                                    "seconds": false,
+                                    "showTodayButton": true,
+                                    "compact": false
+                                }
+                            }));
+                        }
+                    }
+                }
+            }
+            prefs.start_menu = next_sm;
             prefs.clone()
         };
         window::write_prefs(&state.root, &snapshot)?;

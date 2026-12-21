@@ -64,7 +64,7 @@ enum VolumeAction {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct VolumeOsdPayload {
+pub struct VolumeOsdPayload {
     id: u64,
     volume: u8,
     muted: bool,
@@ -78,15 +78,88 @@ struct VolumeOsdPayload {
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static HOOK_TID: AtomicU32 = AtomicU32::new(0);
 static OSD_GEN: AtomicU64 = AtomicU64::new(0);
+static OSD_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
 static OSD_HOVERED: AtomicBool = AtomicBool::new(false);
 static MAIN_SUBCLASSED: AtomicBool = AtomicBool::new(false);
 static LIFECYCLE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static ACTION_TX: OnceLock<Mutex<Option<Sender<VolumeAction>>>> = OnceLock::new();
 static HOOK_DONE: OnceLock<Mutex<Option<Receiver<()>>>> = OnceLock::new();
 static LAST_LAYOUT: OnceLock<Mutex<Option<(String, String)>>> = OnceLock::new();
+static LAST_PAYLOAD: OnceLock<Mutex<Option<VolumeOsdPayload>>> = OnceLock::new();
 
 fn last_layout() -> &'static Mutex<Option<(String, String)>> {
     LAST_LAYOUT.get_or_init(|| Mutex::new(None))
+}
+
+fn last_payload() -> &'static Mutex<Option<VolumeOsdPayload>> {
+    LAST_PAYLOAD.get_or_init(|| Mutex::new(None))
+}
+
+fn ensure_volume_osd_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    if let Some(existing) = app.get_webview_window(VOLUME_OSD_WINDOW_LABEL) {
+        return Some(existing);
+    }
+    let built = tauri::WebviewWindowBuilder::new(
+        app,
+        VOLUME_OSD_WINDOW_LABEL,
+        tauri::WebviewUrl::App("index.html?volume-osd=1".into()),
+    )
+    .title("Громкость")
+    .inner_size(256.0, 56.0)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focusable(false)
+    .visible(false)
+    .shadow(false)
+    .disable_drag_drop_handler()
+    .build()
+    .ok()?;
+    let _ = built.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+    let handle = app.clone();
+    built.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            hide_immediate(&handle);
+        }
+    });
+    Some(built)
+}
+
+fn schedule_idle_destroy(app: &AppHandle, delay_ms: u64) {
+    let gen = OSD_IDLE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(delay_ms));
+        if OSD_IDLE_GEN.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        let target = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            if OSD_IDLE_GEN.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            destroy_if_idle(&target);
+        });
+    });
+}
+
+pub fn destroy_if_idle(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(VOLUME_OSD_WINDOW_LABEL) {
+        if !win.is_visible().unwrap_or(false) {
+            let _ = win.destroy();
+        }
+    }
+}
+
+#[tauri::command]
+pub fn volume_osd_snapshot() -> Option<VolumeOsdPayload> {
+    last_payload()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone()
 }
 
 fn osd_appearance(app: &AppHandle) -> (String, String) {
@@ -191,6 +264,7 @@ pub fn set_enabled(app: &AppHandle, enabled: bool) {
     } else {
         stop_hook_and_worker();
         hide_immediate(app);
+        schedule_idle_destroy(app, 80);
     }
 }
 
@@ -412,7 +486,8 @@ fn present_kind(app: &AppHandle, volume: u8, muted: bool, kind: &str, label: &st
     let kind = kind.to_string();
     let label = label.to_string();
     let _ = app.run_on_main_thread(move || {
-        let Some(window) = handle.get_webview_window(VOLUME_OSD_WINDOW_LABEL) else {
+        OSD_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
+        let Some(window) = ensure_volume_osd_window(&handle) else {
             return;
         };
         let already_visible = window.is_visible().unwrap_or(false);
@@ -436,6 +511,9 @@ fn present_kind(app: &AppHandle, volume: u8, muted: bool, kind: &str, label: &st
             style,
             side,
         };
+        *last_payload()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = Some(payload.clone());
         let _ = handle.emit_to(VOLUME_OSD_WINDOW_LABEL, VOLUME_OSD_EVENT, &payload);
         if !already_visible || layout_changed {
             OSD_HOVERED.store(false, Ordering::SeqCst);
@@ -499,6 +577,7 @@ fn schedule_hide(handle: AppHandle, gen: u64) {
         let _ = handle.run_on_main_thread(move || {
             if OSD_GEN.load(Ordering::SeqCst) == gen && !OSD_HOVERED.load(Ordering::SeqCst) {
                 hide_popup_window(&target, VOLUME_OSD_WINDOW_LABEL);
+                schedule_idle_destroy(&target, 25_000);
             }
         });
     });

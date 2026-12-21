@@ -451,4 +451,45 @@ describe("shell-layout", () => {
     expect(inlineBlocksFor(disabledLayout, "tools").some((b) => b.kind === "weather")).toBe(false);
     expect(syncLegacyFromShellLayout(disabledLayout, dock, sm).weatherShowInToolbar).toBe(false);
   });
+
+  it("registers calendar block in catalog, appends to legacy layouts, and syncs showCalendar", () => {
+    const dock = defaultDock();
+    const sm = { ...defaultStartMenu(), showCalendar: true };
+    const layout = buildLegacyShellLayout(dock, sm);
+    const calendar = layout.blocks.find((b) => b.kind === "calendar");
+    expect(calendar).toBeDefined();
+    expect(calendar?.enabled).toBe(true);
+    expect(calendar?.whenVisible).toBe("start-menu");
+    expect(calendar?.placement.mode).toBe("standalone");
+    expect(SHELL_BLOCK_CATALOG.calendar.allowInline).toBe(false);
+    expect(SHELL_BLOCK_CATALOG.calendar.allowStandalone).toBe(true);
+    expect(SHELL_BLOCK_CATALOG.calendar.allowStartMenuVisibility).toBe(true);
+
+    // Existing saved layout without calendar gets it appended disabled.
+    const withoutCalendar = {
+      ...layout,
+      blocks: layout.blocks.filter((b) => b.kind !== "calendar"),
+    };
+    const clamped = clampShellLayout(withoutCalendar, dock, sm);
+    const appended = clamped.blocks.find((b) => b.kind === "calendar");
+    expect(appended).toBeDefined();
+    expect(appended?.enabled).toBe(false);
+
+    // Syncs back to startMenu.showCalendar.
+    expect(syncLegacyFromShellLayout(layout, dock, defaultStartMenu()).startMenu.showCalendar).toBe(true);
+    expect(syncLegacyFromShellLayout(clamped, dock, sm).startMenu.showCalendar).toBe(false);
+
+    // Standalone rect resolves anchored to start-menu.
+    const rects = resolveShellLayout({
+      screenW: 1920,
+      screenH: 1080,
+      dock,
+      startMenu: sm,
+      layout,
+    });
+    expect(rects.calendar).toBeDefined();
+    expect(rects.calendar.w).toBe(300);
+    expect(rects.calendar.h).toBe(320);
+    expect(rects.calendar.x).toBeGreaterThanOrEqual(rects["start-menu"].x + rects["start-menu"].w);
+  });
 });

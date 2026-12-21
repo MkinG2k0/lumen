@@ -956,6 +956,40 @@ function BlockSettingsBody({
         </Section>
       ) : null}
 
+      {block.kind === "calendar" ? (
+        <Section title="Отображение календаря">
+          <CheckRow
+            label="Показывать часы в шапке"
+            checked={block.settings.showClock !== false}
+            onChange={(showClock) => setSettings({ showClock })}
+          />
+          {block.settings.showClock !== false ? (
+            <>
+              <CheckRow
+                label="24-часовой формат"
+                checked={block.settings.hour24 !== false}
+                onChange={(hour24) => setSettings({ hour24 })}
+              />
+              <CheckRow
+                label="Показывать секунды"
+                checked={Boolean(block.settings.seconds)}
+                onChange={(seconds) => setSettings({ seconds })}
+              />
+            </>
+          ) : null}
+          <CheckRow
+            label="Кнопка «Сегодня»"
+            checked={block.settings.showTodayButton !== false}
+            onChange={(showTodayButton) => setSettings({ showTodayButton })}
+          />
+          <CheckRow
+            label="Компактный режим"
+            checked={Boolean(block.settings.compact)}
+            onChange={(compact) => setSettings({ compact })}
+          />
+        </Section>
+      ) : null}
+
       {block.kind === "quick" ? (
         <Section title="Индикаторы сети и звука">
           <CheckRow

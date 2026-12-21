@@ -1,12 +1,16 @@
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::thread;
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use tauri::{
-    window::Color, AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
+    window::Color, AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
     SW_SHOWNOACTIVATE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
@@ -14,6 +18,42 @@ use super::config::HudConfig;
 
 pub const HUD_WINDOW_LABEL: &str = "hud";
 const HUD_WINDOW_VISIBILITY_EVENT: &str = "hud-window-visibility";
+const DESTROY_DELAY_MS: u64 = 80;
+
+const STATE_IDLE: u8 = 0;
+const STATE_PENDING: u8 = 1;
+const STATE_DESTROYING: u8 = 2;
+
+static DESTROY_STATE: AtomicU8 = AtomicU8::new(STATE_IDLE);
+static DESTROY_GEN: AtomicU64 = AtomicU64::new(0);
+static REOPEN_AFTER_DESTROY: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SyncAction {
+    Noop,
+    ShowOrReuse,
+    WaitForDestroyThenReopen,
+    HideAndScheduleDestroy,
+}
+
+fn decide_sync_action(state: u8, want_visible: bool, window_exists: bool) -> SyncAction {
+    if want_visible {
+        if state == STATE_DESTROYING && window_exists {
+            SyncAction::WaitForDestroyThenReopen
+        } else {
+            SyncAction::ShowOrReuse
+        }
+    } else if !window_exists || state == STATE_DESTROYING {
+        SyncAction::Noop
+    } else {
+        SyncAction::HideAndScheduleDestroy
+    }
+}
+
+pub fn is_active_for_events(app: &AppHandle) -> bool {
+    DESTROY_STATE.load(Ordering::SeqCst) == STATE_IDLE
+        && app.get_webview_window(HUD_WINDOW_LABEL).is_some()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,24 +208,70 @@ fn ensure_hud_window(app: &AppHandle) -> Option<WebviewWindow> {
     .ok()?;
     let _ = built.set_background_color(Some(Color(0, 0, 0, 0)));
     let handle = app.clone();
-    built.on_window_event(move |event| {
-        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+    built.on_window_event(move |event| match event {
+        tauri::WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
-            hide_immediate(&handle);
+            super::hide_from_window_close(&handle);
         }
+        tauri::WindowEvent::Destroyed => {
+            DESTROY_STATE.store(STATE_IDLE, Ordering::SeqCst);
+            crate::core::debug::note("info", "hud overlay destroyed");
+            if REOPEN_AFTER_DESTROY.swap(false, Ordering::SeqCst) {
+                super::queue_overlay_sync(&handle);
+            }
+        }
+        _ => {}
     });
     Some(built)
 }
 
+fn hide_window_visually(window: &WebviewWindow) {
+    let _ = window.set_always_on_top(false);
+    let _ = window.set_ignore_cursor_events(true);
+    if let Ok(foreign) = window.hwnd() {
+        unsafe {
+            let _ = ShowWindow(HWND(foreign.0), SW_HIDE);
+        }
+    }
+    let _ = window.hide();
+}
+
 /// Синхронизирует видимость, размер на весь выбранный монитор и режим click-through окна `"hud"`.
 pub fn sync_window(app: &AppHandle, cfg: &HudConfig, feature_enabled: bool) {
-    if !feature_enabled || !cfg.visible {
-        hide_immediate(app);
-        return;
+    let want_visible = feature_enabled && cfg.visible;
+    let window_exists = app.get_webview_window(HUD_WINDOW_LABEL).is_some();
+    let state = DESTROY_STATE.load(Ordering::SeqCst);
+
+    match decide_sync_action(state, want_visible, window_exists) {
+        SyncAction::HideAndScheduleDestroy => {
+            hide_immediate(app);
+            return;
+        }
+        SyncAction::Noop => {
+            if !want_visible {
+                REOPEN_AFTER_DESTROY.store(false, Ordering::SeqCst);
+                if !window_exists {
+                    DESTROY_STATE.store(STATE_IDLE, Ordering::SeqCst);
+                }
+            }
+            return;
+        }
+        SyncAction::WaitForDestroyThenReopen => {
+            DESTROY_GEN.fetch_add(1, Ordering::SeqCst);
+            REOPEN_AFTER_DESTROY.store(true, Ordering::SeqCst);
+            return;
+        }
+        SyncAction::ShowOrReuse => {
+            DESTROY_GEN.fetch_add(1, Ordering::SeqCst);
+            REOPEN_AFTER_DESTROY.store(false, Ordering::SeqCst);
+            DESTROY_STATE.store(STATE_IDLE, Ordering::SeqCst);
+        }
     }
+
     let Some(window) = ensure_hud_window(app) else {
         return;
     };
+    let was_visible = window.is_visible().unwrap_or(false);
 
     if let Some(mon) = pick_monitor(&window, &cfg.monitor) {
         let pos = mon.position();
@@ -201,7 +287,7 @@ pub fn sync_window(app: &AppHandle, cfg: &HudConfig, feature_enabled: bool) {
                     pos.y,
                     size.width as i32,
                     size.height as i32,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    SWP_NOACTIVATE,
                 );
             }
         }
@@ -225,12 +311,116 @@ pub fn sync_window(app: &AppHandle, cfg: &HudConfig, feature_enabled: bool) {
     } else {
         let _ = window.show();
     }
+    if !was_visible {
+        crate::core::debug::note("info", format!("hud overlay show edit={}", cfg.edit_mode));
+    }
     let _ = app.emit_to(HUD_WINDOW_LABEL, HUD_WINDOW_VISIBILITY_EVENT, true);
 }
 
+/// Мгновенно скрывает окно и безопасно уничтожает WebView2 после короткой паузы,
+/// чтобы React успел отмонтировать таймеры/подписки вне IPC-коллбэка.
 pub fn hide_immediate(app: &AppHandle) {
-    // Keep the WebView2 alive across visibility changes. Destroying it from
-    // the UI thread during a hide can stall the entire Windows message loop.
-    crate::shell::window::hide_popup_window(app, HUD_WINDOW_LABEL);
+    REOPEN_AFTER_DESTROY.store(false, Ordering::SeqCst);
+    let Some(window) = app.get_webview_window(HUD_WINDOW_LABEL) else {
+        DESTROY_STATE.store(STATE_IDLE, Ordering::SeqCst);
+        return;
+    };
+    let state = DESTROY_STATE.load(Ordering::SeqCst);
+    if state == STATE_DESTROYING {
+        return;
+    }
+
+    if window.is_visible().unwrap_or(false) {
+        crate::core::debug::note("info", "hud overlay hide -> scheduled destroy");
+    }
+    hide_window_visually(&window);
     let _ = app.emit_to(HUD_WINDOW_LABEL, HUD_WINDOW_VISIBILITY_EVENT, false);
+
+    if state == STATE_PENDING {
+        return;
+    }
+    DESTROY_STATE.store(STATE_PENDING, Ordering::SeqCst);
+    let gen = DESTROY_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+
+    let app_for_timer = app.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(DESTROY_DELAY_MS));
+        if DESTROY_GEN.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        let handle = app_for_timer.clone();
+        let _ = app_for_timer.run_on_main_thread(move || {
+            if DESTROY_GEN.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            let still_hidden = handle
+                .try_state::<super::HudState>()
+                .is_none_or(|state| {
+                    !crate::core::catalog::enabled(&handle, "hud")
+                        || !crate::core::state::guard(&state.config).visible
+                });
+            if !still_hidden {
+                DESTROY_STATE.store(STATE_IDLE, Ordering::SeqCst);
+                return;
+            }
+            let Some(window) = handle.get_webview_window(HUD_WINDOW_LABEL) else {
+                DESTROY_STATE.store(STATE_IDLE, Ordering::SeqCst);
+                return;
+            };
+            DESTROY_STATE.store(STATE_DESTROYING, Ordering::SeqCst);
+            crate::core::debug::note("info", "hud overlay destroy");
+            if window.destroy().is_err() {
+                DESTROY_STATE.store(STATE_IDLE, Ordering::SeqCst);
+            }
+        });
+    });
+}
+
+/// Немедленно скрывает и уничтожает окно оверлея (используется при выходе из приложения).
+pub fn destroy_immediate(app: &AppHandle) {
+    DESTROY_GEN.fetch_add(1, Ordering::SeqCst);
+    REOPEN_AFTER_DESTROY.store(false, Ordering::SeqCst);
+    let Some(window) = app.get_webview_window(HUD_WINDOW_LABEL) else {
+        DESTROY_STATE.store(STATE_IDLE, Ordering::SeqCst);
+        return;
+    };
+    hide_window_visually(&window);
+    DESTROY_STATE.store(STATE_DESTROYING, Ordering::SeqCst);
+    crate::core::debug::note("info", "hud overlay destroy (shutdown)");
+    if window.destroy().is_err() {
+        DESTROY_STATE.store(STATE_IDLE, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decide_sync_action, SyncAction, STATE_DESTROYING, STATE_IDLE, STATE_PENDING};
+
+    #[test]
+    fn lifecycle_transitions_handle_hide_cancel_and_reopen() {
+        assert_eq!(
+            decide_sync_action(STATE_IDLE, false, true),
+            SyncAction::HideAndScheduleDestroy
+        );
+        assert_eq!(
+            decide_sync_action(STATE_IDLE, false, false),
+            SyncAction::Noop
+        );
+        assert_eq!(
+            decide_sync_action(STATE_PENDING, true, true),
+            SyncAction::ShowOrReuse
+        );
+        assert_eq!(
+            decide_sync_action(STATE_DESTROYING, true, true),
+            SyncAction::WaitForDestroyThenReopen
+        );
+        assert_eq!(
+            decide_sync_action(STATE_DESTROYING, true, false),
+            SyncAction::ShowOrReuse
+        );
+        assert_eq!(
+            decide_sync_action(STATE_DESTROYING, false, true),
+            SyncAction::Noop
+        );
+    }
 }

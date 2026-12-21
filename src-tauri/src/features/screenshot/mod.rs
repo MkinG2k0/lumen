@@ -75,6 +75,87 @@ pub struct ScreenshotState {
     pub thumbs: Mutex<HashMap<String, String>>,
 }
 
+static SHOT_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn cache_stats(ss: &ScreenshotState) -> (usize, usize) {
+    let mut entries = 0usize;
+    let mut bytes = backdrop::frame_bytes();
+    if let Some(sess) = guard(&ss.session).as_ref() {
+        entries += 1;
+        bytes += sess.bgra.len();
+    }
+    let cache = guard(&ss.thumbs);
+    entries += cache.len();
+    bytes += cache.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>();
+    (entries, bytes)
+}
+
+pub(crate) fn clear_thumb_cache(ss: &ScreenshotState) {
+    let mut cache = guard(&ss.thumbs);
+    cache.clear();
+    cache.shrink_to_fit();
+}
+
+fn ensure_overlay_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    if let Some(existing) = app.get_webview_window("screenshot") {
+        return Some(existing);
+    }
+    let built = tauri::WebviewWindowBuilder::new(
+        app,
+        "screenshot",
+        tauri::WebviewUrl::App("index.html?screenshot=1".into()),
+    )
+    .title("Скриншот")
+    .inner_size(800.0, 600.0)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .visible(false)
+    .shadow(false)
+    .disable_drag_drop_handler()
+    .build()
+    .ok()?;
+    let handle = app.clone();
+    built.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            cancel_overlay(&handle);
+        }
+    });
+    Some(built)
+}
+
+fn schedule_idle_destroy(app: &AppHandle) {
+    let gen = SHOT_IDLE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let handle = app.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(20));
+        if SHOT_IDLE_GEN.load(Ordering::SeqCst) != gen || OVERLAY_BUSY.load(Ordering::SeqCst) {
+            return;
+        }
+        let target = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            if SHOT_IDLE_GEN.load(Ordering::SeqCst) != gen || OVERLAY_BUSY.load(Ordering::SeqCst) {
+                return;
+            }
+            destroy_if_idle(&target);
+        });
+    });
+}
+
+pub fn destroy_if_idle(app: &AppHandle) {
+    if OVERLAY_BUSY.load(Ordering::SeqCst) {
+        return;
+    }
+    if let Some(win) = app.get_webview_window("screenshot") {
+        if !win.is_visible().unwrap_or(false) {
+            let _ = win.destroy();
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenshotSessionMeta {
@@ -587,6 +668,7 @@ fn force_foreground_focus(hwnd: HWND) {
 fn hide_overlay_window(app: &AppHandle) {
     let mut shot_vis = false;
     if let Some(win) = app.get_webview_window("screenshot") {
+        let _ = win.emit("screenshot-clear", ());
         if let Ok(raw) = win.hwnd() {
             let hwnd = HWND(raw.0);
             unsafe {
@@ -606,6 +688,8 @@ fn hide_overlay_window(app: &AppHandle) {
         "info",
         format!("[perf:shot] hide_overlay shot_vis={shot_vis} bd_vis={bd_vis}"),
     );
+    schedule_idle_destroy(app);
+    crate::core::debug::trim_working_set();
 }
 
 fn finish_session(app: &AppHandle, reopen_only_if_flagged: bool) {
@@ -702,11 +786,12 @@ fn start_capture_worker(
         std::mem::forget(guard_busy.take());
 
         // Заранее подгоняем скрытое окно и нативный backdrop под размер экрана.
+        SHOT_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
         let prep_app = app.clone();
         let _ = app.run_on_main_thread(move || {
             let t_prep = Instant::now();
             backdrop::prepare_on_main(geom);
-            if let Some(win) = prep_app.get_webview_window("screenshot") {
+            if let Some(win) = ensure_overlay_window(&prep_app) {
                 prepare_overlay_window(&win, geom);
             }
             debug::note(

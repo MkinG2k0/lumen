@@ -177,6 +177,14 @@ pub fn show_on_main(geom: (i32, i32, u32, u32)) -> bool {
     true
 }
 
+pub fn frame_bytes() -> usize {
+    BACKDROP_FRAME
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().map(|f| f.bgra.len()))
+        .unwrap_or(0)
+}
+
 pub fn hide_on_main() {
     let raw = BACKDROP_HWND.load(Ordering::SeqCst);
     if raw != 0 {

@@ -38,7 +38,7 @@ struct ProcessorTimes {
 pub fn spawn(app: AppHandle) {
     thread::spawn(move || {
         let mut system = System::new();
-        let mut sensors = Sensors::open();
+        let mut sensors: Option<Sensors> = None;
         let mut networks = Networks::new_with_refreshed_list();
         let mut disks = Disks::new_with_refreshed_list();
         let mut cached_disks = collect_disks(&disks);
@@ -58,6 +58,7 @@ pub fn spawn(app: AppHandle) {
                 net_tick_at = Instant::now();
                 continue;
             }
+            let sensors = sensors.get_or_insert_with(Sensors::open);
             system.refresh_memory();
             system.refresh_cpu_frequency();
             networks.refresh(true);
