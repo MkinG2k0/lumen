@@ -221,10 +221,24 @@ fn build_telemetry(state: &HudState) -> HudTelemetrySnapshot {
     }
 }
 
+/// Read visibility when the UI task runs, not when it is queued. A quick
+/// off/on must not let an older queued hide override the currently saved state.
+fn queue_overlay_sync(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(state) = handle.try_state::<HudState>() else {
+            return;
+        };
+        let cfg = guard(&state.config).clone();
+        let enabled = crate::core::catalog::enabled(&handle, "hud");
+        overlay::sync_window(&handle, &cfg, enabled);
+    });
+}
+
 pub fn spawn(app: AppHandle) {
+    queue_overlay_sync(&app);
     thread::spawn(move || {
         let mut etw_running = false;
-        let mut last_sync_visible = false;
 
         loop {
             let Some(state) = app.try_state::<HudState>() else {
@@ -243,11 +257,6 @@ pub fn spawn(app: AppHandle) {
                     stop_etw(&state);
                     etw_running = false;
                 }
-                if last_sync_visible {
-                    let handle = app.clone();
-                    let _ = app.run_on_main_thread(move || overlay::hide_immediate(&handle));
-                    last_sync_visible = false;
-                }
                 thread::sleep(Duration::from_millis(800));
                 continue;
             }
@@ -262,17 +271,6 @@ pub fn spawn(app: AppHandle) {
                     start_etw(&state);
                     etw_running = true;
                 }
-            }
-
-            // Первичная синхронизация окна оверлея после старта
-            let cfg_snap = guard(&state.config).clone();
-            if cfg_snap.visible != last_sync_visible {
-                let handle = app.clone();
-                let cfg_for_ui = cfg_snap.clone();
-                let _ = app.run_on_main_thread(move || {
-                    overlay::sync_window(&handle, &cfg_for_ui, true);
-                });
-                last_sync_visible = cfg_snap.visible;
             }
 
             let telemetry = build_telemetry(&state);
@@ -327,14 +325,11 @@ pub fn sync_feature(app: &AppHandle, enabled: bool) {
         if let Some(state) = app.try_state::<HudState>() {
             stop_etw(&state);
         }
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || overlay::hide_immediate(&handle));
     } else if let Some(state) = app.try_state::<HudState>() {
         let cfg = guard(&state.config).clone();
-        let _ = app.emit("hud-config", cfg.clone());
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || overlay::sync_window(&handle, &cfg, true));
+        let _ = app.emit("hud-config", cfg);
     }
+    queue_overlay_sync(app);
 }
 
 pub fn toggle_overlay_hotkey(app: &AppHandle) {
@@ -354,9 +349,8 @@ pub fn toggle_overlay_hotkey(app: &AppHandle) {
         let _ = config::save(&app_state.root, &cloned);
         cloned
     };
-    let _ = app.emit("hud-config", cfg.clone());
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || overlay::sync_window(&handle, &cfg, true));
+    let _ = app.emit("hud-config", cfg);
+    queue_overlay_sync(app);
 }
 
 pub fn cycle_scene_hotkey(app: &AppHandle) {
@@ -415,9 +409,7 @@ pub fn hud_save_config(
     config::save(&app_state.root, &clean)?;
     *guard(&state.config) = clean.clone();
     let _ = app.emit("hud-config", clean.clone());
-    let handle = app.clone();
-    let cfg_ui = clean.clone();
-    let _ = app.run_on_main_thread(move || overlay::sync_window(&handle, &cfg_ui, true));
+    queue_overlay_sync(&app);
     Ok(clean)
 }
 
@@ -450,9 +442,7 @@ pub fn hud_set_visible(
         cloned
     };
     let _ = app.emit("hud-config", clean.clone());
-    let handle = app.clone();
-    let cfg_ui = clean.clone();
-    let _ = app.run_on_main_thread(move || overlay::sync_window(&handle, &cfg_ui, true));
+    queue_overlay_sync(&app);
     Ok(clean)
 }
 
@@ -475,9 +465,7 @@ pub fn hud_set_edit_mode(
         cloned
     };
     let _ = app.emit("hud-config", clean.clone());
-    let handle = app.clone();
-    let cfg_ui = clean.clone();
-    let _ = app.run_on_main_thread(move || overlay::sync_window(&handle, &cfg_ui, true));
+    queue_overlay_sync(&app);
     Ok(clean)
 }
 

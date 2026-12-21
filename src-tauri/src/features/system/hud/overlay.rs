@@ -1,18 +1,19 @@
 use serde::{Deserialize, Serialize};
 use tauri::{
-    window::Color, AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
+    window::Color, AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     SW_SHOWNOACTIVATE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 use super::config::HudConfig;
 
 pub const HUD_WINDOW_LABEL: &str = "hud";
+const HUD_WINDOW_VISIBILITY_EVENT: &str = "hud-window-visibility";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -224,16 +225,12 @@ pub fn sync_window(app: &AppHandle, cfg: &HudConfig, feature_enabled: bool) {
     } else {
         let _ = window.show();
     }
+    let _ = app.emit_to(HUD_WINDOW_LABEL, HUD_WINDOW_VISIBILITY_EVENT, true);
 }
 
 pub fn hide_immediate(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window(HUD_WINDOW_LABEL) {
-        if let Ok(foreign) = window.hwnd() {
-            unsafe {
-                let _ = ShowWindow(HWND(foreign.0), SW_HIDE);
-            }
-        }
-        let _ = window.hide();
-        let _ = window.destroy();
-    }
+    // Keep the WebView2 alive across visibility changes. Destroying it from
+    // the UI thread during a hide can stall the entire Windows message loop.
+    crate::shell::window::hide_popup_window(app, HUD_WINDOW_LABEL);
+    let _ = app.emit_to(HUD_WINDOW_LABEL, HUD_WINDOW_VISIBILITY_EVENT, false);
 }

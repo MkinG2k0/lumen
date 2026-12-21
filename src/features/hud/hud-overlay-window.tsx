@@ -1,11 +1,40 @@
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useHwMon } from "@features/sensors/use-hwmon";
+import { desktop } from "@shared/api";
 import { activeSceneOf, moveWidgetInScene, snapCoord } from "./model";
 import { useHud } from "./use-hud";
 import { HudWidgetView } from "./hud-widget-view";
 
 export function HudOverlayWindow() {
+  const [active, setActive] = useState(() => !desktop());
+
+  useEffect(() => {
+    if (!desktop()) return;
+    const hud = getCurrentWebviewWindow();
+    let mounted = true;
+    let receivedVisibility = false;
+    const subscription = hud.listen<boolean>("hud-window-visibility", ({ payload }) => {
+      receivedVisibility = true;
+      if (mounted) setActive(payload);
+    });
+    void subscription.then(async () => {
+      const visible = await hud.isVisible();
+      if (mounted && !receivedVisibility) setActive(visible);
+    }).catch(() => undefined);
+    return () => {
+      mounted = false;
+      void subscription.then((unlisten) => unlisten()).catch(() => undefined);
+    };
+  }, []);
+
+  // Keep the native window warm, but stop widget timers, telemetry and sensor
+  // subscriptions while it is hidden. Reopening pulls fresh snapshots.
+  return active ? <ActiveHud /> : null;
+}
+
+function ActiveHud() {
   const { config, telemetry, saveConfig, setEditMode } = useHud();
   const { snapshot: hwmon, getHistory } = useHwMon();
   const [, setTick] = useState(0);
