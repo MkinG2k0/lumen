@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
@@ -557,29 +557,33 @@ pub(crate) fn place_new_window_in_zone(app: &AppHandle, hwnd: HWND) -> Result<()
 }
 
 #[tauri::command]
-pub fn set_zones(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    value: ZonesPrefs,
-) -> Result<WindowPrefs, String> {
+pub async fn set_zones(app: AppHandle, value: ZonesPrefs) -> Result<WindowPrefs, String> {
     let clamped = value.clamped();
-    let (was_active, now_active, was_seamless, now_seamless, snapshot) = {
-        let mut prefs = guard(&state.prefs);
-        let was = is_active(&prefs);
-        let was_s = was && prefs.zones.seamless;
-        prefs.zones = clamped;
-        let now = is_active(&prefs);
-        let now_s = now && prefs.zones.seamless;
-        let snapshot = prefs.clone();
-        write_prefs(&state.root, &snapshot)?;
-        (was, now, was_s, now_s, snapshot)
-    };
+    let handle = app.clone();
+    let (was_active, now_active, snapshot) = crate::shell::off_ui(move || {
+        let state = handle.state::<AppState>();
+        let (was_active, now_active, was_seamless, now_seamless, snapshot) = {
+            let mut prefs = guard(&state.prefs);
+            let was = is_active(&prefs);
+            let was_s = was && prefs.zones.seamless;
+            prefs.zones = clamped;
+            let now = is_active(&prefs);
+            let now_s = now && prefs.zones.seamless;
+            let snapshot = prefs.clone();
+            write_prefs(&state.root, &snapshot)?;
+            (was, now, was_s, now_s, snapshot)
+        };
+        if was_active != now_active {
+            sync(&handle, &state.root, now_active);
+        } else if was_seamless != now_seamless {
+            seamless::sync_all(&state.root, now_seamless, &snapshot.zones.clone().clamped());
+        }
+        Ok::<_, String>((was_active, now_active, snapshot))
+    })
+    .await??;
     if was_active != now_active {
-        sync(&app, &state.root, now_active);
         let handle = app.clone();
-        let _ = app.run_on_main_thread(move || crate::shell::hotkeys::apply(&handle));
-    } else if was_seamless != now_seamless {
-        seamless::sync_all(&state.root, now_seamless, &snapshot.zones.clone().clamped());
+        crate::shell::post_to_main(&app, move || crate::shell::hotkeys::apply(&handle));
     }
     Ok(snapshot)
 }

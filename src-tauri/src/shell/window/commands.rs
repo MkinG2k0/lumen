@@ -120,34 +120,41 @@ pub fn set_audio_follow_plug(
 }
 
 #[tauri::command]
-pub fn set_audio_volume_osd(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    value: bool,
-) -> Result<WindowPrefs, String> {
-    let mut prefs = guard(&state.prefs);
-    prefs.audio_volume_osd = value;
-    let snapshot = prefs.clone();
-    write_prefs(&state.root, &snapshot)?;
-    drop(prefs);
-    crate::features::audio::volume_osd::set_enabled(&app, value);
+pub async fn set_audio_volume_osd(app: AppHandle, value: bool) -> Result<WindowPrefs, String> {
+    let handle = app.clone();
+    let snapshot = crate::shell::off_ui(move || {
+        let state = handle.state::<AppState>();
+        let mut prefs = guard(&state.prefs);
+        prefs.audio_volume_osd = value;
+        let snapshot = prefs.clone();
+        write_prefs(&state.root, &snapshot)?;
+        drop(prefs);
+        crate::features::audio::volume_osd::set_enabled(&handle, value);
+        Ok::<_, String>(snapshot)
+    })
+    .await??;
     let _ = app.emit("audio-volume-osd", value);
     Ok(snapshot)
 }
 
 #[tauri::command]
-pub fn set_audio_volume_osd_style(
+pub async fn set_audio_volume_osd_style(
     app: AppHandle,
-    state: State<'_, AppState>,
     value: String,
 ) -> Result<WindowPrefs, String> {
     let normalized = normalize_audio_volume_osd_style(&value);
-    let mut prefs = guard(&state.prefs);
-    prefs.audio_volume_osd_style = normalized.clone();
-    let enabled = prefs.audio_volume_osd;
-    let snapshot = prefs.clone();
-    write_prefs(&state.root, &snapshot)?;
-    drop(prefs);
+    let handle = app.clone();
+    let norm_for_save = normalized.clone();
+    let (enabled, snapshot) = crate::shell::off_ui(move || {
+        let state = handle.state::<AppState>();
+        let mut prefs = guard(&state.prefs);
+        prefs.audio_volume_osd_style = norm_for_save;
+        let enabled = prefs.audio_volume_osd;
+        let snapshot = prefs.clone();
+        write_prefs(&state.root, &snapshot)?;
+        Ok::<_, String>((enabled, snapshot))
+    })
+    .await??;
     let _ = app.emit("audio-volume-osd-style", &normalized);
     if enabled {
         crate::features::audio::volume_osd::preview(&app);
@@ -156,18 +163,23 @@ pub fn set_audio_volume_osd_style(
 }
 
 #[tauri::command]
-pub fn set_audio_volume_osd_side(
+pub async fn set_audio_volume_osd_side(
     app: AppHandle,
-    state: State<'_, AppState>,
     value: String,
 ) -> Result<WindowPrefs, String> {
     let normalized = normalize_audio_volume_osd_side(&value);
-    let mut prefs = guard(&state.prefs);
-    prefs.audio_volume_osd_side = normalized.clone();
-    let enabled = prefs.audio_volume_osd;
-    let snapshot = prefs.clone();
-    write_prefs(&state.root, &snapshot)?;
-    drop(prefs);
+    let handle = app.clone();
+    let norm_for_save = normalized.clone();
+    let (enabled, snapshot) = crate::shell::off_ui(move || {
+        let state = handle.state::<AppState>();
+        let mut prefs = guard(&state.prefs);
+        prefs.audio_volume_osd_side = norm_for_save;
+        let enabled = prefs.audio_volume_osd;
+        let snapshot = prefs.clone();
+        write_prefs(&state.root, &snapshot)?;
+        Ok::<_, String>((enabled, snapshot))
+    })
+    .await??;
     let _ = app.emit("audio-volume-osd-side", &normalized);
     if enabled {
         crate::features::audio::volume_osd::preview(&app);
@@ -559,16 +571,28 @@ pub async fn set_pinned(app: AppHandle, value: bool) -> Result<WindowPrefs, Stri
     Ok(snapshot)
 }
 
+pub(crate) fn affected_feature_ids(id: &str, added: Vec<String>) -> Vec<String> {
+    let mut ids = added;
+    if !ids.iter().any(|item| item == id) {
+        ids.push(id.to_string());
+    }
+    ids
+}
+
+pub(crate) fn side_effect_matches(ids: Option<&[String]>, target: &str) -> bool {
+    ids.is_none_or(|list| list.iter().any(|item| item == target))
+}
+
 fn sync_feature_side_effects(
     app: &AppHandle,
     root: &std::path::Path,
     snapshot: &WindowPrefs,
-    id: Option<&str>,
+    ids: Option<&[String]>,
 ) {
-    if id.is_none() || id == Some("zones") {
+    if side_effect_matches(ids, "zones") {
         crate::features::zones::sync(app, root, crate::features::zones::is_active(snapshot));
     }
-    if id.is_none() || id == Some("taskbar") {
+    if side_effect_matches(ids, "taskbar") {
         if let Err(err) =
             taskbar::set_visible(root, crate::shell::effective_taskbar_shown(snapshot))
         {
@@ -583,122 +607,132 @@ fn sync_feature_side_effects(
         }
         let handle = app.clone();
         let snap = snapshot.clone();
-        let _ = app.run_on_main_thread(move || {
+        crate::shell::post_to_main(app, move || {
             dock::sync(&handle, &snap);
             if !block_menu {
                 dock::start_menu::hide_immediate(&handle);
             }
         });
     }
-    if id == Some("sensors") {
+    if ids.is_some_and(|list| list.iter().any(|item| item == "sensors")) {
         let handle = app.clone();
         let snap = snapshot.clone();
-        let _ = app.run_on_main_thread(move || {
+        crate::shell::post_to_main(app, move || {
             dock::sync(&handle, &snap);
         });
     }
-    if (id.is_none() || id == Some("translate")) && !snapshot.features.on("translate") {
+    if side_effect_matches(ids, "translate") && !snapshot.features.on("translate") {
         crate::features::translate::overlay_win::hide();
     }
-    if (id.is_none() || id == Some("clipboard")) && !snapshot.features.on("clipboard") {
+    if side_effect_matches(ids, "clipboard") && !snapshot.features.on("clipboard") {
         let handle = app.clone();
-        let _ = app.run_on_main_thread(move || hide_clipboard(&handle));
+        crate::shell::post_to_main(app, move || hide_clipboard(&handle));
     }
-    if (id.is_none() || id == Some("audio")) && !snapshot.features.on("audio") {
+    if side_effect_matches(ids, "audio") && !snapshot.features.on("audio") {
         let handle = app.clone();
-        let _ = app.run_on_main_thread(move || hide_audio(&handle));
+        crate::shell::post_to_main(app, move || hide_audio(&handle));
     }
-    if (id.is_none() || id == Some("capture")) && !snapshot.features.on("capture") {
+    if side_effect_matches(ids, "capture") && !snapshot.features.on("capture") {
         let handle = app.clone();
-        let _ = app.run_on_main_thread(move || crate::features::screenshot::cancel_overlay(&handle));
+        crate::shell::post_to_main(app, move || crate::features::screenshot::cancel_overlay(&handle));
     }
-    if id.is_none() || id == Some("hud") {
+    if side_effect_matches(ids, "hud") {
         crate::features::system::hud::sync_feature(app, snapshot.is_active("hud"));
     }
     let handle = app.clone();
-    let _ = app.run_on_main_thread(move || hotkeys::apply(&handle));
+    crate::shell::post_to_main(app, move || hotkeys::apply(&handle));
 }
 
 #[tauri::command]
-pub fn finish_welcome(
+pub async fn finish_welcome(
     app: AppHandle,
-    state: State<'_, AppState>,
     features: Vec<WelcomeFlag>,
 ) -> Result<WindowPrefs, String> {
-    let snapshot = {
-        let mut prefs = guard(&state.prefs);
-        for feature in &features {
-            if feature.on {
-                crate::core::extensions::install(&mut prefs, &feature.id)?;
-            } else {
-                apply_feature(&mut prefs.features, &feature.id, false)?;
+    let handle = app.clone();
+    crate::shell::off_ui(move || {
+        let state = handle.state::<AppState>();
+        let snapshot = {
+            let mut prefs = guard(&state.prefs);
+            for feature in &features {
+                if feature.on {
+                    crate::core::extensions::install(&mut prefs, &feature.id)?;
+                } else {
+                    apply_feature(&mut prefs.features, &feature.id, false)?;
+                }
             }
-        }
-        prefs.sync_installed_invariant();
-        prefs.welcomed = true;
-        prefs.clone()
-    };
-    write_prefs(&state.root, &snapshot)?;
-    arm_dismiss(&state);
-    sync_feature_side_effects(&app, &state.root, &snapshot, None);
-    Ok(snapshot)
-}
-
-#[tauri::command]
-pub fn set_feature(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: String,
-    value: bool,
-) -> Result<WindowPrefs, String> {
-    let snapshot = {
-        let mut prefs = guard(&state.prefs);
-        if value {
-            crate::core::extensions::install(&mut prefs, &id)?;
-        } else {
-            apply_feature(&mut prefs.features, &id, false)?;
             prefs.sync_installed_invariant();
-        }
-        prefs.clone()
-    };
-    write_prefs(&state.root, &snapshot)?;
-    arm_dismiss(&state);
-    sync_feature_side_effects(&app, &state.root, &snapshot, Some(&id));
-    Ok(snapshot)
+            prefs.welcomed = true;
+            prefs.clone()
+        };
+        write_prefs(&state.root, &snapshot)?;
+        arm_dismiss(&state);
+        sync_feature_side_effects(&handle, &state.root, &snapshot, None);
+        Ok::<_, String>(snapshot)
+    })
+    .await?
 }
 
 #[tauri::command]
-pub fn install_extension(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: String,
-) -> Result<WindowPrefs, String> {
-    let snapshot = {
-        let mut prefs = guard(&state.prefs);
-        crate::core::extensions::install(&mut prefs, &id)?;
-        prefs.clone()
-    };
-    write_prefs(&state.root, &snapshot)?;
-    arm_dismiss(&state);
-    sync_feature_side_effects(&app, &state.root, &snapshot, None);
-    Ok(snapshot)
+pub async fn set_feature(app: AppHandle, id: String, value: bool) -> Result<WindowPrefs, String> {
+    let handle = app.clone();
+    crate::shell::off_ui(move || {
+        let state = handle.state::<AppState>();
+        let (snapshot, affected) = {
+            let mut prefs = guard(&state.prefs);
+            let affected = if value {
+                let added = crate::core::extensions::install(&mut prefs, &id)?;
+                affected_feature_ids(&id, added)
+            } else {
+                apply_feature(&mut prefs.features, &id, false)?;
+                prefs.sync_installed_invariant();
+                vec![id.clone()]
+            };
+            (prefs.clone(), affected)
+        };
+        write_prefs(&state.root, &snapshot)?;
+        arm_dismiss(&state);
+        sync_feature_side_effects(&handle, &state.root, &snapshot, Some(&affected));
+        Ok::<_, String>(snapshot)
+    })
+    .await?
 }
 
 #[tauri::command]
-pub fn uninstall_extension(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: String,
-) -> Result<WindowPrefs, String> {
-    let snapshot = {
-        let mut prefs = guard(&state.prefs);
-        crate::core::extensions::uninstall(&mut prefs, &id)?;
-        prefs.clone()
-    };
-    write_prefs(&state.root, &snapshot)?;
-    arm_dismiss(&state);
-    sync_feature_side_effects(&app, &state.root, &snapshot, Some(&id));
-    Ok(snapshot)
+pub async fn install_extension(app: AppHandle, id: String) -> Result<WindowPrefs, String> {
+    let handle = app.clone();
+    crate::shell::off_ui(move || {
+        let state = handle.state::<AppState>();
+        let (snapshot, affected) = {
+            let mut prefs = guard(&state.prefs);
+            let added = crate::core::extensions::install(&mut prefs, &id)?;
+            let affected = affected_feature_ids(&id, added);
+            (prefs.clone(), affected)
+        };
+        write_prefs(&state.root, &snapshot)?;
+        arm_dismiss(&state);
+        sync_feature_side_effects(&handle, &state.root, &snapshot, Some(&affected));
+        Ok::<_, String>(snapshot)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn uninstall_extension(app: AppHandle, id: String) -> Result<WindowPrefs, String> {
+    let handle = app.clone();
+    crate::shell::off_ui(move || {
+        let state = handle.state::<AppState>();
+        let snapshot = {
+            let mut prefs = guard(&state.prefs);
+            crate::core::extensions::uninstall(&mut prefs, &id)?;
+            prefs.clone()
+        };
+        write_prefs(&state.root, &snapshot)?;
+        arm_dismiss(&state);
+        let affected = [id];
+        sync_feature_side_effects(&handle, &state.root, &snapshot, Some(&affected));
+        Ok::<_, String>(snapshot)
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -775,37 +809,39 @@ pub async fn set_taskbar_shown(app: AppHandle, value: bool) -> Result<WindowPref
 }
 
 #[tauri::command]
-pub fn set_win_menu(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    value: bool,
-) -> Result<WindowPrefs, String> {
-    let (before, eff_before, eff_next) = {
-        let prefs = guard(&state.prefs);
-        (
-            prefs.win_menu,
-            crate::shell::effective_block_win_menu(&prefs),
-            prefs.features.on("taskbar") && !value,
-        )
-    };
-    if eff_before != eff_next {
-        winkey::set_blocked(eff_next)?;
-    }
-    let snapshot = {
-        let mut prefs = guard(&state.prefs);
-        prefs.win_menu = value;
-        prefs.clone()
-    };
-    if let Err(err) = write_prefs(&state.root, &snapshot) {
+pub async fn set_win_menu(app: AppHandle, value: bool) -> Result<WindowPrefs, String> {
+    let handle = app.clone();
+    let (eff_next, snapshot) = crate::shell::off_ui(move || {
+        let state = handle.state::<AppState>();
+        let (before, eff_before, eff_next) = {
+            let prefs = guard(&state.prefs);
+            (
+                prefs.win_menu,
+                crate::shell::effective_block_win_menu(&prefs),
+                prefs.features.on("taskbar") && !value,
+            )
+        };
         if eff_before != eff_next {
-            let _ = winkey::set_blocked(eff_before);
+            winkey::set_blocked(eff_next)?;
         }
-        guard(&state.prefs).win_menu = before;
-        return Err(err);
-    }
+        let snapshot = {
+            let mut prefs = guard(&state.prefs);
+            prefs.win_menu = value;
+            prefs.clone()
+        };
+        if let Err(err) = write_prefs(&state.root, &snapshot) {
+            if eff_before != eff_next {
+                let _ = winkey::set_blocked(eff_before);
+            }
+            guard(&state.prefs).win_menu = before;
+            return Err(err);
+        }
+        Ok::<_, String>((eff_next, snapshot))
+    })
+    .await??;
     if !eff_next {
         let handle = app.clone();
-        let _ = app.run_on_main_thread(move || dock::start_menu::close(&handle));
+        crate::shell::post_to_main(&app, move || dock::start_menu::close(&handle));
     } else {
         dock::start_menu::warmup(app.clone());
     }
@@ -944,11 +980,18 @@ pub(crate) fn clear_data_dir(root: &std::path::Path) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn reset_all_data(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let _ = autostart::apply(false);
-    crate::shell::shutdown_all(&app);
-    clear_data_dir(&state.root)?;
-    *guard(&state.prefs) = WindowPrefs::default();
+pub async fn reset_all_data(app: AppHandle) -> Result<(), String> {
+    let _ = crate::shell::off_ui(|| autostart::apply(false)).await;
+    let shutdown_handle = app.clone();
+    crate::shell::run_on_main(&app, move || crate::shell::shutdown_all(&shutdown_handle)).await?;
+    let clear_handle = app.clone();
+    crate::shell::off_ui(move || {
+        let state = clear_handle.state::<AppState>();
+        clear_data_dir(&state.root)?;
+        *guard(&state.prefs) = WindowPrefs::default();
+        Ok::<_, String>(())
+    })
+    .await??;
     let handle = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(80));
@@ -959,7 +1002,10 @@ pub fn reset_all_data(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
 
 #[cfg(test)]
 mod tests {
-    use super::{clear_data_dir, normalize_ignored_ports};
+    use super::{
+        affected_feature_ids, clear_data_dir, normalize_ignored_ports, side_effect_matches,
+    };
+    use crate::core::models::WindowPrefs;
 
     #[test]
     fn clear_data_dir_removes_files_and_nested_dirs() {
@@ -1005,5 +1051,30 @@ mod tests {
         assert_eq!(normalized[1], "COM10");
         assert_eq!(normalized[2], "COM101");
         assert_eq!(normalized[15], "COM114");
+    }
+
+    #[test]
+    fn install_debug_and_second_extension_scopes_side_effects() {
+        let mut prefs = WindowPrefs::default();
+        let added_debug = crate::core::extensions::install(&mut prefs, "debug").unwrap();
+        assert_eq!(added_debug, vec!["debug".to_string()]);
+        let affected_debug = affected_feature_ids("debug", added_debug);
+        assert_eq!(affected_debug, vec!["debug".to_string()]);
+        assert!(side_effect_matches(Some(&affected_debug), "debug"));
+        assert!(!side_effect_matches(Some(&affected_debug), "taskbar"));
+        assert!(!side_effect_matches(Some(&affected_debug), "zones"));
+        assert!(!side_effect_matches(Some(&affected_debug), "hud"));
+
+        let added_notes = crate::core::extensions::install(&mut prefs, "notes").unwrap();
+        assert_eq!(added_notes, vec!["notes".to_string()]);
+        let affected_notes = affected_feature_ids("notes", added_notes);
+        assert!(side_effect_matches(Some(&affected_notes), "notes"));
+        assert!(!side_effect_matches(Some(&affected_notes), "taskbar"));
+        assert!(!side_effect_matches(Some(&affected_notes), "zones"));
+        assert!(!side_effect_matches(Some(&affected_notes), "hud"));
+
+        assert!(prefs.is_active("debug"));
+        assert!(prefs.is_active("notes"));
+        assert!(side_effect_matches(None, "taskbar"));
     }
 }

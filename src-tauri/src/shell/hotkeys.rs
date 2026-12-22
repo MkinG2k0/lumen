@@ -15,6 +15,7 @@ pub const RELOAD_SHORTCUT: &str = "ctrl+alt+r";
 
 const ACTIONS: &[&str] = &[
     "panel.toggle",
+    "hub.open",
     "clipboard.open",
     "audio.open",
     "audio.mic_mute",
@@ -22,6 +23,7 @@ const ACTIONS: &[&str] = &[
     "sensors.open",
     "fans.open",
     "rgb.open",
+    "ambilight.open",
     "hud.open",
     "hud.toggle",
     "hud.cycle_scene",
@@ -29,6 +31,8 @@ const ACTIONS: &[&str] = &[
     "devices.open",
     "ups.open",
     "climate.open",
+    "prayer.open",
+    "weather.open",
     "phone.open",
     "dispatcher.open",
     "translate.open",
@@ -747,6 +751,20 @@ mod tests {
                 assert!(
                     gated_mode(action, &Features::default()).is_some(),
                     "{action}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_catalog_hotkey_is_registered_in_actions() {
+        for entry in crate::core::catalog::entries() {
+            for hook in &entry.hotkeys {
+                assert!(
+                    ACTIONS.contains(&hook.id.as_str()),
+                    "hotkey '{}' for feature '{}' missing from ACTIONS",
+                    hook.id,
+                    entry.id
                 );
             }
         }

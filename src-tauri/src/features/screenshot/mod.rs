@@ -76,6 +76,21 @@ pub struct ScreenshotState {
 }
 
 static SHOT_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
+static SHOT_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static SHOT_BUILD_LOCK: Mutex<()> = Mutex::new(());
+
+fn record_shot_hwnd(win: &tauri::WebviewWindow) {
+    let raw = win.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0);
+    SHOT_HWND.store(raw, Ordering::Release);
+}
+
+fn is_shot_visible_fast() -> bool {
+    let raw = SHOT_HWND.load(Ordering::Acquire);
+    if raw == 0 {
+        return false;
+    }
+    unsafe { IsWindowVisible(HWND(raw as *mut std::ffi::c_void)).as_bool() }
+}
 
 pub(crate) fn cache_stats(ss: &ScreenshotState) -> (usize, usize) {
     let mut entries = 0usize;
@@ -97,7 +112,9 @@ pub(crate) fn clear_thumb_cache(ss: &ScreenshotState) {
 }
 
 fn ensure_overlay_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    let _build_guard = guard(&SHOT_BUILD_LOCK);
     if let Some(existing) = app.get_webview_window("screenshot") {
+        record_shot_hwnd(&existing);
         return Some(existing);
     }
     let built = tauri::WebviewWindowBuilder::new(
@@ -117,12 +134,17 @@ fn ensure_overlay_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     .disable_drag_drop_handler()
     .build()
     .ok()?;
+    record_shot_hwnd(&built);
     let handle = app.clone();
-    built.on_window_event(move |event| {
-        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+    built.on_window_event(move |event| match event {
+        tauri::WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             cancel_overlay(&handle);
         }
+        tauri::WindowEvent::Destroyed => {
+            SHOT_HWND.store(0, Ordering::Release);
+        }
+        _ => {}
     });
     Some(built)
 }
@@ -152,6 +174,7 @@ pub fn destroy_if_idle(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("screenshot") {
         if !win.is_visible().unwrap_or(false) {
             let _ = win.destroy();
+            SHOT_HWND.store(0, Ordering::Release);
         }
     }
 }
@@ -698,7 +721,7 @@ fn finish_session(app: &AppHandle, reopen_only_if_flagged: bool) {
         .and_then(|ss| guard(&ss.session).take())
         .is_some_and(|s| s.reopen_main);
     let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
+    crate::shell::post_to_main(app, move || {
         hide_overlay_window(&handle);
         if reopen_only_if_flagged && reopen {
             window::open(&handle, "capture");
@@ -785,13 +808,15 @@ fn start_capture_worker(
         // Keep OVERLAY_BUSY true until reveal/cancel/save completes.
         std::mem::forget(guard_busy.take());
 
-        // Заранее подгоняем скрытое окно и нативный backdrop под размер экрана.
+        // Сначала безопасно создаём скрытое окно с фонового потока (через CreateWindow, вне Message::Task),
+        // затем асинхронно подгоняем backdrop и геометрию на главном потоке.
         SHOT_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
+        let ensured = ensure_overlay_window(&app);
         let prep_app = app.clone();
-        let _ = app.run_on_main_thread(move || {
+        crate::shell::post_to_main(&app, move || {
             let t_prep = Instant::now();
             backdrop::prepare_on_main(geom);
-            if let Some(win) = ensure_overlay_window(&prep_app) {
+            if let Some(win) = prep_app.get_webview_window("screenshot") {
                 prepare_overlay_window(&win, geom);
             }
             debug::note(
@@ -804,7 +829,8 @@ fn start_capture_worker(
         });
 
         let t_emit = Instant::now();
-        if let Some(win) = app.get_webview_window("screenshot") {
+        let target_win = ensured.or_else(|| app.get_webview_window("screenshot"));
+        if let Some(win) = target_win.as_ref() {
             if win.emit("screenshot-session", &meta).is_err() {
                 let _ = app.emit("screenshot-session", &meta);
             }
@@ -866,7 +892,7 @@ fn start_capture_worker(
     });
 }
 
-fn try_acquire_overlay(app: &AppHandle) -> bool {
+fn try_acquire_overlay(_app: &AppHandle) -> bool {
     let now = crate::core::models::now_ms().max(0) as u64;
     if OVERLAY_BUSY
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -875,10 +901,7 @@ fn try_acquire_overlay(app: &AppHandle) -> bool {
         OVERLAY_STARTED_MS.store(now, Ordering::SeqCst);
         return true;
     }
-    let visible = app
-        .get_webview_window("screenshot")
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false);
+    let visible = is_shot_visible_fast();
     let started = OVERLAY_STARTED_MS.load(Ordering::SeqCst);
     if !visible && now.saturating_sub(started) > 3000 {
         debug::note(
@@ -1332,12 +1355,10 @@ pub fn screenshot_pending(ss: State<'_, ScreenshotState>) -> Option<ScreenshotSe
 }
 
 #[tauri::command]
-pub fn screenshot_frame(
-    ss: State<'_, ScreenshotState>,
-    seq: u64,
-) -> Result<tauri::ipc::Response, String> {
+pub async fn screenshot_frame(app: AppHandle, seq: u64) -> Result<tauri::ipc::Response, String> {
     let t0 = Instant::now();
     let (bgra, since_trigger_ms) = {
+        let ss = app.state::<ScreenshotState>();
         let slot = guard(&ss.session);
         let session = slot.as_ref().ok_or("Сессия скриншота не найдена")?;
         if session.seq != seq {
@@ -1345,7 +1366,7 @@ pub fn screenshot_frame(
         }
         (Arc::clone(&session.bgra), elapsed_ms(session.started_at))
     };
-    let rgba = bgra_to_rgba_bytes(&bgra);
+    let rgba = off_ui(move || bgra_to_rgba_bytes(&bgra)).await?;
     let len = rgba.len();
     debug::note(
         "info",
@@ -1426,7 +1447,7 @@ pub async fn screenshot_reveal(app: AppHandle, seq: u64) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn screenshot_cancel(app: AppHandle) -> Result<(), String> {
+pub async fn screenshot_cancel(app: AppHandle) -> Result<(), String> {
     debug::note("info", "[perf:shot] screenshot_cancel");
     finish_session(&app, true);
     Ok(())

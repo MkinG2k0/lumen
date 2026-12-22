@@ -401,7 +401,7 @@ fn sync_after_mutation(app: &AppHandle) {
 /// Показывает централизованное уведомление в стеке (потокобезопасно).
 pub fn show(app: &AppHandle, request: NoticeRequest) {
     let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
+    crate::shell::post_to_main(app, move || {
         present(&handle, request);
     });
 }
@@ -443,7 +443,7 @@ pub fn dismiss_item(app: &AppHandle, id: Option<u64>) {
         }
     }
     let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
+    crate::shell::post_to_main(app, move || {
         sync_after_mutation(&handle);
     });
 }
@@ -553,25 +553,25 @@ fn present(app: &AppHandle, request: NoticeRequest) {
 }
 
 #[tauri::command]
-pub fn notify_show(app: AppHandle, request: NoticeRequest) -> Result<(), String> {
+pub async fn notify_show(app: AppHandle, request: NoticeRequest) -> Result<(), String> {
     show(&app, request);
     Ok(())
 }
 
 #[tauri::command]
-pub fn notify_dismiss(app: AppHandle, id: Option<u64>) -> Result<(), String> {
+pub async fn notify_dismiss(app: AppHandle, id: Option<u64>) -> Result<(), String> {
     dismiss_item(&app, id);
     Ok(())
 }
 
 #[tauri::command]
-pub fn notify_hover(app: AppHandle, hovered: bool) {
+pub async fn notify_hover(app: AppHandle, hovered: bool) {
     NOTICE_HOVERED.store(hovered, Ordering::SeqCst);
     let gen = COLLAPSE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
 
     if hovered {
         let handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
+        crate::shell::post_to_main(&app, move || {
             let prefs = read_prefs(&handle);
             let items = snapshot_payloads(&prefs);
             if items.is_empty() {
@@ -589,7 +589,7 @@ pub fn notify_hover(app: AppHandle, hovered: bool) {
     // При уходе курсора сначала плавно сворачиваем карточки на фронтенде,
     // а затем через 240 мс сжимаем само окно, чтобы анимация не обрезалась.
     let handle_collapse = app.clone();
-    let _ = app.run_on_main_thread(move || {
+    crate::shell::post_to_main(&app, move || {
         let prefs = read_prefs(&handle_collapse);
         let items = snapshot_payloads(&prefs);
         if !items.is_empty() {

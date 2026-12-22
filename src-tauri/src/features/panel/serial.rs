@@ -48,8 +48,8 @@ pub fn panel_goto_page(state: State<'_, PanelState>, page: u8) -> Result<(), Str
 }
 
 #[tauri::command]
-pub fn panel_ports() -> Result<Vec<PanelPortInfo>, String> {
-    Ok(list_ports())
+pub async fn panel_ports() -> Result<Vec<PanelPortInfo>, String> {
+    crate::shell::off_ui(list_ports).await
 }
 
 #[tauri::command]

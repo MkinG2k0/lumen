@@ -272,7 +272,7 @@ pub fn hide_immediate(app: &AppHandle) {
     OSD_GEN.fetch_add(1, Ordering::SeqCst);
     OSD_HOVERED.store(false, Ordering::SeqCst);
     let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
+    crate::shell::post_to_main(app, move || {
         hide_popup_window(&handle, VOLUME_OSD_WINDOW_LABEL);
     });
 }
@@ -282,7 +282,7 @@ fn ensure_main_appcommand_subclass(app: &AppHandle) {
         return;
     }
     let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
+    crate::shell::post_to_main(app, move || {
         let Some(main_win) = handle.get_webview_window("main") else {
             MAIN_SUBCLASSED.store(false, Ordering::SeqCst);
             return;
@@ -485,7 +485,7 @@ fn present_kind(app: &AppHandle, volume: u8, muted: bool, kind: &str, label: &st
     let handle = app.clone();
     let kind = kind.to_string();
     let label = label.to_string();
-    let _ = app.run_on_main_thread(move || {
+    crate::shell::post_to_main(app, move || {
         OSD_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
         let Some(window) = ensure_volume_osd_window(&handle) else {
             return;

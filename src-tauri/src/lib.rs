@@ -281,6 +281,7 @@ pub fn run() {
 
             if let Some(win) = app.get_webview_window("main") {
                 let handle = app.handle().clone();
+                window::register_main_hwnd(&win);
                 window::fit_shape(&win, true);
                 window::install_center_width_resize(&win);
                 win.on_window_event(move |event| match event {

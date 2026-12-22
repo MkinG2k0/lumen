@@ -68,6 +68,16 @@ pub(crate) async fn off_ui<T: Send + 'static>(
         .map_err(|err| err.to_string())
 }
 
+/// Гарантированно ставит задачу в очередь главного цикла Tao асинхронно (с пула Tokio),
+/// чтобы `run_on_main_thread` никогда не исполнялся inline внутри WebView2 `WebMessageReceived`
+/// (иначе `WebviewWindowBuilder::build()` вызывает WebView2 re-entrancy deadlock).
+pub(crate) fn post_to_main(app: &tauri::AppHandle, work: impl FnOnce() + Send + 'static) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = handle.run_on_main_thread(work);
+    });
+}
+
 pub(crate) async fn run_on_main<T: Send + 'static>(
     app: &tauri::AppHandle,
     work: impl FnOnce() -> T + Send + 'static,

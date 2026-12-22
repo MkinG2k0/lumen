@@ -232,7 +232,7 @@ fn emit_hud_event<T: Serialize + Clone>(app: &AppHandle, event: &str, payload: T
 /// off/on must not let an older queued hide override the currently saved state.
 pub(crate) fn queue_overlay_sync(app: &AppHandle) {
     let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
+    crate::shell::post_to_main(app, move || {
         let Some(state) = handle.try_state::<HudState>() else {
             return;
         };

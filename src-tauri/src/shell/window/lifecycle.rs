@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use tauri::{
@@ -24,11 +24,25 @@ use crate::features::clipboard::paste::{input_anchor, remember_paste_target};
 
 /// После первого show WebView2/DPI на Windows могут сбросить позицию — добиваем отложенно.
 static MAIN_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
+static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 static CLIP_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
 static CLIP_WATCH: AtomicU64 = AtomicU64::new(0);
 static CLIP_LAST_OPEN_MS: AtomicU64 = AtomicU64::new(0);
 static AUDIO_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
 static AUDIO_WATCH: AtomicU64 = AtomicU64::new(0);
+
+pub fn register_main_hwnd(window: &WebviewWindow) {
+    let raw = window.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0);
+    MAIN_HWND.store(raw, Ordering::Release);
+}
+
+pub fn is_main_visible_fast() -> bool {
+    let raw = MAIN_HWND.load(Ordering::Acquire);
+    if raw == 0 {
+        return false;
+    }
+    unsafe { IsWindowVisible(HWND(raw as *mut std::ffi::c_void)).as_bool() }
+}
 
 const CLIP_TOGGLE_DEBOUNCE_MS: u64 = 250;
 const POPUP_DISMISS_GRACE: Duration = Duration::from_millis(220);
@@ -511,6 +525,7 @@ pub(crate) fn is_known_mode(mode: &str) -> bool {
     matches!(
         mode,
         "home"
+            | "hub"
             | "clipboard"
             | "audio"
             | "media"
@@ -518,6 +533,7 @@ pub(crate) fn is_known_mode(mode: &str) -> bool {
             | "sensors"
             | "fans"
             | "rgb"
+            | "ambilight"
             | "hud"
             | "devices"
             | "ups"
@@ -630,7 +646,7 @@ pub(crate) fn reload_labeled(label: &str, window: &WebviewWindow) -> Result<(), 
 
 #[cfg(test)]
 mod tests {
-    use super::{should_ignore_clip_close, CLIP_TOGGLE_DEBOUNCE_MS};
+    use super::{is_known_mode, should_ignore_clip_close, CLIP_TOGGLE_DEBOUNCE_MS};
 
     #[test]
     fn clip_toggle_debounce_blocks_immediate_close_after_open() {
@@ -638,5 +654,17 @@ mod tests {
         assert!(should_ignore_clip_close(1_050, 1_000));
         assert!(should_ignore_clip_close(1_000 + CLIP_TOGGLE_DEBOUNCE_MS - 1, 1_000));
         assert!(!should_ignore_clip_close(1_000 + CLIP_TOGGLE_DEBOUNCE_MS, 1_000));
+    }
+
+    #[test]
+    fn every_catalog_mode_is_known() {
+        for entry in crate::core::catalog::entries() {
+            assert!(
+                is_known_mode(&entry.mode),
+                "mode '{}' for feature '{}' missing from is_known_mode",
+                entry.mode,
+                entry.id
+            );
+        }
     }
 }

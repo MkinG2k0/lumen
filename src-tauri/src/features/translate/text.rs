@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use tauri::State;
+use tauri::{AppHandle, Manager};
 
 use crate::core::state::AppState;
 
@@ -181,14 +181,17 @@ where
 }
 
 #[tauri::command]
-pub fn translate_text(
-    state: State<'_, AppState>,
+pub async fn translate_text(
+    app: AppHandle,
     text: String,
     source: String,
     target: String,
 ) -> Result<String, String> {
-    crate::core::catalog::require(&state, "translate")?;
-    compose(&text, &source, &target, translate_chunk)
+    {
+        let state = app.state::<AppState>();
+        crate::core::catalog::require(&state, "translate")?;
+    }
+    crate::shell::off_ui(move || compose(&text, &source, &target, translate_chunk)).await?
 }
 
 #[cfg(test)]

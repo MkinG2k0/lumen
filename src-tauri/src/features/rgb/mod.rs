@@ -360,9 +360,7 @@ pub fn spawn(app: AppHandle) {
 
             while !stop.load(Ordering::Relaxed) {
                 let feature_on = crate::core::catalog::enabled(&app, "rgb");
-                let main_visible = app
-                    .get_webview_window("main")
-                    .is_some_and(|w| w.is_visible().unwrap_or(false));
+                let main_visible = crate::shell::window::is_main_visible_fast();
                 let (cfg, rescan, starting_active, preview_now) = {
                     let (lock, cvar) = &*pair;
                     let mut inner = guard(lock);

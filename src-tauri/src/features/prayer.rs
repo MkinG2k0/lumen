@@ -698,7 +698,7 @@ pub async fn prayer_detect_geo() -> Result<DetectedGeo, String> {
 }
 
 #[tauri::command]
-pub fn prayer_test_notify(app: AppHandle) -> Result<(), String> {
+pub async fn prayer_test_notify(app: AppHandle) -> Result<(), String> {
     let prefs = read_prefs(&app);
     let req = NoticeRequest::info("Скоро Аср (14:37)", "Тестовое приоритетное уведомление о намазе")
         .with_source("Намаз")

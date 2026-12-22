@@ -435,21 +435,22 @@ pub fn begin_select(app: &AppHandle, intent: CaptureIntent) {
         CaptureIntent::Overlay => "overlay",
         CaptureIntent::Copy => "copy",
     };
-    match capture::open_select(app) {
+    let handle = app.clone();
+    crate::shell::post_to_main(app, move || match capture::open_select(&handle) {
         Ok(()) => {
-            let _ = app.emit("screen-select-start", purpose);
+            let _ = handle.emit("screen-select-start", purpose);
         }
         Err(err) => {
             if let Ok(mut runtime) = RUNTIME.lock() {
                 runtime.intent = None;
             }
             crate::shell::notify::show(
-                app,
+                &handle,
                 crate::shell::notify::NoticeRequest::error("Не удалось начать выделение", err)
                     .with_source("Перевод"),
             );
         }
-    }
+    });
 }
 
 pub fn repeat_last(app: &AppHandle) {
@@ -537,7 +538,7 @@ pub fn toggle_watch(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub fn screen_translate_begin(app: AppHandle, purpose: String) -> Result<(), String> {
+pub async fn screen_translate_begin(app: AppHandle, purpose: String) -> Result<(), String> {
     if !crate::core::catalog::enabled(&app, "translate") {
         return Err("Фича выключена".into());
     }
@@ -551,22 +552,26 @@ pub fn screen_translate_begin(app: AppHandle, purpose: String) -> Result<(), Str
 }
 
 #[tauri::command]
-pub fn screen_translate_region(
+pub async fn screen_translate_region(
     app: AppHandle,
-    state: State<'_, AppState>,
-    capture_state: State<'_, CaptureState>,
     region: RegionArgs,
 ) -> Result<(), String> {
-    crate::core::catalog::require(&state, "translate")?;
-    let intent = RUNTIME
-        .lock()
-        .ok()
-        .and_then(|runtime| runtime.intent)
-        .unwrap_or(CaptureIntent::Overlay);
-    let area = logical_to_screen(&capture_state, &region)?;
+    let (intent, area) = {
+        let state = app.state::<AppState>();
+        let capture_state = app.state::<CaptureState>();
+        crate::core::catalog::require(&state, "translate")?;
+        let intent = RUNTIME
+            .lock()
+            .ok()
+            .and_then(|runtime| runtime.intent)
+            .unwrap_or(CaptureIntent::Overlay);
+        let area = logical_to_screen(&capture_state, &region)?;
+        *guard(&capture_state.session) = None;
+        (intent, area)
+    };
     // Пока сессия жива, hide не запишет полноэкранный размер как обычное окно.
-    window::hide_main(&app);
-    *guard(&capture_state.session) = None;
+    let handle = app.clone();
+    crate::shell::run_on_main(&app, move || window::hide_main(&handle)).await?;
     if let Ok(mut runtime) = RUNTIME.lock() {
         runtime.intent = None;
         runtime.last_area = Some(area);
@@ -577,22 +582,23 @@ pub fn screen_translate_region(
 }
 
 #[tauri::command]
-pub fn screen_translate_cancel(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    capture_state: State<'_, CaptureState>,
-) -> Result<(), String> {
-    crate::core::catalog::require(&state, "translate")?;
-    if let Ok(mut runtime) = RUNTIME.lock() {
-        runtime.intent = None;
+pub async fn screen_translate_cancel(app: AppHandle) -> Result<(), String> {
+    {
+        let state = app.state::<AppState>();
+        let capture_state = app.state::<CaptureState>();
+        crate::core::catalog::require(&state, "translate")?;
+        if let Ok(mut runtime) = RUNTIME.lock() {
+            runtime.intent = None;
+        }
+        *guard(&capture_state.session) = None;
     }
-    *guard(&capture_state.session) = None;
-    window::open(&app, "translate");
+    let handle = app.clone();
+    crate::shell::run_on_main(&app, move || window::open(&handle, "translate")).await?;
     Ok(())
 }
 
 #[tauri::command]
-pub fn screen_translate_repeat(app: AppHandle) -> Result<(), String> {
+pub async fn screen_translate_repeat(app: AppHandle) -> Result<(), String> {
     if !crate::core::catalog::enabled(&app, "translate") {
         return Err("Фича выключена".into());
     }
@@ -620,7 +626,7 @@ pub fn screen_translate_repeat(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn screen_translate_watch(app: AppHandle) -> Result<(), String> {
+pub async fn screen_translate_watch(app: AppHandle) -> Result<(), String> {
     if !crate::core::catalog::enabled(&app, "translate") {
         return Err("Фича выключена".into());
     }

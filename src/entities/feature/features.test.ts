@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { FeatureId, Mode } from "@shared/model/types";
+import { isMode, type FeatureId, type Mode } from "@shared/model/types";
 import {
   CATALOG,
   FEATURES,
@@ -259,5 +259,31 @@ describe("features", () => {
     expect(releaseEffective.ups).toBe(false);
     expect(modeAllowed("climate", rawFeatures, false)).toBe(false);
     expect(modeAllowed("ups", rawFeatures, false)).toBe(false);
+  });
+
+  it("supports installing debug, opening it, and enabling ambilight or another extension", () => {
+    const installed = { ...defaultInstalled() };
+    const features = { ...defaultFeatures() };
+
+    expect(installed.debug).toBe(false);
+    expect(isMode("debug")).toBe(true);
+    expect(modeAllowed("debug", effectiveFeatures(features, installed))).toBe(false);
+
+    installed.debug = true;
+    features.debug = true;
+    const afterDebug = effectiveFeatures(features, installed);
+    expect(afterDebug.debug).toBe(true);
+    expect(modeAllowed("debug", afterDebug)).toBe(true);
+
+    installed.notes = true;
+    features.notes = true;
+    features.ambilight = true;
+    const afterSecond = effectiveFeatures(features, installed);
+    expect(afterSecond.debug).toBe(true);
+    expect(afterSecond.notes).toBe(true);
+    expect(afterSecond.ambilight).toBe(true);
+    expect(isMode("ambilight")).toBe(true);
+    expect(modeAllowed("ambilight", afterSecond)).toBe(true);
+    expect(modeAllowed("notes", afterSecond)).toBe(true);
   });
 });

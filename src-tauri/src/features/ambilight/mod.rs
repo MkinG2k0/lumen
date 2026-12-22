@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::core::debug;
 use crate::core::models::now_ms;
@@ -113,10 +113,8 @@ fn is_feature_enabled(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
-fn is_main_visible(app: &AppHandle) -> bool {
-    app.get_webview_window("main")
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false)
+fn is_main_visible() -> bool {
+    crate::shell::window::is_main_visible_fast()
 }
 
 pub fn spawn(app: AppHandle) {
@@ -148,7 +146,7 @@ pub fn spawn(app: AppHandle) {
             while !stop.load(Ordering::Relaxed) {
                 let feature_on = is_feature_enabled(&app);
 
-                let (cfg, preview_wanted, blackout_req, reset_smooth) = {
+                let (cfg, last_hb, blackout_req, reset_smooth) = {
                     let (lock, cvar) = &*inner;
                     let mut st = match lock.lock() {
                         Ok(g) => g,
@@ -157,14 +155,17 @@ pub fn spawn(app: AppHandle) {
 
                     if (!feature_on || !st.config.enabled) && !st.blackout_requested {
                         if conn.is_connected() {
-                            let zones = resolve_zones(&st.config.layout);
-                            conn.blackout(
-                                &st.config.device.port,
-                                st.config.device.baud_rate,
-                                zones.len(),
-                                st.config.device.color_order,
-                            );
+                            let port = st.config.device.port.clone();
+                            let baud_rate = st.config.device.baud_rate;
+                            let zone_count = resolve_zones(&st.config.layout).len();
+                            let color_order = st.config.device.color_order;
+                            drop(st);
+                            conn.blackout(&port, baud_rate, zone_count, color_order);
                             conn.close();
+                            st = match lock.lock() {
+                                Ok(g) => g,
+                                Err(e) => e.into_inner(),
+                            };
                         }
                         let changed = st.connected || st.fps > 0.0;
                         st.connected = false;
@@ -180,7 +181,12 @@ pub fn spawn(app: AppHandle) {
                                 Err(e) => e.into_inner(),
                             };
                         }
-                        let _ = cvar.wait_timeout(st, Duration::from_millis(500));
+                        if (!is_feature_enabled(&app) || !st.config.enabled)
+                            && !st.blackout_requested
+                            && !stop.load(Ordering::Relaxed)
+                        {
+                            let _ = cvar.wait_timeout(st, Duration::from_millis(500));
+                        }
                         last_tick = Instant::now();
                         continue;
                     }
@@ -189,10 +195,15 @@ pub fn spawn(app: AppHandle) {
                     st.blackout_requested = false;
                     let reset = st.reset_smoothing;
                     st.reset_smoothing = false;
-                    let preview = is_main_visible(&app)
-                        && is_preview_active(st.last_preview_heartbeat, Instant::now());
-                    (st.config.clone(), preview, blackout, reset)
+                    (
+                        st.config.clone(),
+                        st.last_preview_heartbeat,
+                        blackout,
+                        reset,
+                    )
                 };
+                let preview_wanted =
+                    is_main_visible() && is_preview_active(last_hb, Instant::now());
 
                 if reset_smooth {
                     processor.reset();
@@ -334,16 +345,17 @@ pub fn spawn(app: AppHandle) {
 
             // Гасим ленту при выходе из приложения
             if conn.is_connected() {
-                let (lock, _) = &*inner;
-                if let Ok(st) = lock.lock() {
-                    let zones = resolve_zones(&st.config.layout);
-                    conn.blackout(
-                        &st.config.device.port,
+                let target = {
+                    let (lock, _) = &*inner;
+                    let st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    (
+                        st.config.device.port.clone(),
                         st.config.device.baud_rate,
-                        zones.len(),
+                        resolve_zones(&st.config.layout).len(),
                         st.config.device.color_order,
-                    );
-                }
+                    )
+                };
+                conn.blackout(&target.0, target.1, target.2, target.3);
                 conn.close();
             }
 
@@ -396,111 +408,133 @@ fn capture_primary_rgba() -> Option<(Vec<u8>, usize, usize)> {
 }
 
 #[tauri::command]
-pub fn ambilight_snapshot(state: State<'_, AmbilightState>) -> Result<AmbilightLiveSnapshot, String> {
+pub async fn ambilight_snapshot(app: AppHandle) -> Result<AmbilightLiveSnapshot, String> {
+    let state = app.state::<AmbilightState>();
     let (lock, _) = &*state.inner;
-    let st = lock.lock().map_err(|e| e.to_string())?;
+    let st = lock.lock().unwrap_or_else(|e| e.into_inner());
     Ok(build_snapshot(&st))
 }
 
 #[tauri::command]
-pub fn ambilight_save_config(
+pub async fn ambilight_save_config(
     app: AppHandle,
-    state: State<'_, AmbilightState>,
     config: AmbilightConfig,
 ) -> Result<AmbilightLiveSnapshot, String> {
     let normalized = config.normalized();
-    let snap = {
+    let handle = app.clone();
+    let snap = crate::shell::off_ui(move || {
+        let state = handle.state::<AmbilightState>();
+        let root = {
+            let (lock, _) = &*state.inner;
+            lock.lock().unwrap_or_else(|e| e.into_inner()).root.clone()
+        };
+        save_config_file(&root, &normalized)?;
         let (lock, cvar) = &*state.inner;
-        let mut st = lock.lock().map_err(|e| e.to_string())?;
-        save_config_file(&st.root, &normalized)?;
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
         let prev_enabled = st.config.enabled;
         st.config = normalized;
         if prev_enabled && !st.config.enabled {
             st.blackout_requested = true;
         }
         cvar.notify_all();
-        build_snapshot(&st)
-    };
+        Ok::<_, String>(build_snapshot(&st))
+    })
+    .await??;
     let _ = app.emit("ambilight-state", snap.clone());
     Ok(snap)
 }
 
 #[tauri::command]
-pub fn ambilight_set_enabled(
+pub async fn ambilight_set_enabled(
     app: AppHandle,
-    state: State<'_, AmbilightState>,
     enabled: bool,
 ) -> Result<AmbilightLiveSnapshot, String> {
-    let snap = {
-        let (lock, cvar) = &*state.inner;
-        let mut st = lock.lock().map_err(|e| e.to_string())?;
-        st.config.enabled = enabled;
-        if !enabled {
-            st.blackout_requested = true;
-        }
-        save_config_file(&st.root, &st.config)?;
-        cvar.notify_all();
-        build_snapshot(&st)
-    };
+    let handle = app.clone();
+    let snap = crate::shell::off_ui(move || {
+        let state = handle.state::<AmbilightState>();
+        let (root, cfg_to_save, snap) = {
+            let (lock, cvar) = &*state.inner;
+            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+            st.config.enabled = enabled;
+            if !enabled {
+                st.blackout_requested = true;
+            }
+            cvar.notify_all();
+            (st.root.clone(), st.config.clone(), build_snapshot(&st))
+        };
+        save_config_file(&root, &cfg_to_save)?;
+        Ok::<_, String>(snap)
+    })
+    .await??;
     let _ = app.emit("ambilight-state", snap.clone());
     Ok(snap)
 }
 
 #[tauri::command]
-pub fn ambilight_list_ports() -> Result<Vec<AmbilightPortInfo>, String> {
-    Ok(list_serial_ports())
+pub async fn ambilight_list_ports() -> Result<Vec<AmbilightPortInfo>, String> {
+    crate::shell::off_ui(list_serial_ports).await
 }
 
 #[tauri::command]
-pub fn ambilight_import_rambibox(
+pub async fn ambilight_import_rambibox(
     app: AppHandle,
-    state: State<'_, AmbilightState>,
     json: Option<String>,
 ) -> Result<AmbilightLiveSnapshot, String> {
-    let raw = match json {
-        Some(text) if !text.trim().is_empty() => text,
-        _ => {
-            let path = default_rambibox_settings_path()
-                .ok_or_else(|| "Файл настроек RambiBox (%APPDATA%\\RambiBox\\settings.json) не найден".to_string())?;
-            std::fs::read_to_string(&path)
-                .map_err(|err| format!("Не удалось прочитать {}: {err}", path.display()))?
-        }
-    };
-    let imported = parse_rambibox_json(&raw)?;
-    debug::note(
-        "info",
-        format!(
-            "ambilight: импортирован конфиг RambiBox ({} LED, порт {})",
-            imported.layout.total_leds(),
-            imported.device.port
-        ),
-    );
-    let snap = {
+    let handle = app.clone();
+    let snap = crate::shell::off_ui(move || {
+        let raw = match json {
+            Some(text) if !text.trim().is_empty() => text,
+            _ => {
+                let path = default_rambibox_settings_path().ok_or_else(|| {
+                    "Файл настроек RambiBox (%APPDATA%\\RambiBox\\settings.json) не найден"
+                        .to_string()
+                })?;
+                std::fs::read_to_string(&path)
+                    .map_err(|err| format!("Не удалось прочитать {}: {err}", path.display()))?
+            }
+        };
+        let imported = parse_rambibox_json(&raw)?;
+        debug::note(
+            "info",
+            format!(
+                "ambilight: импортирован конфиг RambiBox ({} LED, порт {})",
+                imported.layout.total_leds(),
+                imported.device.port
+            ),
+        );
+        let state = handle.state::<AmbilightState>();
+        let root = {
+            let (lock, _) = &*state.inner;
+            lock.lock().unwrap_or_else(|e| e.into_inner()).root.clone()
+        };
+        save_config_file(&root, &imported)?;
         let (lock, cvar) = &*state.inner;
-        let mut st = lock.lock().map_err(|e| e.to_string())?;
-        save_config_file(&st.root, &imported)?;
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
         st.config = imported;
         st.reset_smoothing = true;
         cvar.notify_all();
-        build_snapshot(&st)
-    };
+        Ok::<_, String>(build_snapshot(&st))
+    })
+    .await??;
     let _ = app.emit("ambilight-state", snap.clone());
     Ok(snap)
 }
 
 #[tauri::command]
-pub fn ambilight_preview_heartbeat(state: State<'_, AmbilightState>) -> Result<(), String> {
+pub async fn ambilight_preview_heartbeat(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<AmbilightState>();
     let (lock, cvar) = &*state.inner;
-    let mut st = lock.lock().map_err(|e| e.to_string())?;
+    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
     st.last_preview_heartbeat = Some(Instant::now());
     cvar.notify_all();
     Ok(())
 }
 
 #[tauri::command]
-pub fn ambilight_blackout(state: State<'_, AmbilightState>) -> Result<(), String> {
+pub async fn ambilight_blackout(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<AmbilightState>();
     let (lock, cvar) = &*state.inner;
-    let mut st = lock.lock().map_err(|e| e.to_string())?;
+    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
     st.blackout_requested = true;
     cvar.notify_all();
     Ok(())
@@ -652,5 +686,139 @@ mod tests {
         proc.process_ambilight(&[[255, 255, 255], [5, 5, 5]], &zones, &cfg, 33.0, &mut out);
         assert!((out[0][0] as i32 - 128).abs() <= 1);
         assert_eq!(out[1], [0, 0, 0]);
+    }
+
+    #[test]
+    fn is_main_visible_fast_is_false_without_registered_hwnd() {
+        assert!(!is_main_visible());
+    }
+
+    #[test]
+    fn concurrent_enable_heartbeat_and_config_never_deadlocks() {
+        let dir = std::env::temp_dir().join(format!(
+            "lumen-ambilight-race-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let state = new_state(&dir);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+        let mut handles = Vec::new();
+
+        // Имитация рабочего цикла lumen-ambilight: проверка видимости и превью строго вне мьютекса.
+        {
+            let inner = state.inner.clone();
+            let stop_flag = stop.clone();
+            handles.push(thread::spawn(move || {
+                while !stop_flag.load(Ordering::Relaxed) {
+                    let (cfg, last_hb, blackout) = {
+                        let (lock, cvar) = &*inner;
+                        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        let b = st.blackout_requested;
+                        st.blackout_requested = false;
+                        if !st.config.enabled && !b {
+                            let _ = cvar.wait_timeout(st, Duration::from_millis(5));
+                            continue;
+                        }
+                        (st.config.clone(), st.last_preview_heartbeat, b)
+                    };
+                    let _preview = is_main_visible() && is_preview_active(last_hb, Instant::now());
+                    let _zones = resolve_zones(&cfg.layout);
+                    let _ = blackout;
+                    thread::yield_now();
+                }
+            }));
+        }
+
+        // Поток 1: многократное включение/выключение + запись на диск вне мьютекса.
+        {
+            let inner = state.inner.clone();
+            let root = dir.clone();
+            handles.push(thread::spawn(move || {
+                for i in 0..80 {
+                    let enabled = i % 2 == 0;
+                    let cfg_to_save = {
+                        let (lock, cvar) = &*inner;
+                        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        st.config.enabled = enabled;
+                        if !enabled {
+                            st.blackout_requested = true;
+                        }
+                        cvar.notify_all();
+                        st.config.clone()
+                    };
+                    save_config_file(&root, &cfg_to_save).unwrap();
+                }
+            }));
+        }
+
+        // Поток 2: частые heartbeat и blackout.
+        {
+            let inner = state.inner.clone();
+            handles.push(thread::spawn(move || {
+                for i in 0..200 {
+                    let (lock, cvar) = &*inner;
+                    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    st.last_preview_heartbeat = Some(Instant::now());
+                    if i % 5 == 0 {
+                        st.blackout_requested = true;
+                    }
+                    cvar.notify_all();
+                }
+            }));
+        }
+
+        // Поток 3: сохранение конфига и чтение snapshot.
+        {
+            let inner = state.inner.clone();
+            let root = dir.clone();
+            handles.push(thread::spawn(move || {
+                for i in 0..60 {
+                    let mut cfg = AmbilightConfig::default();
+                    cfg.enabled = i % 3 != 0;
+                    cfg.capture.max_fps = if i % 2 == 0 { 30 } else { 60 };
+                    let normalized = cfg.normalized();
+                    save_config_file(&root, &normalized).unwrap();
+                    let (lock, cvar) = &*inner;
+                    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    st.config = normalized;
+                    cvar.notify_all();
+                    let _snap = build_snapshot(&st);
+                }
+            }));
+        }
+
+        // Поток 4: постоянное чтение snapshot и is_main_visible().
+        {
+            let inner = state.inner.clone();
+            handles.push(thread::spawn(move || {
+                for _ in 0..200 {
+                    let _vis = is_main_visible();
+                    let (lock, _) = &*inner;
+                    let st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let _snap = build_snapshot(&st);
+                }
+            }));
+        }
+
+        let stop_for_join = stop.clone();
+        thread::spawn(move || {
+            for h in handles.drain(1..) {
+                h.join().expect("worker panicked");
+            }
+            stop_for_join.store(true, Ordering::Relaxed);
+            for h in handles {
+                h.join().expect("engine panicked");
+            }
+            let _ = done_tx.send(());
+        });
+
+        done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("ambilight concurrent test deadlocked");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

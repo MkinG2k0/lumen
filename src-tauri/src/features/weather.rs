@@ -671,20 +671,25 @@ pub fn spawn(app: AppHandle) {
 }
 
 #[tauri::command]
-pub fn weather_status(app: AppHandle) -> WeatherStatus {
+pub async fn weather_status(app: AppHandle) -> Result<WeatherStatus, String> {
     let prefs = read_prefs(&app);
-    let state = app.state::<WeatherState>();
-    let has_cached = guard(&state.cache).status.is_some();
-    if has_cached {
+    let cached = {
+        let state = app.state::<WeatherState>();
         let cache = guard(&state.cache);
-        return build_fallback_status(&cache, &prefs);
+        cache
+            .status
+            .is_some()
+            .then(|| build_fallback_status(&cache, &prefs))
+    };
+    if let Some(status) = cached {
+        return Ok(status);
     }
-    refresh_internal(&app, false)
+    crate::shell::off_ui(move || refresh_internal(&app, false)).await
 }
 
 #[tauri::command]
-pub fn weather_refresh(app: AppHandle) -> WeatherStatus {
-    refresh_internal(&app, true)
+pub async fn weather_refresh(app: AppHandle) -> Result<WeatherStatus, String> {
+    crate::shell::off_ui(move || refresh_internal(&app, true)).await
 }
 
 #[tauri::command]
@@ -711,13 +716,13 @@ pub fn set_weather_prefs(app: AppHandle, prefs: WeatherPrefs) -> WeatherPrefs {
 }
 
 #[tauri::command]
-pub fn weather_search_city(query: String) -> Result<Vec<WeatherCitySuggestion>, String> {
-    search_cities_internal(&query)
+pub async fn weather_search_city(query: String) -> Result<Vec<WeatherCitySuggestion>, String> {
+    crate::shell::off_ui(move || search_cities_internal(&query)).await?
 }
 
 #[tauri::command]
-pub fn weather_detect_geo() -> Result<WeatherCitySuggestion, String> {
-    detect_geo_internal()
+pub async fn weather_detect_geo() -> Result<WeatherCitySuggestion, String> {
+    crate::shell::off_ui(detect_geo_internal).await?
 }
 
 #[cfg(test)]

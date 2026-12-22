@@ -1182,24 +1182,29 @@ pub fn fans_import_json(app: AppHandle, raw_json: String) -> Result<FansLiveSnap
 }
 
 #[tauri::command]
-pub fn fans_import_dialog(app: AppHandle) -> Result<Option<FansLiveSnapshot>, String> {
+pub async fn fans_import_dialog(app: AppHandle) -> Result<Option<FansLiveSnapshot>, String> {
     require_fans(&app)?;
-    let path = open_json_dialog()?;
-    let Some(path) = path else {
-        return Ok(None);
-    };
-    let raw = std::fs::read_to_string(&path)
-        .map_err(|e| format!("Не удалось прочитать файл: {e}"))?;
-    fans_import_json(app, raw).map(Some)
+    crate::shell::off_ui(move || {
+        let path = open_json_dialog()?;
+        let Some(path) = path else {
+            return Ok(None);
+        };
+        let raw = std::fs::read_to_string(&path)
+            .map_err(|e| format!("Не удалось прочитать файл: {e}"))?;
+        fans_import_json(app, raw).map(Some)
+    })
+    .await?
 }
 
 #[tauri::command]
-pub fn fans_export_dialog(app: AppHandle) -> Result<bool, String> {
+pub async fn fans_export_dialog(app: AppHandle) -> Result<bool, String> {
     require_fans(&app)?;
-    let state = app.state::<FansState>();
-    let cfg = guard(&state.config).clone();
-    let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    save_json_dialog(&json)
+    let json = {
+        let state = app.state::<FansState>();
+        let cfg = guard(&state.config).clone();
+        serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?
+    };
+    crate::shell::off_ui(move || save_json_dialog(&json)).await?
 }
 
 fn open_json_dialog() -> Result<Option<String>, String> {
