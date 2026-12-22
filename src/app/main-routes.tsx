@@ -87,6 +87,9 @@ const ToolsView = lazy(() =>
 const TranslateView = lazy(() =>
   import("@features/translate").then((m) => ({ default: m.TranslateView })),
 );
+const BambuScreen = lazy(() =>
+  import("@features/bambu").then((m) => ({ default: m.BambuScreen })),
+);
 const UpsScreen = lazy(() =>
   import("@features/ups").then((m) => ({ default: m.UpsScreen })),
 );
@@ -111,6 +114,7 @@ const tabs: Record<Mode, ReactElement> = {
   hud: <HudTab />,
   devices: <DevicesTab />,
   ups: <UpsTab />,
+  bambu: <BambuScreen />,
   climate: <ClimateTab />,
   prayer: <PrayerScreen />,
   weather: <WeatherScreen />,

@@ -668,6 +668,28 @@
     "publicSettings": []
   },
   {
+    "id": "bambu",
+    "label": "3D-принтер",
+    "summary": "Мониторинг Bambu Lab: прогресс, время, температура, слои и филамент AMS по локальной сети.",
+    "category": "hardware",
+    "tier": "store",
+    "runtime": "builtin",
+    "default": false,
+    "mode": "bambu",
+    "background": "poll",
+    "hotkeys": [],
+    "requires": [],
+    "optionalRequires": ["panel"],
+    "provides": [],
+    "contributes": [
+      "panel.widgets"
+    ],
+    "requirements": [
+      "Bambu Lab в LAN Only / локальный MQTT, IP, серийный номер, код доступа"
+    ],
+    "publicSettings": []
+  },
+  {
     "id": "panel",
     "label": "Панель",
     "summary": "Конструктор внешнего USB-экрана ESP32-S3 (JC8048W550C) и стриминг виджетов.",

@@ -109,6 +109,13 @@ function featurePaths(id: FeatureId): ReactNode {
           <path d="M6 12h8" />
         </>
       );
+    case "bambu":
+      return (
+        <>
+          <rect x="3" y="3" width="18" height="18" rx="2" />
+          <path d="M7 17h10M6 17v2h12v-2M6 8h12M12 8v5l-2 2h4l-2-2" />
+        </>
+      );
     case "ups":
       return (
         <>
@@ -280,6 +287,7 @@ function modePaths(mode: Mode): ReactNode {
     case "hud":
     case "devices":
     case "ups":
+    case "bambu":
     case "climate":
     case "prayer":
     case "weather":
