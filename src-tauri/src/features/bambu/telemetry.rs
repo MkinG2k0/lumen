@@ -6,6 +6,7 @@ use serde_json::Value;
 pub struct PrintNow {
     pub pct: Option<u8>,
     pub left: Option<u32>,
+    pub left_updated_at: Option<u64>,
     pub name: String,
     pub state: String,
     pub nozzle: Option<f32>,
@@ -84,6 +85,7 @@ impl PrintNow {
 fn clear_job(now: &mut PrintNow) {
     now.pct = None;
     now.left = None;
+    now.left_updated_at = None;
     now.name.clear();
     now.layer = None;
     now.layers = None;
@@ -203,15 +205,23 @@ fn patch_ams(now: &mut PrintNow, patch: &Value) {
     }
 }
 
-pub fn merge(now: &mut PrintNow, root: &Value) -> bool {
+pub fn merge_at(now: &mut PrintNow, root: &Value, received_at: u64) -> bool {
     let Some(print) = root.get("print").and_then(Value::as_object) else {
         return false;
     };
     let before = now.clone();
     if let Some(raw) = print.get("gcode_state").and_then(Value::as_str) {
         let next = state(raw);
-        if next == "idle" || (next == "prep" && now.state != "prep") {
+        if next == "idle"
+            || (next == "prep" && now.state != "prep")
+            || (next == "run" && matches!(now.state.as_str(), "done" | "fail"))
+        {
             clear_job(now);
+        }
+        if next == "pause" || (next == "run" && now.state == "pause") {
+            // Pausing changes the completion estimate; wait for another explicit
+            // remaining-time report after resuming.
+            now.left_updated_at = None;
         }
         now.state = next.into();
     }
@@ -245,7 +255,10 @@ pub fn merge(now: &mut PrintNow, root: &Value) -> bool {
             now.name = name;
         }
         field!(pct, "mc_percent", |v| uint(v).map(|n| n.min(100) as u8));
-        field!(left, "mc_remaining_time", uint);
+        if let Some(value) = print.get("mc_remaining_time") {
+            now.left = uint(value);
+            now.left_updated_at = now.left.map(|_| received_at);
+        }
         field!(layer, "layer_num", uint);
         field!(layers, "total_layer_num", uint);
     } else {
@@ -314,6 +327,48 @@ pub fn merge(now: &mut PrintNow, root: &Value) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn merge(now: &mut PrintNow, root: &Value) -> bool {
+        merge_at(now, root, 1_000)
+    }
+
+    #[test]
+    fn estimate_timestamp_moves_only_on_explicit_remaining_report() {
+        let mut p = PrintNow::default();
+        merge_at(
+            &mut p,
+            &json!({"print":{"gcode_state":"RUNNING","subtask_name":"job", "mc_remaining_time":10}}),
+            50_000,
+        );
+        assert_eq!((p.left, p.left_updated_at), (Some(10), Some(50_000)));
+        merge_at(
+            &mut p,
+            &json!({"print":{"nozzle_temper":214,"mc_percent":42}}),
+            70_000,
+        );
+        assert_eq!((p.left, p.left_updated_at), (Some(10), Some(50_000)));
+        // Even an identical explicit estimate is a fresh estimate.
+        merge_at(&mut p, &json!({"print":{"mc_remaining_time":10}}), 80_000);
+        assert_eq!((p.left, p.left_updated_at), (Some(10), Some(80_000)));
+        merge_at(&mut p, &json!({"print":{"gcode_state":"PAUSE"}}), 81_000);
+        merge_at(&mut p, &json!({"print":{"gcode_state":"RUNNING"}}), 82_000);
+        assert_eq!(p.left_updated_at, None);
+        merge_at(&mut p, &json!({"print":{"mc_remaining_time":9}}), 90_000);
+        assert_eq!((p.left, p.left_updated_at), (Some(9), Some(90_000)));
+        merge_at(&mut p, &json!({"print":{"subtask_name":"next"}}), 100_000);
+        assert_eq!((p.left, p.left_updated_at), (None, None));
+        merge_at(&mut p, &json!({"print":{"mc_remaining_time":5}}), 110_000);
+        merge_at(
+            &mut p,
+            &json!({"print":{"mc_remaining_time":null}}),
+            120_000,
+        );
+        assert_eq!((p.left, p.left_updated_at), (None, None));
+        merge_at(&mut p, &json!({"print":{"mc_remaining_time":5}}), 130_000);
+        merge_at(&mut p, &json!({"print":{"gcode_state":"IDLE"}}), 140_000);
+        assert_eq!((p.left, p.left_updated_at), (None, None));
+        assert_eq!(PrintNow::default().left_updated_at, None);
+    }
     #[test]
     fn partial_reports_and_idle() {
         let mut p = PrintNow::default();

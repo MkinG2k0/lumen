@@ -13,8 +13,8 @@ export function duration(minutes: number | null) {
 }
 export function completionClock(snapshot: BambuSnapshot, now: number) {
   const p = freshPrint(snapshot, now);
-  if (!p || p.state !== "run" || p.left === null || snapshot.updatedAt === null) return null;
-  const stamp = snapshot.updatedAt + p.left * 60_000;
+  if (!p || p.state !== "run" || p.left === null || p.leftUpdatedAt == null) return null;
+  const stamp = p.leftUpdatedAt + p.left * 60_000;
   if (stamp < now || !Number.isFinite(stamp) || stamp > 8.64e15) return null;
   return new Date(stamp).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
 }

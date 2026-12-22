@@ -1,4 +1,4 @@
-use super::telemetry::{merge, PrintNow};
+use super::telemetry::{merge_at, PrintNow};
 use super::{mqtt, now_ms, BambuConfig, BambuSnapshot};
 use native_tls::TlsConnector;
 use std::io::{self, Read, Write};
@@ -12,7 +12,7 @@ pub(super) fn session(
 ) -> Result<(), &'static str> {
     let address = cfg.address()?;
     let tcp = TcpStream::connect_timeout(&address, Duration::from_secs(4))
-        .map_err(|_| "Принтер недоступен. Проверьте IP, сеть и LAN Only.")?;
+        .map_err(|_| "Принтер недоступен. Проверьте IP, сеть и доступность локального MQTT.")?;
     tcp.set_read_timeout(Some(Duration::from_secs(3)))
         .map_err(|_| "Ошибка сети")?;
     tcp.set_write_timeout(Some(Duration::from_secs(3)))
@@ -99,12 +99,13 @@ fn monitor_stream(
                 2 => {
                     if let Some(payload) = mqtt::report(kind, &body, &topic) {
                         if let Ok(value) = serde_json::from_slice(payload) {
-                            if merge(&mut print, &value) {
+                            let received_at = now_ms();
+                            if merge_at(&mut print, &value, received_at) {
                                 last_report = Instant::now();
                                 emit(BambuSnapshot {
                                     connection: "online",
                                     message: None,
-                                    updated_at: Some(now_ms()),
+                                    updated_at: Some(received_at),
                                     print: Some(print.clone()),
                                 });
                             }
@@ -118,7 +119,7 @@ fn monitor_stream(
             return Err("Принтер не ответил на MQTT");
         }
         if stage == 2 && last_report.elapsed() >= Duration::from_secs(35) {
-            return Err("Нет свежих данных. Проверьте серийный номер и LAN Only.");
+            return Err("Нет свежих данных. Проверьте серийный номер и доступность отчётов MQTT.");
         }
         if stage == 2
             && last_report.elapsed() >= Duration::from_secs(20)

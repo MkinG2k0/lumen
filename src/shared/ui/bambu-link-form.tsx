@@ -42,7 +42,7 @@ export function BambuLinkForm({ onSaved }: { onSaved?: (link: BambuLink) => void
         .finally(() => setSaving(false));
     }}>
       <p className="m-0 text-[11px] leading-relaxed text-muted">
-        На принтере открой настройки сети / LAN Only и найди IP, серийный номер и Access Code.
+        В настройках принтера найди IP, серийный номер и LAN Access Code. Менять сетевой режим не нужно, если локальный мониторинг уже работает.
         Компьютер и принтер должны быть в одной доверенной локальной сети. Lumen использует
         локальный TLS без проверки сертификата, как в виджете панели; облако не нужно.
       </p>

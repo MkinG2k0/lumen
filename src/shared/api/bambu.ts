@@ -17,6 +17,7 @@ export type BambuAms = {
 export type BambuPrint = {
   pct: number | null;
   left: number | null;
+  leftUpdatedAt: number | null;
   name: string;
   state: string;
   nozzle: number | null;
