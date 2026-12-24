@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { bambuApi, type BambuSnapshot, type BambuTray } from "@shared/api/bambu";
 import { BambuLinkForm } from "@shared/ui/bambu-link-form";
-import { completionClock, duration, freshPrint, speedLabel, stateLabel, trayActive } from "./model";
+import { printEstimate, duration, freshPrint, speedLabel, stateLabel, trayActive } from "./model";
 
 const card = "rounded-[14px] border border-line bg-[linear-gradient(180deg,var(--color-sheen),transparent_42%),var(--color-surface)] p-3";
 const CONNECTION: Record<BambuSnapshot["connection"], string> = {
@@ -70,7 +70,7 @@ export function BambuScreen() {
   const connection = status?.connection === "online" && !print ? "offline" : status?.connection;
   const formRequired = connection === "unconfigured" || connection === "error";
   const formOpen = showSettings || formRequired;
-  const estimate = status ? completionClock(status, now) : null;
+  const estimate = status ? printEstimate(status, now) : null;
 
   return (
     <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
@@ -107,12 +107,12 @@ export function BambuScreen() {
             <div className="mt-2 break-words text-[13px] text-ink">{print.name || (print.state === "idle" ? "Нет активного задания" : "Название не получено")}</div>
             <div className="mt-3 flex items-end justify-between gap-2">
               <span className="font-mono text-[30px] leading-none tracking-tight text-ink">{print.pct === null ? "—" : `${print.pct}%`}</span>
-              <span className="pb-0.5 text-[11px] text-muted">Осталось {duration(print.left)}</span>
+              <span className="pb-0.5 text-[11px] text-muted">Осталось {estimate ? `≈ ${duration(estimate.remainingMinutes)}` : "—"}</span>
             </div>
             <div className="mt-2 h-2 overflow-hidden rounded-full bg-line" role="progressbar" aria-label="Прогресс печати" aria-valuenow={print.pct ?? undefined}>
               {print.pct !== null && <div className="h-full rounded-full bg-signal transition-[width]" style={{ width: `${print.pct}%` }} />}
             </div>
-            <div className="mt-2 flex justify-between gap-2 text-[10px] text-muted"><span>Скорость: {speedLabel(print.speedLevel)}</span><span>{estimate ? `Примерно до ${estimate}` : ""}</span></div>
+            <div className="mt-2 flex justify-between gap-2 text-[10px] text-muted"><span>Скорость: {speedLabel(print.speedLevel)}</span><span>{estimate ? `Примерно до ${estimate.clock}` : ""}</span></div>
           </section>
           <section className={card}>
             <h3 className="m-0 mb-2 text-[12px] font-medium text-ink">Температуры</h3>

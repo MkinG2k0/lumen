@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { freshPrint, stateLabel, duration, trayActive, completionClock, speedLabel } from "./model";
+import { freshPrint, stateLabel, duration, trayActive, printEstimate, speedLabel } from "./model";
 import type { BambuSnapshot } from "@shared/api/bambu";
 
 const fixture: BambuSnapshot = {
@@ -18,8 +18,8 @@ describe("Bambu monitor", () => {
   it("does not claim unknown or paused printing is active", () => {
     expect(stateLabel("unsupported")).toBe("Статус не получен");
     expect(stateLabel("unknown")).toBe("Неизвестный статус");
-    expect(completionClock({ ...fixture, print: { ...fixture.print!, state: "pause" } }, 5_000)).toBeNull();
-    expect(completionClock(fixture, 5_000)).toMatch(/\d{2}:\d{2}/);
+    expect(printEstimate({ ...fixture, print: { ...fixture.print!, state: "pause" } }, 5_000)).toBeNull();
+    expect(printEstimate(fixture, 5_000)?.clock).toMatch(/\d{2}:\d{2}/);
     expect(duration(null)).toBe("—");
     expect(duration(90)).toBe("1 ч 30 мин");
     expect(speedLabel(999)).toBe("—");
@@ -29,11 +29,33 @@ describe("Bambu monitor", () => {
     const first = { ...fixture, updatedAt: start, print: { ...fixture.print!, left: 10, leftUpdatedAt: start } };
     const next = { ...first, updatedAt: start + 20_000, print: { ...first.print!, nozzle: 215 } };
     const expected = new Date(start + 600_000).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
-    expect(completionClock(first, start)).toBe(expected);
-    expect(completionClock(next, start + 20_000)).toBe(expected);
+    expect(printEstimate(first, start)).toEqual({ remainingMinutes: 10, clock: expected });
+    expect(printEstimate(next, start + 20_000)).toEqual({ remainingMinutes: 10, clock: expected });
     const explicit = { ...next, print: { ...next.print!, leftUpdatedAt: start + 20_000 } };
-    expect(completionClock(explicit, start + 20_000)).not.toBe(expected);
-    expect(completionClock({ ...next, print: { ...next.print!, leftUpdatedAt: null } }, start + 20_000)).toBeNull();
+    expect(printEstimate(explicit, start + 20_000)?.clock).not.toBe(expected);
+    expect(printEstimate({ ...next, print: { ...next.print!, leftUpdatedAt: null } }, start + 20_000)).toBeNull();
+  });
+  it("counts down consistently with the ETA, then waits for a new estimate", () => {
+    const start = Date.UTC(2026, 11, 24, 18);
+    const first = { ...fixture, updatedAt: start, print: { ...fixture.print!, left: 10, leftUpdatedAt: start } };
+    const expected = new Date(start + 600_000).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+    const later = { ...first, updatedAt: start + 360_000, print: { ...first.print, nozzle: 215 } };
+    expect(printEstimate(later, later.updatedAt)).toEqual({ remainingMinutes: 4, clock: expected });
+    expect(printEstimate({ ...later, updatedAt: start + 599_999 }, start + 599_999)?.remainingMinutes).toBe(1);
+    expect(printEstimate({ ...later, updatedAt: start + 600_000 }, start + 600_000)).toBeNull();
+    const expired = { ...later, updatedAt: start + 660_000 };
+    expect(printEstimate(expired, expired.updatedAt)).toBeNull();
+    expect(freshPrint(expired, expired.updatedAt)?.state).toBe("run");
+    const paused = { ...later, print: { ...later.print, state: "pause", leftUpdatedAt: null } };
+    expect(printEstimate(paused, later.updatedAt)).toBeNull();
+    const resumed = { ...paused, updatedAt: start + 420_000, print: { ...paused.print, state: "run" } };
+    expect(printEstimate(resumed, resumed.updatedAt)).toBeNull();
+    const refreshed = { ...resumed, print: { ...resumed.print, left: 8, leftUpdatedAt: resumed.updatedAt } };
+    expect(printEstimate(refreshed, refreshed.updatedAt)).toEqual({
+      remainingMinutes: 8,
+      clock: new Date(resumed.updatedAt + 480_000).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }),
+    });
+    expect(printEstimate(refreshed, refreshed.updatedAt + 36_000)).toBeNull();
   });
   it("distinguishes no active tray from external and AMS", () => {
     expect(trayActive(255, 0, 0, false)).toBe(false);

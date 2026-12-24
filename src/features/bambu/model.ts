@@ -11,12 +11,15 @@ export function duration(minutes: number | null) {
   const hours = Math.floor(minutes / 60);
   return hours ? `${hours} ч ${minutes % 60} мин` : `${minutes} мин`;
 }
-export function completionClock(snapshot: BambuSnapshot, now: number) {
+export function printEstimate(snapshot: BambuSnapshot, now: number) {
   const p = freshPrint(snapshot, now);
   if (!p || p.state !== "run" || p.left === null || p.leftUpdatedAt == null) return null;
   const stamp = p.leftUpdatedAt + p.left * 60_000;
-  if (stamp < now || !Number.isFinite(stamp) || stamp > 8.64e15) return null;
-  return new Date(stamp).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  if (stamp <= now || !Number.isFinite(stamp) || stamp > 8.64e15 || p.leftUpdatedAt > now) return null;
+  return {
+    remainingMinutes: Math.ceil((stamp - now) / 60_000),
+    clock: new Date(stamp).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }),
+  };
 }
 export function freshPrint(snapshot: BambuSnapshot, now: number) {
   return snapshot.connection === "online" && snapshot.updatedAt !== null &&
