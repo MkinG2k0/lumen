@@ -11,12 +11,6 @@ import { call, desktop } from "./client";
 import { samplePanelLayout, samplePanelLive, samplePanelStreamStatus } from "./mocks";
 
 export const panelApi = {
-  bambuGet: () =>
-    desktop()
-      ? call<{ host: string; serial: string; code: string }>("bambu_get")
-      : Promise.resolve({ host: "", serial: "", code: "" }),
-  bambuSave: (host: string, serial: string, code: string) =>
-    desktop() ? call<void>("bambu_save", { host, serial, code }) : Promise.resolve(),
   panelLayout: () =>
     desktop() ? call<PanelLayout>("panel_layout") : Promise.resolve(samplePanelLayout()),
   panelSave: (layout: PanelLayout) =>

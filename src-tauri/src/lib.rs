@@ -12,10 +12,10 @@ use core::state::{
     guard, AppState, CaptureState, ChatState, ClipboardState, NotesState,
     PanelState, StatsState,
 };
-use features::{ambilight, audio, clipboard, devices, media, phone_companion, prayer, rgb, screenshot, ups, weather, zones};
+use features::{ambilight, audio, bambu, clipboard, devices, media, phone_companion, prayer, rgb, screenshot, ups, weather, zones};
 use features::ai::{chat, config as ai};
 use features::notes::{obsidian, vault};
-use features::panel::{bambu, layout as panel_layout, profiles as panel_profiles, serial as panel, stream as panel_stream};
+use features::panel::{layout as panel_layout, profiles as panel_profiles, serial as panel, stream as panel_stream};
 use features::system::{dispatcher, fans, hud, hwmon, stats};
 use features::translate::{capture, screen as screen_translate, text as translate};
 use shell::{autostart, dock, hotkeys, taskbar, window, winkey};
@@ -38,9 +38,9 @@ fn spawn_remaining_features(app: &tauri::AppHandle) {
         ("ups", ups::spawn),
         ("prayer", prayer::spawn),
         ("weather", weather::spawn),
+        ("bambu", bambu::spawn),
         ("panel", |handle| {
             panel::spawn(handle.clone());
-            bambu::spawn(handle.clone());
             panel_stream::start(handle);
         }),
         ("phone", phone_companion::spawn),
@@ -108,6 +108,7 @@ pub fn run() {
             prefs: Mutex::new(prefs),
             open_mode: Mutex::new(String::from("home")),
         })
+        .manage(bambu::BambuState::new(&root))
         .manage(ClipboardState {
             clips: Mutex::new(clips),
         })
@@ -367,6 +368,7 @@ pub fn run() {
             dispatcher::kill_dev_group,
             bambu::bambu_get,
             bambu::bambu_save,
+            bambu::bambu_status,
             ai::ai_config_status,
             ai::ai_config_save,
             ai::ai_config_clear,

@@ -543,6 +543,7 @@ export const MODES = [
   "hud",
   "devices",
   "ups",
+  "bambu",
   "climate",
   "prayer",
   "weather",

@@ -1,3 +1,4 @@
+import { BambuLinkForm } from "@shared/ui/bambu-link-form";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -233,6 +234,10 @@ export function FeatureSettingsHost({
                 ))}
               </div>
             </div>
+          ) : null}
+
+          {featureId === "bambu" ? (
+            <div className="border-t border-line pt-3"><BambuLinkForm /></div>
           ) : null}
 
           {featureId === "ups" ? (
