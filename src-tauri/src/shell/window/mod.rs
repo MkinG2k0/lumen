@@ -4,6 +4,7 @@ pub mod config_bundle;
 pub mod geometry;
 pub mod lifecycle;
 pub mod prefs;
+pub mod webview_power;
 pub mod win32;
 
 pub use lifecycle::*;

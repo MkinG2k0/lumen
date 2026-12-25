@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { api, desktop } from "@shared/api";
 import { notify } from "@shared/notifications";
@@ -13,6 +13,7 @@ type Props = {
   saveDir?: string;
   onRememberSaveDir?: (dir: string) => void | Promise<void>;
   onHide?: () => void;
+  onReady?: () => void;
 };
 
 function savedFileName(path: string): string {
@@ -27,9 +28,13 @@ export function ClipboardScreen({
   saveDir = "",
   onRememberSaveDir,
   onHide,
+  onReady,
 }: Props) {
   const [clips, setClips] = useState<Clip[]>([]);
   const [pendingSaveDir, setPendingSaveDir] = useState<string | null>(null);
+  const readyFiredRef = useRef(false);
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
 
   useEffect(() => {
     let alive = true;
@@ -40,7 +45,13 @@ export function ClipboardScreen({
         .then((rows) => {
           if (alive) setClips(rows);
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => {
+          if (alive && !readyFiredRef.current) {
+            readyFiredRef.current = true;
+            onReadyRef.current?.();
+          }
+        });
     };
     load();
     if (!desktop()) {

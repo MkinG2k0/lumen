@@ -76,8 +76,11 @@ pub struct ScreenshotState {
 }
 
 static SHOT_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
+static SHOT_WARMUP_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SHOT_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static SHOT_BUILD_LOCK: Mutex<()> = Mutex::new(());
+
+const SHOT_IDLE_SLEEP: Duration = Duration::from_secs(5);
 
 fn record_shot_hwnd(win: &tauri::WebviewWindow) {
     let raw = win.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0);
@@ -127,6 +130,7 @@ fn ensure_overlay_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     .resizable(false)
     .decorations(false)
     .transparent(true)
+    .background_color(tauri::window::Color(0, 0, 0, 0))
     .always_on_top(true)
     .skip_taskbar(true)
     .visible(false)
@@ -149,21 +153,25 @@ fn ensure_overlay_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     Some(built)
 }
 
-fn schedule_idle_destroy(app: &AppHandle) {
-    let gen = SHOT_IDLE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    let handle = app.clone();
+pub fn warmup(app: AppHandle) {
+    if SHOT_WARMUP_ACTIVE.swap(true, Ordering::SeqCst) {
+        return;
+    }
     thread::spawn(move || {
-        thread::sleep(Duration::from_secs(20));
-        if SHOT_IDLE_GEN.load(Ordering::SeqCst) != gen || OVERLAY_BUSY.load(Ordering::SeqCst) {
-            return;
+        thread::sleep(Duration::from_secs(3));
+        if catalog::enabled(&app, "capture")
+            && !OVERLAY_BUSY.load(Ordering::SeqCst)
+            && app.get_webview_window("screenshot").is_none()
+        {
+            let _ = ensure_overlay_window(&app);
+            window::webview_power::schedule_idle_sleep(
+                &app,
+                "screenshot",
+                &SHOT_IDLE_GEN,
+                Duration::from_secs(4),
+            );
         }
-        let target = handle.clone();
-        let _ = handle.run_on_main_thread(move || {
-            if SHOT_IDLE_GEN.load(Ordering::SeqCst) != gen || OVERLAY_BUSY.load(Ordering::SeqCst) {
-                return;
-            }
-            destroy_if_idle(&target);
-        });
+        SHOT_WARMUP_ACTIVE.store(false, Ordering::SeqCst);
     });
 }
 
@@ -171,6 +179,7 @@ pub fn destroy_if_idle(app: &AppHandle) {
     if OVERLAY_BUSY.load(Ordering::SeqCst) {
         return;
     }
+    SHOT_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
     if let Some(win) = app.get_webview_window("screenshot") {
         if !win.is_visible().unwrap_or(false) {
             let _ = win.destroy();
@@ -711,7 +720,10 @@ fn hide_overlay_window(app: &AppHandle) {
         "info",
         format!("[perf:shot] hide_overlay shot_vis={shot_vis} bd_vis={bd_vis}"),
     );
-    schedule_idle_destroy(app);
+    if let Some(win) = app.get_webview_window("screenshot") {
+        window::webview_power::set_low_memory(&win, true);
+    }
+    window::webview_power::schedule_idle_sleep(app, "screenshot", &SHOT_IDLE_GEN, SHOT_IDLE_SLEEP);
     crate::core::debug::trim_working_set();
 }
 
@@ -809,15 +821,23 @@ fn start_capture_worker(
         std::mem::forget(guard_busy.take());
 
         // Сначала безопасно создаём скрытое окно с фонового потока (через CreateWindow, вне Message::Task),
-        // затем асинхронно подгоняем backdrop и геометрию на главном потоке.
-        SHOT_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
-        let ensured = ensure_overlay_window(&app);
+        // затем асинхронно будим WebView2, подгоняем backdrop/геометрию и отправляем событие на главном потоке.
+        window::webview_power::cancel_idle_sleep(&SHOT_IDLE_GEN);
+        let _ensured = ensure_overlay_window(&app);
         let prep_app = app.clone();
+        let meta_for_main = meta.clone();
+        let t_dispatch = Instant::now();
         crate::shell::post_to_main(&app, move || {
             let t_prep = Instant::now();
             backdrop::prepare_on_main(geom);
             if let Some(win) = prep_app.get_webview_window("screenshot") {
+                window::webview_power::wake(&win);
                 prepare_overlay_window(&win, geom);
+                if win.emit("screenshot-session", &meta_for_main).is_err() {
+                    let _ = prep_app.emit("screenshot-session", &meta_for_main);
+                }
+            } else {
+                let _ = prep_app.emit("screenshot-session", &meta_for_main);
             }
             debug::note(
                 "info",
@@ -828,21 +848,12 @@ fn start_capture_worker(
             );
         });
 
-        let t_emit = Instant::now();
-        let target_win = ensured.or_else(|| app.get_webview_window("screenshot"));
-        if let Some(win) = target_win.as_ref() {
-            if win.emit("screenshot-session", &meta).is_err() {
-                let _ = app.emit("screenshot-session", &meta);
-            }
-        } else {
-            let _ = app.emit("screenshot-session", &meta);
-        }
-        let emit_ms = elapsed_ms(t_emit);
-        let trigger_to_emit_ms = elapsed_ms(started_at);
+        let dispatch_ms = elapsed_ms(t_dispatch);
+        let trigger_to_dispatch_ms = elapsed_ms(started_at);
         debug::note(
             "info",
             format!(
-                "[perf:shot] seq={seq} trigger->emit={trigger_to_emit_ms:.1}ms (hide_main={hide_main_ms:.1} wait_hide={wait_hide_ms:.1} monitors={:.1} bitblt={:.1} getdibits={:.1} swizzle={:.1} fast_detect={:.1} fast_wait={:.1} emit={emit_ms:.1}) {}x{} ({byte_mb:.1}MB)",
+                "[perf:shot] seq={seq} trigger->dispatch={trigger_to_dispatch_ms:.1}ms (hide_main={hide_main_ms:.1} wait_hide={wait_hide_ms:.1} monitors={:.1} bitblt={:.1} getdibits={:.1} swizzle={:.1} fast_detect={:.1} fast_wait={:.1} dispatch={dispatch_ms:.1}) {}x{} ({byte_mb:.1}MB)",
                 ct.monitors_ms,
                 ct.bitblt_ms,
                 ct.getdibits_ms,

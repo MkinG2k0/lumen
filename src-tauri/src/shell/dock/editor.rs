@@ -114,6 +114,7 @@ pub async fn dock_editor_open(app: AppHandle) -> Result<(), String> {
             .title("Конструктор тулбара и меню «Пуск»")
             .decorations(false)
             .transparent(true)
+            .background_color(Color(0, 0, 0, 0))
             .shadow(false)
             .resizable(false)
             .skip_taskbar(true)

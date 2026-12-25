@@ -486,6 +486,7 @@ pub fn run() {
             panel_stream::panel_wifi_set,
             shell::window::commands::hold_dismiss,
             shell::window::commands::hide_window,
+            shell::window::commands::popup_ready,
             shell::window::commands::reload_window,
             shell::window::commands::show_window,
             shell::window::commands::open_clipboard_popup,
@@ -645,6 +646,9 @@ pub fn run() {
                             debug::note("error", format!("меню Win: {err}"));
                         }
                         dock::start_menu::warmup(app.clone());
+                    }
+                    if prefs.is_active("capture") {
+                        screenshot::warmup(app.clone());
                     }
                 }
             }

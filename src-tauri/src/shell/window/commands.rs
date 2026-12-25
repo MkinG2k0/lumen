@@ -86,6 +86,19 @@ pub async fn hide_window(app: AppHandle, label: Option<String>) -> Result<(), St
 }
 
 #[tauri::command]
+pub async fn popup_ready(app: AppHandle, label: String) -> Result<(), String> {
+    let handle = app.clone();
+    crate::shell::run_on_main(&app, move || match label.as_str() {
+        "clipboard" => super::lifecycle::on_clipboard_ready(&handle),
+        "audio" => super::lifecycle::on_audio_ready(&handle),
+        "notice" => crate::shell::notify::on_notice_ready(&handle),
+        "volume-osd" => crate::features::audio::volume_osd::on_volume_osd_ready(&handle),
+        _ => {}
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn show_window(app: AppHandle, mode: String) -> Result<(), String> {
     let handle = app.clone();
     crate::shell::run_on_main(&app, move || open(&handle, &mode)).await
@@ -626,15 +639,28 @@ fn sync_feature_side_effects(
     }
     if side_effect_matches(ids, "clipboard") && !snapshot.features.on("clipboard") {
         let handle = app.clone();
-        crate::shell::post_to_main(app, move || hide_clipboard(&handle));
+        crate::shell::post_to_main(app, move || {
+            hide_clipboard(&handle);
+            super::lifecycle::destroy_popup_now(&handle, "clipboard");
+        });
     }
     if side_effect_matches(ids, "audio") && !snapshot.features.on("audio") {
         let handle = app.clone();
-        crate::shell::post_to_main(app, move || hide_audio(&handle));
+        crate::shell::post_to_main(app, move || {
+            hide_audio(&handle);
+            super::lifecycle::destroy_popup_now(&handle, "audio");
+        });
     }
-    if side_effect_matches(ids, "capture") && !snapshot.features.on("capture") {
-        let handle = app.clone();
-        crate::shell::post_to_main(app, move || crate::features::screenshot::cancel_overlay(&handle));
+    if side_effect_matches(ids, "capture") {
+        if snapshot.features.on("capture") {
+            crate::features::screenshot::warmup(app.clone());
+        } else {
+            let handle = app.clone();
+            crate::shell::post_to_main(app, move || {
+                crate::features::screenshot::cancel_overlay(&handle);
+                crate::features::screenshot::destroy_if_idle(&handle);
+            });
+        }
     }
     if side_effect_matches(ids, "hud") {
         crate::features::system::hud::sync_feature(app, snapshot.is_active("hud"));

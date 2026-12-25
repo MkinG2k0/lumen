@@ -90,7 +90,6 @@ function writeHotkeyHints(value: boolean) {
 }
 
 export function useAppPrefs(
-  clipboardWin: boolean,
   resolveWelcome: (welcomed: boolean | undefined) => void,
 ) {
   const [shortcutError, setShortcutError] = useState<string | null>(null);
@@ -239,38 +238,6 @@ export function useAppPrefs(
       }
     });
   }, [resolveWelcome]);
-
-  useEffect(() => {
-    if (!clipboardWin) return;
-    const applyPrefs = () => {
-      void api
-        .windowPrefs()
-        .then((prefs) => {
-          const nextInstalled = resolveInstalledFeatures(prefs.installedFeatures, prefs.features);
-          setInstalledFeatures(nextInstalled);
-          setFeatures(effectiveFeatures({ ...defaultFeatures(), ...prefs.features }, nextInstalled));
-          if (prefs.extensionSettings && typeof prefs.extensionSettings === "object") {
-            setExtensionSettings(prefs.extensionSettings);
-          }
-          if (typeof prefs.obsidianPath === "string") setObsidianPath(prefs.obsidianPath);
-          if (typeof prefs.obsidianAppendLast === "boolean") {
-            setObsidianAppendLast(prefs.obsidianAppendLast);
-          }
-          if (typeof prefs.clipboardLayout === "string" && isClipboardLayout(prefs.clipboardLayout)) {
-            setClipboardLayout(prefs.clipboardLayout);
-          }
-          setClipboardShowSaveButton(prefs.clipboardShowSaveButton !== false);
-          if (typeof prefs.clipboardSaveDir === "string") setClipboardSaveDir(prefs.clipboardSaveDir);
-        })
-        .catch(() => undefined);
-    };
-    applyPrefs();
-    if (!desktop()) return;
-    const sub = listen("clipboard-open", applyPrefs);
-    return () => {
-      void sub.then((stop) => stop());
-    };
-  }, [clipboardWin]);
 
   useEffect(() => {
     if (!desktop()) return;

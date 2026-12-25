@@ -12,6 +12,12 @@ import { bindCaret } from "@shared/lib/caret";
 import { restoreThemeOnStartup, subscribeThemeSync } from "@shared/lib/theme";
 
 const App = lazy(() => import("@app/App"));
+const AudioPopupWindow = lazy(() =>
+  import("@features/audio/popup-window").then((m) => ({ default: m.AudioPopupWindow })),
+);
+const ClipboardPopupWindow = lazy(() =>
+  import("@features/clipboard/popup-window").then((m) => ({ default: m.ClipboardPopupWindow })),
+);
 const VolumeOsdWindow = lazy(() =>
   import("@features/audio/volume-osd").then((m) => ({ default: m.VolumeOsdWindow })),
 );
@@ -104,6 +110,29 @@ const dockWin =
     dockLabel === "dock" ||
     dockLabel === "dock-tools" ||
     dockLabel === "dock-sensors");
+const clipboardWin =
+  !noticeWin &&
+  !hudWin &&
+  !volumeOsdWin &&
+  !screenshotWin &&
+  !startMenuWin &&
+  !dockFlyoutWin &&
+  !dockEditorWin &&
+  !dockModuleId &&
+  !dockWin &&
+  (params.get("clipboard") === "1" || dockLabel === "clipboard");
+const audioWin =
+  !noticeWin &&
+  !hudWin &&
+  !volumeOsdWin &&
+  !screenshotWin &&
+  !startMenuWin &&
+  !dockFlyoutWin &&
+  !dockEditorWin &&
+  !dockModuleId &&
+  !dockWin &&
+  !clipboardWin &&
+  (params.get("audio") === "1" || dockLabel === "audio");
 if (
   !desktop() &&
   !browserStudio &&
@@ -182,6 +211,10 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
           <DockModuleScreen blockId={dockModuleId} />
         ) : dockWin ? (
           <DockScreen />
+        ) : clipboardWin ? (
+          <ClipboardPopupWindow />
+        ) : audioWin ? (
+          <AudioPopupWindow />
         ) : (
           <>
             <App />

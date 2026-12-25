@@ -32,7 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::{wasapi, with_audio};
 use crate::core::models::{normalize_audio_volume_osd_side, normalize_audio_volume_osd_style};
 use crate::core::state::{guard, AppState};
-use crate::shell::window::{hide_popup_window, place_overlay, show_overlay_window};
+use crate::shell::window::{hide_popup_window, place_overlay, show_overlay_window, webview_power};
 
 pub const VOLUME_OSD_WINDOW_LABEL: &str = "volume-osd";
 pub const VOLUME_OSD_EVENT: &str = "volume-osd-show";
@@ -79,7 +79,12 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 static HOOK_TID: AtomicU32 = AtomicU32::new(0);
 static OSD_GEN: AtomicU64 = AtomicU64::new(0);
 static OSD_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
+static OSD_OPEN_GEN: AtomicU64 = AtomicU64::new(0);
+static OSD_WANT_SHOW: AtomicBool = AtomicBool::new(false);
+static OSD_LOADED: AtomicBool = AtomicBool::new(false);
 static OSD_HOVERED: AtomicBool = AtomicBool::new(false);
+
+const OSD_IDLE_SLEEP: Duration = Duration::from_secs(5);
 static MAIN_SUBCLASSED: AtomicBool = AtomicBool::new(false);
 static LIFECYCLE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static ACTION_TX: OnceLock<Mutex<Option<Sender<VolumeAction>>>> = OnceLock::new();
@@ -95,10 +100,11 @@ fn last_payload() -> &'static Mutex<Option<VolumeOsdPayload>> {
     LAST_PAYLOAD.get_or_init(|| Mutex::new(None))
 }
 
-fn ensure_volume_osd_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+fn ensure_volume_osd_window(app: &AppHandle) -> Option<(tauri::WebviewWindow, bool)> {
     if let Some(existing) = app.get_webview_window(VOLUME_OSD_WINDOW_LABEL) {
-        return Some(existing);
+        return Some((existing, false));
     }
+    OSD_LOADED.store(false, Ordering::SeqCst);
     let built = tauri::WebviewWindowBuilder::new(
         app,
         VOLUME_OSD_WINDOW_LABEL,
@@ -109,6 +115,7 @@ fn ensure_volume_osd_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     .resizable(false)
     .decorations(false)
     .transparent(true)
+    .background_color(tauri::window::Color(0, 0, 0, 0))
     .always_on_top(true)
     .skip_taskbar(true)
     .focusable(false)
@@ -119,13 +126,18 @@ fn ensure_volume_osd_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     .ok()?;
     let _ = built.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
     let handle = app.clone();
-    built.on_window_event(move |event| {
-        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+    built.on_window_event(move |event| match event {
+        tauri::WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             hide_immediate(&handle);
         }
+        tauri::WindowEvent::Destroyed => {
+            OSD_LOADED.store(false, Ordering::SeqCst);
+            OSD_WANT_SHOW.store(false, Ordering::SeqCst);
+        }
+        _ => {}
     });
-    Some(built)
+    Some((built, true))
 }
 
 fn schedule_idle_destroy(app: &AppHandle, delay_ms: u64) {
@@ -146,9 +158,33 @@ fn schedule_idle_destroy(app: &AppHandle, delay_ms: u64) {
     });
 }
 
+pub fn on_volume_osd_ready(app: &AppHandle) {
+    OSD_LOADED.store(true, Ordering::SeqCst);
+    reveal_volume_osd_on_main(app, OSD_OPEN_GEN.load(Ordering::SeqCst));
+}
+
+fn reveal_volume_osd_on_main(app: &AppHandle, expected_gen: u64) {
+    if !OSD_WANT_SHOW.load(Ordering::SeqCst) || OSD_OPEN_GEN.load(Ordering::SeqCst) != expected_gen {
+        return;
+    }
+    let Some(window) = app.get_webview_window(VOLUME_OSD_WINDOW_LABEL) else {
+        OSD_WANT_SHOW.store(false, Ordering::SeqCst);
+        return;
+    };
+    OSD_WANT_SHOW.store(false, Ordering::SeqCst);
+    let (style, side) = osd_appearance(app);
+    let (width, height, position, margin) = osd_layout(&style, &side);
+    show_overlay_window(&window);
+    place_overlay(&window, width, height, position, "primary", margin);
+}
+
 pub fn destroy_if_idle(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(VOLUME_OSD_WINDOW_LABEL) {
         if !win.is_visible().unwrap_or(false) {
+            OSD_LOADED.store(false, Ordering::SeqCst);
+            OSD_WANT_SHOW.store(false, Ordering::SeqCst);
+            OSD_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
+            OSD_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
             let _ = win.destroy();
         }
     }
@@ -270,6 +306,8 @@ pub fn set_enabled(app: &AppHandle, enabled: bool) {
 
 pub fn hide_immediate(app: &AppHandle) {
     OSD_GEN.fetch_add(1, Ordering::SeqCst);
+    OSD_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
+    OSD_WANT_SHOW.store(false, Ordering::SeqCst);
     OSD_HOVERED.store(false, Ordering::SeqCst);
     let handle = app.clone();
     crate::shell::post_to_main(app, move || {
@@ -486,10 +524,12 @@ fn present_kind(app: &AppHandle, volume: u8, muted: bool, kind: &str, label: &st
     let kind = kind.to_string();
     let label = label.to_string();
     crate::shell::post_to_main(app, move || {
-        OSD_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
-        let Some(window) = ensure_volume_osd_window(&handle) else {
+        webview_power::cancel_idle_sleep(&OSD_IDLE_GEN);
+        let Some((window, created)) = ensure_volume_osd_window(&handle) else {
             return;
         };
+        webview_power::wake(&window);
+        let warm = !created && OSD_LOADED.load(Ordering::SeqCst);
         let already_visible = window.is_visible().unwrap_or(false);
         let layout_changed = {
             let mut slot = last_layout()
@@ -519,10 +559,30 @@ fn present_kind(app: &AppHandle, volume: u8, muted: bool, kind: &str, label: &st
             OSD_HOVERED.store(false, Ordering::SeqCst);
             let _ = window.set_size(LogicalSize::new(width, height));
             place_overlay(&window, width, height, position, "primary", margin);
-            if !already_visible {
-                show_overlay_window(&window);
+            if warm || already_visible {
+                OSD_WANT_SHOW.store(false, Ordering::SeqCst);
+                OSD_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
+                if !already_visible {
+                    show_overlay_window(&window);
+                }
+                place_overlay(&window, width, height, position, "primary", margin);
+            } else {
+                let open_gen = OSD_OPEN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+                OSD_WANT_SHOW.store(true, Ordering::SeqCst);
+                let fb_handle = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(400));
+                    if OSD_OPEN_GEN.load(Ordering::SeqCst) != open_gen
+                        || !OSD_WANT_SHOW.load(Ordering::SeqCst)
+                    {
+                        return;
+                    }
+                    let target = fb_handle.clone();
+                    let _ = fb_handle.run_on_main_thread(move || {
+                        reveal_volume_osd_on_main(&target, open_gen);
+                    });
+                });
             }
-            place_overlay(&window, width, height, position, "primary", margin);
         } else if let Ok(foreign) = window.hwnd() {
             unsafe {
                 let _ = SetWindowPos(
@@ -576,8 +636,18 @@ fn schedule_hide(handle: AppHandle, gen: u64) {
         let target = handle.clone();
         let _ = handle.run_on_main_thread(move || {
             if OSD_GEN.load(Ordering::SeqCst) == gen && !OSD_HOVERED.load(Ordering::SeqCst) {
+                OSD_WANT_SHOW.store(false, Ordering::SeqCst);
+                OSD_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
                 hide_popup_window(&target, VOLUME_OSD_WINDOW_LABEL);
-                schedule_idle_destroy(&target, 25_000);
+                if let Some(win) = target.get_webview_window(VOLUME_OSD_WINDOW_LABEL) {
+                    webview_power::set_low_memory(&win, true);
+                }
+                webview_power::schedule_idle_sleep(
+                    &target,
+                    VOLUME_OSD_WINDOW_LABEL,
+                    &OSD_IDLE_GEN,
+                    OSD_IDLE_SLEEP,
+                );
             }
         });
     });

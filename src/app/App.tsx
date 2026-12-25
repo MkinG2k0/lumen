@@ -15,12 +15,9 @@ import {
   effectiveFeatures,
   resolveInstalledFeatures,
 } from "@entities/feature";
-import { AudioScreen } from "@features/audio";
-import { ClipboardScreen } from "@features/clipboard";
 import { PanelStudio } from "@features/panel";
 import { WelcomeView, isWelcomeEnabled, useWelcome } from "@pages/welcome";
 import { api, desktop } from "@shared/api";
-import { resolveHotkey } from "@shared/lib/hotkeys";
 import { notify } from "@shared/notifications";
 import type {
   AiConfigStatus,
@@ -40,12 +37,10 @@ export default function App() {
   const label = desktop() ? getCurrentWindow().label : "";
   const params = !desktop() ? new URLSearchParams(window.location.search) : null;
   const studio = label === "studio" || params?.get("studio") === "1";
-  const clipboardWin = label === "clipboard" || params?.get("clipboard") === "1";
-  const audioWin = label === "audio" || params?.get("audio") === "1";
 
-  const welcomeGate = !studio && !clipboardWin && !audioWin && isWelcomeEnabled();
+  const welcomeGate = !studio && isWelcomeEnabled();
   const welcome = useWelcome(welcomeGate);
-  const prefs = useAppPrefs(clipboardWin, welcome.resolve);
+  const prefs = useAppPrefs(welcome.resolve);
 
   const [featureSettings, setFeatureSettings] = useState<FeatureId | null>(null);
   const [aiStatus, setAiStatus] = useState<AiConfigStatus | null>(null);
@@ -67,7 +62,7 @@ export default function App() {
   }, []);
 
   const { timer, setTimer } = useTimer(prefs.features.timer);
-  const updater = useUpdater(desktop() && !studio && !clipboardWin && !audioWin);
+  const updater = useUpdater(desktop() && !studio);
 
   const extensionSnapshot = useMemo<ExtensionSettingsSnapshot>(
     () => ({
@@ -101,7 +96,7 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (!desktop() || studio || clipboardWin || audioWin) return;
+    if (!desktop() || studio) return;
     const sub = listen<string>("screen-select-start", (event) => {
       const purpose = event.payload === "copy" ? "copy" : "overlay";
       setScreenPurpose(purpose);
@@ -111,7 +106,7 @@ export default function App() {
     return () => {
       void sub.then((stop) => stop());
     };
-  }, [studio, clipboardWin, audioWin]);
+  }, [studio]);
 
   useEffect(() => {
     if (studio || selecting) return;
@@ -141,46 +136,6 @@ export default function App() {
 
   if (studio) {
     return <PanelStudio />;
-  }
-
-  if (audioWin) {
-    return (
-      <AudioScreen
-        popup
-        hotkey={resolveHotkey(prefs.hotkeys, "audio.open")}
-        micHotkey={resolveHotkey(prefs.hotkeys, "audio.mic_mute")}
-        onHide={() => void api.hide()}
-      />
-    );
-  }
-
-  if (clipboardWin) {
-    return (
-      <ExtensionHostProvider
-        settingsSnapshot={extensionSnapshot}
-        onSetSetting={(extId, key, value) =>
-          api.setExtensionSetting(extId, key, value).then(() => undefined)
-        }
-      >
-        <ClipboardScreen
-          popup
-          layout={prefs.clipboardLayout}
-          showSaveButton={prefs.clipboardShowSaveButton}
-          saveDir={prefs.clipboardSaveDir}
-          onRememberSaveDir={async (dir) => {
-            if (!desktop()) {
-              prefs.setClipboardSaveDir(dir);
-              return;
-            }
-            const next = await api.setClipboardSaveDir(dir);
-            prefs.setClipboardSaveDir(
-              typeof next.clipboardSaveDir === "string" ? next.clipboardSaveDir : dir,
-            );
-          }}
-          onHide={() => void api.hide()}
-        />
-      </ExtensionHostProvider>
-    );
   }
 
   const mainState: MainState = {

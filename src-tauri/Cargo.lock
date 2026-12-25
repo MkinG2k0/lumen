@@ -2848,7 +2848,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lumen"
-version = "0.19.1"
+version = "0.19.2"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -2869,7 +2869,9 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "urlencoding",
+ "webview2-com",
  "windows 0.61.3",
+ "windows-core 0.62.2",
  "xcap",
 ]
 

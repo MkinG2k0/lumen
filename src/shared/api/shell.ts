@@ -49,6 +49,8 @@ export const shellApi = {
     desktop()
       ? call<void>("hide_window", { label: getCurrentWindow().label })
       : Promise.resolve(),
+  popupReady: (label: string) =>
+    desktop() ? call<void>("popup_ready", { label }) : Promise.resolve(),
   reloadWindow: () => (desktop() ? call<void>("reload_window") : Promise.resolve()),
   show: (mode: string) => (desktop() ? call<void>("show_window", { mode }) : Promise.resolve()),
   /** Компактный попап буфера (как Alt+V). Для режима внутри main — `show("clipboard")`. */

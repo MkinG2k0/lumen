@@ -1,4 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use tauri::{
@@ -6,12 +7,13 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, WebviewWindow,
 };
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, ShowWindow, SW_HIDE};
 
 use super::geometry::{dismiss_armed, OpenPlace};
 use super::prefs::{apply_geometry, read_geometry, write_prefs};
+use super::webview_power;
 use super::win32::{
     apply_fixed_size, capture_open, covers_monitor, cursor_in_clip, defer_boot_place, fit_shape,
     place, place_audio_at_cursor, place_clipboard, restore, show_clip_window,
@@ -27,9 +29,24 @@ static MAIN_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 static CLIP_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
 static CLIP_WATCH: AtomicU64 = AtomicU64::new(0);
+static CLIP_OPEN_GEN: AtomicU64 = AtomicU64::new(0);
+static CLIP_SLEEP_GEN: AtomicU64 = AtomicU64::new(0);
+static CLIP_WANT_OPEN: AtomicBool = AtomicBool::new(false);
+static CLIP_LOADED: AtomicBool = AtomicBool::new(false);
 static CLIP_LAST_OPEN_MS: AtomicU64 = AtomicU64::new(0);
+static CLIP_PENDING_ANCHOR: Mutex<Option<RECT>> = Mutex::new(None);
 static AUDIO_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
 static AUDIO_WATCH: AtomicU64 = AtomicU64::new(0);
+static AUDIO_OPEN_GEN: AtomicU64 = AtomicU64::new(0);
+static AUDIO_SLEEP_GEN: AtomicU64 = AtomicU64::new(0);
+static AUDIO_WANT_OPEN: AtomicBool = AtomicBool::new(false);
+static AUDIO_LOADED: AtomicBool = AtomicBool::new(false);
+
+const POPUP_IDLE_SLEEP: Duration = Duration::from_secs(5);
+
+fn should_reveal_popup(want_open: bool, current_gen: u64, expected_gen: u64, visible: bool) -> bool {
+    want_open && current_gen == expected_gen && !visible
+}
 
 pub fn register_main_hwnd(window: &WebviewWindow) {
     let raw = window.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0);
@@ -156,6 +173,7 @@ pub fn hide_main(app: &AppHandle) {
         }
     }
     let _ = window.hide();
+    webview_power::set_low_memory(&window, true);
     crate::core::debug::trim_working_set();
 }
 
@@ -177,20 +195,23 @@ pub(crate) fn hide_popup_window(app: &AppHandle, label: &str) {
     }
 }
 
-fn ensure_clipboard_window(app: &AppHandle) -> Option<WebviewWindow> {
+fn ensure_clipboard_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> {
     if let Some(existing) = app.get_webview_window("clipboard") {
-        return Some(existing);
+        return Some((existing, false));
     }
+    CLIP_LOADED.store(false, Ordering::SeqCst);
+    CLIP_PLACE_BOOT.store(true, Ordering::SeqCst);
     let built = tauri::WebviewWindowBuilder::new(
         app,
         "clipboard",
-        tauri::WebviewUrl::App("index.html".into()),
+        tauri::WebviewUrl::App("index.html?clipboard=1".into()),
     )
     .title("Буфер")
     .inner_size(360.0, 480.0)
     .resizable(false)
     .decorations(false)
     .transparent(true)
+    .background_color(tauri::window::Color(0, 0, 0, 0))
     .always_on_top(true)
     .skip_taskbar(true)
     .focusable(false)
@@ -211,15 +232,21 @@ fn ensure_clipboard_window(app: &AppHandle) -> Option<WebviewWindow> {
                 fit_shape(&win, true);
             }
         }
+        tauri::WindowEvent::Destroyed => {
+            CLIP_LOADED.store(false, Ordering::SeqCst);
+            CLIP_WANT_OPEN.store(false, Ordering::SeqCst);
+        }
         _ => {}
     });
-    Some(built)
+    Some((built, true))
 }
 
-fn ensure_audio_window(app: &AppHandle) -> Option<WebviewWindow> {
+fn ensure_audio_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> {
     if let Some(existing) = app.get_webview_window("audio") {
-        return Some(existing);
+        return Some((existing, false));
     }
+    AUDIO_LOADED.store(false, Ordering::SeqCst);
+    AUDIO_PLACE_BOOT.store(true, Ordering::SeqCst);
     let built = tauri::WebviewWindowBuilder::new(
         app,
         "audio",
@@ -230,6 +257,7 @@ fn ensure_audio_window(app: &AppHandle) -> Option<WebviewWindow> {
     .resizable(false)
     .decorations(false)
     .transparent(true)
+    .background_color(tauri::window::Color(0, 0, 0, 0))
     .always_on_top(true)
     .skip_taskbar(true)
     .focusable(false)
@@ -240,45 +268,50 @@ fn ensure_audio_window(app: &AppHandle) -> Option<WebviewWindow> {
     .ok()?;
     fit_shape(&built, true);
     let handle = app.clone();
-    built.on_window_event(move |event| {
-        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+    built.on_window_event(move |event| match event {
+        tauri::WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             hide_audio(&handle);
         }
+        tauri::WindowEvent::Destroyed => {
+            AUDIO_LOADED.store(false, Ordering::SeqCst);
+            AUDIO_WANT_OPEN.store(false, Ordering::SeqCst);
+        }
+        _ => {}
     });
-    Some(built)
+    Some((built, true))
 }
 
-fn schedule_popup_idle_destroy(
-    app: &AppHandle,
-    label: &'static str,
-    counter: &'static AtomicU64,
-) {
-    let gen = counter.fetch_add(1, Ordering::SeqCst) + 1;
-    let handle = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(30));
-        if counter.load(Ordering::SeqCst) != gen {
-            return;
+fn reset_popup_flags(label: &str) {
+    match label {
+        "clipboard" => {
+            CLIP_LOADED.store(false, Ordering::SeqCst);
+            CLIP_WANT_OPEN.store(false, Ordering::SeqCst);
+            CLIP_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
+            CLIP_SLEEP_GEN.fetch_add(1, Ordering::SeqCst);
         }
-        let target = handle.clone();
-        let _ = handle.run_on_main_thread(move || {
-            if counter.load(Ordering::SeqCst) != gen {
-                return;
-            }
-            if let Some(win) = target.get_webview_window(label) {
-                if !win.is_visible().unwrap_or(false) {
-                    let _ = win.destroy();
-                }
-            }
-        });
-    });
+        "audio" => {
+            AUDIO_LOADED.store(false, Ordering::SeqCst);
+            AUDIO_WANT_OPEN.store(false, Ordering::SeqCst);
+            AUDIO_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
+            AUDIO_SLEEP_GEN.fetch_add(1, Ordering::SeqCst);
+        }
+        _ => {}
+    }
+}
+
+pub fn destroy_popup_now(app: &AppHandle, label: &str) {
+    reset_popup_flags(label);
+    if let Some(win) = app.get_webview_window(label) {
+        let _ = win.destroy();
+    }
 }
 
 pub fn destroy_idle_popups(app: &AppHandle) {
     for label in ["clipboard", "audio"] {
         if let Some(win) = app.get_webview_window(label) {
             if !win.is_visible().unwrap_or(false) {
+                reset_popup_flags(label);
                 let _ = win.destroy();
             }
         }
@@ -286,10 +319,17 @@ pub fn destroy_idle_popups(app: &AppHandle) {
 }
 
 pub fn hide_clipboard(app: &AppHandle) {
+    CLIP_WANT_OPEN.store(false, Ordering::SeqCst);
+    CLIP_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
+    CLIP_WATCH.fetch_add(1, Ordering::SeqCst);
     CLIP_LAST_OPEN_MS.store(0, Ordering::SeqCst);
     super::clipboard_nav::stop();
     hide_popup_window(app, "clipboard");
-    schedule_popup_idle_destroy(app, "clipboard", &CLIP_WATCH);
+    if let Some(win) = app.get_webview_window("clipboard") {
+        let _ = win.emit("clipboard-hide", ());
+        webview_power::set_low_memory(&win, true);
+    }
+    webview_power::schedule_idle_sleep(app, "clipboard", &CLIP_SLEEP_GEN, POPUP_IDLE_SLEEP);
 }
 
 fn watch_popup_dismiss(
@@ -346,6 +386,44 @@ fn watch_popup_dismiss(
     });
 }
 
+fn is_window_visible_fast(window: &WebviewWindow) -> bool {
+    window
+        .hwnd()
+        .ok()
+        .map(|h| unsafe { IsWindowVisible(HWND(h.0)).as_bool() })
+        .unwrap_or_else(|| window.is_visible().unwrap_or(false))
+}
+
+pub fn on_clipboard_ready(app: &AppHandle) {
+    CLIP_LOADED.store(true, Ordering::SeqCst);
+    reveal_clipboard_on_main(app, CLIP_OPEN_GEN.load(Ordering::SeqCst));
+}
+
+fn reveal_clipboard_on_main(app: &AppHandle, expected_gen: u64) {
+    let Some(window) = app.get_webview_window("clipboard") else {
+        return;
+    };
+    let visible = is_window_visible_fast(&window);
+    if !should_reveal_popup(
+        CLIP_WANT_OPEN.load(Ordering::SeqCst),
+        CLIP_OPEN_GEN.load(Ordering::SeqCst),
+        expected_gen,
+        visible,
+    ) {
+        return;
+    }
+    let anchor = CLIP_PENDING_ANCHOR
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    place_clipboard(&window, anchor.as_ref());
+    show_clip_window(&window);
+    place_clipboard(&window, anchor.as_ref());
+    watch_popup_dismiss(app.clone(), "clipboard", &CLIP_WATCH, hide_clipboard);
+    super::clipboard_nav::start(app.clone());
+    defer_boot_place(window.clone(), &CLIP_PLACE_BOOT, anchor);
+}
+
 /// Alt+V / Win+V: компактное окно буфера. В main буфер — через open(..., "clipboard").
 pub fn open_clipboard(app: &AppHandle) {
     if clipboard_blocked(app, "clipboard") {
@@ -358,42 +436,90 @@ pub fn open_clipboard(app: &AppHandle) {
         // Не трогаем open_mode main — попап живёт отдельно.
         *guard(&state.blur_after) = Instant::now() + Duration::from_millis(500);
     }
-    let Some(window) = ensure_clipboard_window(app) else {
+    webview_power::cancel_idle_sleep(&CLIP_SLEEP_GEN);
+    let Some((window, created)) = ensure_clipboard_window(app) else {
         return;
     };
+    webview_power::wake(&window);
+    let gen = CLIP_OPEN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    CLIP_WANT_OPEN.store(true, Ordering::SeqCst);
+    *CLIP_PENDING_ANCHOR
+        .lock()
+        .unwrap_or_else(|err| err.into_inner()) = anchor;
     CLIP_LAST_OPEN_MS.store(crate::shell::winkey::monotonic_ms(), Ordering::SeqCst);
     place_clipboard(&window, anchor.as_ref());
-    show_clip_window(&window);
-    place_clipboard(&window, anchor.as_ref());
-    watch_popup_dismiss(app.clone(), "clipboard", &CLIP_WATCH, hide_clipboard);
-    super::clipboard_nav::start(app.clone());
-    defer_boot_place(window.clone(), &CLIP_PLACE_BOOT, anchor);
-    let _ = app.emit("clipboard-open", ());
+    let _ = window.emit("clipboard-open", gen);
+
+    let wait_ms = if created || !CLIP_LOADED.load(Ordering::SeqCst) {
+        450
+    } else {
+        120
+    };
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(wait_ms));
+        if CLIP_OPEN_GEN.load(Ordering::SeqCst) != gen || !CLIP_WANT_OPEN.load(Ordering::SeqCst) {
+            return;
+        }
+        let target = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            reveal_clipboard_on_main(&target, gen);
+        });
+    });
 }
 
 pub fn toggle_clipboard(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("clipboard") {
-        let visible = window
-            .hwnd()
-            .ok()
-            .map(|h| unsafe { IsWindowVisible(HWND(h.0)).as_bool() })
-            .unwrap_or_else(|| window.is_visible().unwrap_or(false));
-        if visible {
-            let now = crate::shell::winkey::monotonic_ms();
-            let opened = CLIP_LAST_OPEN_MS.load(Ordering::SeqCst);
-            if should_ignore_clip_close(now, opened) {
-                return;
-            }
-            hide_clipboard(app);
+    let want_open = CLIP_WANT_OPEN.load(Ordering::SeqCst);
+    let visible = app
+        .get_webview_window("clipboard")
+        .is_some_and(|window| is_window_visible_fast(&window));
+    if visible || want_open {
+        let now = crate::shell::winkey::monotonic_ms();
+        let opened = CLIP_LAST_OPEN_MS.load(Ordering::SeqCst);
+        if should_ignore_clip_close(now, opened) {
             return;
         }
+        hide_clipboard(app);
+        return;
     }
     open_clipboard(app);
 }
 
 pub fn hide_audio(app: &AppHandle) {
+    AUDIO_WANT_OPEN.store(false, Ordering::SeqCst);
+    AUDIO_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
+    AUDIO_WATCH.fetch_add(1, Ordering::SeqCst);
     hide_popup_window(app, "audio");
-    schedule_popup_idle_destroy(app, "audio", &AUDIO_WATCH);
+    if let Some(win) = app.get_webview_window("audio") {
+        let _ = win.emit("audio-hide", ());
+        webview_power::set_low_memory(&win, true);
+    }
+    webview_power::schedule_idle_sleep(app, "audio", &AUDIO_SLEEP_GEN, POPUP_IDLE_SLEEP);
+}
+
+pub fn on_audio_ready(app: &AppHandle) {
+    AUDIO_LOADED.store(true, Ordering::SeqCst);
+    reveal_audio_on_main(app, AUDIO_OPEN_GEN.load(Ordering::SeqCst));
+}
+
+fn reveal_audio_on_main(app: &AppHandle, expected_gen: u64) {
+    let Some(window) = app.get_webview_window("audio") else {
+        return;
+    };
+    let visible = is_window_visible_fast(&window);
+    if !should_reveal_popup(
+        AUDIO_WANT_OPEN.load(Ordering::SeqCst),
+        AUDIO_OPEN_GEN.load(Ordering::SeqCst),
+        expected_gen,
+        visible,
+    ) {
+        return;
+    }
+    place_audio_at_cursor(&window);
+    show_clip_window(&window);
+    place_audio_at_cursor(&window);
+    watch_popup_dismiss(app.clone(), "audio", &AUDIO_WATCH, hide_audio);
+    nudge_audio(window.clone());
 }
 
 /// Alt+A: компактное окно выхода и микшера, центр на курсоре.
@@ -404,23 +530,42 @@ pub fn open_audio(app: &AppHandle) {
     {
         return;
     }
-    let Some(window) = ensure_audio_window(app) else {
+    webview_power::cancel_idle_sleep(&AUDIO_SLEEP_GEN);
+    let Some((window, created)) = ensure_audio_window(app) else {
         return;
     };
+    webview_power::wake(&window);
+    let gen = AUDIO_OPEN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    AUDIO_WANT_OPEN.store(true, Ordering::SeqCst);
     place_audio_at_cursor(&window);
-    show_clip_window(&window);
-    place_audio_at_cursor(&window);
-    watch_popup_dismiss(app.clone(), "audio", &AUDIO_WATCH, hide_audio);
-    nudge_audio(window.clone());
-    let _ = app.emit("audio-open", ());
+    let _ = window.emit("audio-open", gen);
+
+    let wait_ms = if created || !AUDIO_LOADED.load(Ordering::SeqCst) {
+        450
+    } else {
+        120
+    };
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(wait_ms));
+        if AUDIO_OPEN_GEN.load(Ordering::SeqCst) != gen || !AUDIO_WANT_OPEN.load(Ordering::SeqCst) {
+            return;
+        }
+        let target = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            reveal_audio_on_main(&target, gen);
+        });
+    });
 }
 
 pub fn toggle_audio(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("audio") {
-        if window.is_visible().unwrap_or(false) {
-            hide_audio(app);
-            return;
-        }
+    let want_open = AUDIO_WANT_OPEN.load(Ordering::SeqCst);
+    let visible = app
+        .get_webview_window("audio")
+        .is_some_and(|window| is_window_visible_fast(&window));
+    if visible || want_open {
+        hide_audio(app);
+        return;
     }
     open_audio(app);
 }
@@ -505,6 +650,7 @@ pub fn open(app: &AppHandle, mode: &str) {
     let _ = window.set_ignore_cursor_events(false);
     debug::note("info", format!("open {mode} → fit"));
     fit_shape(&window, true);
+    webview_power::set_low_memory(&window, false);
     let _ = window.show();
     let _ = window.set_focus();
     debug::note("info", format!("open {mode} shown"));
@@ -646,7 +792,9 @@ pub(crate) fn reload_labeled(label: &str, window: &WebviewWindow) -> Result<(), 
 
 #[cfg(test)]
 mod tests {
-    use super::{is_known_mode, should_ignore_clip_close, CLIP_TOGGLE_DEBOUNCE_MS};
+    use super::{
+        is_known_mode, should_ignore_clip_close, should_reveal_popup, CLIP_TOGGLE_DEBOUNCE_MS,
+    };
 
     #[test]
     fn clip_toggle_debounce_blocks_immediate_close_after_open() {
@@ -654,6 +802,14 @@ mod tests {
         assert!(should_ignore_clip_close(1_050, 1_000));
         assert!(should_ignore_clip_close(1_000 + CLIP_TOGGLE_DEBOUNCE_MS - 1, 1_000));
         assert!(!should_ignore_clip_close(1_000 + CLIP_TOGGLE_DEBOUNCE_MS, 1_000));
+    }
+
+    #[test]
+    fn popup_reveal_requires_matching_gen_want_open_and_hidden() {
+        assert!(should_reveal_popup(true, 3, 3, false));
+        assert!(!should_reveal_popup(false, 3, 3, false));
+        assert!(!should_reveal_popup(true, 4, 3, false));
+        assert!(!should_reveal_popup(true, 3, 3, true));
     }
 
     #[test]

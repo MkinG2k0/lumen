@@ -198,6 +198,7 @@ fn ensure_hud_window(app: &AppHandle) -> Option<WebviewWindow> {
     .resizable(false)
     .decorations(false)
     .transparent(true)
+    .background_color(Color(0, 0, 0, 0))
     .always_on_top(true)
     .skip_taskbar(true)
     .focusable(false)

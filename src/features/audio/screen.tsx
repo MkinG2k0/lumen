@@ -42,17 +42,27 @@ type Props = {
   hotkey: string;
   micHotkey?: string;
   onHide?: () => void;
+  onReady?: () => void;
 };
 
-export function AudioScreen({ popup = false, hotkey, micHotkey = "", onHide }: Props) {
+export function AudioScreen({ popup = false, hotkey, micHotkey = "", onHide, onReady }: Props) {
   const live = desktop();
   const [snap, setSnap] = useState<AudioSnapshot>(live ? EMPTY : SAMPLE);
   const [error, setError] = useState("");
   const draft = useRef<{ id: string; volume: number } | null>(null);
   const timers = useRef(new Map<string, number>());
+  const readyFiredRef = useRef(false);
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
 
   useEffect(() => {
-    if (!live) return;
+    if (!live) {
+      if (!readyFiredRef.current) {
+        readyFiredRef.current = true;
+        onReadyRef.current?.();
+      }
+      return;
+    }
     let stop = false;
     const load = () => {
       void api
@@ -73,6 +83,12 @@ export function AudioScreen({ popup = false, hotkey, micHotkey = "", onHide }: P
         })
         .catch((reason: unknown) => {
           if (!stop) setError(reason instanceof Error ? reason.message : "Звук не прочитался");
+        })
+        .finally(() => {
+          if (!stop && !readyFiredRef.current) {
+            readyFiredRef.current = true;
+            onReadyRef.current?.();
+          }
         });
     };
     load();

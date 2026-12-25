@@ -76,6 +76,7 @@ export function NoticeWindow() {
   const [compact, setCompact] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const lastSoundIdRef = useRef<number | null>(null);
+  const readySentRef = useRef(false);
 
   useEffect(() => {
     if (!desktop()) {
@@ -94,6 +95,15 @@ export function NoticeWindow() {
       setPosition(nextPos);
       setCompact(p.compact === true);
       setExpanded(p.expanded === true && nextItems.length > 1);
+
+      if (nextItems.length > 0 && !readySentRef.current) {
+        readySentRef.current = true;
+        window.requestAnimationFrame(() => {
+          if (alive) {
+            void api.popupReady("notice").catch(() => undefined);
+          }
+        });
+      }
 
       if (typeof p.soundId === "number" && p.soundId !== lastSoundIdRef.current) {
         lastSoundIdRef.current = p.soundId;

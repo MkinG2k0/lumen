@@ -79,6 +79,7 @@ export function VolumeOsdWindow() {
   const notchRafRef = useRef<number | null>(null);
   const notchSideRef = useRef<AudioVolumeOsdSide>(parseSide(PREVIEW_STATE.side));
   const lastSentRef = useRef<number>(-1);
+  const readySentRef = useRef(false);
   const kindRef = useRef<"volume" | "mic">("volume");
   kindRef.current = state.kind === "mic" ? "mic" : "volume";
 
@@ -152,6 +153,14 @@ export function VolumeOsdWindow() {
       };
       if (!draggingRef.current) {
         setState(next);
+      }
+      if (!readySentRef.current) {
+        readySentRef.current = true;
+        window.requestAnimationFrame(() => {
+          if (alive) {
+            void api.popupReady("volume-osd").catch(() => undefined);
+          }
+        });
       }
       if (next.style === "notch") {
         const nextSide = parseSide(next.side);

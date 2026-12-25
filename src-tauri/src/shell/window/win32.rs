@@ -395,6 +395,9 @@ pub fn defer_boot_place(window: WebviewWindow, boot: &AtomicBool, anchor: Option
             std::thread::sleep(Duration::from_millis(delay_ms));
             let win = window.clone();
             let _ = app.run_on_main_thread(move || {
+                if !win.is_visible().unwrap_or(false) {
+                    return;
+                }
                 if win.label() == "clipboard" {
                     place_clipboard(&win, anchor.as_ref());
                 } else {
