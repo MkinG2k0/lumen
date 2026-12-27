@@ -22,6 +22,7 @@ class CompanionHttpServer(
     private val actions: DeviceActions,
     private val outbox: OutboxStore,
     private val onStateChanged: () -> Unit,
+    private val onPairedFromPc: () -> Unit = {},
     private val onFileReceivedFromPc: (MediaProvider.SavedUpload) -> Unit,
 ) {
     @Volatile
@@ -33,21 +34,30 @@ class CompanionHttpServer(
     fun start() {
         if (running) return
         running = true
-        val ss = ServerSocket().apply {
-            reuseAddress = true
-            bind(InetSocketAddress(port))
-        }
-        serverSocket = ss
         val exec = Executors.newFixedThreadPool(16)
         pool = exec
 
         acceptThread = Thread({
             while (running) {
                 try {
-                    val client = ss.accept()
-                    exec.execute { handleClient(client) }
+                    val ss = ServerSocket().apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress(port))
+                    }
+                    serverSocket = ss
+                    while (running && !ss.isClosed) {
+                        val client = ss.accept()
+                        exec.execute { handleClient(client) }
+                    }
                 } catch (_: Throwable) {
                     if (!running) break
+                    runCatching { serverSocket?.close() }
+                    serverSocket = null
+                    try {
+                        Thread.sleep(1000L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
                 }
             }
         }, "lumen-http-accept").apply {
@@ -124,6 +134,7 @@ class CompanionHttpServer(
                     return
                 }
                 val token = pairing.completePairing(hostLabel)
+                onPairedFromPc()
                 onStateChanged()
                 val res = JSONObject()
                     .put("token", token)

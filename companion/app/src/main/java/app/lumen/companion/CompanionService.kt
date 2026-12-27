@@ -1,5 +1,6 @@
 package app.lumen.companion
 
+import android.annotation.SuppressLint
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -8,12 +9,18 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.database.ContentObserver
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Binder
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
@@ -32,6 +39,8 @@ class CompanionService : Service() {
     private var server: CompanionHttpServer? = null
     private var beacon: LanBeacon? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var mediaObserver: ContentObserver? = null
     private var mediaDebounceHandler: Handler? = null
     private var mediaBumpRunnable: Runnable? = null
@@ -45,9 +54,11 @@ class CompanionService : Service() {
 
     var onStateChange: (() -> Unit)? = null
 
+    @SuppressLint("WakelockTimeout")
     override fun onCreate() {
         super.onCreate()
         isServiceRunning = true
+        activeInstance = this
         pairing = PairingStore(this)
         actions = DeviceActions(this)
         val telemetry = TelemetryProvider(this, actions)
@@ -56,6 +67,7 @@ class CompanionService : Service() {
 
         createNotificationChannels()
         startForeground(NOTIF_ID, buildNotification())
+        CompanionKeepAliveWorker.schedule(this)
 
         runCatching {
             val wm = applicationContext.getSystemService(WifiManager::class.java)
@@ -66,6 +78,18 @@ class CompanionService : Service() {
             wifiLock = lock
         }
 
+        runCatching {
+            val pm = applicationContext.getSystemService(PowerManager::class.java)
+            val lock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lumen:companion-cpu")
+            lock?.setReferenceCounted(false)
+            lock?.acquire()
+            wakeLock = lock
+        }
+
+        val b = LanBeacon(pairing, HTTP_PORT)
+        b.start()
+        beacon = b
+
         val srv = CompanionHttpServer(
             port = HTTP_PORT,
             pairing = pairing,
@@ -73,15 +97,20 @@ class CompanionService : Service() {
             media = media,
             actions = actions,
             outbox = outbox,
-            onStateChanged = { onStateChange?.invoke() },
+            onStateChanged = {
+                refreshNotification()
+                onStateChange?.invoke()
+            },
+            onPairedFromPc = {
+                beacon?.clearQrPairing()
+                refreshNotification()
+            },
             onFileReceivedFromPc = { saved -> handleFileReceivedFromPc(saved) },
         )
         srv.start()
         server = srv
 
-        val b = LanBeacon(pairing, HTTP_PORT)
-        b.start()
-        beacon = b
+        registerWifiCallback()
 
         val handler = Handler(Looper.getMainLooper())
         val bumpTask = Runnable { outbox.bumpMediaVersion() }
@@ -112,43 +141,61 @@ class CompanionService : Service() {
         if (intent?.action == ACTION_STOP) {
             explicitlyStopped = true
             pairing.setServiceEnabled(false)
+            CompanionKeepAliveWorker.cancel(this)
             stopSelf()
             return START_NOT_STICKY
         }
         explicitlyStopped = false
         pairing.setServiceEnabled(true)
+        CompanionKeepAliveWorker.schedule(this)
+        refreshNotification()
+        beacon?.burstNow()
         return START_STICKY
+    }
+
+    fun startQrUdpFallback(code: String, targetHosts: List<String>) {
+        beacon?.announceQrPairing(code, targetHosts)
+    }
+
+    fun clearQrUdpFallback() {
+        beacon?.clearQrPairing()
+    }
+
+    fun notifyPairingChanged() {
+        refreshNotification()
+        beacon?.burstNow()
+        onStateChange?.invoke()
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (!explicitlyStopped && pairing.serviceEnabled()) {
-            runCatching {
-                val restartIntent = Intent(applicationContext, CompanionService::class.java)
-                val pending = PendingIntent.getForegroundService(
-                    applicationContext,
-                    1002,
-                    restartIntent,
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT,
-                )
-                val am = getSystemService(AlarmManager::class.java)
-                am?.set(
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    SystemClock.elapsedRealtime() + 1000L,
-                    pending,
-                )
-            }
+            scheduleRestart(1200L)
         }
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        if (!explicitlyStopped && pairing.serviceEnabled()) {
+            scheduleRestart(2000L)
+        }
         stopSelf()
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
+        val shouldRestart = !explicitlyStopped && pairing.serviceEnabled()
         isServiceRunning = false
+        if (activeInstance === this) {
+            activeInstance = null
+        }
+        unregisterWifiCallback()
+        runCatching {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        }
+        wakeLock = null
         runCatching {
             if (wifiLock?.isHeld == true) {
                 wifiLock?.release()
@@ -166,7 +213,73 @@ class CompanionService : Service() {
         server = null
         actions.stopFindPhone()
         onStateChange?.invoke()
+        if (shouldRestart) {
+            scheduleRestart(2000L)
+        }
         super.onDestroy()
+    }
+
+    private fun registerWifiCallback() {
+        runCatching {
+            val cm = getSystemService(ConnectivityManager::class.java) ?: return
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    beacon?.burstNow()
+                    refreshNotification()
+                    onStateChange?.invoke()
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    beacon?.burstNow()
+                    refreshNotification()
+                    onStateChange?.invoke()
+                }
+
+                override fun onLost(network: Network) {
+                    refreshNotification()
+                    onStateChange?.invoke()
+                }
+            }
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        }
+    }
+
+    private fun unregisterWifiCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            cm?.unregisterNetworkCallback(cb)
+        }
+    }
+
+    private fun scheduleRestart(delayMs: Long) {
+        runCatching {
+            val restartIntent = Intent(applicationContext, ServiceRestartReceiver::class.java)
+            val pending = PendingIntent.getBroadcast(
+                applicationContext,
+                1002,
+                restartIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            val am = getSystemService(AlarmManager::class.java)
+            am?.setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + delayMs,
+                pending,
+            )
+        }
+    }
+
+    private fun refreshNotification() {
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.notify(NOTIF_ID, buildNotification())
+        }
     }
 
     private fun createNotificationChannels() {
@@ -176,7 +289,8 @@ class CompanionService : Service() {
             "Lumen Companion",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Связь с Lumen на ПК по локальной сети"
+            description = "Постоянная связь с Lumen на ПК по локальной сети"
+            setShowBadge(false)
         }
         val transferChannel = NotificationChannel(
             CHANNEL_TRANSFERS,
@@ -234,10 +348,26 @@ class CompanionService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
+        val ip = QrPairing.collectLocalIpv4s().firstOrNull()
+        val hostPart = if (ip != null) "$ip:$HTTP_PORT" else "порт $HTTP_PORT"
+        val title = if (pairing.isPaired()) {
+            "Lumen · ${pairing.pairedHostLabel() ?: "ПК"}"
+        } else {
+            "Lumen Companion работает в фоне"
+        }
+        val text = if (pairing.isPaired()) {
+            "Связь активна · $hostPart"
+        } else {
+            "Готов к подключению · $hostPart"
+        }
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_lumen)
-            .setContentTitle("Lumen Companion активен")
-            .setContentText("Порт $HTTP_PORT · ожидает запросы от ПК")
+            .setContentTitle(title)
+            .setContentText(text)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOngoing(true)
             .setContentIntent(openIntent)
             .addAction(0, "Остановить", stopIntent)
@@ -253,6 +383,10 @@ class CompanionService : Service() {
 
         @Volatile
         var isServiceRunning = false
+            private set
+
+        @Volatile
+        var activeInstance: CompanionService? = null
             private set
     }
 }

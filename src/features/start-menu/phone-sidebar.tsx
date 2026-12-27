@@ -2,6 +2,7 @@ import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState }
 import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 
+import { formatPairCode, QrCodeSvg } from "@features/phone/qr-code";
 import { api, desktop } from "@shared/api";
 import { formatBytes } from "@shared/lib/format";
 import type {
@@ -277,15 +278,32 @@ export function StartMenuPhoneSidebar({
   }, [previewItem]);
 
   useEffect(() => {
+    const remembered = compInfo?.pairCode?.replace(/\D/g, "") ?? "";
+    if (remembered.length === 6) {
+      setPairCode((prev) => (prev.trim().length === 0 ? remembered : prev));
+    }
+  }, [compInfo?.pairCode]);
+
+  useEffect(() => {
     if (!desktop()) return;
     let active = true;
     let unDisc: (() => void) | null = null;
+    let unPaired: (() => void) | null = null;
     let unDl: (() => void) | null = null;
 
     void listen<DiscoveredCompanion[]>("phone:companion-discovered", (e) => {
       if (active) applyPhoneSidebarDiscovered(e.payload);
     }).then((fn) => {
       if (active) unDisc = fn;
+      else fn();
+    });
+
+    void listen("phone:companion-paired", () => {
+      if (active) {
+        void refreshPhoneSidebarCache({ forceStatus: true, forceMedia: true });
+      }
+    }).then((fn) => {
+      if (active) unPaired = fn;
       else fn();
     });
 
@@ -317,6 +335,7 @@ export function StartMenuPhoneSidebar({
     return () => {
       active = false;
       unDisc?.();
+      unPaired?.();
       unDl?.();
     };
   }, []);
@@ -330,8 +349,8 @@ export function StartMenuPhoneSidebar({
   const handleQuickPair = async (dev: DiscoveredCompanion) => {
     setBusy(true);
     try {
-      await api.phoneCompanionPair(dev.host, pairCode, dev.port);
-      setPairCode("");
+      const next = await api.phoneCompanionPair(dev.host, pairCode, dev.port);
+      setPairCode(next.pairCode);
       await refreshPhoneSidebarCache({ forceStatus: true, forceMedia: true });
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : "Неверный код");
@@ -600,6 +619,20 @@ export function StartMenuPhoneSidebar({
               <span className="sm-phone-dot" />
             </div>
 
+            {!compInfo?.paired && compInfo?.qrPayload ? (
+              <div className="sm-phone-card flex flex-col items-center gap-2">
+                <QrCodeSvg value={compInfo.qrPayload} size={136} />
+                <div className="text-center">
+                  <div className="font-mono text-[13px] font-semibold tracking-[0.14em] text-[var(--sm-ink)] tabular-nums">
+                    {formatPairCode(compInfo.pairCode)}
+                  </div>
+                  <p className="sm-phone-hint mt-0.5 text-center">
+                    Отсканируй в Lumen Companion на телефоне
+                  </p>
+                </div>
+              </div>
+            ) : null}
+
             {!compInfo?.paired && compInfo?.discovered && compInfo.discovered.length > 0 ? (
               <div className="sm-phone-card">
                 <div className="sm-phone-disc-name">
@@ -624,25 +657,21 @@ export function StartMenuPhoneSidebar({
                   </button>
                 </div>
               </div>
-            ) : (
+            ) : compInfo?.paired ? (
               <div className="sm-phone-card">
                 <p className="sm-phone-hint">
-                  {compInfo?.paired
-                    ? "Проверь, что на телефоне запущен Lumen Companion и включён Wi-Fi."
-                    : "Открой Lumen Companion на телефоне и свяжи устройства в настройках телефона."}
+                  Проверь, что на телефоне запущен Lumen Companion и включён Wi-Fi.
                 </p>
-                {compInfo?.paired ? (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleRetry()}
-                    className="sm-phone-btn"
-                  >
-                    Повторить
-                  </button>
-                ) : null}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleRetry()}
+                  className="sm-phone-btn"
+                >
+                  Повторить
+                </button>
               </div>
-            )}
+            ) : null}
 
             {feedback ? <p className="sm-phone-feedback">{feedback}</p> : null}
           </div>

@@ -437,6 +437,7 @@ pub fn run() {
             weather::weather_detect_geo,
             phone_companion::phone_companion_info,
             phone_companion::phone_companion_pair,
+            phone_companion::phone_companion_regenerate_code,
             phone_companion::phone_companion_unpair,
             phone_companion::phone_companion_status,
             phone_companion::phone_companion_media,

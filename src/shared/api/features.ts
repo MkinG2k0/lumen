@@ -502,9 +502,32 @@ export const featuresApi = {
           apkPath: null,
           downloadDir: "C:\\Users\\User\\Downloads\\Lumen",
           customDownloadDir: false,
+          pairCode: "482917",
+          pairPort: 18767,
+          pcHosts: ["192.168.1.10"],
+          pcName: "Lumen PC",
+          qrPayload: "lumen://pair?v=1&h=192.168.1.10&p=18767&c=482917&n=Lumen%20PC",
         } satisfies CompanionInfo),
   phoneCompanionPair: (host: string, code: string, port?: number) =>
     call<CompanionInfo>("phone_companion_pair", { host, port: port ?? null, code }),
+  phoneCompanionRegenerateCode: () =>
+    desktop()
+      ? call<CompanionInfo>("phone_companion_regenerate_code")
+      : Promise.resolve({
+          paired: false,
+          host: null,
+          port: null,
+          deviceName: null,
+          discovered: [],
+          apkPath: null,
+          downloadDir: "C:\\Users\\User\\Downloads\\Lumen",
+          customDownloadDir: false,
+          pairCode: "914205",
+          pairPort: 18767,
+          pcHosts: ["192.168.1.10"],
+          pcName: "Lumen PC",
+          qrPayload: "lumen://pair?v=1&h=192.168.1.10&p=18767&c=914205&n=Lumen%20PC",
+        } satisfies CompanionInfo),
   phoneCompanionUnpair: () => call<CompanionInfo>("phone_companion_unpair"),
   phoneCompanionStatus: () => call<CompanionLiveStatus>("phone_companion_status"),
   phoneCompanionMedia: (limit?: number) =>

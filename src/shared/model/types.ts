@@ -1529,6 +1529,11 @@ export type CompanionInfo = {
   apkPath: string | null;
   downloadDir: string;
   customDownloadDir: boolean;
+  pairCode: string;
+  pairPort: number;
+  pcHosts: string[];
+  pcName: string;
+  qrPayload: string;
 };
 
 export type PcReceivedFile = {

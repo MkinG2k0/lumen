@@ -15,6 +15,16 @@ class LanBeacon(
     @Volatile
     private var running = false
     private var thread: Thread? = null
+    private val wakeLock = Object()
+
+    @Volatile
+    private var qrPairHash: String? = null
+
+    @Volatile
+    private var qrTargetHosts: List<String> = emptyList()
+
+    @Volatile
+    private var qrExpiresAtMs: Long = 0L
 
     fun start() {
         if (running) return
@@ -23,6 +33,14 @@ class LanBeacon(
             DatagramSocket().use { sock ->
                 sock.broadcast = true
                 while (running) {
+                    val now = System.currentTimeMillis()
+                    val activeQrHash = qrPairHash?.takeIf { now < qrExpiresAtMs }
+                    val activeTargets = if (activeQrHash != null) qrTargetHosts else emptyList()
+                    if (activeQrHash == null && qrPairHash != null) {
+                        qrPairHash = null
+                        qrTargetHosts = emptyList()
+                    }
+
                     try {
                         val payload = JSONObject().apply {
                             put("app", "lumen-companion")
@@ -31,9 +49,18 @@ class LanBeacon(
                             put("androidVersion", Build.VERSION.RELEASE ?: "14")
                             put("port", httpPort)
                             put("paired", pairing.isPaired())
+                            if (activeQrHash != null) {
+                                put("qrPairHash", activeQrHash)
+                            }
                         }.toString().toByteArray(Charsets.UTF_8)
 
-                        for (addr in broadcastTargets()) {
+                        val targets = LinkedHashSet<InetAddress>()
+                        for (host in activeTargets) {
+                            runCatching { targets.add(InetAddress.getByName(host)) }
+                        }
+                        targets.addAll(broadcastTargets())
+
+                        for (addr in targets) {
                             try {
                                 val pkt = DatagramPacket(payload, payload.size, addr, BEACON_PORT)
                                 sock.send(pkt)
@@ -42,10 +69,15 @@ class LanBeacon(
                         }
                     } catch (_: Throwable) {
                     }
-                    try {
-                        Thread.sleep(2000L)
-                    } catch (_: InterruptedException) {
-                        break
+
+                    val sleepMs = if (activeQrHash != null) 700L else 2000L
+                    synchronized(wakeLock) {
+                        if (!running) return@use
+                        try {
+                            wakeLock.wait(sleepMs)
+                        } catch (_: InterruptedException) {
+                            return@use
+                        }
                     }
                 }
             }
@@ -55,8 +87,32 @@ class LanBeacon(
         }
     }
 
+    fun announceQrPairing(code: String, targetHosts: List<String>, durationMs: Long = 25_000L) {
+        val hash = PairingStore.qrPairHash(code)
+        qrPairHash = hash
+        qrTargetHosts = targetHosts
+        qrExpiresAtMs = System.currentTimeMillis() + durationMs
+        burstNow()
+    }
+
+    fun clearQrPairing() {
+        qrPairHash = null
+        qrTargetHosts = emptyList()
+        qrExpiresAtMs = 0L
+    }
+
+    fun burstNow() {
+        synchronized(wakeLock) {
+            wakeLock.notifyAll()
+        }
+    }
+
     fun stop() {
         running = false
+        clearQrPairing()
+        synchronized(wakeLock) {
+            wakeLock.notifyAll()
+        }
         thread?.interrupt()
         thread = null
     }

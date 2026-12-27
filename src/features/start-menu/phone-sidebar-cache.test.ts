@@ -42,6 +42,11 @@ function makeInfo(overrides?: Partial<CompanionInfo>): CompanionInfo {
     apkPath: null,
     downloadDir: "C:\\Users\\User\\Downloads\\Lumen",
     customDownloadDir: false,
+    pairCode: "482917",
+    pairPort: 18767,
+    pcHosts: ["192.168.1.10"],
+    pcName: "Lumen PC",
+    qrPayload: "lumen://pair?v=1&h=192.168.1.10&p=18767&c=482917&n=Lumen%20PC",
     ...overrides,
   };
 }

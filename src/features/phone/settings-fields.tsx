@@ -7,6 +7,7 @@ import { api, desktop } from "@shared/api";
 import type { CompanionInfo, DiscoveredCompanion } from "@shared/model/types";
 import { ExpandIcon } from "@shared/ui";
 import { notifyPhoneChanged } from "./phone-prefs";
+import { formatPairCode, QrCodeSvg } from "./qr-code";
 
 export function PhoneSettingsFields() {
   const mainState = useMainState();
@@ -15,6 +16,7 @@ export function PhoneSettingsFields() {
   const [pairHost, setPairHost] = useState("");
   const [pairCode, setPairCode] = useState("");
   const [compManualOpen, setCompManualOpen] = useState(false);
+  const [qrExpanded, setQrExpanded] = useState(false);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -26,6 +28,7 @@ export function PhoneSettingsFields() {
       const cInfo = await api.phoneCompanionInfo();
       setCompInfo(cInfo);
       setPairHost((prev) => prev || cInfo.discovered[0]?.host || "");
+      setPairCode((prev) => prev || cInfo.pairCode || "");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Не удалось обновить статус");
     } finally {
@@ -41,6 +44,7 @@ export function PhoneSettingsFields() {
     if (!desktop()) return;
     let active = true;
     let unlistenDisc: (() => void) | null = null;
+    let unlistenPaired: (() => void) | null = null;
 
     void listen<DiscoveredCompanion[]>("phone:companion-discovered", (event) => {
       if (!active) return;
@@ -51,9 +55,23 @@ export function PhoneSettingsFields() {
       else fn();
     });
 
+    void listen<CompanionInfo>("phone:companion-paired", (event) => {
+      if (!active) return;
+      setCompInfo(event.payload);
+      setPairCode(event.payload.pairCode);
+      setQrExpanded(false);
+      setError(null);
+      setNote(`Телефон подключён: ${event.payload.deviceName ?? "Android"}`);
+      notifyPhoneChanged();
+    }).then((fn) => {
+      if (active) unlistenPaired = fn;
+      else fn();
+    });
+
     return () => {
       active = false;
       unlistenDisc?.();
+      unlistenPaired?.();
     };
   }, []);
 
@@ -68,11 +86,28 @@ export function PhoneSettingsFields() {
         portOverride,
       );
       setCompInfo(next);
-      setPairCode("");
+      setPairCode(next.pairCode);
       setNote("Lumen Companion привязан");
       notifyPhoneChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Ошибка привязки Companion");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRegenerateCode = async () => {
+    setBusyAction("comp-regen");
+    setError(null);
+    setNote(null);
+    try {
+      const next = await api.phoneCompanionRegenerateCode();
+      setCompInfo(next);
+      setPairCode(next.pairCode);
+      setNote("Код сопряжения обновлён и сохранён");
+      notifyPhoneChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось обновить код");
     } finally {
       setBusyAction(null);
     }
@@ -200,26 +235,96 @@ export function PhoneSettingsFields() {
         </div>
 
         {compInfo?.paired ? (
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-panel px-2.5 py-2">
-            <div className="min-w-0">
-              <p className="m-0 truncate text-[12px] font-[500] text-ink">
-                {compInfo.deviceName ?? "Телефон"}
-              </p>
-              <p className="m-0 font-mono text-[10.5px] text-muted">
-                {compInfo.host}:{compInfo.port}
-              </p>
+          <>
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-panel px-2.5 py-2">
+              <div className="min-w-0">
+                <p className="m-0 truncate text-[12px] font-[500] text-ink">
+                  {compInfo.deviceName ?? "Телефон"}
+                </p>
+                <p className="m-0 font-mono text-[10.5px] text-muted">
+                  {compInfo.host}:{compInfo.port} · код {formatPairCode(compInfo.pairCode)}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleCompanionUnpair()}
+                className="shrink-0 rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] text-warn-soft"
+              >
+                Отвязать
+              </button>
             </div>
+
             <button
               type="button"
-              disabled={busy}
-              onClick={() => void handleCompanionUnpair()}
-              className="shrink-0 rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] text-warn-soft"
+              aria-expanded={qrExpanded}
+              onClick={() => setQrExpanded((v) => !v)}
+              className="flex w-full items-center justify-between border-0 bg-transparent p-0 text-left text-[11px] text-muted hover:text-ink"
             >
-              Отвязать
+              <span>QR-код и запомненный код сопряжения</span>
+              <ExpandIcon open={qrExpanded} />
             </button>
-          </div>
+            {qrExpanded ? (
+              <div className="flex items-center gap-3 rounded-xl border border-line bg-panel p-2.5">
+                <QrCodeSvg value={compInfo.qrPayload} size={116} />
+                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                  <span className="text-[10px] uppercase tracking-[0.06em] text-faint">
+                    Запомненный код
+                  </span>
+                  <span className="font-mono text-[16px] font-semibold tracking-[0.14em] text-ink tabular-nums">
+                    {formatPairCode(compInfo.pairCode)}
+                  </span>
+                  <p className="m-0 text-[10.5px] leading-snug text-muted">
+                    Отсканируй QR-код, чтобы переподключить этот или другой телефон.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleRegenerateCode()}
+                    className="mt-0.5 self-start rounded-lg border border-line bg-surface px-2.5 py-1 text-[10.5px] text-muted enabled:hover:text-ink"
+                  >
+                    {busyAction === "comp-regen" ? "…" : "Сменить код"}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </>
         ) : (
           <>
+            {compInfo?.qrPayload ? (
+              <div className="flex items-center gap-3 rounded-xl border border-line bg-panel p-2.5">
+                <QrCodeSvg value={compInfo.qrPayload} size={120} />
+                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                  <span className="text-[11.5px] font-[520] text-ink">
+                    Отсканируй в Lumen Companion
+                  </span>
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface px-2 py-1">
+                    <div>
+                      <span className="block text-[9.5px] uppercase tracking-[0.06em] text-faint">
+                        Запомненный код
+                      </span>
+                      <span className="font-mono text-[14px] font-semibold tracking-[0.14em] text-ink tabular-nums">
+                        {formatPairCode(compInfo.pairCode)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleRegenerateCode()}
+                      className="rounded-md border border-line bg-panel px-2 py-0.5 text-[10.5px] text-muted enabled:hover:text-ink"
+                    >
+                      {busyAction === "comp-regen" ? "…" : "Новый"}
+                    </button>
+                  </div>
+                  {compInfo.pcHosts[0] ? (
+                    <span className="truncate font-mono text-[10px] text-faint">
+                      ПК: {compInfo.pcHosts[0]}:{compInfo.pairPort}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+
             {compInfo?.discovered && compInfo.discovered.length > 0 ? (
               <div className="flex flex-col gap-1.5">
                 {compInfo.discovered.map((dev) => (

@@ -16,6 +16,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -25,8 +26,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.checkbox.MaterialCheckBox
-import java.net.Inet4Address
-import java.net.NetworkInterface
 
 class MainActivity : AppCompatActivity() {
 
@@ -34,9 +33,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var txtServiceBadge: TextView
     private lateinit var txtPairCode: TextView
     private lateinit var txtPairHint: TextView
+    private lateinit var txtBackgroundHint: TextView
     private lateinit var txtPermStatus: TextView
+    private lateinit var btnScanQr: MaterialButton
     private lateinit var btnNewCode: MaterialButton
     private lateinit var btnUnpair: MaterialButton
+    private lateinit var btnMinimize: MaterialButton
     private lateinit var btnToggleService: MaterialButton
     private lateinit var btnGrantPerms: MaterialButton
     private lateinit var btnDndAccess: MaterialButton
@@ -51,6 +53,20 @@ class MainActivity : AppCompatActivity() {
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
+        renderUi()
+    }
+
+    private val qrScannerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            val pcName = result.data?.getStringExtra(QrScannerActivity.EXTRA_PC_NAME)
+                ?.takeIf { it.isNotBlank() }
+                ?: activePairing().pairedHostLabel()
+                ?: "Lumen PC"
+            Toast.makeText(this, "Подключено к $pcName", Toast.LENGTH_LONG).show()
+            boundService?.notifyPairingChanged()
+        }
         renderUi()
     }
 
@@ -103,9 +119,12 @@ class MainActivity : AppCompatActivity() {
         txtServiceBadge = findViewById(R.id.txtServiceBadge)
         txtPairCode = findViewById(R.id.txtPairCode)
         txtPairHint = findViewById(R.id.txtPairHint)
+        txtBackgroundHint = findViewById(R.id.txtBackgroundHint)
         txtPermStatus = findViewById(R.id.txtPermStatus)
+        btnScanQr = findViewById(R.id.btnScanQr)
         btnNewCode = findViewById(R.id.btnNewCode)
         btnUnpair = findViewById(R.id.btnUnpair)
+        btnMinimize = findViewById(R.id.btnMinimize)
         btnToggleService = findViewById(R.id.btnToggleService)
         btnGrantPerms = findViewById(R.id.btnGrantPerms)
         btnDndAccess = findViewById(R.id.btnDndAccess)
@@ -118,6 +137,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        btnScanQr.setOnClickListener {
+            if (!CompanionService.isServiceRunning) {
+                startCompanionService()
+            }
+            qrScannerLauncher.launch(Intent(this, QrScannerActivity::class.java))
+        }
+
         btnNewCode.setOnClickListener {
             activePairing().regeneratePairCode()
             renderUi()
@@ -125,7 +151,15 @@ class MainActivity : AppCompatActivity() {
 
         btnUnpair.setOnClickListener {
             activePairing().unpair()
+            boundService?.notifyPairingChanged()
             renderUi()
+        }
+
+        btnMinimize.setOnClickListener {
+            if (!CompanionService.isServiceRunning) {
+                startCompanionService()
+            }
+            moveTaskToBack(true)
         }
 
         btnToggleService.setOnClickListener {
@@ -182,6 +216,8 @@ class MainActivity : AppCompatActivity() {
     private fun activePairing(): PairingStore = boundService?.pairing ?: fallbackPairing
 
     private fun startCompanionService() {
+        activePairing().setServiceEnabled(true)
+        CompanionKeepAliveWorker.schedule(this)
         val intent = Intent(this, CompanionService::class.java)
         ContextCompat.startForegroundService(this, intent)
         if (!isBound) {
@@ -192,6 +228,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun stopCompanionService() {
         activePairing().setServiceEnabled(false)
+        CompanionKeepAliveWorker.cancel(this)
         if (isBound) {
             unbindService(connection)
             isBound = false
@@ -237,6 +274,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestNeededPermissions() {
         val perms = mutableListOf(
+            Manifest.permission.CAMERA,
             Manifest.permission.ACCESS_FINE_LOCATION,
             Manifest.permission.READ_PHONE_STATE,
         )
@@ -255,17 +293,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderUi() {
         val running = CompanionService.isServiceRunning
-        val ip = findLocalIpv4()
+        val ip = QrPairing.collectLocalIpv4s().firstOrNull()
         txtEndpoint.text = if (ip != null) "$ip:${CompanionService.HTTP_PORT}" else "Wi-Fi не подключён · порт ${CompanionService.HTTP_PORT}"
 
         if (running) {
-            txtServiceBadge.text = "Активна"
+            txtServiceBadge.text = "В фоне"
             txtServiceBadge.setTextColor(ContextCompat.getColor(this, R.color.lumen_ok))
-            btnToggleService.text = "Остановить службу"
+            btnToggleService.text = "Остановить"
+            btnMinimize.isEnabled = true
+            txtBackgroundHint.text = "Служба активна в фоне и перезапустится автоматически при закрытии окна или перезагрузке."
         } else {
             txtServiceBadge.text = "Остановлена"
             txtServiceBadge.setTextColor(ContextCompat.getColor(this, R.color.lumen_muted))
-            btnToggleService.text = "Запустить службу"
+            btnToggleService.text = "Запустить"
+            btnMinimize.isEnabled = true
+            txtBackgroundHint.text = "Фоновая служба остановлена. Нажми «Запустить», чтобы ПК мог подключаться к телефону."
         }
 
         val pairing = activePairing()
@@ -275,13 +317,16 @@ class MainActivity : AppCompatActivity() {
         txtPairCode.text = PairingStore.formatPairCode(pairing.pairCode())
         if (pairing.isPaired()) {
             val hostLabel = pairing.pairedHostLabel() ?: "Lumen PC"
-            txtPairHint.text = "Привязан ПК: $hostLabel. Для перепривязки введи код на ПК или нажми «Отвязать ПК»."
+            txtPairHint.text = "Привязан ПК: $hostLabel. Код сохранён на телефоне и ПК. Отсканируй QR-код для перепривязки."
+            btnScanQr.text = "Переподключить по QR-коду"
             btnUnpair.visibility = View.VISIBLE
         } else {
-            txtPairHint.text = "Открой раздел «Телефон» в Lumen на ПК и введи этот 6-значный код."
+            txtPairHint.text = "Открой раздел «Телефон» в Lumen на ПК и отсканируй QR-код — код запомнится автоматически."
+            btnScanQr.text = "Сканировать QR-код на ПК"
             btnUnpair.visibility = View.GONE
         }
 
+        val cameraOk = hasPerm(Manifest.permission.CAMERA)
         val mediaOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             hasPerm(Manifest.permission.READ_MEDIA_IMAGES) && hasPerm(Manifest.permission.READ_MEDIA_VIDEO)
         } else {
@@ -306,6 +351,7 @@ class MainActivity : AppCompatActivity() {
         txtPermStatus.text = listOf(
             "${mark(batteryOk)} Работа в фоне (без оптимизации батареи)",
             "${mark(notifOk)} Уведомления службы",
+            "${mark(cameraOk)} Камера (сканер QR-кода)",
             "${mark(mediaOk)} Фото и видео (галерея)",
             "${mark(wifiOk)} Wi-Fi SSID (геолокация)",
             "${mark(btOk)} Bluetooth устройства",
@@ -323,24 +369,4 @@ class MainActivity : AppCompatActivity() {
 
     private fun hasPerm(permission: String): Boolean =
         ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
-
-    private fun findLocalIpv4(): String? {
-        return try {
-            val ifaces = NetworkInterface.getNetworkInterfaces()
-            while (ifaces.hasMoreElements()) {
-                val iface = ifaces.nextElement()
-                if (!iface.isUp || iface.isLoopback) continue
-                val addrs = iface.inetAddresses
-                while (addrs.hasMoreElements()) {
-                    val addr = addrs.nextElement()
-                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
-                        return addr.hostAddress
-                    }
-                }
-            }
-            null
-        } catch (_: Throwable) {
-            null
-        }
-    }
 }

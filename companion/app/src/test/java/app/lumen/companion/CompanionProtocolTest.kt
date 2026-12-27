@@ -2,6 +2,7 @@ package app.lumen.companion
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,6 +16,24 @@ class CompanionProtocolTest {
         assertTrue(PairingStore.constantTimeEquals("abc123", "abc123"))
         assertFalse(PairingStore.constantTimeEquals("abc123", "abc124"))
         assertFalse(PairingStore.constantTimeEquals("abc", "abcd"))
+        assertEquals(64, PairingStore.qrPairHash("482 917").length)
+        assertEquals(PairingStore.qrPairHash("482917"), PairingStore.qrPairHash("482 917"))
+    }
+
+    @Test
+    fun parsesQrPairingPayloads() {
+        val payload = QrPairing.parsePayload(
+            "lumen://pair?v=1&h=192.168.1.10,10.0.0.5&p=18767&c=482917&n=My%20PC",
+        )
+        assertNotNull(payload)
+        assertEquals(listOf("192.168.1.10", "10.0.0.5"), payload!!.hosts)
+        assertEquals(18767, payload.port)
+        assertEquals("482917", payload.code)
+        assertEquals("My PC", payload.pcName)
+
+        assertNull(QrPairing.parsePayload("https://example.com"))
+        assertNull(QrPairing.parsePayload("lumen://pair?v=1&h=192.168.1.10&p=18767&c=123"))
+        assertNull(QrPairing.parsePayload("lumen://pair?v=1&h=&p=18767&c=482917"))
     }
 
     @Test

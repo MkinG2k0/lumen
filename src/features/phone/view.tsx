@@ -5,6 +5,7 @@ import { useMainState } from "@entities/app";
 import { api, desktop } from "@shared/api";
 import { useEscapeClose } from "@shared/lib/escape-stack";
 import type {
+  CompanionInfo,
   CompanionMediaItem,
   DiscoveredCompanion,
 } from "@shared/model/types";
@@ -35,6 +36,7 @@ import {
   subscribePhoneCache,
 } from "./phone-cache";
 import { onPhoneChanged } from "./phone-prefs";
+import { formatPairCode, QrCodeSvg } from "./qr-code";
 
 const RINGER_LABELS: Record<RingerMode, string> = {
   sound: "Звук",
@@ -183,6 +185,7 @@ export function PhoneView() {
   const mediaSectionRef = useRef<HTMLElement | null>(null);
 
   const [pairCode, setPairCode] = useState("");
+  const [showOfflineQr, setShowOfflineQr] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const error = localError ?? snapshot.error;
@@ -233,9 +236,17 @@ export function PhoneView() {
   }, [loadAll]);
 
   useEffect(() => {
+    const remembered = compInfo?.pairCode?.replace(/\D/g, "") ?? "";
+    if (remembered.length === 6) {
+      setPairCode((prev) => (prev.trim().length === 0 ? remembered : prev));
+    }
+  }, [compInfo?.pairCode]);
+
+  useEffect(() => {
     if (!desktop()) return;
     let active = true;
     let unlistenDisc: (() => void) | null = null;
+    let unlistenPaired: (() => void) | null = null;
     let unlistenPcFiles: (() => void) | null = null;
     let unlistenMediaChanged: (() => void) | null = null;
     let unlistenDlProgress: (() => void) | null = null;
@@ -244,6 +255,22 @@ export function PhoneView() {
       if (active) applyPhoneDiscovered(event.payload);
     }).then((fn) => {
       if (active) unlistenDisc = fn;
+      else fn();
+    });
+
+    void listen<CompanionInfo>("phone:companion-paired", (event) => {
+      if (!active) return;
+      applyPhoneCompInfo(event.payload);
+      setShowOfflineQr(false);
+      setLocalError(null);
+      void refreshPhoneCache({
+        forceInfo: true,
+        forceStatus: true,
+        forceMedia: true,
+        forcePcFiles: true,
+      });
+    }).then((fn) => {
+      if (active) unlistenPaired = fn;
       else fn();
     });
 
@@ -291,6 +318,7 @@ export function PhoneView() {
     return () => {
       active = false;
       unlistenDisc?.();
+      unlistenPaired?.();
       unlistenPcFiles?.();
       unlistenMediaChanged?.();
       unlistenDlProgress?.();
@@ -423,10 +451,24 @@ export function PhoneView() {
     try {
       const next = await api.phoneCompanionPair(dev.host, pairCode, dev.port);
       applyPhoneCompInfo(next);
-      setPairCode("");
+      setPairCode(next.pairCode);
       await refreshPhoneCache({ forceStatus: true, forceMedia: true });
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : "Не удалось привязать телефон");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRegenerateCode = async () => {
+    setBusyAction("regen");
+    setLocalError(null);
+    try {
+      const next = await api.phoneCompanionRegenerateCode();
+      applyPhoneCompInfo(next);
+      setPairCode(next.pairCode);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : "Не удалось обновить код");
     } finally {
       setBusyAction(null);
     }
@@ -613,9 +655,12 @@ export function PhoneView() {
     </section>
   );
 
-  // Режим без привязанного/доступного Companion — максимально компактный экран входа
+  // Режим без привязанного/доступного Companion — быстрый QR-вход и запомненный код
   if (!compInfo?.paired || !live) {
     const discovered = compInfo?.discovered ?? [];
+    const showQrPanel = !compInfo?.paired || showOfflineQr;
+    const pcHostLabel = compInfo?.pcHosts?.[0] ?? null;
+
     return (
       <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
         <section className={cardSurface}>
@@ -631,7 +676,7 @@ export function PhoneView() {
                 <p className="m-0 mt-0.5 truncate text-[11.5px] text-muted">
                   {compInfo?.paired
                     ? "Lumen Companion не в сети · проверь Wi-Fi или USB"
-                    : "Свяжи Lumen Companion для медиа, заряда и уведомлений"}
+                    : "Отсканируй QR-код в Lumen Companion на телефоне"}
                 </p>
               </div>
             </div>
@@ -643,6 +688,47 @@ export function PhoneView() {
               Настройки
             </button>
           </div>
+
+          {showQrPanel && compInfo?.qrPayload ? (
+            <div className="mt-3 flex items-center gap-3 rounded-2xl border border-line bg-panel p-3">
+              <QrCodeSvg value={compInfo.qrPayload} size={136} />
+              <div className="flex min-w-0 flex-1 flex-col gap-2">
+                <div>
+                  <p className="m-0 text-[12.5px] font-[540] text-ink">
+                    Подключение по QR-коду
+                  </p>
+                  <p className="m-0 mt-1 text-[11px] leading-snug text-muted">
+                    Открой Lumen Companion на телефоне, нажми «Сканировать QR-код» и наведи камеру на экран.
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-line bg-surface px-2.5 py-1.5">
+                  <div className="min-w-0">
+                    <span className="block text-[9.5px] uppercase tracking-[0.06em] text-faint">
+                      Запомненный код
+                    </span>
+                    <span className="block font-mono text-[15px] font-semibold tracking-[0.14em] text-ink tabular-nums">
+                      {formatPairCode(compInfo.pairCode)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleRegenerateCode()}
+                    className="shrink-0 rounded-lg border border-line bg-panel px-2 py-1 text-[10.5px] text-muted enabled:hover:text-ink"
+                  >
+                    {busyAction === "regen" ? "…" : "Новый"}
+                  </button>
+                </div>
+
+                {pcHostLabel ? (
+                  <p className="m-0 truncate font-mono text-[10px] text-faint">
+                    ПК: {pcHostLabel}:{compInfo.pairPort} · одна Wi-Fi сеть
+                  </p>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
 
           {!compInfo?.paired && discovered.length > 0 ? (
             <div className="mt-2.5 flex flex-col gap-1.5">
@@ -682,7 +768,14 @@ export function PhoneView() {
           ) : null}
 
           {compInfo?.paired ? (
-            <div className="mt-2.5 flex justify-end">
+            <div className="mt-2.5 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowOfflineQr((v) => !v)}
+                className="rounded-lg border border-line bg-panel px-2.5 py-1.5 text-[11.5px] text-muted hover:text-ink"
+              >
+                {showOfflineQr ? "Скрыть QR-код" : "Переподключить по QR"}
+              </button>
               <button
                 type="button"
                 disabled={busy}

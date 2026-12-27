@@ -253,6 +253,9 @@ function compInfoEqual(a: CompanionInfo | null, b: CompanionInfo | null): boolea
     a.apkPath === b.apkPath &&
     a.downloadDir === b.downloadDir &&
     a.customDownloadDir === b.customDownloadDir &&
+    a.pairCode === b.pairCode &&
+    a.pairPort === b.pairPort &&
+    a.qrPayload === b.qrPayload &&
     discoveredEqual(a.discovered, b.discovered)
   );
 }

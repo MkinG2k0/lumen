@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -27,6 +27,7 @@ fn app_root(app: &AppHandle) -> PathBuf {
 
 const BEACON_PORT: u16 = 18766;
 const DEFAULT_COMPANION_PORT: u16 = 18765;
+const DEFAULT_PAIR_PORT: u16 = 18767;
 const CONFIG_FILE: &str = "phone_companion.json";
 const PREFS_FILE: &str = "phone_companion_prefs.json";
 
@@ -38,6 +39,8 @@ pub struct PhoneCompanionConfig {
     pub token: String,
     pub device_name: String,
     #[serde(default)]
+    pub pair_code: Option<String>,
+    #[serde(default)]
     pub download_dir: Option<String>,
 }
 
@@ -46,6 +49,8 @@ pub struct PhoneCompanionConfig {
 pub struct PhoneCompanionPrefs {
     #[serde(default)]
     pub download_dir: Option<String>,
+    #[serde(default)]
+    pub pair_code: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -71,6 +76,7 @@ pub struct PhoneCompanionState {
     discovered: Mutex<HashMap<String, DiscoveredEntry>>,
     thumb_cache: Mutex<HashMap<String, String>>,
     media_proxy: Mutex<Option<(u16, String)>>,
+    pair_port: Mutex<u16>,
     stop: AtomicBool,
 }
 
@@ -85,6 +91,11 @@ pub struct CompanionInfo {
     pub apk_path: Option<String>,
     pub download_dir: String,
     pub custom_download_dir: bool,
+    pub pair_code: String,
+    pub pair_port: u16,
+    pub pc_hosts: Vec<String>,
+    pub pc_name: String,
+    pub qr_payload: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -152,6 +163,21 @@ struct LanBeaconPayload {
     port: u16,
     #[serde(default)]
     paired: bool,
+    #[serde(default)]
+    qr_pair_hash: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QrCompleteRequest {
+    code: String,
+    token: String,
+    #[serde(default)]
+    device_name: String,
+    #[serde(default = "default_port")]
+    phone_port: u16,
+    #[serde(default)]
+    phone_hosts: Vec<String>,
 }
 
 fn default_port() -> u16 {
@@ -231,6 +257,229 @@ fn save(root: &Path, cfg: Option<&PhoneCompanionConfig>) -> Result<(), String> {
     }
 }
 
+pub fn normalize_pair_code(raw: &str) -> Option<String> {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() == 6 {
+        Some(digits)
+    } else {
+        None
+    }
+}
+
+pub fn generate_pair_code() -> String {
+    let mut h1 = RandomState::new().build_hasher();
+    let mut h2 = RandomState::new().build_hasher();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    h1.write_u128(nanos);
+    h2.write_u32(std::process::id());
+    let mixed = h1.finish() ^ h2.finish().rotate_left(17);
+    format!("{:06}", mixed % 1_000_000)
+}
+
+pub fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = Vec::with_capacity(((data.len() + 9 + 63) / 64) * 64);
+    msg.extend_from_slice(data);
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut out = String::with_capacity(64);
+    for word in h {
+        out.push_str(&format!("{word:08x}"));
+    }
+    out
+}
+
+pub fn qr_pair_hash(code: &str) -> String {
+    let clean = normalize_pair_code(code).unwrap_or_default();
+    sha256_hex(format!("{clean}:lumen-qr").as_bytes())
+}
+
+fn current_pc_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Lumen PC".to_string())
+}
+
+fn is_virtual_adapter_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "vethernet",
+        "wsl",
+        "docker",
+        "hyper-v",
+        "vmware",
+        "virtualbox",
+        "vbox",
+        "tailscale",
+        "zerotier",
+        "hamachi",
+        "wireguard",
+        "radmin",
+        "loopback",
+        "bluetooth",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+fn detect_pc_lan_ipv4s() -> Vec<String> {
+    let mut ranked: Vec<(u8, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("1.1.1.1:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                if let IpAddr::V4(v4) = addr.ip() {
+                    if !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified() {
+                        let s = v4.to_string();
+                        if seen.insert(s.clone()) {
+                            ranked.push((0, s));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let networks = sysinfo::Networks::new_with_refreshed_list();
+    for (name, data) in &networks {
+        let is_virtual = is_virtual_adapter_name(name);
+        for ip_net in data.ip_networks() {
+            if let IpAddr::V4(v4) = ip_net.addr {
+                if v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() {
+                    continue;
+                }
+                let s = v4.to_string();
+                if !seen.insert(s.clone()) {
+                    continue;
+                }
+                let octets = v4.octets();
+                let is_private = octets[0] == 192 && octets[1] == 168
+                    || octets[0] == 10
+                    || (octets[0] == 172 && (16..=31).contains(&octets[1]));
+                let prio = match (is_virtual, is_private) {
+                    (false, true) => 1,
+                    (false, false) => 2,
+                    (true, true) => 3,
+                    (true, false) => 4,
+                };
+                ranked.push((prio, s));
+            }
+        }
+    }
+
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    ranked.into_iter().take(4).map(|(_, ip)| ip).collect()
+}
+
+pub fn build_qr_payload(hosts: &[String], pair_port: u16, code: &str, pc_name: &str) -> String {
+    let hosts_param = hosts.join(",");
+    let encoded_name = urlencoding::encode(pc_name);
+    format!("lumen://pair?v=1&h={hosts_param}&p={pair_port}&c={code}&n={encoded_name}")
+}
+
+fn ensure_pair_code_in_prefs(root: &Path, prefs: &mut PhoneCompanionPrefs) -> String {
+    if let Some(existing) = prefs.pair_code.as_deref().and_then(normalize_pair_code) {
+        if prefs.pair_code.as_deref() != Some(existing.as_str()) {
+            prefs.pair_code = Some(existing.clone());
+            let _ = save_prefs(root, prefs);
+        }
+        return existing;
+    }
+    let generated = generate_pair_code();
+    prefs.pair_code = Some(generated.clone());
+    let _ = save_prefs(root, prefs);
+    generated
+}
+
 pub fn new_state(root: &Path) -> PhoneCompanionState {
     let cfg = load(root);
     let mut prefs = load_prefs(root);
@@ -242,17 +491,33 @@ pub fn new_state(root: &Path) -> PhoneCompanionState {
             }
         }
     }
+    if prefs.pair_code.as_deref().and_then(normalize_pair_code).is_none() {
+        if let Some(from_cfg) = cfg
+            .as_ref()
+            .and_then(|c| c.pair_code.as_deref())
+            .and_then(normalize_pair_code)
+        {
+            prefs.pair_code = Some(from_cfg);
+            let _ = save_prefs(root, &prefs);
+        } else {
+            let _ = ensure_pair_code_in_prefs(root, &mut prefs);
+        }
+    }
     PhoneCompanionState {
         config: Mutex::new(cfg),
         prefs: Mutex::new(prefs),
         discovered: Mutex::new(HashMap::new()),
         thumb_cache: Mutex::new(HashMap::new()),
         media_proxy: Mutex::new(None),
+        pair_port: Mutex::new(DEFAULT_PAIR_PORT),
         stop: AtomicBool::new(false),
     }
 }
 
-pub fn parse_beacon_packet(bytes: &[u8], sender_ip: &str) -> Option<DiscoveredCompanion> {
+fn parse_beacon_packet_full(
+    bytes: &[u8],
+    sender_ip: &str,
+) -> Option<(DiscoveredCompanion, Option<String>)> {
     let payload: LanBeaconPayload = serde_json::from_slice(bytes).ok()?;
     if payload.app != "lumen-companion" {
         return None;
@@ -261,17 +526,25 @@ pub fn parse_beacon_packet(bytes: &[u8], sender_ip: &str) -> Option<DiscoveredCo
     if host.is_empty() {
         return None;
     }
-    Some(DiscoveredCompanion {
-        host: host.to_string(),
-        port: if payload.port == 0 {
-            DEFAULT_COMPANION_PORT
-        } else {
-            payload.port
+    Some((
+        DiscoveredCompanion {
+            host: host.to_string(),
+            port: if payload.port == 0 {
+                DEFAULT_COMPANION_PORT
+            } else {
+                payload.port
+            },
+            device_name: payload.device_name,
+            android_version: payload.android_version,
+            paired: payload.paired,
         },
-        device_name: payload.device_name,
-        android_version: payload.android_version,
-        paired: payload.paired,
-    })
+        payload.qr_pair_hash,
+    ))
+}
+
+#[cfg(test)]
+pub fn parse_beacon_packet(bytes: &[u8], sender_ip: &str) -> Option<DiscoveredCompanion> {
+    parse_beacon_packet_full(bytes, sender_ip).map(|(item, _)| item)
 }
 
 pub fn sanitize_download_name(raw: &str) -> String {
@@ -526,8 +799,12 @@ fn build_info(app: &AppHandle) -> CompanionInfo {
     let apk_path = find_companion_apk(&root).map(|p| p.to_string_lossy().into_owned());
     let (dl_dir, custom_dl) = effective_download_dir(app);
     let download_dir = dl_dir.to_string_lossy().into_owned();
+    let pc_hosts = detect_pc_lan_ipv4s();
+    let pc_name = current_pc_name();
 
     let Some(state) = app.try_state::<PhoneCompanionState>() else {
+        let pair_code = generate_pair_code();
+        let qr_payload = build_qr_payload(&pc_hosts, DEFAULT_PAIR_PORT, &pair_code, &pc_name);
         return CompanionInfo {
             paired: false,
             host: None,
@@ -537,11 +814,29 @@ fn build_info(app: &AppHandle) -> CompanionInfo {
             apk_path,
             download_dir,
             custom_download_dir: custom_dl,
+            pair_code,
+            pair_port: DEFAULT_PAIR_PORT,
+            pc_hosts,
+            pc_name,
+            qr_payload,
         };
     };
 
     let cfg = guard(&state.config).clone();
     let discovered = current_discovered(&state);
+    let pair_code = {
+        let mut prefs = guard(&state.prefs);
+        ensure_pair_code_in_prefs(&root, &mut prefs)
+    };
+    let pair_port = {
+        let p = *guard(&state.pair_port);
+        if p == 0 {
+            DEFAULT_PAIR_PORT
+        } else {
+            p
+        }
+    };
+    let qr_payload = build_qr_payload(&pc_hosts, pair_port, &pair_code, &pc_name);
 
     CompanionInfo {
         paired: cfg.is_some(),
@@ -552,6 +847,11 @@ fn build_info(app: &AppHandle) -> CompanionInfo {
         apk_path,
         download_dir,
         custom_download_dir: custom_dl,
+        pair_code,
+        pair_port,
+        pc_hosts,
+        pc_name,
+        qr_payload,
     }
 }
 
@@ -560,6 +860,12 @@ pub fn spawn(app: AppHandle) {
     thread::Builder::new()
         .name("lumen-phone-beacon".into())
         .spawn(move || beacon_loop(beacon_app))
+        .ok();
+
+    let pair_app = app.clone();
+    thread::Builder::new()
+        .name("lumen-phone-pair-srv".into())
+        .spawn(move || pair_server_loop(pair_app))
         .ok();
 
     thread::Builder::new()
@@ -574,6 +880,234 @@ pub fn shutdown(app: &AppHandle) {
     }
 }
 
+fn save_paired_device(
+    app: &AppHandle,
+    host: String,
+    port: u16,
+    token: String,
+    device_name: String,
+    code: String,
+) -> Result<CompanionInfo, String> {
+    let root = app_root(app);
+    let cfg = PhoneCompanionConfig {
+        host,
+        port,
+        token,
+        device_name: device_name.clone(),
+        pair_code: Some(code.clone()),
+        download_dir: None,
+    };
+    save(&root, Some(&cfg))?;
+
+    if let Some(state) = app.try_state::<PhoneCompanionState>() {
+        *guard(&state.config) = Some(cfg);
+        guard(&state.thumb_cache).clear();
+        let mut prefs = guard(&state.prefs);
+        if prefs.pair_code.as_deref() != Some(code.as_str()) {
+            prefs.pair_code = Some(code);
+            let _ = save_prefs(&root, &prefs);
+        }
+    }
+
+    let info = build_info(app);
+    let _ = app.emit("phone:companion-paired", info.clone());
+    debug::note("info", "phone companion: устройство привязано");
+    Ok(info)
+}
+
+fn current_pair_code(app: &AppHandle) -> String {
+    let root = app_root(app);
+    if let Some(state) = app.try_state::<PhoneCompanionState>() {
+        let mut prefs = guard(&state.prefs);
+        return ensure_pair_code_in_prefs(&root, &mut prefs);
+    }
+    generate_pair_code()
+}
+
+fn pair_server_loop(app: AppHandle) {
+    let listener = TcpListener::bind(("0.0.0.0", DEFAULT_PAIR_PORT))
+        .or_else(|_| TcpListener::bind(("0.0.0.0", 0)));
+    let Ok(listener) = listener else {
+        debug::note("warn", "phone companion: не удалось открыть TCP-порт QR-сопряжения");
+        return;
+    };
+    if let Ok(local) = listener.local_addr() {
+        if let Some(state) = app.try_state::<PhoneCompanionState>() {
+            *guard(&state.pair_port) = local.port();
+        }
+    }
+    let _ = listener.set_nonblocking(true);
+
+    loop {
+        if let Some(state) = app.try_state::<PhoneCompanionState>() {
+            if state.stop.load(Ordering::Relaxed) {
+                break;
+            }
+        } else {
+            break;
+        }
+        match listener.accept() {
+            Ok((stream, peer)) => {
+                let conn_app = app.clone();
+                thread::Builder::new()
+                    .name("lumen-phone-pair-conn".into())
+                    .spawn(move || handle_pair_conn(conn_app, stream, peer.ip()))
+                    .ok();
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+fn write_json_http(stream: &mut TcpStream, status: &str, body: &str) {
+    let payload = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(payload.as_bytes());
+    let _ = stream.flush();
+}
+
+fn normalize_peer_ip(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                v4.to_string()
+            } else {
+                v6.to_string()
+            }
+        }
+    }
+}
+
+fn handle_pair_conn(app: AppHandle, mut stream: TcpStream, peer_ip: IpAddr) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let Ok(read_clone) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(read_clone);
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+        return;
+    }
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_uppercase();
+    let raw_path = parts.next().unwrap_or("");
+    let path = raw_path.split('?').next().unwrap_or("");
+
+    let mut content_length: usize = 0;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                content_length = v.trim().parse::<usize>().unwrap_or(0).min(16 * 1024);
+            }
+        }
+    }
+
+    if method == "GET" && path == "/api/pair/ping" {
+        let body = serde_json::json!({
+            "app": "lumen-pc",
+            "pcName": current_pc_name(),
+        })
+        .to_string();
+        write_json_http(&mut stream, "200 OK", &body);
+        return;
+    }
+
+    if method != "POST" || path != "/api/pair/complete" {
+        write_json_http(&mut stream, "404 Not Found", r#"{"error":"Not found"}"#);
+        return;
+    }
+
+    let mut body_buf = vec![0u8; content_length];
+    if content_length > 0 && reader.read_exact(&mut body_buf).is_err() {
+        write_json_http(&mut stream, "400 Bad Request", r#"{"error":"Incomplete body"}"#);
+        return;
+    }
+
+    let Ok(req) = serde_json::from_slice::<QrCompleteRequest>(&body_buf) else {
+        write_json_http(&mut stream, "400 Bad Request", r#"{"error":"Некорректный JSON"}"#);
+        return;
+    };
+
+    let Some(incoming_code) = normalize_pair_code(&req.code) else {
+        write_json_http(&mut stream, "403 Forbidden", r#"{"error":"Неверный код сопряжения"}"#);
+        return;
+    };
+    let expected_code = current_pair_code(&app);
+    if !constant_time_eq(&incoming_code, &expected_code) {
+        write_json_http(&mut stream, "403 Forbidden", r#"{"error":"Неверный код сопряжения"}"#);
+        return;
+    }
+
+    let token = req.token.trim().to_string();
+    if token.len() < 16 {
+        write_json_http(&mut stream, "400 Bad Request", r#"{"error":"Некорректный токен"}"#);
+        return;
+    }
+
+    let peer_str = normalize_peer_ip(peer_ip);
+    let resolved_host = if peer_str != "127.0.0.1" && peer_str != "::1" {
+        peer_str
+    } else {
+        req.phone_hosts
+            .iter()
+            .map(|h| h.trim())
+            .find(|h| !h.is_empty())
+            .map(str::to_string)
+            .unwrap_or(peer_str)
+    };
+    let phone_port = if req.phone_port == 0 {
+        DEFAULT_COMPANION_PORT
+    } else {
+        req.phone_port
+    };
+    let device_name = if req.device_name.trim().is_empty() {
+        "Android".to_string()
+    } else {
+        req.device_name.trim().to_string()
+    };
+
+    if let Err(err) = save_paired_device(
+        &app,
+        resolved_host,
+        phone_port,
+        token,
+        device_name.clone(),
+        expected_code,
+    ) {
+        let msg = serde_json::json!({ "error": err }).to_string();
+        write_json_http(&mut stream, "500 Internal Server Error", &msg);
+        return;
+    }
+
+    crate::shell::notify::show(
+        &app,
+        crate::shell::notify::NoticeRequest::success("Телефон подключён", &device_name)
+            .with_source("Телефон"),
+    );
+
+    let resp = serde_json::json!({
+        "ok": true,
+        "pcName": current_pc_name(),
+    })
+    .to_string();
+    write_json_http(&mut stream, "200 OK", &resp);
+}
+
 fn beacon_loop(app: AppHandle) {
     let Ok(sock) = UdpSocket::bind(("0.0.0.0", BEACON_PORT)) else {
         debug::note("warn", "phone companion: UDP порт 18766 занят");
@@ -583,6 +1117,7 @@ fn beacon_loop(app: AppHandle) {
 
     let mut buf = [0u8; 2048];
     let mut last_snapshot: Vec<DiscoveredCompanion> = Vec::new();
+    let mut qr_attempt_at: HashMap<String, Instant> = HashMap::new();
 
     loop {
         if let Some(state) = app.try_state::<PhoneCompanionState>() {
@@ -599,8 +1134,8 @@ fn beacon_loop(app: AppHandle) {
         }
 
         if let Ok((n, addr)) = sock.recv_from(&mut buf) {
-            let sender_ip = addr.ip().to_string();
-            if let Some(item) = parse_beacon_packet(&buf[..n], &sender_ip) {
+            let sender_ip = normalize_peer_ip(addr.ip());
+            if let Some((item, qr_hash)) = parse_beacon_packet_full(&buf[..n], &sender_ip) {
                 if let Some(state) = app.try_state::<PhoneCompanionState>() {
                     {
                         let mut map = guard(&state.discovered);
@@ -625,6 +1160,36 @@ fn beacon_loop(app: AppHandle) {
                         }
                     }
                 }
+
+                // Резервный QR-handshake через исходящий HTTP (обходит входящий Windows Firewall)
+                if let Some(ref incoming_hash) = qr_hash {
+                    let expected_code = current_pair_code(&app);
+                    let expected_hash = qr_pair_hash(&expected_code);
+                    if constant_time_eq(incoming_hash.trim(), &expected_hash) {
+                        let key = format!("{}:{incoming_hash}", item.host);
+                        let recently_tried = qr_attempt_at
+                            .get(&key)
+                            .is_some_and(|t| t.elapsed() < Duration::from_secs(4));
+                        if !recently_tried {
+                            qr_attempt_at.insert(key, Instant::now());
+                            let pair_app = app.clone();
+                            let pair_host = item.host.clone();
+                            let pair_port = item.port;
+                            thread::Builder::new()
+                                .name("lumen-phone-qr-fallback".into())
+                                .spawn(move || {
+                                    let _ = perform_outbound_pair(
+                                        &pair_app,
+                                        &pair_host,
+                                        pair_port,
+                                        &expected_code,
+                                        true,
+                                    );
+                                })
+                                .ok();
+                        }
+                    }
+                }
             }
         }
 
@@ -636,6 +1201,49 @@ fn beacon_loop(app: AppHandle) {
             }
         }
     }
+}
+
+fn perform_outbound_pair(
+    app: &AppHandle,
+    host: &str,
+    port: u16,
+    digits: &str,
+    notify_user: bool,
+) -> Result<CompanionInfo, String> {
+    let pc_name = current_pc_name();
+    let client = http_client(10)?;
+    let resp = client
+        .post(companion_url(host, port, "/api/pair"))
+        .json(&serde_json::json!({ "code": digits, "pcName": pc_name }))
+        .send()
+        .map_err(|e| format!("Нет ответа от телефона ({host}:{port}): {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(parse_error_response(resp));
+    }
+
+    let paired: PairResponse = resp
+        .json()
+        .map_err(|e| format!("Некорректный ответ сопряжения: {e}"))?;
+
+    let info = save_paired_device(
+        app,
+        host.to_string(),
+        port,
+        paired.token,
+        paired.device_name.clone(),
+        digits.to_string(),
+    )?;
+
+    if notify_user {
+        crate::shell::notify::show(
+            app,
+            crate::shell::notify::NoticeRequest::success("Телефон подключён", &paired.device_name)
+                .with_source("Телефон"),
+        );
+    }
+
+    Ok(info)
 }
 
 fn require_config(app: &AppHandle) -> Result<PhoneCompanionConfig, String> {
@@ -687,44 +1295,25 @@ pub async fn phone_companion_pair(
             return Err("Укажи IP-адрес телефона".into());
         }
         let port = port.unwrap_or(DEFAULT_COMPANION_PORT);
-        let digits: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
-        if digits.len() != 6 {
+        let Some(digits) = normalize_pair_code(&code) else {
             return Err("Введи 6-значный код с экрана Lumen Companion".into());
-        }
-
-        let pc_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Lumen PC".to_string());
-        let client = http_client(10)?;
-        let resp = client
-            .post(companion_url(&host, port, "/api/pair"))
-            .json(&serde_json::json!({ "code": digits, "pcName": pc_name }))
-            .send()
-            .map_err(|e| format!("Нет ответа от телефона ({host}:{port}): {e}"))?;
-
-        if !resp.status().is_success() {
-            return Err(parse_error_response(resp));
-        }
-
-        let paired: PairResponse = resp
-            .json()
-            .map_err(|e| format!("Некорректный ответ сопряжения: {e}"))?;
-
-        let cfg = PhoneCompanionConfig {
-            host,
-            port,
-            token: paired.token,
-            device_name: paired.device_name,
-            download_dir: None,
         };
 
+        perform_outbound_pair(&app, &host, port, &digits, false)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn phone_companion_regenerate_code(app: AppHandle) -> Result<CompanionInfo, String> {
+    off_ui(move || {
         let root = app_root(&app);
-        save(&root, Some(&cfg))?;
-
+        let next = generate_pair_code();
         if let Some(state) = app.try_state::<PhoneCompanionState>() {
-            *guard(&state.config) = Some(cfg);
-            guard(&state.thumb_cache).clear();
+            let mut prefs = guard(&state.prefs);
+            prefs.pair_code = Some(next);
+            save_prefs(&root, &prefs)?;
         }
-
-        debug::note("info", "phone companion: устройство привязано");
         Ok(build_info(&app))
     })
     .await?
@@ -1752,5 +2341,44 @@ mod tests {
         assert_eq!(download_percent(0, 1000), 0);
         assert_eq!(download_percent(250, 1000), 25);
         assert_eq!(download_percent(1500, 1000), 100);
+    }
+
+    #[test]
+    fn computes_standard_sha256_and_qr_payload() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            qr_pair_hash("482 917"),
+            sha256_hex(b"482917:lumen-qr")
+        );
+        assert_eq!(normalize_pair_code("482 917").as_deref(), Some("482917"));
+        assert!(normalize_pair_code("12345").is_none());
+        let code = generate_pair_code();
+        assert_eq!(code.len(), 6);
+        assert!(code.chars().all(|c| c.is_ascii_digit()));
+
+        let qr = build_qr_payload(
+            &["192.168.1.10".to_string(), "10.0.0.5".to_string()],
+            18767,
+            "482917",
+            "My PC",
+        );
+        assert_eq!(
+            qr,
+            "lumen://pair?v=1&h=192.168.1.10,10.0.0.5&p=18767&c=482917&n=My%20PC"
+        );
+    }
+
+    #[test]
+    fn parses_beacon_with_qr_pair_hash() {
+        let hash = qr_pair_hash("482917");
+        let payload = format!(
+            r#"{{"app":"lumen-companion","version":1,"deviceName":"Pixel 9","androidVersion":"15","port":18765,"paired":false,"qrPairHash":"{hash}"}}"#
+        );
+        let (dev, parsed_hash) = parse_beacon_packet_full(payload.as_bytes(), "192.168.1.55").unwrap();
+        assert_eq!(dev.host, "192.168.1.55");
+        assert_eq!(parsed_hash.as_deref(), Some(hash.as_str()));
     }
 }
