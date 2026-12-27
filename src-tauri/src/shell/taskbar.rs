@@ -40,6 +40,7 @@ pub fn restore_legacy_marker(marker: &Path, pid: u32) {
 pub fn find_real_shell_tray_wnd() -> Option<HWND> {
     let self_pid = std::process::id();
     let mut after: Option<HWND> = None;
+    let mut fallback: Option<HWND> = None;
     unsafe {
         for _ in 0..16 {
             let Ok(hwnd) = FindWindowExW(None, after, w!("Shell_TrayWnd"), None) else {
@@ -51,12 +52,20 @@ pub fn find_real_shell_tray_wnd() -> Option<HWND> {
             let mut pid = 0u32;
             let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
             if pid != 0 && pid != self_pid {
-                return Some(hwnd);
+                let has_notify = FindWindowExW(Some(hwnd), None, w!("TrayNotifyWnd"), None)
+                    .ok()
+                    .is_some_and(|child| !child.0.is_null());
+                if has_notify {
+                    return Some(hwnd);
+                }
+                if fallback.is_none() {
+                    fallback = Some(hwnd);
+                }
             }
             after = Some(hwnd);
         }
     }
-    None
+    fallback
 }
 
 fn trays() -> Result<Vec<HWND>, String> {

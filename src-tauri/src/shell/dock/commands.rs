@@ -20,8 +20,8 @@ use super::pins::{
     pinned_taskbar_dir,
 };
 use super::tray::{
-    compute_tray_move_order, invalidate_uia_cache, invoke_uia_tray_action, list_tray,
-    sync_registry_promotion,
+    activate_tray_target_window, compute_tray_move_order, invalidate_uia_cache,
+    invoke_uia_tray_target, list_tray, sync_registry_promotion,
 };
 use super::win32::{
     claim_place_seq, com_init, current_lang, foreground_covers, foreground_tray_window,
@@ -572,15 +572,19 @@ pub async fn dock_tray_action(app: AppHandle, id: String, action: String) -> Res
             && (0x400..=0xFFFF).contains(&target.callback)
             && unsafe { IsWindow(Some(hwnd)).as_bool() };
         if !has_hwnd {
-            let uia_ok = if let Some(uia_tip) = target.uia_tip.as_deref() {
-                unsafe {
-                    let _ = AllowSetForegroundWindow(0xFFFF_FFFF);
-                }
-                invoke_uia_tray_action(uia_tip, target.uia_overflow, &action)
+            unsafe {
+                let _ = AllowSetForegroundWindow(0xFFFF_FFFF);
+            }
+            let uia_ok = invoke_uia_tray_target(&target, &action);
+            let fallback_ok = if !uia_ok && action != "right" {
+                activate_tray_target_window(&target)
             } else {
                 false
             };
-            crate::core::debug::note("debug", format!("tray {action} {id} → uia ok={uia_ok}"));
+            crate::core::debug::note(
+                "debug",
+                format!("tray {action} {id} → uia={uia_ok} fallback={fallback_ok}"),
+            );
             return Ok(());
         }
         unsafe {

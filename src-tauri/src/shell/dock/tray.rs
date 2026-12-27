@@ -30,21 +30,25 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationInvokePattern, IUIAutomationTreeWalker, UIA_ButtonControlTypeId,
     UIA_InvokePatternId,
 };
-use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
+use windows::Win32::UI::Shell::{
+    SHGetKnownFolderPath, Shell_NotifyIconGetRect, KNOWN_FOLDER_FLAG, NOTIFYICONIDENTIFIER,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    EnumChildWindows, FindWindowExW, FindWindowW, GetClientRect, GetMessageW,
-    GetWindowThreadProcessId, IsWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW,
-    RegisterWindowMessageW, SendMessageTimeoutW, SendNotifyMessageW, SetTimer, SetWindowPos,
-    TranslateMessage, HWND_BROADCAST, HWND_TOPMOST, MSG, MSGFLT_ALLOW, SMTO_ABORTIFHUNG,
-    SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
-    WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    EnumChildWindows, EnumWindows, FindWindowExW, FindWindowW, GetClientRect, GetMessageW,
+    GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
+    KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+    SendMessageTimeoutW, SendNotifyMessageW, SetTimer, SetWindowPos, ShowWindowAsync,
+    TranslateMessage, GWL_EXSTYLE, GWL_STYLE, HWND_BROADCAST, HWND_MESSAGE, HWND_TOPMOST, MSG,
+    MSGFLT_ALLOW, SMTO_ABORTIFHUNG, SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOW,
+    WM_CLOSE, WM_COPYDATA, WM_DESTROY, WM_TIMER, WM_USER, WNDCLASSEXW, WS_CAPTION,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
 };
 
 use super::icons::{
     bgra_png, disc_icon, file_icon_cached, png_data_url, sharp_tray_icon, tray_hicon_png,
 };
-use super::win32::{com_init, hwnd_key, process_path, send_timeout};
+use super::win32::{com_init, hwnd_key, process_path, restore_and_focus_window, send_timeout};
 use super::windows::class_name;
 use super::{DockTray, TrayTarget};
 
@@ -119,7 +123,59 @@ pub(crate) struct UiaTrayIcon {
     pub(crate) in_overflow: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ActiveRegistryTray {
+    pub(crate) subkey: String,
+    pub(crate) hwnd: usize,
+    pub(crate) uid: u32,
+    pub(crate) guid: Option<String>,
+    pub(crate) exe_path: Option<String>,
+    pub(crate) tip: String,
+    pub(crate) promoted: bool,
+    pub(crate) snapshot_png: Option<String>,
+}
+
 impl PromotionTable {
+    pub(crate) fn find_meta_by_identity(
+        &self,
+        guid: Option<&str>,
+        exe_path: Option<&str>,
+        uid: u32,
+    ) -> Option<&RegistryTrayMeta> {
+        if let Some(g) = guid.map(str::trim).filter(|g| !g.is_empty()) {
+            if let Some(found) = self.entries.iter().find(|meta| {
+                meta.guid
+                    .as_deref()
+                    .is_some_and(|mg| mg.trim().eq_ignore_ascii_case(g))
+            }) {
+                return Some(found);
+            }
+        }
+        let norm_exe = exe_path
+            .map(normalize_path)
+            .filter(|path| !path.is_empty())?;
+        let mut best: Option<(i32, &RegistryTrayMeta)> = None;
+        for meta in &self.entries {
+            let Some(meta_exe) = meta.exe_path.as_deref() else {
+                continue;
+            };
+            if normalize_path(meta_exe) != norm_exe {
+                continue;
+            }
+            let mut score = if meta.uid == Some(uid) { 100 } else { 40 };
+            if meta.snapshot_png.is_some() {
+                score += 20;
+            }
+            if !meta.tip.trim().is_empty() {
+                score += 10;
+            }
+            if best.is_none_or(|(best_score, _)| score > best_score) {
+                best = Some((score, meta));
+            }
+        }
+        best.map(|(_, meta)| meta)
+    }
+
     pub(crate) fn is_promoted(&self, guid: Option<&str>, exe: Option<&str>, uid: u32) -> bool {
         if let Some(g) = guid {
             if let Some(&promoted) = self.by_guid.get(&g.to_ascii_lowercase()) {
@@ -135,16 +191,26 @@ impl PromotionTable {
     }
 
     pub(crate) fn match_meta(&self, tip: &str, in_overflow: bool) -> Option<&RegistryTrayMeta> {
+        self.match_meta_with_active(tip, in_overflow, None)
+    }
+
+    pub(crate) fn match_meta_with_active(
+        &self,
+        tip: &str,
+        in_overflow: bool,
+        active_subkeys: Option<&HashSet<&str>>,
+    ) -> Option<&RegistryTrayMeta> {
         let norm_tip = normalize_tip(tip);
         if norm_tip.is_empty() {
             return None;
         }
         let tip_first_line = tip.lines().next().map(normalize_tip).unwrap_or_default();
         let tip_compact = compact_alnum(&norm_tip);
-        let tip_first_word = norm_tip
+        let tip_words: Vec<&str> = norm_tip
             .split(|c: char| !c.is_alphanumeric())
-            .find(|w| w.chars().count() >= 3)
-            .unwrap_or("");
+            .filter(|w| w.chars().count() >= 3)
+            .collect();
+        let tip_first_word = tip_words.first().copied().unwrap_or("");
 
         let mut best: Option<(i32, &RegistryTrayMeta)> = None;
         for meta in &self.entries {
@@ -152,7 +218,7 @@ impl PromotionTable {
             let meta_tip = normalize_tip(&meta.tip);
             if !meta_tip.is_empty() {
                 if meta_tip == norm_tip {
-                    base = base.max(200);
+                    base = base.max(220);
                 } else if (!tip_first_line.is_empty()
                     && (meta_tip == tip_first_line
                         || meta_tip.starts_with(&tip_first_line)
@@ -160,16 +226,24 @@ impl PromotionTable {
                     || (meta_tip.chars().count() >= 4
                         && (norm_tip.starts_with(&meta_tip) || meta_tip.starts_with(&norm_tip)))
                 {
-                    base = base.max(140);
+                    base = base.max(160);
+                } else if meta_tip.chars().count() >= 4
+                    && contains_word_phrase(&norm_tip, &meta_tip)
+                {
+                    base = base.max(150);
                 }
             }
             if let Some(exe) = meta.exe_path.as_deref() {
                 let path = std::path::Path::new(exe);
-                let stem = path
+                let raw_stem = path
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("")
                     .to_ascii_lowercase();
+                let stem = raw_stem
+                    .strip_suffix(".root")
+                    .unwrap_or(&raw_stem)
+                    .to_string();
                 let parent = path
                     .parent()
                     .and_then(|p| p.file_name())
@@ -178,24 +252,39 @@ impl PromotionTable {
                     .to_ascii_lowercase();
                 let stem_compact = compact_alnum(&stem);
                 let parent_compact = compact_alnum(&parent);
-                if stem.len() >= 3
+                let stem_len_bonus = (stem.len().min(20)) as i32;
+                let parent_len_bonus = (parent.len().min(20)) as i32;
+
+                if stem.len() >= 3 && contains_word_phrase(&norm_tip, &stem) {
+                    base = base.max(150 + stem_len_bonus);
+                } else if stem.len() >= 3
                     && (norm_tip.contains(&stem)
                         || (!stem_compact.is_empty() && tip_compact.contains(&stem_compact)))
                 {
-                    base = base.max(120);
+                    base = base.max(105 + stem_len_bonus);
                 } else if parent.len() >= 3
+                    && !is_generic_parent_dir(&parent)
+                    && contains_word_phrase(&norm_tip, &parent)
+                {
+                    base = base.max(130 + parent_len_bonus);
+                } else if parent.len() >= 3
+                    && !is_generic_parent_dir(&parent)
                     && (norm_tip.contains(&parent)
                         || (!parent_compact.is_empty() && tip_compact.contains(&parent_compact)))
                 {
-                    base = base.max(100);
+                    base = base.max(95 + parent_len_bonus);
                 } else if !tip_first_word.is_empty()
-                    && (stem.contains(tip_first_word) || parent.contains(tip_first_word))
+                    && (stem.contains(tip_first_word)
+                        || (!is_generic_parent_dir(&parent) && parent.contains(tip_first_word)))
                 {
                     base = base.max(80);
                 }
             }
             if base == 0 {
                 continue;
+            }
+            if active_subkeys.is_some_and(|set| set.contains(meta.subkey.as_str())) {
+                base += 45;
             }
             if meta.snapshot_png.is_some() {
                 base += 15;
@@ -238,8 +327,21 @@ fn uia_tray_cache() -> &'static Mutex<Option<(Instant, Vec<UiaTrayIcon>)>> {
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
+fn active_registry_cache() -> &'static Mutex<Option<(Instant, Vec<ActiveRegistryTray>)>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<ActiveRegistryTray>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn nudged_hwnds() -> &'static Mutex<HashSet<usize>> {
+    static SET: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
 pub(crate) fn invalidate_uia_cache() {
     if let Ok(mut guard) = uia_tray_cache().lock() {
+        *guard = None;
+    }
+    if let Ok(mut guard) = active_registry_cache().lock() {
         *guard = None;
     }
 }
@@ -297,6 +399,10 @@ pub(crate) fn stop() {
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .clear();
+    if let Ok(mut nudged) = nudged_hwnds().lock() {
+        nudged.clear();
+    }
+    invalidate_uia_cache();
 }
 
 fn run_proxy_loop(ready_tx: mpsc::SyncSender<isize>) {
@@ -490,6 +596,10 @@ unsafe fn handle_copydata(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT
             };
             let mut store = tray_store().lock().unwrap_or_else(|err| err.into_inner());
             apply_packet(&mut store, pkt, icon, exe_path);
+            drop(store);
+            if matches!(parsed_msg, Some(NIM_ADD | NIM_DELETE)) {
+                invalidate_uia_cache();
+            }
         }
     }
 
@@ -710,6 +820,62 @@ fn compact_alnum(raw: &str) -> String {
         .collect()
 }
 
+fn is_generic_parent_dir(name: &str) -> bool {
+    matches!(
+        name,
+        "app"
+            | "apps"
+            | "application"
+            | "bin"
+            | "client"
+            | "desktop"
+            | "dist"
+            | "exe"
+            | "local"
+            | "pro"
+            | "program files"
+            | "program files (x86)"
+            | "release"
+            | "roaming"
+            | "system32"
+            | "system_tray"
+            | "temp"
+            | "tray"
+            | "win"
+            | "windows"
+            | "windowsapps"
+            | "32bit"
+            | "64bit"
+            | "x64"
+            | "x86"
+    )
+}
+
+fn contains_word_phrase(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let idx = start + rel;
+        let end = idx + needle.len();
+        let before_ok = haystack[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let after_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
+        if before_ok && after_ok {
+            return true;
+        }
+        let step = haystack[idx..].chars().next().map_or(1, char::len_utf8);
+        start = idx + step;
+    }
+    false
+}
+
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for byte in bytes {
@@ -752,8 +918,8 @@ pub(crate) fn parse_braced_guid(raw: &str) -> Option<GUID> {
     })
 }
 
-fn resolve_known_folder_path(raw: &str) -> String {
-    let trimmed = raw.trim();
+fn resolve_known_folder_path_display(raw: &str) -> String {
+    let trimmed = raw.trim().replace('/', "\\");
     if let Some(rest) = trimmed.strip_prefix('{') {
         if let Some(close) = rest.find('}') {
             let guid_str = &rest[..close];
@@ -765,9 +931,9 @@ fn resolve_known_folder_path(raw: &str) -> String {
                         let tail = rest[close + 1..].trim_start_matches(['\\', '/']);
                         if !base.is_empty() {
                             return if tail.is_empty() {
-                                normalize_path(&base)
+                                base.trim().to_string()
                             } else {
-                                normalize_path(&format!("{base}\\{tail}"))
+                                format!("{}\\{tail}", base.trim())
                             };
                         }
                     }
@@ -775,7 +941,11 @@ fn resolve_known_folder_path(raw: &str) -> String {
             }
         }
     }
-    normalize_path(trimmed)
+    trimmed
+}
+
+fn resolve_known_folder_path(raw: &str) -> String {
+    normalize_path(&resolve_known_folder_path_display(raw))
 }
 
 unsafe fn pwstr_to_string(pwstr: PWSTR) -> String {
@@ -923,7 +1093,7 @@ fn load_promotion_table() -> PromotionTable {
                 let promoted = reg_read_dword(sub, "IsPromoted").is_some_and(|v| v != 0);
                 let guid = reg_read_string(sub, "IconGuid");
                 let exe_raw = reg_read_string(sub, "ExecutablePath");
-                let exe_path = exe_raw.as_deref().map(resolve_known_folder_path);
+                let exe_path = exe_raw.as_deref().map(resolve_known_folder_path_display);
                 let uid = reg_read_dword(sub, "UID");
                 let tip = reg_read_string(sub, "InitialTooltip").unwrap_or_default();
                 let snapshot_png = reg_read_binary_png(sub, "IconSnapshot");
@@ -931,7 +1101,7 @@ fn load_promotion_table() -> PromotionTable {
                     table.by_guid.insert(g.to_ascii_lowercase(), promoted);
                 }
                 if let (Some(resolved), Some(u)) = (exe_path.as_deref(), uid) {
-                    table.by_exe_uid.insert((resolved.to_string(), u), promoted);
+                    table.by_exe_uid.insert((normalize_path(resolved), u), promoted);
                 }
                 table.entries.push(RegistryTrayMeta {
                     subkey,
@@ -1316,12 +1486,438 @@ fn collect_uia_tray_icons_cached() -> Vec<UiaTrayIcon> {
     fresh
 }
 
+fn friendly_tip_from_exe(exe_path: Option<&str>) -> String {
+    let Some(raw) = exe_path.map(str::trim).filter(|s| !s.is_empty()) else {
+        return String::new();
+    };
+    let stem = std::path::Path::new(raw)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .trim();
+    if stem.is_empty() {
+        return String::new();
+    }
+    let cleaned = stem
+        .strip_suffix(".Root")
+        .or_else(|| stem.strip_suffix(".root"))
+        .unwrap_or(stem)
+        .trim();
+    cleaned.to_string()
+}
+
+pub(crate) fn is_meaningful_tray_title(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "default ime"
+        || lower == "msctfime ui"
+        || lower == "qtrayiconmessagewindow"
+        || lower == "notificationiconwindow"
+        || lower == "olemainthreadwndname"
+        || lower == "olechannelwnd"
+        || lower.starts_with("h.notifyicon_")
+        || lower.starts_with(".net-broadcasteventwindow")
+        || lower.starts_with("gdi+ window")
+    {
+        return false;
+    }
+    true
+}
+
+fn read_window_title(hwnd: HWND) -> String {
+    unsafe {
+        let mut buf = [0u16; 256];
+        let len = GetWindowTextW(hwnd, &mut buf);
+        if len <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())])
+            .trim()
+            .to_string()
+    }
+}
+
+fn window_title_if_meaningful(hwnd: HWND) -> Option<String> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let title = read_window_title(hwnd);
+    is_meaningful_tray_title(&title).then_some(title)
+}
+
+fn is_skippable_helper_class(class: &str) -> bool {
+    matches!(
+        class,
+        "IME" | "MSCTFIME UI" | "CicMarshalWndClass" | "OleMainThreadWndClass"
+    )
+}
+
+fn probe_notify_icon_rect(hwnd: HWND, uid: u32, guid: Option<GUID>) -> Option<RECT> {
+    let id = NOTIFYICONIDENTIFIER {
+        cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        hWnd: hwnd,
+        uID: uid,
+        guidItem: guid.unwrap_or_default(),
+    };
+    unsafe { Shell_NotifyIconGetRect(&id).ok() }
+}
+
+struct EnumPidWindowsCtx<'a> {
+    wanted_pids: &'a HashSet<u32>,
+    out: HashMap<u32, Vec<HWND>>,
+}
+
+unsafe extern "system" fn enum_windows_for_pids(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam.0 as *mut EnumPidWindowsCtx<'_>);
+    let mut pid = 0u32;
+    let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid != 0 && ctx.wanted_pids.contains(&pid) {
+        ctx.out.entry(pid).or_default().push(hwnd);
+    }
+    BOOL(1)
+}
+
+fn collect_windows_for_pids(wanted_pids: &HashSet<u32>) -> HashMap<u32, Vec<HWND>> {
+    if wanted_pids.is_empty() {
+        return HashMap::new();
+    }
+    let mut ctx = EnumPidWindowsCtx {
+        wanted_pids,
+        out: HashMap::new(),
+    };
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_windows_for_pids),
+            LPARAM(&mut ctx as *mut EnumPidWindowsCtx<'_> as isize),
+        );
+        let mut cur: Option<HWND> = None;
+        for _ in 0..10_000 {
+            let Ok(next) = FindWindowExW(Some(HWND_MESSAGE), cur, None, None) else {
+                break;
+            };
+            if next.0.is_null() {
+                break;
+            }
+            let mut pid = 0u32;
+            let _ = GetWindowThreadProcessId(next, Some(&mut pid));
+            if pid != 0 && wanted_pids.contains(&pid) {
+                ctx.out.entry(pid).or_default().push(next);
+            }
+            cur = Some(next);
+        }
+    }
+    for list in ctx.out.values_mut() {
+        list.retain(|hwnd| !is_skippable_helper_class(&class_name(*hwnd)));
+    }
+    ctx.out
+}
+
+fn nudge_hwnd_taskbar_created(hwnd: usize) {
+    if hwnd == 0 {
+        return;
+    }
+    let tc = TASKBAR_CREATED_MSG.load(Ordering::SeqCst);
+    if tc == 0 {
+        return;
+    }
+    let should_nudge = {
+        let mut set = nudged_hwnds()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if set.len() > 256 {
+            set.retain(|&h| unsafe { IsWindow(Some(HWND(h as *mut std::ffi::c_void))).as_bool() });
+        }
+        set.insert(hwnd)
+    };
+    if should_nudge {
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(hwnd as *mut std::ffi::c_void)),
+                tc,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
+fn collect_active_registry_tray_icons_live(
+    entries: &[RegistryTrayMeta],
+    known_guids: &HashSet<String>,
+    known_hwnd_uids: &HashSet<(usize, u32)>,
+    known_exe_uids: &HashSet<(String, u32)>,
+) -> Vec<ActiveRegistryTray> {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        true,
+        sysinfo::ProcessRefreshKind::nothing(),
+    );
+    let mut pids_by_path: HashMap<String, Vec<u32>> = HashMap::new();
+    let mut pids_by_name: HashMap<String, Vec<u32>> = HashMap::new();
+    let mut path_by_pid: HashMap<u32, String> = HashMap::new();
+    for (pid, proc_info) in sys.processes() {
+        let pid_u32 = pid.as_u32();
+        let name = proc_info.name().to_string_lossy().to_ascii_lowercase();
+        if !name.is_empty() {
+            pids_by_name.entry(name).or_default().push(pid_u32);
+        }
+        if let Some(full) = process_path(pid_u32) {
+            let norm = normalize_path(&full);
+            if !norm.is_empty() {
+                pids_by_path.entry(norm).or_default().push(pid_u32);
+                path_by_pid.insert(pid_u32, full);
+            }
+        }
+    }
+
+    let mut wanted_pids: HashSet<u32> = HashSet::new();
+    for meta in entries {
+        if meta.guid.is_some() {
+            continue;
+        }
+        let (Some(uid), Some(exe)) = (meta.uid, meta.exe_path.as_deref()) else {
+            continue;
+        };
+        let norm_exe = normalize_path(exe);
+        if known_exe_uids.contains(&(norm_exe.clone(), uid)) {
+            continue;
+        }
+        if let Some(pids) = pids_by_path.get(&norm_exe) {
+            wanted_pids.extend(pids.iter().copied());
+        }
+        if let Some(fname) = std::path::Path::new(&norm_exe)
+            .file_name()
+            .and_then(|s| s.to_str())
+        {
+            if let Some(pids) = pids_by_name.get(fname) {
+                wanted_pids.extend(pids.iter().copied());
+            }
+        }
+    }
+
+    let windows_by_pid = collect_windows_for_pids(&wanted_pids);
+
+    let mut out = Vec::new();
+    let mut seen_guids = known_guids.clone();
+    let mut probed_hwnd_uid: HashSet<(usize, u32)> = HashSet::new();
+    let mut hit_hwnd_uid: HashSet<(usize, u32)> = known_hwnd_uids.clone();
+    let mut hit_pid_uid: HashSet<(u32, u32)> = HashSet::new();
+
+    // 1. GUID-based icons (Explorer confirms active ones directly via Shell_NotifyIconGetRect).
+    for meta in entries {
+        if out.len() >= MAX_TRAY_ITEMS {
+            break;
+        }
+        let Some(ref guid_str) = meta.guid else {
+            continue;
+        };
+        if is_system_duplicate_tray_icon(Some(guid_str)) {
+            continue;
+        }
+        let guid_low = guid_str.trim().to_ascii_lowercase();
+        if guid_low.is_empty() || seen_guids.contains(&guid_low) {
+            continue;
+        }
+        let Some(parsed) = parse_braced_guid(guid_str) else {
+            continue;
+        };
+        if probe_notify_icon_rect(HWND::default(), 0, Some(parsed)).is_some() {
+            seen_guids.insert(guid_low);
+            let tip = if !meta.tip.trim().is_empty() {
+                meta.tip.trim().to_string()
+            } else {
+                friendly_tip_from_exe(meta.exe_path.as_deref())
+            };
+            out.push(ActiveRegistryTray {
+                subkey: meta.subkey.clone(),
+                hwnd: 0,
+                uid: meta.uid.unwrap_or(0),
+                guid: Some(guid_str.clone()),
+                exe_path: meta.exe_path.clone(),
+                tip,
+                promoted: meta.promoted,
+                snapshot_png: meta.snapshot_png.clone(),
+            });
+        }
+    }
+
+    // 2. (HWND, uID) icons: Pass A matches exact running executable path first;
+    //    Pass B falls back to filename matching (needed for SYSTEM/elevated processes like nvcontainer.exe
+    //    whose full path cannot be read via OpenProcess, and for relocated apps).
+    for pass in [0u8, 1u8] {
+        for meta in entries {
+            if out.len() >= MAX_TRAY_ITEMS {
+                break;
+            }
+            if meta.guid.is_some() {
+                continue;
+            }
+            let (Some(uid), Some(exe)) = (meta.uid, meta.exe_path.as_deref()) else {
+                continue;
+            };
+            let norm_exe = normalize_path(exe);
+            if known_exe_uids.contains(&(norm_exe.clone(), uid)) {
+                continue;
+            }
+            let candidate_pids: Vec<u32> = if pass == 0 {
+                pids_by_path.get(&norm_exe).cloned().unwrap_or_default()
+            } else {
+                let Some(fname) = std::path::Path::new(&norm_exe)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                else {
+                    continue;
+                };
+                pids_by_name
+                    .get(fname)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|pid| {
+                        // In fallback pass, skip PIDs whose exact path already differs from this entry
+                        // unless the entry's path does not exist on disk or the PID path is inaccessible.
+                        match path_by_pid.get(pid) {
+                            None => true,
+                            Some(actual) => {
+                                normalize_path(actual) == norm_exe
+                                    || !std::path::Path::new(exe).exists()
+                            }
+                        }
+                    })
+                    .collect()
+            };
+            for pid in candidate_pids {
+                if hit_pid_uid.contains(&(pid, uid)) {
+                    continue;
+                }
+                let Some(hwnds) = windows_by_pid.get(&pid) else {
+                    continue;
+                };
+                for &hwnd in hwnds {
+                    let raw = hwnd.0 as usize;
+                    if raw == 0 || hit_hwnd_uid.contains(&(raw, uid)) || !probed_hwnd_uid.insert((raw, uid)) {
+                        continue;
+                    }
+                    if probe_notify_icon_rect(hwnd, uid, None).is_some() {
+                        hit_hwnd_uid.insert((raw, uid));
+                        hit_pid_uid.insert((pid, uid));
+                        nudge_hwnd_taskbar_created(raw);
+                        let actual_exe = path_by_pid
+                            .get(&pid)
+                            .cloned()
+                            .or_else(|| meta.exe_path.clone());
+                        let tip = if !meta.tip.trim().is_empty() {
+                            meta.tip.trim().to_string()
+                        } else if let Some(title) = window_title_if_meaningful(hwnd) {
+                            title
+                        } else {
+                            friendly_tip_from_exe(actual_exe.as_deref())
+                        };
+                        out.push(ActiveRegistryTray {
+                            subkey: meta.subkey.clone(),
+                            hwnd: raw,
+                            uid,
+                            guid: None,
+                            exe_path: actual_exe,
+                            tip,
+                            promoted: meta.promoted,
+                            snapshot_png: meta.snapshot_png.clone(),
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    out
+}
+
+fn collect_active_registry_tray_icons_cached(
+    proxy_entries: &[TrayEntry],
+    registry_entries: &[RegistryTrayMeta],
+) -> Vec<ActiveRegistryTray> {
+    {
+        let guard = active_registry_cache()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if let Some((at, ref list)) = *guard {
+            if at.elapsed() < Duration::from_millis(1500) {
+                return list.clone();
+            }
+        }
+    }
+    let mut known_guids = HashSet::new();
+    let mut known_hwnd_uids = HashSet::new();
+    let mut known_exe_uids = HashSet::new();
+    for entry in proxy_entries {
+        if let Some(ref g) = entry.guid {
+            known_guids.insert(g.trim().to_ascii_lowercase());
+        }
+        if entry.hwnd != 0 {
+            known_hwnd_uids.insert((entry.hwnd, entry.uid));
+        }
+        if let Some(ref exe) = entry.exe_path {
+            known_exe_uids.insert((normalize_path(exe), entry.uid));
+        }
+    }
+    let fresh = collect_active_registry_tray_icons_live(
+        registry_entries,
+        &known_guids,
+        &known_hwnd_uids,
+        &known_exe_uids,
+    );
+    let mut guard = active_registry_cache()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    *guard = Some((Instant::now(), fresh.clone()));
+    fresh
+}
+
+fn uia_name_matches_target(
+    name: &str,
+    in_overflow: bool,
+    target: &TrayTarget,
+    target_tip: &str,
+    promotions: &PromotionTable,
+) -> bool {
+    let norm = normalize_tip(name);
+    if norm.is_empty() {
+        return false;
+    }
+    if !target_tip.is_empty() && norm == target_tip {
+        return true;
+    }
+    let Some(meta) = promotions.match_meta(name, in_overflow) else {
+        return false;
+    };
+    if let (Some(tg), Some(mg)) = (target.guid.as_deref(), meta.guid.as_deref()) {
+        if tg.trim().eq_ignore_ascii_case(mg.trim()) {
+            return true;
+        }
+    }
+    if let (Some(te), Some(me)) = (target.exe_path.as_deref(), meta.exe_path.as_deref()) {
+        if normalize_path(te) == normalize_path(me) {
+            if meta.uid.is_none() || meta.uid == Some(target.uid) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn find_uia_tray_element_in_hwnd(
     uia: &IUIAutomation,
     walker: &IUIAutomationTreeWalker,
     root_hwnd: HWND,
     in_overflow: bool,
+    target: &TrayTarget,
     target_tip: &str,
+    promotions: &PromotionTable,
 ) -> Option<IUIAutomationElement> {
     let max_depth = if in_overflow { 14 } else { 16 };
     let max_budget = if in_overflow { 1000 } else { 1500 };
@@ -1335,7 +1931,9 @@ fn find_uia_tray_element_in_hwnd(
                 0,
                 max_depth,
                 &mut budget,
+                target,
                 target_tip,
+                promotions,
             ) {
                 return Some(found);
             }
@@ -1356,7 +1954,9 @@ fn find_uia_tray_element_in_hwnd(
                         0,
                         max_depth,
                         &mut budget,
+                        target,
                         target_tip,
+                        promotions,
                     );
                 }
             }
@@ -1372,7 +1972,9 @@ fn search_uia_tray_element(
     depth: u32,
     max_depth: u32,
     budget: &mut usize,
+    target: &TrayTarget,
     target_tip: &str,
+    promotions: &PromotionTable,
 ) -> Option<IUIAutomationElement> {
     if depth > max_depth || *budget == 0 {
         return None;
@@ -1408,7 +2010,13 @@ fn search_uia_tray_element(
                     && matches!(class.as_str(), "SystemTray.NormalButton" | "Button"));
             if is_notify {
                 if let Ok(name) = node.CurrentName() {
-                    if normalize_tip(&name.to_string()) == target_tip {
+                    if uia_name_matches_target(
+                        &name.to_string(),
+                        in_overflow,
+                        target,
+                        target_tip,
+                        promotions,
+                    ) {
                         return Some(node);
                     }
                 }
@@ -1419,7 +2027,9 @@ fn search_uia_tray_element(
                 depth + 1,
                 max_depth,
                 budget,
+                target,
                 target_tip,
+                promotions,
             ) {
                 return Some(found);
             }
@@ -1429,25 +2039,29 @@ fn search_uia_tray_element(
     None
 }
 
-pub(crate) fn invoke_uia_tray_action(tip: &str, prefer_overflow: bool, action: &str) -> bool {
-    let target_tip = normalize_tip(tip);
-    if target_tip.is_empty() {
+pub(crate) fn invoke_uia_tray_target(target: &TrayTarget, action: &str) -> bool {
+    let target_tip = target
+        .uia_tip
+        .as_deref()
+        .map(normalize_tip)
+        .unwrap_or_default();
+    if target_tip.is_empty() && target.guid.is_none() && target.exe_path.is_none() {
         return false;
     }
     com_init();
-    unsafe {
+    with_promotions(|promotions| unsafe {
         let Ok(uia) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_ALL) else {
             return false;
         };
         let Ok(walker) = uia.RawViewWalker() else {
             return false;
         };
-        let order = if prefer_overflow {
+        let order = if target.uia_overflow {
             [true, false]
         } else {
             [false, true]
         };
-        let mut target = None;
+        let mut found = None;
         for in_overflow in order {
             let root_hwnd = if in_overflow {
                 FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None)
@@ -1457,15 +2071,21 @@ pub(crate) fn invoke_uia_tray_action(tip: &str, prefer_overflow: bool, action: &
                 crate::shell::taskbar::find_real_shell_tray_wnd()
             };
             if let Some(hwnd) = root_hwnd {
-                if let Some(elem) =
-                    find_uia_tray_element_in_hwnd(&uia, &walker, hwnd, in_overflow, &target_tip)
-                {
-                    target = Some(elem);
+                if let Some(elem) = find_uia_tray_element_in_hwnd(
+                    &uia,
+                    &walker,
+                    hwnd,
+                    in_overflow,
+                    target,
+                    &target_tip,
+                    promotions,
+                ) {
+                    found = Some(elem);
                     break;
                 }
             }
         }
-        let Some(elem) = target else {
+        let Some(elem) = found else {
             return false;
         };
         let invoked = if action == "right" {
@@ -1493,13 +2113,121 @@ pub(crate) fn invoke_uia_tray_action(tip: &str, prefer_overflow: bool, action: &
             invalidate_uia_cache();
         }
         invoked
+    })
+}
+
+fn is_restorable_app_window(hwnd: HWND) -> bool {
+    unsafe {
+        if hwnd.0.is_null() || !IsWindow(Some(hwnd)).as_bool() {
+            return false;
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if (style & WS_SYSMENU.0) == 0 || (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
+            return false;
+        }
+        if (style & WS_CAPTION.0) == 0 {
+            return false;
+        }
+        window_title_if_meaningful(hwnd).is_some()
     }
+}
+
+struct FindMainWinCtx<'a> {
+    pids: &'a HashSet<u32>,
+    visible_hit: Option<HWND>,
+    hidden_hit: Option<HWND>,
+}
+
+unsafe extern "system" fn enum_main_window_for_pids(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam.0 as *mut FindMainWinCtx<'_>);
+    let mut pid = 0u32;
+    let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == 0 || !ctx.pids.contains(&pid) {
+        return BOOL(1);
+    }
+    if !is_restorable_app_window(hwnd) {
+        return BOOL(1);
+    }
+    if IsWindowVisible(hwnd).as_bool() {
+        if ctx.visible_hit.is_none() {
+            ctx.visible_hit = Some(hwnd);
+        }
+    } else if ctx.hidden_hit.is_none() {
+        ctx.hidden_hit = Some(hwnd);
+    }
+    BOOL(1)
+}
+
+pub(crate) fn activate_tray_target_window(target: &TrayTarget) -> bool {
+    let direct = HWND(target.hwnd as *mut std::ffi::c_void);
+    if is_restorable_app_window(direct) {
+        unsafe {
+            if !IsWindowVisible(direct).as_bool() {
+                let _ = ShowWindowAsync(direct, SW_SHOW);
+            }
+        }
+        restore_and_focus_window(direct);
+        return true;
+    }
+
+    let mut pids = HashSet::new();
+    if !direct.0.is_null() && unsafe { IsWindow(Some(direct)).as_bool() } {
+        let mut pid = 0u32;
+        unsafe {
+            let _ = GetWindowThreadProcessId(direct, Some(&mut pid));
+        }
+        if pid != 0 {
+            pids.insert(pid);
+        }
+    }
+    if let Some(ref exe) = target.exe_path {
+        let norm_exe = normalize_path(exe);
+        let mut sys = sysinfo::System::new();
+        sys.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::All,
+            true,
+            sysinfo::ProcessRefreshKind::nothing(),
+        );
+        for pid in sys.processes().keys() {
+            let pid_u32 = pid.as_u32();
+            if process_path(pid_u32).is_some_and(|p| normalize_path(&p) == norm_exe) {
+                pids.insert(pid_u32);
+            }
+        }
+    }
+    if pids.is_empty() {
+        return false;
+    }
+
+    let mut ctx = FindMainWinCtx {
+        pids: &pids,
+        visible_hit: None,
+        hidden_hit: None,
+    };
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_main_window_for_pids),
+            LPARAM(&mut ctx as *mut FindMainWinCtx<'_> as isize),
+        );
+    }
+    let Some(main_hwnd) = ctx.visible_hit.or(ctx.hidden_hit) else {
+        return false;
+    };
+    unsafe {
+        if !IsWindowVisible(main_hwnd).as_bool() {
+            let _ = ShowWindowAsync(main_hwnd, SW_SHOW);
+        }
+    }
+    restore_and_focus_window(main_hwnd);
+    true
 }
 
 pub(crate) fn merge_tray_items(
     proxy_entries: Vec<TrayEntry>,
     legacy_raw: Vec<(DockTray, Option<TrayTarget>)>,
     uia_icons: &[UiaTrayIcon],
+    active_registry: &[ActiveRegistryTray],
     promotions: &PromotionTable,
     visibility: &HashMap<String, bool>,
     order: &[String],
@@ -1533,6 +2261,11 @@ pub(crate) fn merge_tray_items(
             entry.uid,
             &id,
         );
+        let meta = promotions.find_meta_by_identity(
+            entry.guid.as_deref(),
+            entry.exe_path.as_deref(),
+            entry.uid,
+        );
         let promoted = visibility
             .get(&pref_key)
             .copied()
@@ -1544,12 +2277,21 @@ pub(crate) fn merge_tray_items(
                     entry.uid,
                 )
             });
+        let tip = if !entry.tip.trim().is_empty() {
+            entry.tip
+        } else if let Some(meta_tip) = meta.map(|m| m.tip.trim()).filter(|t| !t.is_empty()) {
+            meta_tip.to_string()
+        } else {
+            friendly_tip_from_exe(entry.exe_path.as_deref())
+        };
         let icon = entry
             .icon
+            .or_else(|| meta.and_then(|m| m.snapshot_png.clone()))
             .or_else(|| sharp_tray_icon(hwnd))
-            .unwrap_or_else(|| disc_icon(&format!("{}:{}", entry.tip, entry.uid)));
+            .or_else(|| entry.exe_path.as_deref().and_then(file_icon_cached))
+            .unwrap_or_else(|| disc_icon(&format!("{}:{}", tip, entry.uid)));
 
-        let norm_tip = normalize_tip(&entry.tip);
+        let norm_tip = normalize_tip(&tip);
         if !norm_tip.is_empty() {
             seen_tips.insert(norm_tip);
         }
@@ -1582,7 +2324,7 @@ pub(crate) fn merge_tray_items(
         pairs.push((
             DockTray {
                 id,
-                tip: entry.tip,
+                tip,
                 icon,
                 hidden: !promoted,
             },
@@ -1632,9 +2374,19 @@ pub(crate) fn merge_tray_items(
         pairs.push((icon, key));
     }
 
+    let active_subkeys: HashSet<&str> = active_registry
+        .iter()
+        .map(|reg| reg.subkey.as_str())
+        .collect();
+    let active_subkeys_opt = (!active_subkeys.is_empty()).then_some(&active_subkeys);
     let uia_matches: Vec<(&UiaTrayIcon, Option<&RegistryTrayMeta>)> = uia_icons
         .iter()
-        .map(|item| (item, promotions.match_meta(&item.tip, item.in_overflow)))
+        .map(|item| {
+            (
+                item,
+                promotions.match_meta_with_active(&item.tip, item.in_overflow, active_subkeys_opt),
+            )
+        })
         .collect();
     let mut uia_exe_counts: HashMap<String, usize> = HashMap::new();
     for (_, meta) in &uia_matches {
@@ -1675,19 +2427,39 @@ pub(crate) fn merge_tray_items(
             }
         }
 
-        seen_tips.insert(norm_tip.clone());
-        if let Some(m) = meta {
-            if let Some(ref g) = m.guid {
-                seen_guids.insert(g.to_ascii_lowercase());
-            }
-            if let (Some(ref exe), Some(uid)) = (m.exe_path.as_ref(), m.uid) {
-                seen_exe_uids.insert((normalize_path(exe), uid));
-            }
-        }
-
         let guid = meta.and_then(|m| m.guid.clone());
         let exe_path = meta.and_then(|m| m.exe_path.clone());
         let uid = meta.and_then(|m| m.uid);
+        let matched_reg = active_registry.iter().find(|reg| {
+            if let (Some(g1), Some(g2)) = (guid.as_deref(), reg.guid.as_deref()) {
+                if g1.eq_ignore_ascii_case(g2) {
+                    return true;
+                }
+            }
+            if let (Some(e1), Some(e2)) = (exe_path.as_deref(), reg.exe_path.as_deref()) {
+                if normalize_path(e1) == normalize_path(e2)
+                    && (uid.is_none() || uid == Some(reg.uid))
+                {
+                    return true;
+                }
+            }
+            false
+        });
+        let hwnd = matched_reg.map(|r| r.hwnd).unwrap_or(0);
+
+        seen_tips.insert(norm_tip.clone());
+        if let Some(ref g) = guid {
+            seen_guids.insert(g.to_ascii_lowercase());
+        }
+        if let (Some(ref exe), Some(u)) = (exe_path.as_ref(), uid) {
+            let norm_exe = normalize_path(exe);
+            seen_exe_uids.insert((norm_exe.clone(), u));
+            *proxy_exe_counts.entry(norm_exe).or_insert(0) += 1;
+        }
+        if hwnd != 0 {
+            seen_hwnd_uids.insert((hwnd, uid.unwrap_or(0)));
+        }
+
         let id = if let Some(ref g) = guid {
             format!("guid:{g}")
         } else if let Some(m) = meta {
@@ -1709,7 +2481,7 @@ pub(crate) fn merge_tray_items(
         targets.insert(
             id.clone(),
             TrayTarget {
-                hwnd: 0,
+                hwnd,
                 callback: 0,
                 uid: uid.unwrap_or(0),
                 version: 0,
@@ -1724,6 +2496,103 @@ pub(crate) fn merge_tray_items(
             DockTray {
                 id,
                 tip: uia.tip.clone(),
+                icon,
+                hidden: !promoted,
+            },
+            pref_key,
+        ));
+    }
+
+    let mut reg_exe_counts: HashMap<String, usize> = HashMap::new();
+    for reg in active_registry {
+        if let Some(ref exe) = reg.exe_path {
+            *reg_exe_counts.entry(normalize_path(exe)).or_insert(0) += 1;
+        }
+    }
+
+    for reg in active_registry {
+        if pairs.len() >= MAX_TRAY_ITEMS {
+            break;
+        }
+        if is_system_duplicate_tray_icon(reg.guid.as_deref()) {
+            continue;
+        }
+        if let Some(ref g) = reg.guid {
+            if seen_guids.contains(&g.to_ascii_lowercase()) {
+                continue;
+            }
+        }
+        if reg.hwnd != 0 && seen_hwnd_uids.contains(&(reg.hwnd, reg.uid)) {
+            continue;
+        }
+        if let Some(ref exe) = reg.exe_path {
+            let norm_exe = normalize_path(exe);
+            if seen_exe_uids.contains(&(norm_exe.clone(), reg.uid)) {
+                continue;
+            }
+            if proxy_exe_counts.get(&norm_exe).copied().unwrap_or(0) == 1
+                && reg_exe_counts.get(&norm_exe).copied().unwrap_or(0) == 1
+            {
+                continue;
+            }
+        }
+        let norm_tip = normalize_tip(&reg.tip);
+        if !norm_tip.is_empty() && seen_tips.contains(&norm_tip) {
+            continue;
+        }
+
+        if !norm_tip.is_empty() {
+            seen_tips.insert(norm_tip);
+        }
+        if let Some(ref g) = reg.guid {
+            seen_guids.insert(g.to_ascii_lowercase());
+        }
+        if reg.hwnd != 0 {
+            seen_hwnd_uids.insert((reg.hwnd, reg.uid));
+        }
+        if let Some(ref exe) = reg.exe_path {
+            seen_exe_uids.insert((normalize_path(exe), reg.uid));
+        }
+
+        let id = if let Some(ref g) = reg.guid {
+            format!("guid:{g}")
+        } else if reg.hwnd != 0 {
+            format!("hwnd:{:x}:{}", reg.hwnd, reg.uid)
+        } else {
+            format!("reg:{}", reg.subkey)
+        };
+        let pref_key = tray_pref_key(reg.guid.as_deref(), reg.exe_path.as_deref(), reg.uid, &id);
+        let promoted = visibility
+            .get(&pref_key)
+            .copied()
+            .or_else(|| visibility.get(&id).copied())
+            .unwrap_or(reg.promoted);
+        let hwnd_obj = HWND(reg.hwnd as *mut std::ffi::c_void);
+        let icon = reg
+            .snapshot_png
+            .clone()
+            .or_else(|| (reg.hwnd != 0).then(|| sharp_tray_icon(hwnd_obj)).flatten())
+            .or_else(|| reg.exe_path.as_deref().and_then(file_icon_cached))
+            .unwrap_or_else(|| disc_icon(&format!("{}:{}", reg.tip, reg.uid)));
+
+        targets.insert(
+            id.clone(),
+            TrayTarget {
+                hwnd: reg.hwnd,
+                callback: 0,
+                uid: reg.uid,
+                version: 0,
+                pref_key: pref_key.clone(),
+                guid: reg.guid.clone(),
+                exe_path: reg.exe_path.clone(),
+                uia_tip: (!reg.tip.trim().is_empty()).then(|| reg.tip.clone()),
+                uia_overflow: !reg.promoted,
+            },
+        );
+        pairs.push((
+            DockTray {
+                id,
+                tip: reg.tip.clone(),
                 icon,
                 hidden: !promoted,
             },
@@ -1753,8 +2622,18 @@ pub(crate) fn list_tray(
 
     let legacy_raw = collect_legacy_tray_raw();
     let uia_icons = collect_uia_tray_icons_cached();
+    let registry_entries = with_promotions(|promotions| promotions.entries.clone());
+    let active_registry = collect_active_registry_tray_icons_cached(&entries, &registry_entries);
     with_promotions(|promotions| {
-        merge_tray_items(entries, legacy_raw, &uia_icons, promotions, visibility, order)
+        merge_tray_items(
+            entries,
+            legacy_raw,
+            &uia_icons,
+            &active_registry,
+            promotions,
+            visibility,
+            order,
+        )
     })
 }
 
@@ -2662,6 +3541,7 @@ mod tests {
             proxy_entries,
             Vec::new(),
             &uia_icons,
+            &[],
             &table,
             &visibility,
             &order,
@@ -2688,5 +3568,208 @@ mod tests {
         );
         assert!(targets["uia:sota"].uia_overflow);
         assert!(targets[&format!("hwnd:{:x}:1", 0x101)].uia_tip.is_none());
+    }
+
+    #[test]
+    fn merge_tray_items_includes_active_registry_icons_when_overflow_uia_is_absent() {
+        let mut table = PromotionTable::default();
+        table.entries.push(RegistryTrayMeta {
+            subkey: "sota".into(),
+            tip: String::new(),
+            exe_path: Some(r"c:\program files\sotaconnect\sotavpn.exe".into()),
+            guid: None,
+            uid: Some(0),
+            promoted: false,
+            snapshot_png: Some("data:image/png;base64,sota".into()),
+        });
+        table.entries.push(RegistryTrayMeta {
+            subkey: "wa".into(),
+            tip: String::new(),
+            exe_path: Some(r"c:\program files\windowsapps\whatsapp\whatsapp.root.exe".into()),
+            guid: Some("{0d84ab2f-a782-b785-fc54-2e0821fe10a6}".into()),
+            uid: None,
+            promoted: false,
+            snapshot_png: Some("data:image/png;base64,wa".into()),
+        });
+
+        let active_registry = vec![
+            ActiveRegistryTray {
+                subkey: "sota".into(),
+                hwnd: 0x10496,
+                uid: 0,
+                guid: None,
+                exe_path: Some(r"c:\program files\sotaconnect\sotavpn.exe".into()),
+                tip: "Sota Connect".into(),
+                promoted: false,
+                snapshot_png: Some("data:image/png;base64,sota".into()),
+            },
+            ActiveRegistryTray {
+                subkey: "wa".into(),
+                hwnd: 0,
+                uid: 0,
+                guid: Some("{0d84ab2f-a782-b785-fc54-2e0821fe10a6}".into()),
+                exe_path: Some(r"c:\program files\windowsapps\whatsapp\whatsapp.root.exe".into()),
+                tip: "WhatsApp".into(),
+                promoted: false,
+                snapshot_png: Some("data:image/png;base64,wa".into()),
+            },
+            // System duplicate must be ignored even if confirmed by Explorer
+            ActiveRegistryTray {
+                subkey: "vol".into(),
+                hwnd: 0,
+                uid: 0,
+                guid: Some("{7820ae83-23e3-4229-82c1-e41cb67d5b9c}".into()),
+                exe_path: Some(r"c:\windows\explorer.exe".into()),
+                tip: "Динамики".into(),
+                promoted: true,
+                snapshot_png: Some("data:image/png;base64,vol".into()),
+            },
+        ];
+
+        // Overflow UIA is empty (Windows 11 TopLevelWindowForOverflowXamlIsland not created yet)
+        let (items, targets) = merge_tray_items(
+            Vec::new(),
+            Vec::new(),
+            &[],
+            &active_registry,
+            &table,
+            &HashMap::new(),
+            &[],
+        );
+
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, "hwnd:10496:0");
+        assert_eq!(items[0].tip, "Sota Connect");
+        assert_eq!(items[0].icon, "data:image/png;base64,sota");
+        assert!(items[0].hidden);
+        assert_eq!(targets["hwnd:10496:0"].hwnd, 0x10496);
+        assert_eq!(
+            targets["hwnd:10496:0"].pref_key,
+            r"exe:c:\program files\sotaconnect\sotavpn.exe:0"
+        );
+
+        assert_eq!(items[1].id, "guid:{0d84ab2f-a782-b785-fc54-2e0821fe10a6}");
+        assert_eq!(items[1].tip, "WhatsApp");
+        assert!(items[1].hidden);
+
+        // Once SotaVPN sends a proxy packet (e.g. user opened it), it must not duplicate
+        // and must preserve the exact same id and pref_key, while enriching missing icon/tip.
+        let proxy_entries = vec![TrayEntry {
+            hwnd: 0x10496,
+            uid: 0,
+            callback: 0x0401,
+            tip: String::new(),
+            icon: None,
+            state: 0,
+            version: 0,
+            guid: None,
+            exe_path: Some(r"C:\Program Files\SotaConnect\SotaVPN.exe".into()),
+        }];
+        let (items_after, targets_after) = merge_tray_items(
+            proxy_entries,
+            Vec::new(),
+            &[],
+            &active_registry,
+            &table,
+            &HashMap::new(),
+            &[],
+        );
+        assert_eq!(items_after.len(), 2);
+        assert_eq!(items_after[0].id, "hwnd:10496:0");
+        assert_eq!(items_after[0].icon, "data:image/png;base64,sota");
+        assert_eq!(items_after[0].tip, "SotaVPN");
+        assert_eq!(targets_after["hwnd:10496:0"].callback, 0x0401);
+        assert_eq!(
+            targets_after["hwnd:10496:0"].pref_key,
+            targets["hwnd:10496:0"].pref_key
+        );
+    }
+
+    #[test]
+    fn friendly_tip_and_meaningful_title_helpers_handle_real_apps() {
+        assert_eq!(
+            friendly_tip_from_exe(Some(r"C:\Program Files\SotaConnect\SotaVPN.exe")),
+            "SotaVPN"
+        );
+        assert_eq!(
+            friendly_tip_from_exe(Some(
+                r"C:\Program Files\WindowsApps\5319275A.WhatsAppDesktop\WhatsApp.Root.exe"
+            )),
+            "WhatsApp"
+        );
+        assert_eq!(friendly_tip_from_exe(None), "");
+
+        assert!(is_meaningful_tray_title("Sota Connect"));
+        assert!(is_meaningful_tray_title("Logitech G HUB"));
+        assert!(!is_meaningful_tray_title(""));
+        assert!(!is_meaningful_tray_title("QTrayIconMessageWindow"));
+        assert!(!is_meaningful_tray_title("NotificationIconWindow"));
+        assert!(!is_meaningful_tray_title("Default IME"));
+        assert!(!is_meaningful_tray_title(
+            "H.NotifyIcon_260f619e-b04f-4658-827a-edfc401e7251"
+        ));
+    }
+
+    #[test]
+    fn match_meta_avoids_generic_parent_collisions_and_matches_phrase_and_whole_word() {
+        let mut table = PromotionTable::default();
+        table.entries.push(RegistryTrayMeta {
+            subkey: "chatgpt".into(),
+            tip: String::new(),
+            exe_path: Some(r"C:\Program Files\WindowsApps\OpenAI.Codex\app\ChatGPT.exe".into()),
+            guid: Some("{e5768d8b-6936-4f45-b1ad-4c5fb414cb35}".into()),
+            uid: None,
+            promoted: false,
+            snapshot_png: Some("data:image/png;base64,gpt".into()),
+        });
+        table.entries.push(RegistryTrayMeta {
+            subkey: "whatsapp".into(),
+            tip: String::new(),
+            exe_path: Some(r"C:\Program Files\WindowsApps\5319275A.WhatsAppDesktop\WhatsApp.Root.exe".into()),
+            guid: Some("{0d84ab2f-a782-b785-fc54-2e0821fe10a6}".into()),
+            uid: None,
+            promoted: false,
+            snapshot_png: Some("data:image/png;base64,wa".into()),
+        });
+        table.entries.push(RegistryTrayMeta {
+            subkey: "ambibox".into(),
+            tip: String::new(),
+            exe_path: Some(r"C:\Program Files (x86)\AmbiBox\AmbiBox.exe".into()),
+            guid: None,
+            uid: Some(0),
+            promoted: false,
+            snapshot_png: Some("data:image/png;base64,ambi".into()),
+        });
+        table.entries.push(RegistryTrayMeta {
+            subkey: "rambibox".into(),
+            tip: String::new(),
+            exe_path: Some(r"D:\Pro\RambiBox.exe".into()),
+            guid: Some("{5faf2e2d-fffc-f2a7-a644-9ab7a5f5c05b}".into()),
+            uid: None,
+            promoted: false,
+            snapshot_png: Some("data:image/png;base64,rambi".into()),
+        });
+        table.entries.push(RegistryTrayMeta {
+            subkey: "ghub".into(),
+            tip: "G HUB".into(),
+            exe_path: Some(r"C:\Program Files\LGHUB\system_tray\lghub_system_tray.exe".into()),
+            guid: None,
+            uid: Some(532175291),
+            promoted: false,
+            snapshot_png: Some("data:image/png;base64,ghub".into()),
+        });
+
+        let wa = table.match_meta("WhatsApp", true).expect("whatsapp");
+        assert_eq!(wa.subkey, "whatsapp");
+
+        let rambi = table
+            .match_meta("RambiBox – Lights off", true)
+            .expect("rambibox");
+        assert_eq!(rambi.subkey, "rambibox");
+
+        let ghub = table
+            .match_meta("Logitech\u{a0}G\u{a0}HUB", true)
+            .expect("ghub");
+        assert_eq!(ghub.subkey, "ghub");
     }
 }
