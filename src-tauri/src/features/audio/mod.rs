@@ -1,5 +1,6 @@
 //! Выходы воспроизведения и громкость приложений (WASAPI).
 
+pub mod popup;
 pub mod volume_osd;
 mod wasapi;
 
@@ -68,6 +69,7 @@ pub fn spawn(app: AppHandle) {
             ));
             if notify {
                 let _ = app.emit("audio-changed", ());
+                popup::refresh_if_open(&app);
             }
             known = Some(ids);
         }
@@ -299,6 +301,7 @@ pub fn toggle_mic_hotkey(app: &AppHandle) {
         };
         volume_osd::present_mic(&handle, level, muted);
         let _ = handle.emit("audio-changed", ());
+        popup::refresh_if_open(&handle);
     });
 }
 

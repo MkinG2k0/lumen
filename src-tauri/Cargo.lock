@@ -2848,7 +2848,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lumen"
-version = "0.20.1"
+version = "0.21.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -2872,6 +2872,7 @@ dependencies = [
  "webview2-com",
  "windows 0.61.3",
  "windows-core 0.62.2",
+ "windows-numerics 0.2.0",
  "xcap",
 ]
 

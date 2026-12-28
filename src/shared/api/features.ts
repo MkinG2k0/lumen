@@ -38,8 +38,6 @@ import type {
   ObsidianNote,
   OcrResult,
   ScreenshotHistory,
-  ScreenshotItem,
-  ScreenshotSessionMeta,
   WindowPrefs,
 } from "@shared/model/types";
 import { call, desktop } from "./client";
@@ -243,48 +241,6 @@ export const featuresApi = {
   cancelCapture: () => call<void>("capture_cancel"),
   screenshotBegin: () =>
     desktop() ? call<void>("screenshot_begin") : Promise.resolve(),
-  screenshotPending: () =>
-    desktop() ? call<ScreenshotSessionMeta | null>("screenshot_pending") : Promise.resolve(null),
-  screenshotFrame: (seq: number) =>
-    desktop() ? call<ArrayBuffer>("screenshot_frame", { seq }) : Promise.resolve(new ArrayBuffer(0)),
-  screenshotReveal: (seq: number) =>
-    desktop() ? call<void>("screenshot_reveal", { seq }) : Promise.resolve(),
-  screenshotCancel: () =>
-    desktop() ? call<void>("screenshot_cancel") : Promise.resolve(),
-  screenshotSave: (pngBase64: string, copyToClipboard = true) =>
-    desktop()
-      ? call<ScreenshotItem>("screenshot_save", { pngBase64, copyToClipboard })
-      : Promise.resolve({
-          id: `mock-${Date.now()}`,
-          name: `lumen_demo_${Date.now()}.png`,
-          path: `C:\\Users\\mk\\Pictures\\lumen\\screenshot\\lumen_demo_${Date.now()}.png`,
-          width: 800,
-          height: 600,
-          sizeBytes: 12480,
-          createdAt: Date.now(),
-          thumb: "",
-        } satisfies ScreenshotItem),
-  screenshotSaveRegion: (
-    seq: number,
-    region: { x: number; y: number; width: number; height: number },
-    copyToClipboard = true,
-  ) =>
-    desktop()
-      ? call<void>("screenshot_save_region", { seq, region, copyToClipboard })
-      : Promise.resolve(),
-  screenshotCopyOnly: (pngBase64: string) =>
-    desktop() ? call<void>("screenshot_copy_only", { pngBase64 }) : Promise.resolve(),
-  screenshotCopyRegion: (
-    seq: number,
-    region: { x: number; y: number; width: number; height: number },
-  ) =>
-    desktop()
-      ? call<void>("screenshot_copy_region", { seq, region })
-      : Promise.resolve(),
-  screenshotOcrPng: (pngBase64: string) =>
-    desktop()
-      ? call<OcrResult>("screenshot_ocr_png", { pngBase64 })
-      : Promise.resolve({ text: "Пример распознанного текста", preview: "", error: null }),
   screenshotList: (limit?: number) =>
     desktop()
       ? call<ScreenshotHistory>("screenshot_list", { limit: limit ?? null })

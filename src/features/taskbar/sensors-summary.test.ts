@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { HwMonSnapshot, HwSensor } from "@shared/model/types";
 import {
   EMPTY_DOCK_LOAD_HISTORY,
+  MAX_HISTORY_POINTS,
   appendDockLoadHistory,
   extractDockLoadSummary,
 } from "./sensors-summary";
@@ -144,10 +145,10 @@ describe("extractDockLoadSummary", () => {
     };
     const metrics = extractDockLoadSummary(snap);
     let history = EMPTY_DOCK_LOAD_HISTORY;
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < MAX_HISTORY_POINTS + 20; i++) {
       history = appendDockLoadHistory(history, metrics);
     }
-    expect(history.cpu.length).toBeLessThanOrEqual(28);
+    expect(history.cpu.length).toBe(MAX_HISTORY_POINTS);
     expect(history.cpu[history.cpu.length - 1]).toBe(50);
   });
 

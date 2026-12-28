@@ -588,6 +588,16 @@ pub fn spawn(app: AppHandle) {
         .ok();
 }
 
+pub fn cached_status(app: &AppHandle) -> Option<PrayerStatus> {
+    let prefs = read_prefs(app);
+    let state = app.try_state::<PrayerState>()?;
+    let cache = guard(&state.cache);
+    if !cache.raw_timings.is_complete() {
+        return None;
+    }
+    Some(build_status(&cache, &prefs, LocalDateTime::now()))
+}
+
 #[tauri::command]
 pub async fn prayer_status(app: AppHandle) -> Result<PrayerStatus, String> {
     tauri::async_runtime::spawn_blocking(move || refresh_internal(&app, false))

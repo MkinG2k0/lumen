@@ -1,36 +1,36 @@
+mod native;
+
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{window::Color, AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetAncestor, GetCursorPos, GetForegroundWindow, GetShellWindow,
-    GetWindowLongPtrW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, GA_ROOTOWNER, GWL_EXSTYLE, HWND_TOPMOST,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    GetAncestor, GetCursorPos, GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId,
+    IsWindow, IsWindowVisible, SetForegroundWindow, GA_ROOTOWNER,
 };
 
-use super::layout::{dock_visible, edge_from, DockEdge};
-use super::start_menu_catalog::{
-    self, StartMenuCatalogSnapshot, StartMenuPin,
-};
-use super::win32::{dock_monitor, strip_popup_chrome, window_rect};
-use super::{placed_get, APPS_LABEL, START_LABEL};
+use super::layout::DockEdge;
+use super::start_menu_catalog::{self, StartMenuCatalogSnapshot, StartMenuPin};
+use super::win32::window_rect;
+use super::{APPS_LABEL, START_LABEL};
 use crate::core::models::{DockPrefs, StartMenuPrefs, WindowPrefs};
 use crate::core::state::{guard, AppState};
 use crate::shell::window;
 
 pub(crate) const START_PAD: f64 = 16.0;
+#[cfg(test)]
 pub(crate) const PHONE_SIDEBAR_W: f64 = 310.0;
+#[cfg(test)]
 pub(crate) const PHONE_SIDEBAR_GAP: f64 = 12.0;
+#[cfg(test)]
 pub(crate) const MEDIA_SIDEBAR_W: f64 = 310.0;
+#[cfg(test)]
 pub(crate) const MEDIA_SIDEBAR_GAP: f64 = 12.0;
 pub(crate) const CALENDAR_SIDEBAR_W: f64 = 300.0;
 pub(crate) const CALENDAR_SIDEBAR_GAP: f64 = 12.0;
@@ -68,7 +68,6 @@ static EVENT_GEN: AtomicU64 = AtomicU64::new(0);
 static LAST_WIN_TOGGLE_MS: AtomicU64 = AtomicU64::new(0);
 static PREV_FG: AtomicIsize = AtomicIsize::new(0);
 static WARMUP_STARTED: AtomicBool = AtomicBool::new(false);
-static META: Mutex<(f64, f64, f64, String)> = Mutex::new((680.0, 526.0, 12.0, String::new()));
 
 pub(crate) fn is_open() -> bool {
     OPEN.load(Ordering::SeqCst)
@@ -76,52 +75,6 @@ pub(crate) fn is_open() -> bool {
 
 pub(crate) fn last_win_toggle_ms() -> u64 {
     LAST_WIN_TOGGLE_MS.load(Ordering::Acquire)
-}
-
-fn apply_focus_style(win: &tauri::WebviewWindow, allow: bool) {
-    let _ = win.set_background_color(Some(Color(0, 0, 0, 0)));
-    let _ = win.set_focusable(allow);
-    if let Ok(foreign) = win.hwnd() {
-        let hwnd = HWND(foreign.0);
-        strip_popup_chrome(hwnd, !allow);
-        unsafe {
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            let next = if allow {
-                (ex & !WS_EX_NOACTIVATE.0) | WS_EX_TOOLWINDOW.0
-            } else {
-                ex | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0
-            };
-            if next != ex {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next as isize);
-            }
-            let flags = if allow {
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED
-            } else {
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
-            };
-            let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, flags);
-            if allow {
-                let current_thread = GetCurrentThreadId();
-                let fg = GetForegroundWindow();
-                let fg_thread = if !fg.0.is_null() {
-                    GetWindowThreadProcessId(fg, None)
-                } else {
-                    0
-                };
-                let attached = fg_thread != 0 && fg_thread != current_thread
-                    && AttachThreadInput(current_thread, fg_thread, true).as_bool();
-                let _ = ShowWindow(hwnd, SW_SHOW);
-                let _ = BringWindowToTop(hwnd);
-                let _ = SetForegroundWindow(hwnd);
-                if attached {
-                    let _ = AttachThreadInput(current_thread, fg_thread, false);
-                }
-            }
-        }
-    }
-    if allow {
-        let _ = win.set_focus();
-    }
 }
 
 fn close_anim_ms(dock_hide_ms: Option<u32>) -> u32 {
@@ -139,7 +92,7 @@ fn emit_state(app: &AppHandle, open: bool, focus_search: bool, close_ms: u32) ->
         focus_search,
         close_ms,
     };
-    for label in [START_LABEL, APPS_LABEL, super::TOOLS_LABEL] {
+    for label in [APPS_LABEL, super::TOOLS_LABEL] {
         if let Some(win) = app.get_webview_window(label) {
             let _ = win.emit("start-menu-open", &payload);
         }
@@ -147,24 +100,11 @@ fn emit_state(app: &AppHandle, open: bool, focus_search: bool, close_ms: u32) ->
     seq
 }
 
-fn hide_window(win: &tauri::WebviewWindow) {
-    apply_focus_style(win, false);
-    if let Ok(foreign) = win.hwnd() {
-        unsafe {
-            let _ = ShowWindow(HWND(foreign.0), SW_HIDE);
-        }
-    }
-    let _ = win.hide();
-}
-
-pub(crate) fn hide_immediate(app: &AppHandle) {
+pub(crate) fn hide_immediate(_app: &AppHandle) {
     WATCH_GEN.fetch_add(1, Ordering::SeqCst);
     EVENT_GEN.fetch_add(1, Ordering::SeqCst);
     OPEN.store(false, Ordering::SeqCst);
-    if let Some(win) = app.get_webview_window(START_LABEL) {
-        let _ = win.set_ignore_cursor_events(true);
-        hide_window(&win);
-    }
+    native::hide_now();
 }
 
 pub(crate) fn close(app: &AppHandle) {
@@ -214,9 +154,7 @@ fn close_inner(app: &AppHandle, from_dismiss: bool) {
     WATCH_GEN.fetch_add(1, Ordering::SeqCst);
     let prev = PREV_FG.swap(0, Ordering::AcqRel);
     if !OPEN.swap(false, Ordering::SeqCst) {
-        if let Some(win) = app.get_webview_window(START_LABEL) {
-            hide_window(&win);
-        }
+        native::hide_now();
         return;
     }
     if from_dismiss {
@@ -225,36 +163,15 @@ fn close_inner(app: &AppHandle, from_dismiss: bool) {
         LAST_WIN_TOGGLE_MS.store(crate::shell::winkey::monotonic_ms(), Ordering::Release);
         crate::core::debug::note("debug", "start-menu close");
     }
-    let start_hwnd = app
-        .get_webview_window(START_LABEL)
-        .and_then(|w| w.hwnd().ok())
-        .map(|h| HWND(h.0));
-    if let Some(win) = app.get_webview_window(START_LABEL) {
-        apply_focus_style(&win, false);
-        let _ = win.set_ignore_cursor_events(true);
-    }
+    let start_hwnd = native::hwnd_raw().map(|r| HWND(r as *mut std::ffi::c_void));
     let dock_hide_ms = super::win32::sync_dock_for_start_menu(app, false);
     let close_ms = close_anim_ms(dock_hide_ms);
     if !from_dismiss {
         restore_previous_focus(prev, start_hwnd);
     }
-    let close_seq = emit_state(app, false, false, close_ms);
-    let hide_app = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(u64::from(close_ms) + 20));
-        if EVENT_GEN.load(Ordering::SeqCst) != close_seq {
-            return;
-        }
-        let target = hide_app.clone();
-        let _ = hide_app.run_on_main_thread(move || {
-            if EVENT_GEN.load(Ordering::SeqCst) != close_seq || is_open() {
-                return;
-            }
-            if let Some(win) = target.get_webview_window(START_LABEL) {
-                hide_window(&win);
-            }
-        });
-    });
+    let _ = emit_state(app, false, false, close_ms);
+    native::close_animated();
+    super::native_bar::repaint_now();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -344,210 +261,11 @@ pub(crate) fn start_menu_rect(
     (card_x - pad, card_y - pad, cw + pad * 2, ch + pad * 2)
 }
 
-fn position_window(app: &AppHandle, focusable: bool) -> bool {
-    let Some(win) = app.get_webview_window(START_LABEL) else {
-        return false;
-    };
-    let full_prefs = app
-        .try_state::<AppState>()
-        .map(|state| guard(&state.prefs).clone())
-        .unwrap_or_default();
-    let sm_prefs = full_prefs.start_menu.clone();
-    let dock_prefs = full_prefs.dock.clone();
-    let taskbar_shown = crate::shell::effective_taskbar_shown(&full_prefs);
-    let phone_enabled = full_prefs.features.on("phone");
-    let media_enabled = full_prefs.features.on("media");
-
-    let extra_left = if sm_prefs.show_media && media_enabled {
-        MEDIA_SIDEBAR_GAP + MEDIA_SIDEBAR_W
-    } else {
-        0.0
-    };
-    let extra_right = (if sm_prefs.show_phone && phone_enabled {
-        PHONE_SIDEBAR_GAP + PHONE_SIDEBAR_W
-    } else {
-        0.0
-    }) + (if sm_prefs.show_calendar {
-        CALENDAR_SIDEBAR_GAP + CALENDAR_SIDEBAR_W
-    } else {
-        0.0
-    });
-    let total_w = sm_prefs.width as f64 + extra_left + extra_right;
-
-    {
-        let mut meta = META.lock().unwrap_or_else(|err| err.into_inner());
-        *meta = (
-            total_w,
-            sm_prefs.height as f64,
-            sm_prefs.margin as f64,
-            sm_prefs.align.clone(),
-        );
-    }
-
-    let show_dock = dock_visible(taskbar_shown, dock_prefs.enabled);
-    let anchor_slot = if show_dock {
-        placed_get(APPS_LABEL)
-    } else {
-        None
-    };
-
-    let (anchor, mon, scale, edge) = if let Some(slot) = anchor_slot {
-        (
-            Some((slot.rest_x, slot.rest_y, slot.rest_w, slot.rest_h)),
-            (slot.mon_x, slot.mon_y, slot.mon_w, slot.mon_h),
-            if slot.scale.is_finite() {
-                slot.scale.max(0.5)
-            } else {
-                1.0
-            },
-            edge_from(slot.edge),
-        )
-    } else if let Some(m) = dock_monitor(&win, &dock_prefs.monitor) {
-        let pos = m.position();
-        let size = m.size();
-        let scale = m.scale_factor().max(0.5);
-        (
-            None,
-            (pos.x, pos.y, size.width as i32, size.height as i32),
-            scale,
-            DockEdge::Bottom,
-        )
-    } else {
-        return false;
-    };
-
-    let (x, y, w, h) = if let Some(parsed_layout) = super::modules::parse_layout(&full_prefs.shell_layout) {
-        let (card_win_x, card_win_y, card_win_w, card_win_h) = start_menu_rect(
-            anchor,
-            mon,
-            scale,
-            edge,
-            sm_prefs.width as f64,
-            0.0,
-            0.0,
-            sm_prefs.height as f64,
-            sm_prefs.margin as f64,
-            &sm_prefs.align,
-        );
-        let pad = (START_PAD * scale).round() as i32;
-        let sm_logical = super::modules::LogicalRect {
-            x: ((card_win_x + pad) - mon.0) as f64 / scale,
-            y: ((card_win_y + pad) - mon.1) as f64 / scale,
-            w: ((card_win_w - pad * 2).max(1)) as f64 / scale,
-            h: ((card_win_h - pad * 2).max(1)) as f64 / scale,
-        };
-        let mut base = std::collections::HashMap::new();
-        base.insert("start-menu".to_string(), sm_logical);
-        if let Some(a) = anchor_slot {
-            base.insert(
-                "apps".to_string(),
-                super::modules::LogicalRect {
-                    x: (a.rest_x - mon.0) as f64 / scale,
-                    y: (a.rest_y - mon.1) as f64 / scale,
-                    w: a.rest_w as f64 / scale,
-                    h: a.rest_h as f64 / scale,
-                },
-            );
-        }
-        if let Some(t) = placed_get(super::TOOLS_LABEL) {
-            base.insert(
-                "tools".to_string(),
-                super::modules::LogicalRect {
-                    x: (t.rest_x - mon.0) as f64 / scale,
-                    y: (t.rest_y - mon.1) as f64 / scale,
-                    w: t.rest_w as f64 / scale,
-                    h: t.rest_h as f64 / scale,
-                },
-            );
-        }
-        let screen_w = mon.2 as f64 / scale;
-        let screen_h = mon.3 as f64 / scale;
-        let mods = super::modules::resolve_standalone_rects(
-            &parsed_layout,
-            &full_prefs,
-            "start-menu",
-            base,
-            screen_w,
-            screen_h,
-        );
-        let mut min_x = sm_logical.x;
-        let mut min_y = sm_logical.y;
-        let mut max_x = sm_logical.x + sm_logical.w;
-        let mut max_y = sm_logical.y + sm_logical.h;
-        for (_, r) in mods {
-            min_x = min_x.min(r.x);
-            min_y = min_y.min(r.y);
-            max_x = max_x.max(r.x + r.w);
-            max_y = max_y.max(r.y + r.h);
-        }
-        let px_x = mon.0 + ((min_x - START_PAD) * scale).round() as i32;
-        let px_y = mon.1 + ((min_y - START_PAD) * scale).round() as i32;
-        let px_w = (((max_x - min_x) + START_PAD * 2.0) * scale).round().max(1.0) as i32;
-        let px_h = (((max_y - min_y) + START_PAD * 2.0) * scale).round().max(1.0) as i32;
-        (px_x, px_y, px_w, px_h)
-    } else {
-        start_menu_rect(
-            anchor,
-            mon,
-            scale,
-            edge,
-            sm_prefs.width as f64,
-            extra_left,
-            extra_right,
-            sm_prefs.height as f64,
-            sm_prefs.margin as f64,
-            &sm_prefs.align,
-        )
-    };
-
-    let _ = win.set_background_color(Some(Color(0, 0, 0, 0)));
-    let _ = win.set_size(PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
-    let _ = win.set_position(PhysicalPosition::new(x, y));
-    if let Ok(foreign) = win.hwnd() {
-        let hwnd = HWND(foreign.0);
-        strip_popup_chrome(hwnd, !focusable);
-        unsafe {
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            let next = if focusable {
-                (ex & !WS_EX_NOACTIVATE.0) | WS_EX_TOOLWINDOW.0
-            } else {
-                ex | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0
-            };
-            if next != ex {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next as isize);
-            }
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                x,
-                y,
-                w.max(1),
-                h.max(1),
-                SWP_NOACTIVATE,
-            );
-        }
-    }
-    true
-}
-
 fn watch_dismiss(app: AppHandle) {
     let ticket = WATCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let opened_at = Instant::now();
-    let start_raw = app
-        .get_webview_window(START_LABEL)
-        .and_then(|w| w.hwnd().ok())
-        .map(|h| h.0 as isize)
-        .unwrap_or(0);
-    if start_raw == 0 {
-        return;
-    }
-    let apps_raw = app
-        .get_webview_window(APPS_LABEL)
-        .and_then(|w| w.hwnd().ok())
-        .map(|h| h.0 as isize)
-        .unwrap_or(0);
+    let apps_raw = super::native_bar::hwnd_of(APPS_LABEL).unwrap_or(0);
     std::thread::spawn(move || {
-        let start_hwnd = HWND(start_raw as *mut std::ffi::c_void);
         let apps_hwnd = (apps_raw != 0).then_some(HWND(apps_raw as *mut std::ffi::c_void));
         let mut was_left = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
         let mut was_right = unsafe { GetAsyncKeyState(i32::from(VK_RBUTTON.0)) } < 0;
@@ -555,6 +273,10 @@ fn watch_dismiss(app: AppHandle) {
         let mut saw_fg = false;
         while WATCH_GEN.load(Ordering::SeqCst) == ticket && is_open() {
             std::thread::sleep(Duration::from_millis(15));
+            let Some(start_raw) = native::hwnd_raw() else {
+                continue;
+            };
+            let start_hwnd = HWND(start_raw as *mut std::ffi::c_void);
             if !unsafe { IsWindowVisible(start_hwnd).as_bool() } {
                 continue;
             }
@@ -624,16 +346,15 @@ fn spawn_open_refresh(app: AppHandle) {
         };
         let root = state.root.clone();
         if start_menu_catalog::is_loaded() {
+            let snapshot = start_menu_catalog::get_snapshot(&root, false);
+            native::push_catalog(snapshot);
             let recent = start_menu_catalog::refresh_recent_only(&root);
-            if let Some(win) = app.get_webview_window(START_LABEL) {
-                let _ = win.emit("start-menu-recent", &recent);
-            }
+            native::push_recent(recent);
         } else {
             let snapshot = start_menu_catalog::get_snapshot(&root, false);
-            for label in [START_LABEL, "main"] {
-                if let Some(win) = app.get_webview_window(label) {
-                    let _ = win.emit("start-menu-catalog", &snapshot);
-                }
+            native::push_catalog(snapshot.clone());
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.emit("start-menu-catalog", &snapshot);
             }
         }
     });
@@ -650,10 +371,9 @@ pub(crate) fn warmup(app: AppHandle) {
         };
         let root = state.root.clone();
         let snapshot = start_menu_catalog::get_snapshot(&root, false);
-        for label in [START_LABEL, "main"] {
-            if let Some(win) = app.get_webview_window(label) {
-                let _ = win.emit("start-menu-catalog", &snapshot);
-            }
+        native::push_catalog(snapshot.clone());
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.emit("start-menu-catalog", &snapshot);
         }
     });
 }
@@ -666,26 +386,15 @@ pub(crate) fn open_with_options(app: &AppHandle, focus_search: bool) -> bool {
     super::preview_win::hide_now();
 
     if is_open() {
-        let open_seq = emit_state(app, true, focus_search, 0);
-        if let Some(win) = app.get_webview_window(START_LABEL) {
-            let _ = win.set_ignore_cursor_events(false);
-            let _ = win.show();
-            apply_focus_style(&win, true);
-            position_window(app, true);
-        }
-        let _ = open_seq;
+        let _ = emit_state(app, true, focus_search, 0);
+        native::open(app.clone(), focus_search);
         spawn_open_refresh(app.clone());
         return true;
     }
 
-    let start_hwnd = app
-        .get_webview_window(START_LABEL)
-        .and_then(|w| w.hwnd().ok())
-        .map(|h| HWND(h.0));
-    let apps_hwnd = app
-        .get_webview_window(APPS_LABEL)
-        .and_then(|w| w.hwnd().ok())
-        .map(|h| HWND(h.0));
+    let start_hwnd = native::hwnd_raw().map(|r| HWND(r as *mut std::ffi::c_void));
+    let apps_hwnd = super::native_bar::hwnd_of(APPS_LABEL)
+        .map(|r| HWND(r as *mut std::ffi::c_void));
     let fg = unsafe { GetForegroundWindow() };
     let prev = if !fg.0.is_null()
         && Some(fg) != start_hwnd
@@ -702,68 +411,16 @@ pub(crate) fn open_with_options(app: &AppHandle, focus_search: bool) -> bool {
     LAST_WIN_TOGGLE_MS.store(crate::shell::winkey::monotonic_ms(), Ordering::Release);
     crate::core::debug::note("debug", "start-menu open");
 
-    if let Some(state) = app.try_state::<AppState>() {
-        let prefs = guard(&state.prefs);
-        if let Some(win) = app.get_webview_window(START_LABEL) {
-            let _ = win.emit("start-menu-prefs", &prefs.start_menu);
-            let _ = win.emit(
-                "dock-prefs",
-                &super::DockLive {
-                    taskbar_shown: crate::shell::effective_taskbar_shown(&prefs),
-                    dock: prefs.dock.clone(),
-                    shell_layout: prefs.shell_layout.clone(),
-                    sensors_enabled: prefs.features.on("sensors"),
-                    phone_enabled: prefs.features.on("phone"),
-                    media_enabled: prefs.features.on("media"),
-                    prayer_enabled: prefs.features.on("prayer"),
-                    weather_enabled: prefs.features.on("weather"),
-                    ups_enabled: prefs.features.on("ups"),
-                    fullscreen: super::win32::foreground_covers(),
-                },
-            );
-        }
-    }
-
     let _ = super::win32::sync_dock_for_start_menu(app, true);
-    let open_seq = emit_state(app, true, focus_search, 0);
-    if let Some(win) = app.get_webview_window(START_LABEL) {
-        let _ = win.set_ignore_cursor_events(false);
-        let _ = win.set_always_on_top(true);
-        position_window(app, true);
-        let _ = win.show();
-        apply_focus_style(&win, true);
-        position_window(app, true);
-
-        let nudge_app = app.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(32));
-            if EVENT_GEN.load(Ordering::SeqCst) != open_seq {
-                return;
-            }
-            let target = nudge_app.clone();
-            let _ = nudge_app.run_on_main_thread(move || {
-                if EVENT_GEN.load(Ordering::SeqCst) != open_seq || !is_open() {
-                    return;
-                }
-                position_window(&target, true);
-                if let Some(win) = target.get_webview_window(START_LABEL) {
-                    if let Ok(foreign) = win.hwnd() {
-                        let hwnd = HWND(foreign.0);
-                        if unsafe { GetForegroundWindow() } != hwnd {
-                            apply_focus_style(&win, true);
-                        }
-                    }
-                }
-            });
-        });
-    }
+    let _ = emit_state(app, true, focus_search, 0);
+    native::open(app.clone(), focus_search);
     watch_dismiss(app.clone());
     spawn_open_refresh(app.clone());
     true
 }
 
 pub(crate) fn toggle(app: &AppHandle) -> bool {
-    if super::editor::is_open() {
+    if super::editor::is_open() || crate::features::screenshot::is_overlay_active() {
         return false;
     }
     if is_open() {
@@ -773,16 +430,9 @@ pub(crate) fn toggle(app: &AppHandle) -> bool {
     open_with_options(app, false)
 }
 
-pub(crate) fn refocus_if_open(app: &AppHandle) {
-    if !is_open() {
-        return;
-    }
-    if let Some(win) = app.get_webview_window(START_LABEL) {
-        let _ = win.set_ignore_cursor_events(false);
-        let _ = win.set_always_on_top(true);
-        let _ = win.show();
-        apply_focus_style(&win, true);
-        position_window(app, true);
+pub(crate) fn refocus_if_open(_app: &AppHandle) {
+    if is_open() {
+        native::refocus();
     }
 }
 
@@ -792,26 +442,7 @@ pub(crate) fn open_search(app: &AppHandle) -> bool {
 
 pub(crate) fn sync_prefs(app: &AppHandle, prefs: &WindowPrefs) {
     let _ = app.emit("start-menu-prefs", &prefs.start_menu);
-    if let Some(win) = app.get_webview_window(START_LABEL) {
-        let _ = win.emit(
-            "dock-prefs",
-            &super::DockLive {
-                taskbar_shown: crate::shell::effective_taskbar_shown(prefs),
-                dock: prefs.dock.clone(),
-                shell_layout: prefs.shell_layout.clone(),
-                sensors_enabled: prefs.features.on("sensors"),
-                phone_enabled: prefs.features.on("phone"),
-                media_enabled: prefs.features.on("media"),
-                prayer_enabled: prefs.features.on("prayer"),
-                weather_enabled: prefs.features.on("weather"),
-                ups_enabled: prefs.features.on("ups"),
-                fullscreen: super::win32::foreground_covers(),
-            },
-        );
-    }
-    if is_open() {
-        position_window(app, true);
-    }
+    native::sync_prefs_ui(app.clone());
 }
 
 #[tauri::command]
@@ -928,6 +559,7 @@ pub async fn start_menu_catalog(
 ) -> Result<StartMenuCatalogSnapshot, String> {
     let root = state.root.clone();
     let snapshot = crate::shell::off_ui(move || start_menu_catalog::get_snapshot(&root, refresh)).await?;
+    native::push_catalog(snapshot.clone());
     for label in [START_LABEL, "main"] {
         if let Some(win) = app.get_webview_window(label) {
             let _ = win.emit("start-menu-catalog", &snapshot);
@@ -944,6 +576,7 @@ pub async fn start_menu_set_pins(
 ) -> Result<Vec<StartMenuPin>, String> {
     let root = state.root.clone();
     let saved = crate::shell::off_ui(move || start_menu_catalog::set_pins(&root, pins)).await??;
+    native::push_pins(saved.clone());
     for label in [START_LABEL, "main"] {
         if let Some(win) = app.get_webview_window(label) {
             let _ = win.emit("start-menu-pins", &saved);
@@ -959,6 +592,7 @@ pub async fn start_menu_reset_pins(
 ) -> Result<Vec<StartMenuPin>, String> {
     let root = state.root.clone();
     let saved = crate::shell::off_ui(move || start_menu_catalog::reset_pins(&root)).await??;
+    native::push_pins(saved.clone());
     for label in [START_LABEL, "main"] {
         if let Some(win) = app.get_webview_window(label) {
             let _ = win.emit("start-menu-pins", &saved);
@@ -982,6 +616,7 @@ pub async fn start_menu_launch(
     let recent =
         crate::shell::off_ui(move || start_menu_catalog::refresh_recent_only(&root_for_recent))
             .await?;
+    native::push_recent(recent.clone());
     for label in [START_LABEL, "main"] {
         if let Some(win) = app.get_webview_window(label) {
             let _ = win.emit("start-menu-recent", &recent);

@@ -10,23 +10,21 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOUSEACTIVATE,
+    GetWindowRect, SetWindowPos,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
     WM_NCDESTROY, WM_SIZING, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT,
-    WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WS_EX_NOACTIVATE,
+    WMSZ_TOPLEFT, WMSZ_TOPRIGHT,
 };
 
 use super::geometry::{
-    center_on_cursor, decide_clipboard_place, header_on_cursor, near_cursor, near_field,
-    place_in_bounds, prefs_size, window_fixed_size, ClipPlace, AUDIO_HEADER_OFFSET,
+    center_on_cursor, decide_clipboard_place, near_cursor, near_field, place_in_bounds,
+    prefs_size, window_fixed_size, ClipPlace,
 };
 use crate::core::models::WindowPrefs;
 use crate::core::state::{guard, AppState, CaptureState};
 
 const CENTER_WIDTH_SUBCLASS: usize = 0x4C55_4D45; // LUME
-const CLIP_SUBCLASS: usize = 0x4C55_434C; // LUCL
-const MA_NOACTIVATE: isize = 3;
 
 struct CenterWidthCtx {
     app: AppHandle,
@@ -266,7 +264,7 @@ fn target_monitor(window: &WebviewWindow, monitor_pref: &str) -> Option<tauri::M
     monitor_under_cursor(window)
 }
 
-fn monitor_work_area(monitor: &tauri::Monitor) -> (f64, f64, f64, f64) {
+pub(crate) fn monitor_work_area(monitor: &tauri::Monitor) -> (f64, f64, f64, f64) {
     let pos = monitor.position();
     let size = monitor.size();
     let center = POINT {
@@ -452,35 +450,6 @@ pub fn apply_shape(window: &WebviewWindow, round: bool) {
     SHAPE.with(|slot| slot.set(key));
 }
 
-pub(crate) fn place_overlay(
-    window: &WebviewWindow,
-    width: f64,
-    height: f64,
-    position: &str,
-    monitor_pref: &str,
-    margin: u32,
-) {
-    let Some(monitor) = target_monitor(window, monitor_pref) else {
-        return;
-    };
-    let scale = monitor.scale_factor().max(0.5);
-    let (area_left, area_top, area_right, area_bottom) = monitor_work_area(&monitor);
-    let width_px = width * scale;
-    let height_px = height * scale;
-    let margin_px = f64::from(margin) * scale;
-    let (x, y) = place_in_bounds(
-        area_left,
-        area_top,
-        area_right - area_left,
-        area_bottom - area_top,
-        width_px,
-        height_px,
-        position,
-        margin_px,
-    );
-    set_outer_pos(window, x.round() as i32, y.round() as i32);
-}
-
 fn monitor_work_rect(cursor: POINT) -> Option<RECT> {
     unsafe {
         let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
@@ -495,83 +464,6 @@ fn monitor_work_rect(cursor: POINT) -> Option<RECT> {
             return None;
         }
         Some(info.rcWork)
-    }
-}
-
-pub(crate) fn show_clip_window(window: &WebviewWindow) {
-    let _ = window.set_ignore_cursor_events(false);
-    // Окно не становится активным: выделение в поле не сбрасывается.
-    let _ = window.set_focusable(false);
-    fit_shape(window, true);
-    show_noactivate_topmost(window);
-}
-
-/// Показывает прозрачное оверлей-окно без GDI-обрезки `SetWindowRgn`, чтобы
-/// скруглённые бордеры и тень рендерились WebView2 чисто и без ступенек.
-pub(crate) fn show_overlay_window(window: &WebviewWindow) {
-    let _ = window.set_ignore_cursor_events(false);
-    let _ = window.set_focusable(false);
-    let _ = window.set_background_color(Some(Color(0, 0, 0, 0)));
-    show_noactivate_topmost(window);
-}
-
-fn show_noactivate_topmost(window: &WebviewWindow) {
-    let Ok(foreign) = window.hwnd() else {
-        let _ = window.show();
-        return;
-    };
-    let hwnd = HWND(foreign.0);
-    unsafe {
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let next = ex | WS_EX_NOACTIVATE.0 as isize;
-        if next != ex {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
-        }
-        install_clip_subclass(hwnd);
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-    }
-}
-
-fn install_clip_subclass(hwnd: HWND) {
-    unsafe {
-        let _ = SetWindowSubclass(hwnd, Some(clip_keep_focus_proc), CLIP_SUBCLASS, 0);
-    }
-}
-
-unsafe extern "system" fn clip_keep_focus_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-    _id: usize,
-    _data: usize,
-) -> LRESULT {
-    if msg == WM_MOUSEACTIVATE {
-        return LRESULT(MA_NOACTIVATE);
-    }
-    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
-}
-
-pub(crate) fn cursor_in_clip(window: &WebviewWindow) -> bool {
-    let Ok(foreign) = window.hwnd() else {
-        return true;
-    };
-    unsafe {
-        let mut rect = RECT::default();
-        let mut pt = POINT::default();
-        if GetWindowRect(HWND(foreign.0), &mut rect).is_err() || GetCursorPos(&mut pt).is_err() {
-            return true;
-        }
-        pt.x >= rect.left && pt.x < rect.right && pt.y >= rect.top && pt.y < rect.bottom
     }
 }
 
@@ -612,15 +504,7 @@ fn place_near_cursor(window: &WebviewWindow) {
     );
 }
 
-pub(crate) fn place_audio_at_cursor(window: &WebviewWindow) {
-    place_on_cursor(window, Some(AUDIO_HEADER_OFFSET));
-}
-
 fn place_centered_on_cursor(window: &WebviewWindow) {
-    place_on_cursor(window, None);
-}
-
-fn place_on_cursor(window: &WebviewWindow, header_offset: Option<f64>) {
     let Some(monitor) = monitor_under_cursor(window) else {
         return;
     };
@@ -648,29 +532,16 @@ fn place_on_cursor(window: &WebviewWindow, header_offset: Option<f64>) {
             mon_pos.x as f64 + mon_size.width as f64,
             mon_pos.y as f64 + mon_size.height as f64,
         ));
-    let (x, y) = match header_offset {
-        Some(offset) => header_on_cursor(
-            area_left,
-            area_top,
-            area_right,
-            area_bottom,
-            cursor_x,
-            cursor_y,
-            width_px,
-            height_px,
-            offset * scale,
-        ),
-        None => center_on_cursor(
-            area_left,
-            area_top,
-            area_right,
-            area_bottom,
-            cursor_x,
-            cursor_y,
-            width_px,
-            height_px,
-        ),
-    };
+    let (x, y) = center_on_cursor(
+        area_left,
+        area_top,
+        area_right,
+        area_bottom,
+        cursor_x,
+        cursor_y,
+        width_px,
+        height_px,
+    );
     let _ = window.set_size(LogicalSize::new(width, height));
     set_outer_pos(window, x.round() as i32, y.round() as i32);
 }

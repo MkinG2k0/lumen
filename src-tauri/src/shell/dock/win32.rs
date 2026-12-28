@@ -47,8 +47,8 @@ use super::layout::{
     parse_edge, parse_place, point_in_rect, sensors_place, DockEdge,
 };
 use super::{
-    hwnd_labels, place_seqs, placed_get, placed_map, placed_set, sensors_dock_visible, Bounds,
-    Placed, APPS_LABEL, DOCK_HWND, EPOCH, HIDE_GEN, RESTORING, REVEALED, SENSORS_LABEL, SHOWN,
+    hwnd_labels, place_seqs, placed_get, placed_map, placed_set, Bounds,
+    Placed, APPS_LABEL, DOCK_HWND, HIDE_GEN, RESTORING, REVEALED, SENSORS_LABEL, SHOWN,
     SLIDE_GEN, TOOLS_LABEL,
 };
 use crate::core::models::DockPrefs;
@@ -1429,57 +1429,11 @@ pub(crate) fn show_placed(app: &AppHandle, window: &tauri::WebviewWindow) {
     apply_bounds(window, slot.bounds);
 }
 
-pub(crate) fn settle(app: AppHandle, epoch: u64) {
-    std::thread::spawn(move || {
-        for delay_ms in [16u64, 64, 160, 320] {
-            std::thread::sleep(Duration::from_millis(delay_ms));
-            if EPOCH.load(Ordering::SeqCst) != epoch {
-                return;
-            }
-            let app = app.clone();
-            let snap = app.clone();
-            let _ = app.run_on_main_thread(move || {
-                if EPOCH.load(Ordering::SeqCst) != epoch || !SHOWN.load(Ordering::SeqCst) {
-                    return;
-                }
-                snap_back(&snap);
-            });
-        }
-    });
-}
-
-fn snap_back(app: &AppHandle) {
-    let allow_sensors = app
-        .try_state::<AppState>()
-        .is_some_and(|state| sensors_dock_visible(&guard(&state.prefs)));
-    for label in [APPS_LABEL, TOOLS_LABEL, SENSORS_LABEL] {
-        if label == SENSORS_LABEL && !allow_sensors {
-            continue;
-        }
-        let Some(window) = app.get_webview_window(label) else {
-            continue;
-        };
-        if placed_get(label).is_some() {
-            show_placed(app, &window);
-            continue;
-        }
-        if let Some(state) = app.try_state::<AppState>() {
-            let (prefs, shell_layout) = {
-                let g = guard(&state.prefs);
-                (g.dock.clone(), g.shell_layout.clone())
-            };
-            let (width, height) = remembered_size(label, prefs.height);
-            if place_dock(&window, &prefs, width, height, shell_layout.as_ref()).is_some() {
-                show_placed(app, &window);
-            }
-        }
-    }
-}
-
 pub(crate) fn slide_dock(app: &AppHandle, open: bool, ms: u32, auto_hide: bool) {
     if super::editor::is_open() || (open && crate::features::screenshot::is_overlay_active()) {
         return;
     }
+    super::native_bar::slide(open, ms);
     let gen = SLIDE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let hide_gen = HIDE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let is_notch = app

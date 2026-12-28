@@ -1,26 +1,24 @@
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+mod native;
+
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
+use tauri::{AppHandle, Emitter, Manager};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId,
-    IsWindowVisible, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    GWL_EXSTYLE, HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNORMAL, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible, SW_SHOWNORMAL,
 };
 
-use super::layout::{edge_from, DockEdge};
-use super::win32::{dock_monitor, present_without_focus, strip_chrome, window_rect};
-use super::{placed_get, DockLive, APPS_LABEL, FLYOUT_LABEL, SENSORS_LABEL, TOOLS_LABEL};
-use crate::core::state::{guard, AppState};
+use super::layout::DockEdge;
+use super::tray_drag::DockTrayDragEvent;
+use super::win32::window_rect;
+use super::{APPS_LABEL, FLYOUT_LABEL, SENSORS_LABEL, TOOLS_LABEL};
 
 pub(crate) const FLYOUT_PAD: f64 = 12.0;
 const FLYOUT_GAP: f64 = 8.0;
@@ -53,36 +51,13 @@ static FLYOUT_META: Mutex<FlyoutMeta> = Mutex::new(FlyoutMeta {
 static PREV_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
 static FLYOUT_WATCH: AtomicU64 = AtomicU64::new(0);
 static FLYOUT_GEN: AtomicU64 = AtomicU64::new(0);
-static FLYOUT_FOCUSABLE: AtomicBool = AtomicBool::new(false);
 
-fn apply_focus_style(win: &tauri::WebviewWindow, allow: bool) {
-    let _ = win.set_focusable(allow);
-    if let Ok(foreign) = win.hwnd() {
-        let hwnd = HWND(foreign.0);
-        unsafe {
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            let next = if allow {
-                (ex & !WS_EX_NOACTIVATE.0) | WS_EX_TOOLWINDOW.0
-            } else {
-                ex | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0
-            };
-            if next != ex {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next as isize);
-            }
-            let flags = if allow {
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED
-            } else {
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
-            };
-            let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, flags);
-            if allow {
-                let _ = SetForegroundWindow(hwnd);
-            }
-        }
-    }
-    if allow {
-        let _ = win.set_focus();
-    }
+pub(crate) fn native_visible_rect() -> Option<(i32, i32, i32, i32)> {
+    native::visible_rect()
+}
+
+pub(crate) fn handle_tray_drag(ev: &DockTrayDragEvent) {
+    native::handle_tray_drag_event(ev.clone());
 }
 
 pub(crate) fn is_open() -> bool {
@@ -148,64 +123,28 @@ fn emit_flyout_state(app: &AppHandle, kind: Option<String>) -> u64 {
     seq
 }
 
-fn hide_flyout_window(win: &tauri::WebviewWindow) {
-    apply_focus_style(win, false);
-    if let Ok(foreign) = win.hwnd() {
-        unsafe {
-            let _ = ShowWindow(HWND(foreign.0), SW_HIDE);
-        }
-    }
-    let _ = win.hide();
-}
-
 pub(crate) fn close_immediate(app: &AppHandle) {
     FLYOUT_WATCH.fetch_add(1, Ordering::SeqCst);
-    FLYOUT_FOCUSABLE.store(false, Ordering::SeqCst);
     {
         let mut slot = OPEN_FLYOUT.lock().unwrap_or_else(|err| err.into_inner());
         *slot = None;
     }
-    if let Some(win) = app.get_webview_window(FLYOUT_LABEL) {
-        let _ = win.set_ignore_cursor_events(true);
-        hide_flyout_window(&win);
-    }
+    native::close_now();
     emit_flyout_state(app, None);
 }
 
 pub(crate) fn close(app: &AppHandle) {
     FLYOUT_WATCH.fetch_add(1, Ordering::SeqCst);
-    FLYOUT_FOCUSABLE.store(false, Ordering::SeqCst);
     {
         let mut slot = OPEN_FLYOUT.lock().unwrap_or_else(|err| err.into_inner());
         if slot.is_none() {
-            if let Some(win) = app.get_webview_window(FLYOUT_LABEL) {
-                hide_flyout_window(&win);
-            }
+            native::close_now();
             return;
         }
         *slot = None;
     }
-    if let Some(win) = app.get_webview_window(FLYOUT_LABEL) {
-        apply_focus_style(&win, false);
-        let _ = win.set_ignore_cursor_events(true);
-    }
-    let close_seq = emit_flyout_state(app, None);
-    let hide_app = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(150));
-        if FLYOUT_GEN.load(Ordering::SeqCst) != close_seq {
-            return;
-        }
-        let target = hide_app.clone();
-        let _ = hide_app.run_on_main_thread(move || {
-            if FLYOUT_GEN.load(Ordering::SeqCst) != close_seq || is_open() {
-                return;
-            }
-            if let Some(win) = target.get_webview_window(FLYOUT_LABEL) {
-                hide_flyout_window(&win);
-            }
-        });
-    });
+    native::close_animated();
+    let _ = emit_flyout_state(app, None);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -322,135 +261,20 @@ pub(crate) fn flyout_rect_anchored(
     (card_x - pad, card_y - pad, cw + pad * 2, ch + pad * 2)
 }
 
-fn position_flyout(app: &AppHandle, meta: &FlyoutMeta) -> bool {
-    let Some(win) = app.get_webview_window(FLYOUT_LABEL) else {
-        return false;
-    };
-    let anchor_key = if meta.anchor_label.is_empty() {
-        TOOLS_LABEL
-    } else {
-        meta.anchor_label.as_str()
-    };
-    let anchor_slot = placed_get(anchor_key)
-        .or_else(|| placed_get(TOOLS_LABEL))
-        .or_else(|| placed_get(APPS_LABEL));
-    let (anchor, mon, scale, edge) = if let Some(slot) = anchor_slot {
-        (
-            (slot.rest_x, slot.rest_y, slot.rest_w, slot.rest_h),
-            (slot.mon_x, slot.mon_y, slot.mon_w, slot.mon_h),
-            if slot.scale.is_finite() {
-                slot.scale.max(0.5)
-            } else {
-                1.0
-            },
-            edge_from(slot.edge),
-        )
-    } else if let Some(m) = dock_monitor(&win, "primary") {
-        let pos = m.position();
-        let size = m.size();
-        let scale = m.scale_factor().max(0.5);
-        (
-            (
-                pos.x + size.width as i32 - 300,
-                pos.y + size.height as i32 - 60,
-                280,
-                52,
-            ),
-            (pos.x, pos.y, size.width as i32, size.height as i32),
-            scale,
-            DockEdge::Bottom,
-        )
-    } else {
-        return false;
-    };
-
-    let (x, y, w, h) = match meta.anchor_point {
-        Some((ax, ay)) => flyout_rect_anchored(anchor, mon, scale, edge, meta.width, meta.height, ax, ay),
-        None => flyout_rect(anchor, mon, scale, edge, meta.width, meta.height, &meta.align),
-    };
-    let _ = win.set_size(PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
-    let _ = win.set_position(PhysicalPosition::new(x, y));
-    if let Ok(foreign) = win.hwnd() {
-        let hwnd = HWND(foreign.0);
-        let focusable = FLYOUT_FOCUSABLE.load(Ordering::SeqCst);
-        unsafe {
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            let next = if focusable {
-                (ex & !WS_EX_NOACTIVATE.0) | WS_EX_TOOLWINDOW.0
-            } else {
-                ex | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0
-            };
-            if next != ex {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next as isize);
-            }
-            let flags = if focusable {
-                SET_WINDOW_POS_FLAGS(0)
-            } else {
-                SWP_NOACTIVATE
-            };
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                x,
-                y,
-                w.max(1),
-                h.max(1),
-                flags,
-            );
-        }
-        strip_chrome(hwnd);
-    }
-    true
-}
-
 fn watch_flyout_dismiss(app: AppHandle) {
     let ticket = FLYOUT_WATCH.fetch_add(1, Ordering::SeqCst) + 1;
     let opened_at = Instant::now();
-    let flyout_raw = app
-        .get_webview_window(FLYOUT_LABEL)
-        .and_then(|w| w.hwnd().ok())
-        .map(|h| h.0 as isize)
-        .unwrap_or(0);
-    if flyout_raw == 0 {
-        return;
-    }
-    let tools_raw = app
-        .get_webview_window(TOOLS_LABEL)
-        .and_then(|w| w.hwnd().ok())
-        .map(|h| h.0 as isize)
-        .unwrap_or(0);
-    let apps_raw = app
-        .get_webview_window(APPS_LABEL)
-        .and_then(|w| w.hwnd().ok())
-        .map(|h| h.0 as isize)
-        .unwrap_or(0);
-    let sensors_raw = app
-        .get_webview_window(SENSORS_LABEL)
-        .and_then(|w| w.hwnd().ok())
-        .map(|h| h.0 as isize)
-        .unwrap_or(0);
+    let tools_raw = super::native_bar::hwnd_of(TOOLS_LABEL).unwrap_or(0);
+    let apps_raw = super::native_bar::hwnd_of(APPS_LABEL).unwrap_or(0);
+    let sensors_raw = super::native_bar::hwnd_of(SENSORS_LABEL).unwrap_or(0);
     let anchor_label = FLYOUT_META
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .anchor_label
         .clone();
-    let anchor_raw = if anchor_label.is_empty() {
-        0
-    } else {
-        app.get_webview_window(&anchor_label)
-            .and_then(|w| w.hwnd().ok())
-            .map(|h| h.0 as isize)
-            .unwrap_or(0)
-    };
-    let mod_raws: Vec<isize> = app
-        .webview_windows()
-        .into_iter()
-        .filter(|(label, _)| label.starts_with(super::modules::MOD_PREFIX))
-        .filter_map(|(_, win)| win.hwnd().ok().map(|h| h.0 as isize))
-        .filter(|&raw| raw != 0)
-        .collect();
+    let anchor_raw = super::native_bar::hwnd_of(&anchor_label).unwrap_or(0);
+    let mod_raws: Vec<isize> = Vec::new();
     std::thread::spawn(move || {
-        let flyout_hwnd = HWND(flyout_raw as *mut std::ffi::c_void);
         let tools_hwnd = (tools_raw != 0).then_some(HWND(tools_raw as *mut std::ffi::c_void));
         let apps_hwnd = (apps_raw != 0).then_some(HWND(apps_raw as *mut std::ffi::c_void));
         let sensors_hwnd = (sensors_raw != 0).then_some(HWND(sensors_raw as *mut std::ffi::c_void));
@@ -470,6 +294,10 @@ fn watch_flyout_dismiss(app: AppHandle) {
                 was_esc = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } < 0;
                 continue;
             }
+            let Some(flyout_raw) = native::hwnd_raw() else {
+                continue;
+            };
+            let flyout_hwnd = HWND(flyout_raw as *mut std::ffi::c_void);
             if !unsafe { IsWindowVisible(flyout_hwnd).as_bool() } {
                 continue;
             }
@@ -531,46 +359,10 @@ fn point_in_hwnd(hwnd: HWND, pt: POINT) -> bool {
     pt.x >= rect.left && pt.x < rect.right && pt.y >= rect.top && pt.y < rect.bottom
 }
 
-fn show_flyout_with_meta(handle: &AppHandle, kind: String, mut meta: FlyoutMeta) {
-    let prev_kind = OPEN_FLYOUT
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .clone();
-    let prev_meta = FLYOUT_META
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .clone();
-    let win_visible = handle
-        .get_webview_window(FLYOUT_LABEL)
-        .and_then(|w| w.hwnd().ok())
-        .is_some_and(|h| unsafe { IsWindowVisible(HWND(h.0)).as_bool() });
-    let in_place_sensors = win_visible
-        && prev_kind.as_deref().is_some_and(is_sensors_kind)
-        && is_sensors_kind(&kind)
-        && prev_meta.anchor_label == meta.anchor_label
-        && prev_meta.anchor_point == meta.anchor_point;
-
-    if in_place_sensors {
-        meta.height = prev_meta.height;
-        {
-            let mut slot = OPEN_FLYOUT.lock().unwrap_or_else(|err| err.into_inner());
-            *slot = Some(kind.clone());
-        }
-        {
-            let mut guard_meta = FLYOUT_META.lock().unwrap_or_else(|err| err.into_inner());
-            *guard_meta = meta.clone();
-        }
-        let _ = emit_flyout_state(handle, Some(kind));
-        if (prev_meta.width - meta.width).abs() >= 0.5 || prev_meta.align != meta.align {
-            position_flyout(handle, &meta);
-        }
-        return;
-    }
-
+fn show_flyout_with_meta(handle: &AppHandle, kind: String, meta: FlyoutMeta) {
     capture_foreground();
     super::start_menu::close(handle);
     super::preview_win::hide_now();
-    FLYOUT_FOCUSABLE.store(false, Ordering::SeqCst);
     {
         let mut slot = OPEN_FLYOUT.lock().unwrap_or_else(|err| err.into_inner());
         *slot = Some(kind.clone());
@@ -579,67 +371,49 @@ fn show_flyout_with_meta(handle: &AppHandle, kind: String, mut meta: FlyoutMeta)
         let mut guard_meta = FLYOUT_META.lock().unwrap_or_else(|err| err.into_inner());
         *guard_meta = meta.clone();
     }
-    let live = handle.try_state::<AppState>().map(|state| {
-        let prefs = guard(&state.prefs);
-        DockLive {
-            taskbar_shown: crate::shell::effective_taskbar_shown(&prefs),
-            dock: prefs.dock.clone(),
-            shell_layout: prefs.shell_layout.clone(),
-            sensors_enabled: prefs.features.on("sensors"),
-            phone_enabled: prefs.features.on("phone"),
-            media_enabled: prefs.features.on("media"),
-            prayer_enabled: prefs.features.on("prayer"),
-            weather_enabled: prefs.features.on("weather"),
-            ups_enabled: prefs.features.on("ups"),
-            fullscreen: super::win32::foreground_covers(),
-        }
+    let _ = emit_flyout_state(handle, Some(kind.clone()));
+    native::show(native::OpenSpec {
+        app: handle.clone(),
+        kind,
+        width: meta.width,
+        height: meta.height,
+        align: meta.align,
+        anchor_label: meta.anchor_label,
+        anchor_point: meta.anchor_point,
     });
-    if let Some(live) = live {
-        if let Some(win) = handle.get_webview_window(FLYOUT_LABEL) {
-            let _ = win.emit("dock-prefs", &live);
-        }
-    }
-    let open_seq = emit_flyout_state(handle, Some(kind));
-    if let Some(win) = handle.get_webview_window(FLYOUT_LABEL) {
-        let _ = win.set_focusable(false);
-        let _ = win.set_ignore_cursor_events(false);
-        let _ = win.set_always_on_top(true);
-        if let Ok(foreign) = win.hwnd() {
-            let hwnd = HWND(foreign.0);
-            unsafe {
-                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-                let next = ex | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0;
-                if next != ex {
-                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next as isize);
-                }
-            }
-            strip_chrome(hwnd);
-        }
-        position_flyout(handle, &meta);
-        let _ = win.show();
-        present_without_focus(&win);
-        position_flyout(handle, &meta);
-
-        let nudge_app = handle.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(32));
-            if FLYOUT_GEN.load(Ordering::SeqCst) != open_seq {
-                return;
-            }
-            let target = nudge_app.clone();
-            let _ = nudge_app.run_on_main_thread(move || {
-                if FLYOUT_GEN.load(Ordering::SeqCst) != open_seq || !is_open() {
-                    return;
-                }
-                let meta = FLYOUT_META
-                    .lock()
-                    .unwrap_or_else(|err| err.into_inner())
-                    .clone();
-                position_flyout(&target, &meta);
-            });
-        });
-    }
     watch_flyout_dismiss(handle.clone());
+}
+
+pub(crate) fn toggle_from_native(
+    app: &AppHandle,
+    kind: &str,
+    width: f64,
+    height: f64,
+    align: &str,
+    anchor_label: &str,
+) {
+    if super::editor::is_open() {
+        return;
+    }
+    let already = {
+        let slot = OPEN_FLYOUT.lock().unwrap_or_else(|err| err.into_inner());
+        slot.as_deref() == Some(kind)
+    };
+    if already {
+        close(app);
+        return;
+    }
+    show_flyout_with_meta(
+        app,
+        kind.to_string(),
+        FlyoutMeta {
+            width,
+            height,
+            align: align.to_string(),
+            anchor_label: anchor_label.to_string(),
+            anchor_point: None,
+        },
+    );
 }
 
 pub(crate) fn open_anchored(
@@ -736,24 +510,8 @@ pub async fn dock_flyout_toggle(
 }
 
 #[tauri::command]
-pub async fn dock_flyout_resize(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
-    let handle = app.clone();
-    crate::shell::run_on_main(&app, move || {
-        if !is_open() {
-            return;
-        }
-        let meta_snapshot = {
-            let mut meta = FLYOUT_META.lock().unwrap_or_else(|err| err.into_inner());
-            if (meta.width - width).abs() < 0.5 && (meta.height - height).abs() < 0.5 {
-                return;
-            }
-            meta.width = width;
-            meta.height = height;
-            meta.clone()
-        };
-        position_flyout(&handle, &meta_snapshot);
-    })
-    .await
+pub async fn dock_flyout_resize(_app: AppHandle, _width: f64, _height: f64) -> Result<(), String> {
+    Ok(())
 }
 
 #[tauri::command]
@@ -763,15 +521,8 @@ pub async fn dock_flyout_close(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn dock_flyout_focusable(app: AppHandle, allow: bool) -> Result<(), String> {
-    let handle = app.clone();
-    crate::shell::run_on_main(&app, move || {
-        FLYOUT_FOCUSABLE.store(allow, Ordering::SeqCst);
-        if let Some(win) = handle.get_webview_window(FLYOUT_LABEL) {
-            apply_focus_style(&win, allow);
-        }
-    })
-    .await
+pub async fn dock_flyout_focusable(_app: AppHandle, _allow: bool) -> Result<(), String> {
+    Ok(())
 }
 
 #[tauri::command]

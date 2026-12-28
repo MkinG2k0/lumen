@@ -207,7 +207,7 @@ pub async fn set_dock(app: AppHandle, value: DockPrefs) -> Result<WindowPrefs, S
     Ok(snapshot)
 }
 
-fn dock_snapshot_sync(
+pub(crate) fn dock_snapshot_sync(
     visibility: HashMap<String, bool>,
     tray_order: Vec<String>,
     app_order: Vec<String>,
@@ -449,6 +449,14 @@ fn dock_launch_sync(path: String, custom_pins: &[DockCustomPin]) -> Result<(), S
     let verified = validate_pinned_launch(&path)
         .or_else(|_| validate_custom_pin_launch(&path, custom_pins))?;
     shell_open(&verified.to_string_lossy())
+}
+
+pub(crate) fn launch_pinned_path(app: &AppHandle, raw: &str) -> Result<(), String> {
+    let custom_pins = app
+        .try_state::<AppState>()
+        .map(|s| guard(&s.prefs).dock_pinned_extra.clone())
+        .unwrap_or_default();
+    dock_launch_sync(raw.to_string(), &custom_pins)
 }
 
 #[tauri::command]

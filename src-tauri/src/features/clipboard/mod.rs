@@ -1,4 +1,5 @@
 pub mod paste;
+pub mod popup;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -351,6 +352,7 @@ fn ingest(app: &AppHandle) -> Result<(), String> {
     save(&root, &store)?;
     drop(store);
     let _ = app.emit("clipboard-updated", ());
+    popup::refresh_if_open(app);
     Ok(())
 }
 
@@ -724,6 +726,122 @@ fn save_clip_to_dir(root: &Path, item: &ClipDisk, dir: &Path) -> Result<std::pat
     std::fs::write(&dst, text.as_bytes())
         .map_err(|e| format!("Не удалось сохранить файл {}: {e}", dst.display()))?;
     Ok(dst)
+}
+
+pub(super) fn list_for_popup(app: &AppHandle) -> (std::path::PathBuf, Vec<ClipDisk>) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return (std::path::PathBuf::new(), Vec::new());
+    };
+    let Some(clips) = app.try_state::<ClipboardState>() else {
+        return (state.root.clone(), Vec::new());
+    };
+    let mut items = guard(&clips.clips).items.clone();
+    items.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then(b.created_at.cmp(&a.created_at))
+    });
+    (state.root.clone(), items)
+}
+
+pub(super) fn toggle_pin_by_id(app: &AppHandle, id: &str) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let clips = app.state::<ClipboardState>();
+    crate::core::catalog::require(&state, "clipboard")?;
+    let mut store = guard(&clips.clips);
+    let item = store
+        .items
+        .iter_mut()
+        .find(|item| item.id == id)
+        .ok_or("Запись буфера не найдена")?;
+    item.pinned = !item.pinned;
+    save(&state.root, &store)?;
+    drop(store);
+    let _ = app.emit("clipboard-updated", ());
+    Ok(())
+}
+
+pub(super) fn remove_by_id(app: &AppHandle, id: &str) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let clips = app.state::<ClipboardState>();
+    crate::core::catalog::require(&state, "clipboard")?;
+    let mut store = guard(&clips.clips);
+    if let Some(index) = store.items.iter().position(|item| item.id == id) {
+        let item = store.items.remove(index);
+        delete_files(&state.root, &item);
+    }
+    save(&state.root, &store)?;
+    drop(store);
+    let _ = app.emit("clipboard-updated", ());
+    Ok(())
+}
+
+pub(super) fn clear_unpinned(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let clips = app.state::<ClipboardState>();
+    crate::core::catalog::require(&state, "clipboard")?;
+    let mut store = guard(&clips.clips);
+    let (keep, drop_items): (Vec<_>, Vec<_>) =
+        store.items.iter().cloned().partition(|item| item.pinned);
+    for item in &drop_items {
+        delete_files(&state.root, item);
+    }
+    store.items = keep;
+    save(&state.root, &store)?;
+    drop(store);
+    let _ = app.emit("clipboard-updated", ());
+    Ok(())
+}
+
+pub(super) fn save_item_by_id(app: &AppHandle, id: &str) {
+    let state = app.state::<AppState>();
+    let clips = app.state::<ClipboardState>();
+    if crate::core::catalog::require(&state, "clipboard").is_err() {
+        return;
+    }
+    let item = {
+        let store = guard(&clips.clips);
+        store.items.iter().find(|item| item.id == id).cloned()
+    };
+    let Some(item) = item else {
+        return;
+    };
+    let remembered = guard(&state.prefs).clipboard_save_dir.trim().to_string();
+    let dir = if !remembered.is_empty() {
+        remembered
+    } else {
+        match crate::features::screenshot::pick_folder_dialog_blocking() {
+            Ok(Some(picked)) if !picked.trim().is_empty() => picked,
+            _ => return,
+        }
+    };
+    match save_clip_to_dir(&state.root, &item, Path::new(&dir)) {
+        Ok(path) => {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.to_string_lossy().into_owned());
+            crate::shell::notify::show(
+                app,
+                crate::shell::notify::NoticeRequest::success("Сохранено", name)
+                    .with_source("Буфер"),
+            );
+        }
+        Err(err) => {
+            crate::shell::notify::show(
+                app,
+                crate::shell::notify::NoticeRequest::error("Не удалось сохранить", err)
+                    .with_source("Буфер"),
+            );
+        }
+    }
+}
+
+pub(super) fn paste_by_id(app: &AppHandle, id: String) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = clipboard_paste(handle, id).await;
+    });
 }
 
 #[tauri::command]

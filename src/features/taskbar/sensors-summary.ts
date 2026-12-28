@@ -56,7 +56,8 @@ export type DockLoadMetric = {
 
 export type DockLoadHistory = Record<DockLoadMetricId, number[]>;
 
-const MAX_HISTORY_POINTS = 28;
+/** 15 минут при шаге hwmon-tick 1с. */
+export const MAX_HISTORY_POINTS = 15 * 60;
 
 export const EMPTY_DOCK_LOAD_HISTORY: DockLoadHistory = {
   cpu: [],

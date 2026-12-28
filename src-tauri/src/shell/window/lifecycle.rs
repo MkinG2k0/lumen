@@ -1,5 +1,4 @@
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use tauri::{
@@ -7,43 +6,27 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, WebviewWindow,
 };
-use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON};
-use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, ShowWindow, SW_HIDE};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 
 use super::geometry::{dismiss_armed, OpenPlace};
 use super::prefs::{apply_geometry, read_geometry, write_prefs};
 use super::webview_power;
 use super::win32::{
-    apply_fixed_size, capture_open, covers_monitor, cursor_in_clip, defer_boot_place, fit_shape,
-    place, place_audio_at_cursor, place_clipboard, restore, show_clip_window,
+    apply_fixed_size, capture_open, covers_monitor, defer_boot_place, fit_shape, place, restore,
 };
 use crate::core::catalog;
 use crate::core::debug;
 use crate::core::models::Features;
 use crate::core::state::{guard, AppState};
-use crate::features::clipboard::paste::{input_anchor, remember_paste_target};
+use crate::features::clipboard::paste::remember_paste_target;
 
 /// После первого show WebView2/DPI на Windows могут сбросить позицию — добиваем отложенно.
 static MAIN_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
-static CLIP_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
-static CLIP_WATCH: AtomicU64 = AtomicU64::new(0);
-static CLIP_OPEN_GEN: AtomicU64 = AtomicU64::new(0);
-static CLIP_SLEEP_GEN: AtomicU64 = AtomicU64::new(0);
-static CLIP_WANT_OPEN: AtomicBool = AtomicBool::new(false);
-static CLIP_LOADED: AtomicBool = AtomicBool::new(false);
-static CLIP_LAST_OPEN_MS: AtomicU64 = AtomicU64::new(0);
-static CLIP_PENDING_ANCHOR: Mutex<Option<RECT>> = Mutex::new(None);
-static AUDIO_PLACE_BOOT: AtomicBool = AtomicBool::new(true);
-static AUDIO_WATCH: AtomicU64 = AtomicU64::new(0);
-static AUDIO_OPEN_GEN: AtomicU64 = AtomicU64::new(0);
-static AUDIO_SLEEP_GEN: AtomicU64 = AtomicU64::new(0);
-static AUDIO_WANT_OPEN: AtomicBool = AtomicBool::new(false);
-static AUDIO_LOADED: AtomicBool = AtomicBool::new(false);
+static MAIN_SLEEP_GEN: AtomicU64 = AtomicU64::new(0);
 
-const POPUP_IDLE_SLEEP: Duration = Duration::from_secs(5);
-
+#[cfg(test)]
 fn should_reveal_popup(want_open: bool, current_gen: u64, expected_gen: u64, visible: bool) -> bool {
     want_open && current_gen == expected_gen && !visible
 }
@@ -51,6 +34,12 @@ fn should_reveal_popup(want_open: bool, current_gen: u64, expected_gen: u64, vis
 pub fn register_main_hwnd(window: &WebviewWindow) {
     let raw = window.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0);
     MAIN_HWND.store(raw, Ordering::Release);
+    webview_power::schedule_idle_sleep(
+        window.app_handle(),
+        "main",
+        &MAIN_SLEEP_GEN,
+        Duration::from_secs(8),
+    );
 }
 
 pub fn is_main_visible_fast() -> bool {
@@ -61,9 +50,10 @@ pub fn is_main_visible_fast() -> bool {
     unsafe { IsWindowVisible(HWND(raw as *mut std::ffi::c_void)).as_bool() }
 }
 
+#[cfg(test)]
 const CLIP_TOGGLE_DEBOUNCE_MS: u64 = 250;
-const POPUP_DISMISS_GRACE: Duration = Duration::from_millis(220);
 
+#[cfg(test)]
 fn should_ignore_clip_close(now_ms: u64, opened_ms: u64) -> bool {
     opened_ms > 0 && now_ms.saturating_sub(opened_ms) < CLIP_TOGGLE_DEBOUNCE_MS
 }
@@ -174,6 +164,7 @@ pub fn hide_main(app: &AppHandle) {
     }
     let _ = window.hide();
     webview_power::set_low_memory(&window, true);
+    webview_power::schedule_idle_sleep(app, "main", &MAIN_SLEEP_GEN, Duration::from_secs(15));
     crate::core::debug::trim_working_set();
 }
 
@@ -184,407 +175,46 @@ fn clipboard_blocked(app: &AppHandle, mode: &str) -> bool {
             .is_some_and(|state| !guard(&state.prefs).features.on("clipboard"))
 }
 
-pub(crate) fn hide_popup_window(app: &AppHandle, label: &str) {
-    if let Some(window) = app.get_webview_window(label) {
-        if let Ok(foreign) = window.hwnd() {
-            unsafe {
-                let _ = ShowWindow(HWND(foreign.0), SW_HIDE);
-            }
-        }
-        let _ = window.hide();
-    }
-}
-
-fn ensure_clipboard_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> {
-    if let Some(existing) = app.get_webview_window("clipboard") {
-        return Some((existing, false));
-    }
-    CLIP_LOADED.store(false, Ordering::SeqCst);
-    CLIP_PLACE_BOOT.store(true, Ordering::SeqCst);
-    let built = tauri::WebviewWindowBuilder::new(
-        app,
-        "clipboard",
-        tauri::WebviewUrl::App("index.html?clipboard=1".into()),
-    )
-    .title("Буфер")
-    .inner_size(360.0, 480.0)
-    .resizable(false)
-    .decorations(false)
-    .transparent(true)
-    .background_color(tauri::window::Color(0, 0, 0, 0))
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .focusable(false)
-    .visible(false)
-    .shadow(false)
-    .disable_drag_drop_handler()
-    .build()
-    .ok()?;
-    fit_shape(&built, true);
-    let handle = app.clone();
-    built.on_window_event(move |event| match event {
-        tauri::WindowEvent::CloseRequested { api, .. } => {
-            api.prevent_close();
-            hide_clipboard(&handle);
-        }
-        tauri::WindowEvent::Resized(_) => {
-            if let Some(win) = handle.get_webview_window("clipboard") {
-                fit_shape(&win, true);
-            }
-        }
-        tauri::WindowEvent::Destroyed => {
-            CLIP_LOADED.store(false, Ordering::SeqCst);
-            CLIP_WANT_OPEN.store(false, Ordering::SeqCst);
-        }
-        _ => {}
-    });
-    Some((built, true))
-}
-
-fn ensure_audio_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> {
-    if let Some(existing) = app.get_webview_window("audio") {
-        return Some((existing, false));
-    }
-    AUDIO_LOADED.store(false, Ordering::SeqCst);
-    AUDIO_PLACE_BOOT.store(true, Ordering::SeqCst);
-    let built = tauri::WebviewWindowBuilder::new(
-        app,
-        "audio",
-        tauri::WebviewUrl::App("index.html?audio=1".into()),
-    )
-    .title("Аудио")
-    .inner_size(380.0, 480.0)
-    .resizable(false)
-    .decorations(false)
-    .transparent(true)
-    .background_color(tauri::window::Color(0, 0, 0, 0))
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .focusable(false)
-    .visible(false)
-    .shadow(false)
-    .disable_drag_drop_handler()
-    .build()
-    .ok()?;
-    fit_shape(&built, true);
-    let handle = app.clone();
-    built.on_window_event(move |event| match event {
-        tauri::WindowEvent::CloseRequested { api, .. } => {
-            api.prevent_close();
-            hide_audio(&handle);
-        }
-        tauri::WindowEvent::Destroyed => {
-            AUDIO_LOADED.store(false, Ordering::SeqCst);
-            AUDIO_WANT_OPEN.store(false, Ordering::SeqCst);
-        }
-        _ => {}
-    });
-    Some((built, true))
-}
-
-fn reset_popup_flags(label: &str) {
-    match label {
-        "clipboard" => {
-            CLIP_LOADED.store(false, Ordering::SeqCst);
-            CLIP_WANT_OPEN.store(false, Ordering::SeqCst);
-            CLIP_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
-            CLIP_SLEEP_GEN.fetch_add(1, Ordering::SeqCst);
-        }
-        "audio" => {
-            AUDIO_LOADED.store(false, Ordering::SeqCst);
-            AUDIO_WANT_OPEN.store(false, Ordering::SeqCst);
-            AUDIO_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
-            AUDIO_SLEEP_GEN.fetch_add(1, Ordering::SeqCst);
-        }
-        _ => {}
-    }
-}
-
 pub fn destroy_popup_now(app: &AppHandle, label: &str) {
-    reset_popup_flags(label);
     if let Some(win) = app.get_webview_window(label) {
         let _ = win.destroy();
     }
 }
 
-pub fn destroy_idle_popups(app: &AppHandle) {
-    for label in ["clipboard", "audio"] {
-        if let Some(win) = app.get_webview_window(label) {
-            if !win.is_visible().unwrap_or(false) {
-                reset_popup_flags(label);
-                let _ = win.destroy();
-            }
-        }
-    }
-}
+pub fn destroy_idle_popups(_app: &AppHandle) {}
 
 pub fn hide_clipboard(app: &AppHandle) {
-    CLIP_WANT_OPEN.store(false, Ordering::SeqCst);
-    CLIP_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
-    CLIP_WATCH.fetch_add(1, Ordering::SeqCst);
-    CLIP_LAST_OPEN_MS.store(0, Ordering::SeqCst);
-    super::clipboard_nav::stop();
-    hide_popup_window(app, "clipboard");
-    if let Some(win) = app.get_webview_window("clipboard") {
-        let _ = win.emit("clipboard-hide", ());
-        webview_power::set_low_memory(&win, true);
-    }
-    webview_power::schedule_idle_sleep(app, "clipboard", &CLIP_SLEEP_GEN, POPUP_IDLE_SLEEP);
+    crate::features::clipboard::popup::hide(app);
 }
 
-fn watch_popup_dismiss(
-    app: AppHandle,
-    label: &'static str,
-    counter: &'static AtomicU64,
-    hide: fn(&AppHandle),
-) {
-    let gen = counter.fetch_add(1, Ordering::SeqCst) + 1;
-    let hwnd_raw = app
-        .get_webview_window(label)
-        .and_then(|window| window.hwnd().ok())
-        .map(|hwnd| hwnd.0 as isize)
-        .unwrap_or(0);
-    if hwnd_raw == 0 {
-        return;
-    }
-    let opened_at = Instant::now();
-    std::thread::spawn(move || {
-        let hwnd = HWND(hwnd_raw as *mut _);
-        let mut was_down = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
-        let mut was_esc = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } < 0;
-        while counter.load(Ordering::SeqCst) == gen {
-            std::thread::sleep(Duration::from_millis(30));
-            if !unsafe { IsWindowVisible(hwnd).as_bool() } {
-                return;
-            }
-            let esc = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } < 0;
-            if opened_at.elapsed() >= POPUP_DISMISS_GRACE
-                && esc
-                && !was_esc
-                && !crate::shell::start_guard::is_suppressing_escape()
-            {
-                let handle = app.clone();
-                let _ = app.run_on_main_thread(move || hide(&handle));
-                return;
-            }
-            was_esc = esc;
-            let Some(window) = app.get_webview_window(label) else {
-                return;
-            };
-            let down = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
-            if opened_at.elapsed() >= POPUP_DISMISS_GRACE
-                && down
-                && !was_down
-                && !cursor_in_clip(&window)
-            {
-                let handle = app.clone();
-                let _ = app.run_on_main_thread(move || hide(&handle));
-                return;
-            }
-            was_down = down;
-        }
-    });
-}
-
-fn is_window_visible_fast(window: &WebviewWindow) -> bool {
-    window
-        .hwnd()
-        .ok()
-        .map(|h| unsafe { IsWindowVisible(HWND(h.0)).as_bool() })
-        .unwrap_or_else(|| window.is_visible().unwrap_or(false))
-}
-
-pub fn on_clipboard_ready(app: &AppHandle) {
-    CLIP_LOADED.store(true, Ordering::SeqCst);
-    reveal_clipboard_on_main(app, CLIP_OPEN_GEN.load(Ordering::SeqCst));
-}
-
-fn reveal_clipboard_on_main(app: &AppHandle, expected_gen: u64) {
-    let Some(window) = app.get_webview_window("clipboard") else {
-        return;
-    };
-    let visible = is_window_visible_fast(&window);
-    if !should_reveal_popup(
-        CLIP_WANT_OPEN.load(Ordering::SeqCst),
-        CLIP_OPEN_GEN.load(Ordering::SeqCst),
-        expected_gen,
-        visible,
-    ) {
-        return;
-    }
-    let anchor = CLIP_PENDING_ANCHOR
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .clone();
-    place_clipboard(&window, anchor.as_ref());
-    show_clip_window(&window);
-    place_clipboard(&window, anchor.as_ref());
-    watch_popup_dismiss(app.clone(), "clipboard", &CLIP_WATCH, hide_clipboard);
-    super::clipboard_nav::start(app.clone());
-    defer_boot_place(window.clone(), &CLIP_PLACE_BOOT, anchor);
-}
-
-/// Alt+V / Win+V: компактное окно буфера. В main буфер — через open(..., "clipboard").
+/// Alt+V / Win+V: нативное GPU-окно буфера обмена. В main буфер — через open(..., "clipboard").
 pub fn open_clipboard(app: &AppHandle) {
     if clipboard_blocked(app, "clipboard") {
         open(app, "home");
         return;
     }
-    remember_paste_target(app);
-    let anchor = input_anchor();
-    if let Some(state) = app.try_state::<AppState>() {
-        // Не трогаем open_mode main — попап живёт отдельно.
-        *guard(&state.blur_after) = Instant::now() + Duration::from_millis(500);
-    }
-    webview_power::cancel_idle_sleep(&CLIP_SLEEP_GEN);
-    let Some((window, created)) = ensure_clipboard_window(app) else {
-        return;
-    };
-    webview_power::wake(&window);
-    let gen = CLIP_OPEN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    CLIP_WANT_OPEN.store(true, Ordering::SeqCst);
-    *CLIP_PENDING_ANCHOR
-        .lock()
-        .unwrap_or_else(|err| err.into_inner()) = anchor;
-    CLIP_LAST_OPEN_MS.store(crate::shell::winkey::monotonic_ms(), Ordering::SeqCst);
-    place_clipboard(&window, anchor.as_ref());
-    let _ = window.emit("clipboard-open", gen);
-
-    let wait_ms = if created || !CLIP_LOADED.load(Ordering::SeqCst) {
-        450
-    } else {
-        120
-    };
-    let handle = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(wait_ms));
-        if CLIP_OPEN_GEN.load(Ordering::SeqCst) != gen || !CLIP_WANT_OPEN.load(Ordering::SeqCst) {
-            return;
-        }
-        let target = handle.clone();
-        let _ = handle.run_on_main_thread(move || {
-            reveal_clipboard_on_main(&target, gen);
-        });
-    });
+    crate::features::clipboard::popup::open(app);
 }
 
 pub fn toggle_clipboard(app: &AppHandle) {
-    let want_open = CLIP_WANT_OPEN.load(Ordering::SeqCst);
-    let visible = app
-        .get_webview_window("clipboard")
-        .is_some_and(|window| is_window_visible_fast(&window));
-    if visible || want_open {
-        let now = crate::shell::winkey::monotonic_ms();
-        let opened = CLIP_LAST_OPEN_MS.load(Ordering::SeqCst);
-        if should_ignore_clip_close(now, opened) {
-            return;
-        }
-        hide_clipboard(app);
+    if clipboard_blocked(app, "clipboard") {
+        open(app, "home");
         return;
     }
-    open_clipboard(app);
+    crate::features::clipboard::popup::toggle(app);
 }
 
 pub fn hide_audio(app: &AppHandle) {
-    AUDIO_WANT_OPEN.store(false, Ordering::SeqCst);
-    AUDIO_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
-    AUDIO_WATCH.fetch_add(1, Ordering::SeqCst);
-    hide_popup_window(app, "audio");
-    if let Some(win) = app.get_webview_window("audio") {
-        let _ = win.emit("audio-hide", ());
-        webview_power::set_low_memory(&win, true);
-    }
-    webview_power::schedule_idle_sleep(app, "audio", &AUDIO_SLEEP_GEN, POPUP_IDLE_SLEEP);
+    crate::features::audio::popup::hide(app);
 }
 
-pub fn on_audio_ready(app: &AppHandle) {
-    AUDIO_LOADED.store(true, Ordering::SeqCst);
-    reveal_audio_on_main(app, AUDIO_OPEN_GEN.load(Ordering::SeqCst));
-}
-
-fn reveal_audio_on_main(app: &AppHandle, expected_gen: u64) {
-    let Some(window) = app.get_webview_window("audio") else {
-        return;
-    };
-    let visible = is_window_visible_fast(&window);
-    if !should_reveal_popup(
-        AUDIO_WANT_OPEN.load(Ordering::SeqCst),
-        AUDIO_OPEN_GEN.load(Ordering::SeqCst),
-        expected_gen,
-        visible,
-    ) {
-        return;
-    }
-    place_audio_at_cursor(&window);
-    show_clip_window(&window);
-    place_audio_at_cursor(&window);
-    watch_popup_dismiss(app.clone(), "audio", &AUDIO_WATCH, hide_audio);
-    nudge_audio(window.clone());
-}
-
-/// Alt+A: компактное окно выхода и микшера, центр на курсоре.
+/// Alt+A / Ctrl+A: нативное GPU-окно выбора аудиовыхода и микшера, шапка на курсоре.
 pub fn open_audio(app: &AppHandle) {
-    if app
-        .try_state::<AppState>()
-        .is_some_and(|state| !guard(&state.prefs).features.on("audio"))
-    {
-        return;
-    }
-    webview_power::cancel_idle_sleep(&AUDIO_SLEEP_GEN);
-    let Some((window, created)) = ensure_audio_window(app) else {
-        return;
-    };
-    webview_power::wake(&window);
-    let gen = AUDIO_OPEN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    AUDIO_WANT_OPEN.store(true, Ordering::SeqCst);
-    place_audio_at_cursor(&window);
-    let _ = window.emit("audio-open", gen);
-
-    let wait_ms = if created || !AUDIO_LOADED.load(Ordering::SeqCst) {
-        450
-    } else {
-        120
-    };
-    let handle = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(wait_ms));
-        if AUDIO_OPEN_GEN.load(Ordering::SeqCst) != gen || !AUDIO_WANT_OPEN.load(Ordering::SeqCst) {
-            return;
-        }
-        let target = handle.clone();
-        let _ = handle.run_on_main_thread(move || {
-            reveal_audio_on_main(&target, gen);
-        });
-    });
+    crate::features::audio::popup::open(app);
 }
 
 pub fn toggle_audio(app: &AppHandle) {
-    let want_open = AUDIO_WANT_OPEN.load(Ordering::SeqCst);
-    let visible = app
-        .get_webview_window("audio")
-        .is_some_and(|window| is_window_visible_fast(&window));
-    if visible || want_open {
-        hide_audio(app);
-        return;
-    }
-    open_audio(app);
-}
-
-fn nudge_audio(window: WebviewWindow) {
-    let boot = AUDIO_PLACE_BOOT.swap(false, Ordering::SeqCst);
-    let app = window.app_handle().clone();
-    std::thread::spawn(move || {
-        let delays: &[u64] = if boot { &[16, 64, 160] } else { &[32] };
-        for delay in delays {
-            std::thread::sleep(Duration::from_millis(*delay));
-            let win = window.clone();
-            let _ = app.run_on_main_thread(move || {
-                if win.is_visible().unwrap_or(false) {
-                    place_audio_at_cursor(&win);
-                }
-            });
-        }
-    });
+    crate::features::audio::popup::toggle(app);
 }
 
 pub fn hide_studio(app: &AppHandle) {
@@ -650,7 +280,8 @@ pub fn open(app: &AppHandle, mode: &str) {
     let _ = window.set_ignore_cursor_events(false);
     debug::note("info", format!("open {mode} → fit"));
     fit_shape(&window, true);
-    webview_power::set_low_memory(&window, false);
+    webview_power::cancel_idle_sleep(&MAIN_SLEEP_GEN);
+    webview_power::wake(&window);
     let _ = window.show();
     let _ = window.set_focus();
     debug::note("info", format!("open {mode} shown"));

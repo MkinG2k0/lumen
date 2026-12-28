@@ -74,7 +74,7 @@ export function DetailSparkline({ points, accent }: { points: number[]; accent: 
   return (
     <div className="aw-subcard relative overflow-hidden rounded-xl border border-line/70 bg-raised px-2 pt-2 pb-1.5">
       <div className="mb-1 flex items-center justify-between text-[9.5px] font-mono uppercase tracking-[0.06em] text-faint">
-        <span>история</span>
+        <span>история · 15 мин</span>
         <span className="inline-flex items-center gap-1 text-muted">
           <i
             className="size-1.5 rounded-full"

@@ -1,132 +1,50 @@
+//! Централизованный стек уведомлений Lumen на базе нативного GPU-окна (`Lumen.NativeNotice`).
+
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::core::models::{NotificationPrefs, WindowPrefs};
 use crate::core::state::{guard, AppState};
-use crate::shell::window::{
-    hide_popup_window, place_overlay, show_overlay_window, webview_power, write_prefs,
-};
+use crate::shell::window::write_prefs;
 
-pub const NOTICE_WINDOW_LABEL: &str = "notice";
-pub const NOTICE_EVENT: &str = "notice-show";
-pub const NOTICE_STACK_EVENT: &str = "notice-stack";
+mod native;
 
-pub const NOTICE_W: f64 = 344.0;
-pub const NOTICE_H: f64 = 84.0;
-pub const NOTICE_COMPACT_W: f64 = 308.0;
-pub const NOTICE_COMPACT_H: f64 = 68.0;
+use native::NoticeItem;
 
 pub const MAX_STACK_ITEMS: usize = 5;
 pub const COLLAPSED_VISIBLE: usize = 3;
+
+#[cfg(test)]
+const NOTICE_W: f64 = 344.0;
+#[cfg(test)]
+const NOTICE_H: f64 = 84.0;
+#[cfg(test)]
+const NOTICE_COMPACT_W: f64 = 308.0;
+#[cfg(test)]
+const NOTICE_COMPACT_H: f64 = 68.0;
+#[cfg(test)]
 const STACK_PADDING: f64 = 16.0;
+#[cfg(test)]
 const CARD_H: f64 = 68.0;
+#[cfg(test)]
 const CARD_COMPACT_H: f64 = 52.0;
+#[cfg(test)]
 const COLLAPSED_PEEK: f64 = 11.0;
+#[cfg(test)]
 const COLLAPSED_COMPACT_PEEK: f64 = 9.0;
+#[cfg(test)]
 const EXPANDED_GAP: f64 = 8.0;
+#[cfg(test)]
 const EXPANDED_COMPACT_GAP: f64 = 6.0;
-const COLLAPSE_SHRINK_DELAY_MS: u64 = 240;
 
 static NOTICE_SEQ: AtomicU64 = AtomicU64::new(0);
 static NOTICE_HOVERED: AtomicBool = AtomicBool::new(false);
 static TICKER_RUNNING: AtomicBool = AtomicBool::new(false);
-static COLLAPSE_GEN: AtomicU64 = AtomicU64::new(0);
-static NOTICE_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
-static NOTICE_OPEN_GEN: AtomicU64 = AtomicU64::new(0);
-static NOTICE_WANT_SHOW: AtomicBool = AtomicBool::new(false);
-static NOTICE_LOADED: AtomicBool = AtomicBool::new(false);
-
-const NOTICE_IDLE_SLEEP: Duration = Duration::from_secs(5);
-
-fn ensure_notice_window(app: &AppHandle) -> Option<(tauri::WebviewWindow, bool)> {
-    if let Some(existing) = app.get_webview_window(NOTICE_WINDOW_LABEL) {
-        return Some((existing, false));
-    }
-    NOTICE_LOADED.store(false, Ordering::SeqCst);
-    let built = tauri::WebviewWindowBuilder::new(
-        app,
-        NOTICE_WINDOW_LABEL,
-        tauri::WebviewUrl::App("index.html?notice=1".into()),
-    )
-    .title("Уведомление")
-    .inner_size(NOTICE_W, NOTICE_H)
-    .resizable(false)
-    .decorations(false)
-    .transparent(true)
-    .background_color(tauri::window::Color(0, 0, 0, 0))
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .focusable(false)
-    .visible(false)
-    .shadow(false)
-    .disable_drag_drop_handler()
-    .build()
-    .ok()?;
-    let _ = built.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-    let handle = app.clone();
-    built.on_window_event(move |event| match event {
-        tauri::WindowEvent::CloseRequested { api, .. } => {
-            api.prevent_close();
-            hide_immediate(&handle);
-        }
-        tauri::WindowEvent::Destroyed => {
-            NOTICE_LOADED.store(false, Ordering::SeqCst);
-            NOTICE_WANT_SHOW.store(false, Ordering::SeqCst);
-        }
-        _ => {}
-    });
-    Some((built, true))
-}
-
-fn schedule_idle_sleep(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window(NOTICE_WINDOW_LABEL) {
-        webview_power::set_low_memory(&win, true);
-    }
-    webview_power::schedule_idle_sleep(app, NOTICE_WINDOW_LABEL, &NOTICE_IDLE_GEN, NOTICE_IDLE_SLEEP);
-}
-
-pub fn on_notice_ready(app: &AppHandle) {
-    NOTICE_LOADED.store(true, Ordering::SeqCst);
-    reveal_notice_on_main(app, NOTICE_OPEN_GEN.load(Ordering::SeqCst));
-}
-
-fn reveal_notice_on_main(app: &AppHandle, expected_gen: u64) {
-    if !NOTICE_WANT_SHOW.load(Ordering::SeqCst) || NOTICE_OPEN_GEN.load(Ordering::SeqCst) != expected_gen {
-        return;
-    }
-    let prefs = read_prefs(app);
-    let items = snapshot_payloads(&prefs);
-    if items.is_empty() {
-        NOTICE_WANT_SHOW.store(false, Ordering::SeqCst);
-        return;
-    }
-    NOTICE_WANT_SHOW.store(false, Ordering::SeqCst);
-    let expanded = NOTICE_HOVERED.load(Ordering::SeqCst) && items.len() > 1;
-    layout_window(app, &prefs, items.len(), expanded, true);
-}
-
-pub fn destroy_if_idle(app: &AppHandle) {
-    let empty = stack_store()
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .is_empty();
-    if !empty {
-        return;
-    }
-    if let Some(win) = app.get_webview_window(NOTICE_WINDOW_LABEL) {
-        if !win.is_visible().unwrap_or(false) {
-            NOTICE_LOADED.store(false, Ordering::SeqCst);
-            NOTICE_WANT_SHOW.store(false, Ordering::SeqCst);
-            NOTICE_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
-            NOTICE_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
-            let _ = win.destroy();
-        }
-    }
-}
+static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -200,35 +118,9 @@ impl NoticeRequest {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct NoticePayload {
-    id: u64,
-    title: String,
-    body: String,
-    tone: NoticeTone,
-    source: Option<String>,
-    priority: bool,
-    duration_ms: u32,
-    position: String,
-    show_progress: bool,
-    compact: bool,
-    sound: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NoticeStackPayload {
-    items: Vec<NoticePayload>,
-    expanded: bool,
-    position: String,
-    compact: bool,
-    sound_id: Option<u64>,
-}
-
 #[derive(Debug, Clone)]
 struct ActiveNotice {
-    payload: NoticePayload,
+    item: NoticeItem,
     remaining_ms: u32,
 }
 
@@ -237,6 +129,7 @@ fn stack_store() -> &'static Mutex<Vec<ActiveNotice>> {
     STORE.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+#[cfg(test)]
 pub fn notice_dimensions(compact: bool) -> (f64, f64) {
     if compact {
         (NOTICE_COMPACT_W, NOTICE_COMPACT_H)
@@ -245,6 +138,7 @@ pub fn notice_dimensions(compact: bool) -> (f64, f64) {
     }
 }
 
+#[cfg(test)]
 pub fn stack_dimensions(count: usize, expanded: bool, compact: bool) -> (f64, f64) {
     let (width, single_h) = notice_dimensions(compact);
     if count <= 1 {
@@ -290,67 +184,54 @@ fn effective_duration_ms(request_ms: Option<u32>, priority: bool, prefs: &Notifi
     request_ms.unwrap_or(default_ms).clamp(1000, max_ms)
 }
 
-fn read_prefs(app: &AppHandle) -> NotificationPrefs {
+fn read_prefs_and_theme(app: &AppHandle) -> (NotificationPrefs, String) {
     app.try_state::<AppState>()
-        .map(|state| guard(&state.prefs).notifications.clone().clamped())
-        .unwrap_or_default()
+        .map(|state| {
+            let prefs = guard(&state.prefs);
+            (prefs.notifications.clone().clamped(), prefs.theme.clone())
+        })
+        .unwrap_or_else(|| (NotificationPrefs::default(), "graphite".into()))
 }
 
-fn snapshot_payloads(prefs: &NotificationPrefs) -> Vec<NoticePayload> {
-    let guard = stack_store()
+fn snapshot_items() -> Vec<NoticeItem> {
+    stack_store()
         .lock()
-        .unwrap_or_else(|err| err.into_inner());
-    guard
+        .unwrap_or_else(|err| err.into_inner())
         .iter()
-        .map(|entry| {
-            let mut item = entry.payload.clone();
-            item.position = prefs.position.clone();
-            item.show_progress = prefs.show_progress;
-            item.compact = prefs.compact;
-            item.sound = prefs.sound || item.priority;
-            item
-        })
+        .map(|entry| entry.item.clone())
         .collect()
 }
 
-fn emit_stack(app: &AppHandle, prefs: &NotificationPrefs, items: Vec<NoticePayload>, expanded: bool, sound_id: Option<u64>) {
-    if let Some(front) = items.first() {
-        let _ = app.emit_to(NOTICE_WINDOW_LABEL, NOTICE_EVENT, front);
+fn push_native_state(app: &AppHandle, play_sound: bool) {
+    let (prefs, theme) = read_prefs_and_theme(app);
+    let items = snapshot_items();
+    if items.is_empty() {
+        NOTICE_HOVERED.store(false, Ordering::SeqCst);
+        native::close();
+        return;
     }
-    let stack = NoticeStackPayload {
-        items,
-        expanded,
-        position: prefs.position.clone(),
-        compact: prefs.compact,
-        sound_id,
-    };
-    let _ = app.emit_to(NOTICE_WINDOW_LABEL, NOTICE_STACK_EVENT, &stack);
+    native::sync(items, prefs, theme, play_sound);
 }
 
-fn layout_window(app: &AppHandle, prefs: &NotificationPrefs, count: usize, expanded: bool, reveal: bool) {
-    let Some(window) = app.get_webview_window(NOTICE_WINDOW_LABEL) else {
-        return;
-    };
-    let (width, height) = stack_dimensions(count, expanded, prefs.compact);
-    let _ = window.set_size(LogicalSize::new(width, height));
-    place_overlay(
-        &window,
-        width,
-        height,
-        &prefs.position,
-        &prefs.monitor,
-        prefs.margin,
-    );
-    if reveal {
-        show_overlay_window(&window);
-        place_overlay(
-            &window,
-            width,
-            height,
-            &prefs.position,
-            &prefs.monitor,
-            prefs.margin,
-        );
+pub(super) fn on_native_hover(hovered: bool) {
+    NOTICE_HOVERED.store(hovered, Ordering::SeqCst);
+}
+
+pub(super) fn on_native_dismiss(id: Option<u64>) {
+    {
+        let mut stack = stack_store()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if let Some(target_id) = id {
+            stack.retain(|entry| entry.item.id != target_id);
+        } else {
+            stack.clear();
+        }
+    }
+    if let Some(app) = APP_HANDLE.get() {
+        push_native_state(app, false);
+    } else {
+        native::close();
     }
 }
 
@@ -381,24 +262,20 @@ fn ensure_ticker(app: &AppHandle) {
                     break;
                 }
                 let before = stack.len();
-                for item in stack.iter_mut() {
-                    item.remaining_ms = item.remaining_ms.saturating_sub(50);
+                for entry in stack.iter_mut() {
+                    entry.remaining_ms = entry.remaining_ms.saturating_sub(50);
                 }
-                stack.retain(|item| item.remaining_ms > 0);
+                stack.retain(|entry| entry.remaining_ms > 0);
                 (stack.len() != before, stack.len())
             };
             if changed {
-                let target = handle.clone();
-                let _ = handle.run_on_main_thread(move || {
-                    sync_after_mutation(&target);
-                });
+                push_native_state(&handle, false);
             }
             if remaining_count == 0 {
                 break;
             }
         }
         TICKER_RUNNING.store(false, Ordering::SeqCst);
-        // Повторная проверка на случай гонки с новым уведомлением прямо перед сбросом флага.
         let non_empty = !stack_store()
             .lock()
             .unwrap_or_else(|err| err.into_inner())
@@ -409,30 +286,68 @@ fn ensure_ticker(app: &AppHandle) {
     });
 }
 
-fn sync_after_mutation(app: &AppHandle) {
-    let prefs = read_prefs(app);
-    let items = snapshot_payloads(&prefs);
-    if items.is_empty() {
-        NOTICE_HOVERED.store(false, Ordering::SeqCst);
-        NOTICE_WANT_SHOW.store(false, Ordering::SeqCst);
-        NOTICE_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
-        COLLAPSE_GEN.fetch_add(1, Ordering::SeqCst);
-        emit_stack(app, &prefs, Vec::new(), false, None);
-        hide_popup_window(app, NOTICE_WINDOW_LABEL);
-        schedule_idle_sleep(app);
-        return;
-    }
-    let expanded = NOTICE_HOVERED.load(Ordering::SeqCst) && items.len() > 1;
-    layout_window(app, &prefs, items.len(), expanded, false);
-    emit_stack(app, &prefs, items, expanded, None);
-}
-
 /// Показывает централизованное уведомление в стеке (потокобезопасно).
 pub fn show(app: &AppHandle, request: NoticeRequest) {
-    let handle = app.clone();
-    crate::shell::post_to_main(app, move || {
-        present(&handle, request);
-    });
+    let _ = APP_HANDLE.set(app.clone());
+    let (prefs, theme) = read_prefs_and_theme(app);
+    if !prefs.enabled {
+        return;
+    }
+    let title = truncate_text(&request.title, 120);
+    let body = truncate_text(&request.body, 280);
+    if title.is_empty() && body.is_empty() {
+        return;
+    }
+
+    let id = NOTICE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let priority = request.priority;
+    let duration_ms = effective_duration_ms(request.duration_ms, priority, &prefs);
+    let source = request
+        .source
+        .map(|s| truncate_text(&s, 32))
+        .filter(|s| !s.is_empty());
+
+    let item = NoticeItem {
+        id,
+        title: if title.is_empty() { body.clone() } else { title },
+        body: if request.title.trim().is_empty() {
+            String::new()
+        } else {
+            body
+        },
+        tone: request.tone,
+        source,
+        priority,
+    };
+
+    let items = {
+        let mut stack = stack_store()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let insert_idx = if priority {
+            0
+        } else {
+            stack
+                .iter()
+                .position(|entry| !entry.item.priority)
+                .unwrap_or(stack.len())
+        };
+        stack.insert(
+            insert_idx,
+            ActiveNotice {
+                item,
+                remaining_ms: duration_ms,
+            },
+        );
+        if stack.len() > MAX_STACK_ITEMS {
+            stack.truncate(MAX_STACK_ITEMS);
+        }
+        stack.iter().map(|entry| entry.item.clone()).collect()
+    };
+
+    let play_sound = prefs.sound || priority;
+    native::sync(items, prefs, theme, play_sound);
+    ensure_ticker(app);
 }
 
 #[allow(dead_code)]
@@ -461,23 +376,11 @@ pub fn dismiss(app: &AppHandle) {
 }
 
 pub fn dismiss_item(app: &AppHandle, id: Option<u64>) {
-    {
-        let mut stack = stack_store()
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        if let Some(target_id) = id {
-            stack.retain(|entry| entry.payload.id != target_id);
-        } else {
-            stack.clear();
-        }
-    }
-    let handle = app.clone();
-    crate::shell::post_to_main(app, move || {
-        sync_after_mutation(&handle);
-    });
+    let _ = APP_HANDLE.set(app.clone());
+    on_native_dismiss(id);
 }
 
-pub fn hide_immediate(app: &AppHandle) {
+pub fn hide_immediate(_app: &AppHandle) {
     {
         let mut stack = stack_store()
             .lock()
@@ -485,124 +388,7 @@ pub fn hide_immediate(app: &AppHandle) {
         stack.clear();
     }
     NOTICE_HOVERED.store(false, Ordering::SeqCst);
-    NOTICE_WANT_SHOW.store(false, Ordering::SeqCst);
-    NOTICE_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
-    COLLAPSE_GEN.fetch_add(1, Ordering::SeqCst);
-    let prefs = read_prefs(app);
-    emit_stack(app, &prefs, Vec::new(), false, None);
-    hide_popup_window(app, NOTICE_WINDOW_LABEL);
-    schedule_idle_sleep(app);
-}
-
-#[tauri::command]
-pub fn notify_snapshot(app: AppHandle) -> NoticeStackPayload {
-    let prefs = read_prefs(&app);
-    let items = snapshot_payloads(&prefs);
-    let expanded = NOTICE_HOVERED.load(Ordering::SeqCst) && items.len() > 1;
-    NoticeStackPayload {
-        items,
-        expanded,
-        position: prefs.position,
-        compact: prefs.compact,
-        sound_id: None,
-    }
-}
-
-fn present(app: &AppHandle, request: NoticeRequest) {
-    let prefs = read_prefs(app);
-    if !prefs.enabled {
-        return;
-    }
-    let title = truncate_text(&request.title, 120);
-    let body = truncate_text(&request.body, 280);
-    if title.is_empty() && body.is_empty() {
-        return;
-    }
-    webview_power::cancel_idle_sleep(&NOTICE_IDLE_GEN);
-    let Some((win, created)) = ensure_notice_window(app) else {
-        return;
-    };
-    webview_power::wake(&win);
-    let warm = !created && NOTICE_LOADED.load(Ordering::SeqCst);
-
-    let id = NOTICE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
-    let priority = request.priority;
-    let duration_ms = effective_duration_ms(request.duration_ms, priority, &prefs);
-    let source = request
-        .source
-        .map(|s| truncate_text(&s, 32))
-        .filter(|s| !s.is_empty());
-
-    let payload = NoticePayload {
-        id,
-        title: if title.is_empty() { body.clone() } else { title },
-        body: if request.title.trim().is_empty() {
-            String::new()
-        } else {
-            body
-        },
-        tone: request.tone,
-        source,
-        priority,
-        duration_ms,
-        position: prefs.position.clone(),
-        show_progress: prefs.show_progress,
-        compact: prefs.compact,
-        sound: prefs.sound || priority,
-    };
-
-    {
-        let mut stack = stack_store()
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        let insert_idx = if priority {
-            0
-        } else {
-            stack
-                .iter()
-                .position(|item| !item.payload.priority)
-                .unwrap_or(stack.len())
-        };
-        stack.insert(
-            insert_idx,
-            ActiveNotice {
-                payload,
-                remaining_ms: duration_ms,
-            },
-        );
-        if stack.len() > MAX_STACK_ITEMS {
-            stack.truncate(MAX_STACK_ITEMS);
-        }
-    }
-
-    COLLAPSE_GEN.fetch_add(1, Ordering::SeqCst);
-    let items = snapshot_payloads(&prefs);
-    let expanded = NOTICE_HOVERED.load(Ordering::SeqCst) && items.len() > 1;
-    let sound_id = (prefs.sound || priority).then_some(id);
-
-    if warm {
-        NOTICE_WANT_SHOW.store(false, Ordering::SeqCst);
-        NOTICE_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
-        layout_window(app, &prefs, items.len(), expanded, true);
-        emit_stack(app, &prefs, items, expanded, sound_id);
-    } else {
-        let gen = NOTICE_OPEN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-        NOTICE_WANT_SHOW.store(true, Ordering::SeqCst);
-        layout_window(app, &prefs, items.len(), expanded, false);
-        emit_stack(app, &prefs, items, expanded, sound_id);
-        let handle = app.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(400));
-            if NOTICE_OPEN_GEN.load(Ordering::SeqCst) != gen || !NOTICE_WANT_SHOW.load(Ordering::SeqCst) {
-                return;
-            }
-            let target = handle.clone();
-            let _ = handle.run_on_main_thread(move || {
-                reveal_notice_on_main(&target, gen);
-            });
-        });
-    }
-    ensure_ticker(app);
+    native::close();
 }
 
 #[tauri::command]
@@ -618,60 +404,6 @@ pub async fn notify_dismiss(app: AppHandle, id: Option<u64>) -> Result<(), Strin
 }
 
 #[tauri::command]
-pub async fn notify_hover(app: AppHandle, hovered: bool) {
-    NOTICE_HOVERED.store(hovered, Ordering::SeqCst);
-    let gen = COLLAPSE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-
-    if hovered {
-        let handle = app.clone();
-        crate::shell::post_to_main(&app, move || {
-            let prefs = read_prefs(&handle);
-            let items = snapshot_payloads(&prefs);
-            if items.is_empty() {
-                return;
-            }
-            let expanded = items.len() > 1;
-            if expanded {
-                layout_window(&handle, &prefs, items.len(), true, false);
-            }
-            emit_stack(&handle, &prefs, items, expanded, None);
-        });
-        return;
-    }
-
-    // При уходе курсора сначала плавно сворачиваем карточки на фронтенде,
-    // а затем через 240 мс сжимаем само окно, чтобы анимация не обрезалась.
-    let handle_collapse = app.clone();
-    crate::shell::post_to_main(&app, move || {
-        let prefs = read_prefs(&handle_collapse);
-        let items = snapshot_payloads(&prefs);
-        if !items.is_empty() {
-            emit_stack(&handle_collapse, &prefs, items, false, None);
-        }
-    });
-
-    let handle_shrink = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(COLLAPSE_SHRINK_DELAY_MS));
-        if COLLAPSE_GEN.load(Ordering::SeqCst) != gen || NOTICE_HOVERED.load(Ordering::SeqCst) {
-            return;
-        }
-        let target = handle_shrink.clone();
-        let _ = handle_shrink.run_on_main_thread(move || {
-            if COLLAPSE_GEN.load(Ordering::SeqCst) != gen || NOTICE_HOVERED.load(Ordering::SeqCst) {
-                return;
-            }
-            let prefs = read_prefs(&target);
-            let items = snapshot_payloads(&prefs);
-            if items.is_empty() {
-                return;
-            }
-            layout_window(&target, &prefs, items.len(), false, false);
-        });
-    });
-}
-
-#[tauri::command]
 pub async fn set_notifications_prefs(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -683,23 +415,11 @@ pub async fn set_notifications_prefs(
         prefs.notifications = normalized.clone();
         (state.root.clone(), prefs.clone())
     };
-    let handle = app.clone();
-    let notif = normalized.clone();
-    crate::shell::run_on_main(&app, move || {
-        if let Some(window) = handle.get_webview_window(NOTICE_WINDOW_LABEL) {
-            if !notif.enabled {
-                hide_immediate(&handle);
-            } else if window.is_visible().unwrap_or(false) {
-                let items = snapshot_payloads(&notif);
-                if !items.is_empty() {
-                    let expanded = NOTICE_HOVERED.load(Ordering::SeqCst) && items.len() > 1;
-                    layout_window(&handle, &notif, items.len(), expanded, false);
-                    emit_stack(&handle, &notif, items, expanded, None);
-                }
-            }
-        }
-    })
-    .await?;
+    if !normalized.enabled {
+        hide_immediate(&app);
+    } else {
+        push_native_state(&app, false);
+    }
     let snap_for_disk = snapshot.clone();
     crate::shell::off_ui(move || write_prefs(&root, &snap_for_disk)).await??;
     crate::shell::system_notify::sync(&app, normalized.enabled && normalized.replace_system);

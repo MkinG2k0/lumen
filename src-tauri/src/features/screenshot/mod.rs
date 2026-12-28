@@ -1,5 +1,5 @@
-pub mod backdrop;
 pub mod detect;
+mod overlay;
 
 use std::collections::HashMap;
 use std::fs;
@@ -14,21 +14,15 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-use image::{ExtendedColorType, ImageEncoder, ImageFormat, RgbaImage};
+use image::{ExtendedColorType, ImageEncoder, ImageFormat};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State};
-use windows::Win32::Foundation::{HWND, POINT};
+use tauri::{AppHandle, Emitter, Manager};
+use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::Shell::{FOLDERID_Pictures, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
-use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BringWindowToTop, GetCursorPos, GetForegroundWindow,
-    GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow, SetWindowPos, ShowWindow,
-    ASFW_ANY, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
-};
+use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use self::detect::{collect_fast_targets, collect_uia_targets, DetectTarget, FastDetectResult};
 use crate::core::catalog;
@@ -39,7 +33,7 @@ use crate::features::translate::capture::{jpeg_preview, recognize_png};
 use crate::shell::{off_ui, run_on_main, window};
 
 const MAX_VIRTUAL_SIDE: i32 = 8192;
-const MAX_THUMB_CACHE: usize = 160;
+const MAX_THUMB_CACHE: usize = 36;
 const DEFAULT_HISTORY_LIMIT: usize = 60;
 
 static OVERLAY_BUSY: AtomicBool = AtomicBool::new(false);
@@ -47,6 +41,7 @@ static OVERLAY_STARTED_MS: AtomicU64 = AtomicU64::new(0);
 static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone)]
+#[allow(dead_code)]
 pub struct ActiveSession {
     pub seq: u64,
     pub started_at: Instant,
@@ -75,29 +70,13 @@ pub struct ScreenshotState {
     pub thumbs: Mutex<HashMap<String, String>>,
 }
 
-static SHOT_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
-static SHOT_WARMUP_ACTIVE: AtomicBool = AtomicBool::new(false);
-static SHOT_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
-static SHOT_BUILD_LOCK: Mutex<()> = Mutex::new(());
-
-const SHOT_IDLE_SLEEP: Duration = Duration::from_secs(5);
-
-fn record_shot_hwnd(win: &tauri::WebviewWindow) {
-    let raw = win.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0);
-    SHOT_HWND.store(raw, Ordering::Release);
-}
-
 fn is_shot_visible_fast() -> bool {
-    let raw = SHOT_HWND.load(Ordering::Acquire);
-    if raw == 0 {
-        return false;
-    }
-    unsafe { IsWindowVisible(HWND(raw as *mut std::ffi::c_void)).as_bool() }
+    overlay::is_visible_fast()
 }
 
 pub(crate) fn cache_stats(ss: &ScreenshotState) -> (usize, usize) {
     let mut entries = 0usize;
-    let mut bytes = backdrop::frame_bytes();
+    let mut bytes = 0usize;
     if let Some(sess) = guard(&ss.session).as_ref() {
         entries += 1;
         bytes += sess.bgra.len();
@@ -112,97 +91,6 @@ pub(crate) fn clear_thumb_cache(ss: &ScreenshotState) {
     let mut cache = guard(&ss.thumbs);
     cache.clear();
     cache.shrink_to_fit();
-}
-
-fn ensure_overlay_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
-    let _build_guard = guard(&SHOT_BUILD_LOCK);
-    if let Some(existing) = app.get_webview_window("screenshot") {
-        record_shot_hwnd(&existing);
-        return Some(existing);
-    }
-    let built = tauri::WebviewWindowBuilder::new(
-        app,
-        "screenshot",
-        tauri::WebviewUrl::App("index.html?screenshot=1".into()),
-    )
-    .title("Скриншот")
-    .inner_size(800.0, 600.0)
-    .resizable(false)
-    .decorations(false)
-    .transparent(true)
-    .background_color(tauri::window::Color(0, 0, 0, 0))
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .visible(false)
-    .shadow(false)
-    .disable_drag_drop_handler()
-    .build()
-    .ok()?;
-    record_shot_hwnd(&built);
-    let handle = app.clone();
-    built.on_window_event(move |event| match event {
-        tauri::WindowEvent::CloseRequested { api, .. } => {
-            api.prevent_close();
-            cancel_overlay(&handle);
-        }
-        tauri::WindowEvent::Destroyed => {
-            SHOT_HWND.store(0, Ordering::Release);
-        }
-        _ => {}
-    });
-    Some(built)
-}
-
-pub fn warmup(app: AppHandle) {
-    if SHOT_WARMUP_ACTIVE.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    thread::spawn(move || {
-        thread::sleep(Duration::from_secs(3));
-        if catalog::enabled(&app, "capture")
-            && !OVERLAY_BUSY.load(Ordering::SeqCst)
-            && app.get_webview_window("screenshot").is_none()
-        {
-            let _ = ensure_overlay_window(&app);
-            window::webview_power::schedule_idle_sleep(
-                &app,
-                "screenshot",
-                &SHOT_IDLE_GEN,
-                Duration::from_secs(4),
-            );
-        }
-        SHOT_WARMUP_ACTIVE.store(false, Ordering::SeqCst);
-    });
-}
-
-pub fn destroy_if_idle(app: &AppHandle) {
-    if OVERLAY_BUSY.load(Ordering::SeqCst) {
-        return;
-    }
-    SHOT_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
-    if let Some(win) = app.get_webview_window("screenshot") {
-        if !win.is_visible().unwrap_or(false) {
-            let _ = win.destroy();
-            SHOT_HWND.store(0, Ordering::Release);
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScreenshotSessionMeta {
-    pub seq: u64,
-    pub width: u32,
-    pub height: u32,
-    pub scale: f64,
-    pub targets: Vec<DetectTarget>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScreenshotTargetsUpdate {
-    pub seq: u64,
-    pub targets: Vec<DetectTarget>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -638,92 +526,14 @@ fn collect_lumen_hwnds(app: &AppHandle) -> Vec<isize> {
         .values()
         .filter_map(|w| w.hwnd().ok().map(|h| h.0 as isize))
         .collect();
-    if let Some(bg) = backdrop::hwnd_raw() {
-        hwnds.push(bg);
+    if let Some(ov) = overlay::hwnd_raw() {
+        hwnds.push(ov);
     }
     hwnds
 }
 
-fn prepare_overlay_window(win: &tauri::WebviewWindow, geom: (i32, i32, u32, u32)) {
-    let same_pos = win
-        .outer_position()
-        .ok()
-        .is_some_and(|p| p.x == geom.0 && p.y == geom.1);
-    let same_size = win
-        .outer_size()
-        .ok()
-        .is_some_and(|s| s.width == geom.2 && s.height == geom.3);
-    if !same_pos {
-        let _ = win.set_position(PhysicalPosition::new(geom.0, geom.1));
-    }
-    if !same_size {
-        let _ = win.set_size(PhysicalSize::new(geom.2, geom.3));
-    }
-    window::fit_shape(win, false);
-}
-
-fn force_foreground_focus(hwnd: HWND) {
-    unsafe {
-        let _ = AllowSetForegroundWindow(ASFW_ANY);
-        let fg = GetForegroundWindow();
-        if fg == hwnd {
-            let _ = SetFocus(Some(hwnd));
-            return;
-        }
-        let current_tid = GetCurrentThreadId();
-        let fg_tid = if !fg.0.is_null() {
-            GetWindowThreadProcessId(fg, None)
-        } else {
-            0
-        };
-        let attached = fg_tid != 0
-            && fg_tid != current_tid
-            && AttachThreadInput(current_tid, fg_tid, true).as_bool();
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-        );
-        let _ = BringWindowToTop(hwnd);
-        let _ = SetForegroundWindow(hwnd);
-        let _ = SetFocus(Some(hwnd));
-        if attached {
-            let _ = AttachThreadInput(current_tid, fg_tid, false);
-        }
-    }
-}
-
-fn hide_overlay_window(app: &AppHandle) {
-    let mut shot_vis = false;
-    if let Some(win) = app.get_webview_window("screenshot") {
-        let _ = win.emit("screenshot-clear", ());
-        if let Ok(raw) = win.hwnd() {
-            let hwnd = HWND(raw.0);
-            unsafe {
-                let _ = ShowWindow(hwnd, SW_HIDE);
-            }
-        }
-        let _ = win.hide();
-        if let Ok(raw) = win.hwnd() {
-            shot_vis = unsafe { IsWindowVisible(HWND(raw.0)).as_bool() };
-        }
-    }
-    backdrop::hide_on_main();
-    let bd_vis = backdrop::hwnd_raw()
-        .map(|raw| unsafe { IsWindowVisible(HWND(raw as *mut std::ffi::c_void)).as_bool() })
-        .unwrap_or(false);
-    debug::note(
-        "info",
-        format!("[perf:shot] hide_overlay shot_vis={shot_vis} bd_vis={bd_vis}"),
-    );
-    if let Some(win) = app.get_webview_window("screenshot") {
-        window::webview_power::set_low_memory(&win, true);
-    }
-    window::webview_power::schedule_idle_sleep(app, "screenshot", &SHOT_IDLE_GEN, SHOT_IDLE_SLEEP);
+fn hide_overlay_window() {
+    overlay::hide();
     crate::core::debug::trim_working_set();
 }
 
@@ -732,14 +542,139 @@ fn finish_session(app: &AppHandle, reopen_only_if_flagged: bool) {
         .try_state::<ScreenshotState>()
         .and_then(|ss| guard(&ss.session).take())
         .is_some_and(|s| s.reopen_main);
-    let handle = app.clone();
-    crate::shell::post_to_main(app, move || {
-        hide_overlay_window(&handle);
-        if reopen_only_if_flagged && reopen {
+    hide_overlay_window();
+    if reopen_only_if_flagged && reopen {
+        let handle = app.clone();
+        crate::shell::post_to_main(app, move || {
             window::open(&handle, "capture");
-        }
-    });
+        });
+    }
     OVERLAY_BUSY.store(false, Ordering::SeqCst);
+}
+
+pub(crate) fn finish_from_native_cancel(app: &AppHandle) {
+    debug::note("info", "[perf:shot] native_cancel");
+    finish_session(app, true);
+}
+
+pub(crate) fn commit_from_native(
+    app: &AppHandle,
+    seq: u64,
+    region: ScreenshotRegion,
+    annotations: Vec<overlay::ExportAnnotation>,
+    save_file: bool,
+    copy_to_clipboard: bool,
+) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let t_total = Instant::now();
+        let Ok((src_bgra, sw, sh)) = take_session_frame(&handle, seq) else {
+            finish_session(&handle, true);
+            return;
+        };
+        finish_session(&handle, true);
+
+        let cropped_res = off_ui(move || {
+            let (mut cropped, cw, ch) = crop_bgra(&src_bgra, sw, sh, region)?;
+            if !annotations.is_empty() {
+                overlay::rasterize_annotations_bgra(
+                    &mut cropped,
+                    cw,
+                    ch,
+                    region.x as f32,
+                    region.y as f32,
+                    &annotations,
+                );
+            }
+            let dib = if copy_to_clipboard {
+                Some(build_cf_dib_from_bgra(cw, ch, &cropped)?)
+            } else {
+                None
+            };
+            Ok::<_, String>((cropped, cw, ch, dib))
+        })
+        .await;
+
+        let Ok(Ok((cropped_bgra, cw, ch, dib))) = cropped_res else {
+            return;
+        };
+
+        let mut copied = false;
+        if let Some(dib_bytes) = dib {
+            match copy_dib_to_clipboard(&handle, dib_bytes).await {
+                Ok(()) => copied = true,
+                Err(err) => debug::note("error", format!("буфер скриншота: {err}")),
+            }
+        }
+
+        if !save_file {
+            let dims = format!("{cw}×{ch}");
+            crate::shell::notify::show(
+                &handle,
+                crate::shell::notify::NoticeRequest::success("Скопировано", &dims)
+                    .with_source("Скриншот"),
+            );
+            debug::note(
+                "info",
+                format!("[perf:shot] native_copy TOTAL={:.1}ms {dims}", elapsed_ms(t_total)),
+            );
+            return;
+        }
+
+        let (dir, _) = current_effective_dir(&handle);
+        let path = unique_png_path(&dir);
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("screenshot.png")
+            .to_string();
+        let notice = if copied {
+            format!("{file_name} · скопировано")
+        } else {
+            file_name.clone()
+        };
+        crate::shell::notify::show(
+            &handle,
+            crate::shell::notify::NoticeRequest::success("Скриншот сохранён", &notice)
+                .with_source("Скриншот"),
+        );
+
+        let bg_app = handle.clone();
+        let bg_path = path.clone();
+        let bg_dir = dir.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(err) = fs::create_dir_all(&bg_dir) {
+                debug::note("error", format!("папка скриншотов {}: {err}", bg_dir.display()));
+                return;
+            }
+            let png_bytes = match encode_fast_png_from_bgra(cw, ch, &cropped_bgra) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    debug::note("error", err);
+                    return;
+                }
+            };
+            if let Err(err) = fs::write(&bg_path, &png_bytes) {
+                debug::note("error", format!("сохранение скриншота: {err}"));
+                return;
+            }
+            let size_bytes = png_bytes.len() as u64;
+            let created_at = fs::metadata(&bg_path)
+                .ok()
+                .map(|m| modified_ms_of(&m))
+                .unwrap_or_else(crate::core::models::now_ms);
+            let thumb = fast_thumb_jpeg(cw, ch, &cropped_bgra, true).unwrap_or_default();
+            if let Some(ss) = bg_app.try_state::<ScreenshotState>() {
+                cache_thumb(&ss, &bg_path, created_at, size_bytes, &thumb);
+            }
+            let _ = bg_app.emit("screenshot-history-changed", ());
+        });
+
+        debug::note(
+            "info",
+            format!("[perf:shot] native_save TOTAL={:.1}ms {cw}x{ch}", elapsed_ms(t_total)),
+        );
+    });
 }
 
 fn start_capture_worker(
@@ -778,27 +713,8 @@ fn start_capture_worker(
         };
 
         let seq = SESSION_SEQ.fetch_add(1, Ordering::SeqCst);
-        let geom = (
-            captured.origin_x,
-            captured.origin_y,
-            captured.width,
-            captured.height,
-        );
-        let meta = ScreenshotSessionMeta {
-            seq,
-            width: captured.width,
-            height: captured.height,
-            scale: captured.scale,
-            targets: captured.fast.targets.clone(),
-        };
         let byte_mb = captured.bgra.len() as f64 / (1024.0 * 1024.0);
         let ct = captured.timing;
-
-        backdrop::set_frame(
-            captured.width,
-            captured.height,
-            Arc::clone(&captured.bgra),
-        );
 
         if let Some(ss) = app.try_state::<ScreenshotState>() {
             *guard(&ss.session) = Some(ActiveSession {
@@ -809,7 +725,7 @@ fn start_capture_worker(
                 width: captured.width,
                 height: captured.height,
                 scale: captured.scale,
-                bgra: captured.bgra,
+                bgra: Arc::clone(&captured.bgra),
                 targets: captured.fast.targets.clone(),
                 reopen_main,
             });
@@ -817,35 +733,29 @@ fn start_capture_worker(
             return;
         }
 
-        // Keep OVERLAY_BUSY true until reveal/cancel/save completes.
+        // Keep OVERLAY_BUSY true until cancel/save completes.
         std::mem::forget(guard_busy.take());
 
-        // Сначала безопасно создаём скрытое окно с фонового потока (через CreateWindow, вне Message::Task),
-        // затем асинхронно будим WebView2, подгоняем backdrop/геометрию и отправляем событие на главном потоке.
-        window::webview_power::cancel_idle_sleep(&SHOT_IDLE_GEN);
-        let _ensured = ensure_overlay_window(&app);
-        let prep_app = app.clone();
-        let meta_for_main = meta.clone();
-        let t_dispatch = Instant::now();
+        // Кадр уже снят: сразу прячем Пуск и флайауты, чтобы они не выходили поверх оверлея скриншота.
+        let hide_app = app.clone();
         crate::shell::post_to_main(&app, move || {
-            let t_prep = Instant::now();
-            backdrop::prepare_on_main(geom);
-            if let Some(win) = prep_app.get_webview_window("screenshot") {
-                window::webview_power::wake(&win);
-                prepare_overlay_window(&win, geom);
-                if win.emit("screenshot-session", &meta_for_main).is_err() {
-                    let _ = prep_app.emit("screenshot-session", &meta_for_main);
-                }
-            } else {
-                let _ = prep_app.emit("screenshot-session", &meta_for_main);
-            }
-            debug::note(
-                "info",
-                format!(
-                    "[perf:shot] seq={seq} pre_prep_win={:.1}ms",
-                    elapsed_ms(t_prep)
-                ),
-            );
+            crate::shell::dock::start_menu::hide_immediate(&hide_app);
+            crate::shell::dock::flyout::close_immediate(&hide_app);
+            crate::shell::dock::preview_win::hide_now();
+        });
+
+        let t_dispatch = Instant::now();
+        overlay::open(overlay::OpenSession {
+            app: app.clone(),
+            seq,
+            started_at,
+            origin_x: captured.origin_x,
+            origin_y: captured.origin_y,
+            width: captured.width,
+            height: captured.height,
+            scale: captured.scale as f32,
+            bgra: captured.bgra,
+            targets: captured.fast.targets.clone(),
         });
 
         let dispatch_ms = elapsed_ms(t_dispatch);
@@ -860,8 +770,8 @@ fn start_capture_worker(
                 ct.swizzle_ms,
                 ct.fast_detect_ms,
                 ct.fast_join_wait_ms,
-                meta.width,
-                meta.height,
+                captured.width,
+                captured.height,
             ),
         );
 
@@ -873,7 +783,7 @@ fn start_capture_worker(
             let full_targets = collect_uia_targets(fast, cx, cy);
             let uia_ms = elapsed_ms(t_uia);
             let target_count = full_targets.len();
-            let should_emit = uia_app.try_state::<ScreenshotState>().is_some_and(|ss| {
+            let should_update = uia_app.try_state::<ScreenshotState>().is_some_and(|ss| {
                 let mut slot = guard(&ss.session);
                 if let Some(session) = slot.as_mut().filter(|s| s.seq == seq) {
                     session.targets = full_targets.clone();
@@ -886,18 +796,8 @@ fn start_capture_worker(
                 "info",
                 format!("[perf:shot] seq={seq} uia_detect={uia_ms:.1}ms targets={target_count}"),
             );
-            if should_emit {
-                let payload = ScreenshotTargetsUpdate {
-                    seq,
-                    targets: full_targets,
-                };
-                if let Some(win) = uia_app.get_webview_window("screenshot") {
-                    if win.emit("screenshot-targets", &payload).is_err() {
-                        let _ = uia_app.emit("screenshot-targets", &payload);
-                    }
-                } else {
-                    let _ = uia_app.emit("screenshot-targets", &payload);
-                }
+            if should_update {
+                overlay::update_targets(seq, full_targets);
             }
         });
     });
@@ -947,22 +847,8 @@ pub fn cancel_overlay(app: &AppHandle) {
     if let Some(ss) = app.try_state::<ScreenshotState>() {
         *guard(&ss.session) = None;
     }
-    hide_overlay_window(app);
+    hide_overlay_window();
     OVERLAY_BUSY.store(false, Ordering::SeqCst);
-}
-
-fn decode_png_rgba(png_base64: &str) -> Result<(Vec<u8>, RgbaImage), String> {
-    let clean = png_base64
-        .trim()
-        .strip_prefix("data:image/png;base64,")
-        .unwrap_or_else(|| png_base64.trim());
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(clean)
-        .map_err(|e| format!("Некорректные данные PNG: {e}"))?;
-    let img = image::load_from_memory_with_format(&bytes, ImageFormat::Png)
-        .map_err(|e| format!("Не удалось прочитать PNG: {e}"))?
-        .to_rgba8();
-    Ok((bytes, img))
 }
 
 fn set_clipboard_dib_on_main(app: &AppHandle, dib: Vec<u8>) -> Result<(), String> {
@@ -1141,30 +1027,6 @@ fn build_thumb(ss: &ScreenshotState, path: &Path, modified_ms: i64, size: u64) -
     Some((w, h, data))
 }
 
-fn build_top_down_bmp(width: u32, height: u32, bgra: &[u8]) -> Result<Vec<u8>, String> {
-    let pixel_len = u32::try_from(bgra.len()).map_err(|_| "Слишком большой кадр".to_string())?;
-    let file_size = 54u32
-        .checked_add(pixel_len)
-        .ok_or_else(|| "Переполнение размера BMP".to_string())?;
-    let mut bmp = Vec::with_capacity(54 + bgra.len());
-    // BITMAPFILEHEADER (14 bytes)
-    bmp.extend_from_slice(b"BM");
-    bmp.extend_from_slice(&file_size.to_le_bytes());
-    bmp.extend_from_slice(&0u32.to_le_bytes());
-    bmp.extend_from_slice(&54u32.to_le_bytes());
-    // BITMAPINFOHEADER (40 bytes, top-down 32bpp BI_RGB BGRA)
-    bmp.extend_from_slice(&40u32.to_le_bytes());
-    bmp.extend_from_slice(&(width as i32).to_le_bytes());
-    bmp.extend_from_slice(&(-(height as i32)).to_le_bytes());
-    bmp.extend_from_slice(&1u16.to_le_bytes());
-    bmp.extend_from_slice(&32u16.to_le_bytes());
-    bmp.extend_from_slice(&0u32.to_le_bytes());
-    bmp.extend_from_slice(&pixel_len.to_le_bytes());
-    bmp.extend_from_slice(&[0u8; 16]);
-    bmp.extend_from_slice(bgra);
-    Ok(bmp)
-}
-
 fn crop_bgra(
     src: &[u8],
     src_w: u32,
@@ -1240,83 +1102,6 @@ fn encode_fast_png_from_bgra(width: u32, height: u32, bgra: &[u8]) -> Result<Vec
     Ok(out)
 }
 
-fn protocol_error(status: u16, msg: &str) -> tauri::http::Response<Vec<u8>> {
-    tauri::http::Response::builder()
-        .status(status)
-        .header("Content-Type", "text/plain; charset=utf-8")
-        .header("Access-Control-Allow-Origin", "*")
-        .body(msg.as_bytes().to_vec())
-        .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
-}
-
-pub fn serve_protocol(
-    app: AppHandle,
-    request: tauri::http::Request<Vec<u8>>,
-    responder: tauri::UriSchemeResponder,
-) {
-    if request.method() == "OPTIONS" {
-        let resp = tauri::http::Response::builder()
-            .status(204)
-            .header("Access-Control-Allow-Origin", "*")
-            .header("Access-Control-Allow-Methods", "GET, OPTIONS")
-            .header("Access-Control-Allow-Headers", "*")
-            .body(Vec::new())
-            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()));
-        responder.respond(resp);
-        return;
-    }
-
-    let path = request.uri().path().trim_matches('/').to_string();
-    let Ok(seq) = path.parse::<u64>() else {
-        responder.respond(protocol_error(400, "Invalid seq"));
-        return;
-    };
-
-    let session_data = app.try_state::<ScreenshotState>().and_then(|ss| {
-        let slot = guard(&ss.session);
-        let session = slot.as_ref().filter(|s| s.seq == seq)?;
-        Some((
-            Arc::clone(&session.bgra),
-            session.width,
-            session.height,
-            session.started_at,
-        ))
-    });
-
-    let Some((bgra, width, height, started_at)) = session_data else {
-        responder.respond(protocol_error(404, "Session not found"));
-        return;
-    };
-
-    tauri::async_runtime::spawn_blocking(move || {
-        let t0 = Instant::now();
-        match build_top_down_bmp(width, height, &bgra) {
-            Ok(bmp) => {
-                let len = bmp.len();
-                let resp = tauri::http::Response::builder()
-                    .status(200)
-                    .header("Content-Type", "image/bmp")
-                    .header("Access-Control-Allow-Origin", "*")
-                    .header("Cache-Control", "no-store")
-                    .body(bmp)
-                    .unwrap_or_else(|_| protocol_error(500, "Response build error"));
-                responder.respond(resp);
-                debug::note(
-                    "info",
-                    format!(
-                        "[perf:shot] seq={seq} proto_bmp={:.1}ms at_t={:.1}ms bytes={len}",
-                        elapsed_ms(t0),
-                        elapsed_ms(started_at),
-                    ),
-                );
-            }
-            Err(err) => {
-                responder.respond(protocol_error(500, &err));
-            }
-        }
-    });
-}
-
 fn modified_ms_of(meta: &fs::Metadata) -> i64 {
     meta.modified()
         .ok()
@@ -1354,116 +1139,6 @@ pub async fn screenshot_begin(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub fn screenshot_pending(ss: State<'_, ScreenshotState>) -> Option<ScreenshotSessionMeta> {
-    guard(&ss.session).as_ref().map(|s| ScreenshotSessionMeta {
-        seq: s.seq,
-        width: s.width,
-        height: s.height,
-        scale: s.scale,
-        targets: s.targets.clone(),
-    })
-}
-
-#[tauri::command]
-pub async fn screenshot_frame(app: AppHandle, seq: u64) -> Result<tauri::ipc::Response, String> {
-    let t0 = Instant::now();
-    let (bgra, since_trigger_ms) = {
-        let ss = app.state::<ScreenshotState>();
-        let slot = guard(&ss.session);
-        let session = slot.as_ref().ok_or("Сессия скриншота не найдена")?;
-        if session.seq != seq {
-            return Err("Сессия скриншота устарела".into());
-        }
-        (Arc::clone(&session.bgra), elapsed_ms(session.started_at))
-    };
-    let rgba = off_ui(move || bgra_to_rgba_bytes(&bgra)).await?;
-    let len = rgba.len();
-    debug::note(
-        "info",
-        format!(
-            "[perf:shot] seq={seq} frame_cmd={:.1}ms at_t={since_trigger_ms:.1}ms bytes={len}",
-            elapsed_ms(t0)
-        ),
-    );
-    Ok(tauri::ipc::Response::new(rgba))
-}
-
-#[tauri::command]
-pub async fn screenshot_reveal(app: AppHandle, seq: u64) -> Result<(), String> {
-    let t_cmd = Instant::now();
-    let (geom, started_at) = {
-        let ss = app.state::<ScreenshotState>();
-        let slot = guard(&ss.session);
-        let session = slot.as_ref().ok_or("Сессия скриншота не найдена")?;
-        if session.seq != seq {
-            return Err("Сессия скриншота устарела".into());
-        }
-        (
-            (
-                session.origin_x,
-                session.origin_y,
-                session.width,
-                session.height,
-            ),
-            session.started_at,
-        )
-    };
-    let handle = app.clone();
-    let (prep_ms, backdrop_ms, show_focus_ms) = run_on_main(&app, move || {
-        let win = handle
-            .get_webview_window("screenshot")
-            .ok_or_else(|| "Окно скриншота не найдено".to_string())?;
-        let t_prep = Instant::now();
-        let _ = win.unminimize();
-        prepare_overlay_window(&win, geom);
-        let prep_ms = elapsed_ms(t_prep);
-
-        let t_bd = Instant::now();
-        let _ = backdrop::show_on_main(geom);
-        let backdrop_ms = elapsed_ms(t_bd);
-
-        let raw = win.hwnd().map_err(|e| e.to_string())?;
-        let hwnd = HWND(raw.0);
-        let t_show = Instant::now();
-        unsafe {
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                geom.0,
-                geom.1,
-                geom.2 as i32,
-                geom.3 as i32,
-                SWP_SHOWWINDOW,
-            );
-        }
-        if !win.is_visible().unwrap_or(false) {
-            let _ = win.show();
-        }
-        force_foreground_focus(hwnd);
-        let _ = win.set_focus();
-        let show_focus_ms = elapsed_ms(t_show);
-        Ok::<_, String>((prep_ms, backdrop_ms, show_focus_ms))
-    })
-    .await??;
-    debug::note(
-        "info",
-        format!(
-            "[perf:shot] seq={seq} reveal={:.1}ms (prep={prep_ms:.1} backdrop={backdrop_ms:.1} show_focus={show_focus_ms:.1}) TOTAL_OPEN={:.1}ms",
-            elapsed_ms(t_cmd),
-            elapsed_ms(started_at),
-        ),
-    );
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn screenshot_cancel(app: AppHandle) -> Result<(), String> {
-    debug::note("info", "[perf:shot] screenshot_cancel");
-    finish_session(&app, true);
-    Ok(())
-}
-
 fn take_session_frame(
     app: &AppHandle,
     seq: u64,
@@ -1475,358 +1150,6 @@ fn take_session_frame(
         return Err("Сессия скриншота устарела".into());
     }
     Ok((Arc::clone(&session.bgra), session.width, session.height))
-}
-
-#[tauri::command]
-pub async fn screenshot_save_region(
-    app: AppHandle,
-    seq: u64,
-    region: ScreenshotRegion,
-    copy_to_clipboard: bool,
-) -> Result<(), String> {
-    let t_total = Instant::now();
-    {
-        let state = app.state::<AppState>();
-        catalog::require(&state, "capture")?;
-    }
-    let (src_bgra, sw, sh) = take_session_frame(&app, seq)?;
-
-    let t_fin = Instant::now();
-    finish_session(&app, true);
-    let hide_ms = elapsed_ms(t_fin);
-
-    let (dir, _) = current_effective_dir(&app);
-    let path = unique_png_path(&dir);
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("screenshot.png")
-        .to_string();
-
-    let (cropped_bgra, cw, ch, dib, crop_ms, dib_ms) = off_ui(move || {
-        let t_crop = Instant::now();
-        let (cropped, cw, ch) = crop_bgra(&src_bgra, sw, sh, region)?;
-        let crop_ms = elapsed_ms(t_crop);
-        let t_dib = Instant::now();
-        let dib = if copy_to_clipboard {
-            Some(build_cf_dib_from_bgra(cw, ch, &cropped)?)
-        } else {
-            None
-        };
-        let dib_ms = elapsed_ms(t_dib);
-        Ok::<_, String>((cropped, cw, ch, dib, crop_ms, dib_ms))
-    })
-    .await??;
-
-    let t_clip = Instant::now();
-    let mut copied = false;
-    if let Some(dib_bytes) = dib {
-        match copy_dib_to_clipboard(&app, dib_bytes).await {
-            Ok(()) => copied = true,
-            Err(err) => debug::note("error", format!("буфер скриншота: {err}")),
-        }
-    }
-    let clipboard_ms = elapsed_ms(t_clip);
-
-    let notice = if copied {
-        format!("{file_name} · скопировано")
-    } else {
-        file_name.clone()
-    };
-    crate::shell::notify::show(
-        &app,
-        crate::shell::notify::NoticeRequest::success("Скриншот сохранён", &notice)
-            .with_source("Скриншот"),
-    );
-
-    let bg_app = app.clone();
-    let bg_path = path.clone();
-    let bg_dir = dir.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let t_bg = Instant::now();
-        if let Err(err) = fs::create_dir_all(&bg_dir) {
-            debug::note("error", format!("папка скриншотов {}: {err}", bg_dir.display()));
-            return;
-        }
-        let t_png = Instant::now();
-        let png_bytes = match encode_fast_png_from_bgra(cw, ch, &cropped_bgra) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                debug::note("error", err);
-                return;
-            }
-        };
-        let png_ms = elapsed_ms(t_png);
-        let t_write = Instant::now();
-        if let Err(err) = fs::write(&bg_path, &png_bytes) {
-            debug::note("error", format!("сохранение скриншота: {err}"));
-            return;
-        }
-        let write_ms = elapsed_ms(t_write);
-        let size_bytes = png_bytes.len() as u64;
-        let created_at = fs::metadata(&bg_path)
-            .ok()
-            .map(|m| modified_ms_of(&m))
-            .unwrap_or_else(crate::core::models::now_ms);
-        let t_thumb = Instant::now();
-        let thumb = fast_thumb_jpeg(cw, ch, &cropped_bgra, true).unwrap_or_default();
-        let thumb_ms = elapsed_ms(t_thumb);
-        if let Some(ss) = bg_app.try_state::<ScreenshotState>() {
-            cache_thumb(&ss, &bg_path, created_at, size_bytes, &thumb);
-        }
-        let _ = bg_app.emit("screenshot-history-changed", ());
-        debug::note(
-            "info",
-            format!(
-                "[perf:shot] save_region_bg={:.1}ms (png={png_ms:.1} write={write_ms:.1} thumb={thumb_ms:.1}) {cw}x{ch} file_kb={:.1}",
-                elapsed_ms(t_bg),
-                size_bytes as f64 / 1024.0,
-            ),
-        );
-    });
-
-    debug::note(
-        "info",
-        format!(
-            "[perf:shot] save_region TOTAL={:.1}ms (hide={hide_ms:.1} crop={crop_ms:.1} dib={dib_ms:.1} clipboard={clipboard_ms:.1}) {cw}x{ch}",
-            elapsed_ms(t_total),
-        ),
-    );
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn screenshot_copy_region(
-    app: AppHandle,
-    seq: u64,
-    region: ScreenshotRegion,
-) -> Result<(), String> {
-    let t_total = Instant::now();
-    {
-        let state = app.state::<AppState>();
-        catalog::require(&state, "capture")?;
-    }
-    let (src_bgra, sw, sh) = take_session_frame(&app, seq)?;
-
-    let t_fin = Instant::now();
-    finish_session(&app, true);
-    let hide_ms = elapsed_ms(t_fin);
-
-    let (dims, dib, crop_ms, dib_ms) = off_ui(move || {
-        let t_crop = Instant::now();
-        let (cropped, cw, ch) = crop_bgra(&src_bgra, sw, sh, region)?;
-        let crop_ms = elapsed_ms(t_crop);
-        let t_dib = Instant::now();
-        let dib = build_cf_dib_from_bgra(cw, ch, &cropped)?;
-        let dib_ms = elapsed_ms(t_dib);
-        Ok::<_, String>((format!("{cw}×{ch}"), dib, crop_ms, dib_ms))
-    })
-    .await??;
-
-    let t_clip = Instant::now();
-    copy_dib_to_clipboard(&app, dib).await?;
-    let clipboard_ms = elapsed_ms(t_clip);
-    crate::shell::notify::show(
-        &app,
-        crate::shell::notify::NoticeRequest::success("Скопировано", &dims)
-            .with_source("Скриншот"),
-    );
-
-    debug::note(
-        "info",
-        format!(
-            "[perf:shot] copy_region TOTAL={:.1}ms (hide={hide_ms:.1} crop={crop_ms:.1} dib={dib_ms:.1} clipboard={clipboard_ms:.1}) {dims}",
-            elapsed_ms(t_total),
-        ),
-    );
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn screenshot_save(
-    app: AppHandle,
-    png_base64: String,
-    copy_to_clipboard: bool,
-) -> Result<ScreenshotItem, String> {
-    let t_total = Instant::now();
-    {
-        let state = app.state::<AppState>();
-        catalog::require(&state, "capture")?;
-    }
-    finish_session(&app, true);
-    let b64_kb = png_base64.len() as f64 / 1024.0;
-    let handle = app.clone();
-    let (item, dib, decode_ms, write_ms, dib_ms, thumb_ms) = off_ui(move || {
-        let t_dec = Instant::now();
-        let (bytes, img) = decode_png_rgba(&png_base64)?;
-        let decode_ms = elapsed_ms(t_dec);
-        let width = img.width();
-        let height = img.height();
-        let (dir, _) = current_effective_dir(&handle);
-        fs::create_dir_all(&dir)
-            .map_err(|e| format!("Не удалось создать папку {}: {e}", dir.display()))?;
-        let path = unique_png_path(&dir);
-        let t_write = Instant::now();
-        fs::write(&path, &bytes).map_err(|e| format!("Не удалось сохранить файл: {e}"))?;
-        let write_ms = elapsed_ms(t_write);
-        let size_bytes = bytes.len() as u64;
-        let t_dib = Instant::now();
-        let dib = if copy_to_clipboard {
-            Some(crate::features::phone_companion::build_cf_dib(
-                width,
-                height,
-                img.as_raw(),
-            )?)
-        } else {
-            None
-        };
-        let dib_ms = elapsed_ms(t_dib);
-
-        let meta = fs::metadata(&path).ok();
-        let created_at = meta
-            .as_ref()
-            .map(modified_ms_of)
-            .unwrap_or_else(crate::core::models::now_ms);
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("screenshot.png")
-            .to_string();
-        let t_thumb = Instant::now();
-        let thumb = fast_thumb_jpeg(width, height, img.as_raw(), false).unwrap_or_default();
-        let thumb_ms = elapsed_ms(t_thumb);
-        if let Some(ss) = handle.try_state::<ScreenshotState>() {
-            cache_thumb(&ss, &path, created_at, size_bytes, &thumb);
-        }
-
-        let item = ScreenshotItem {
-            id: path.to_string_lossy().to_string(),
-            name,
-            path: path.to_string_lossy().to_string(),
-            width,
-            height,
-            size_bytes,
-            created_at,
-            thumb,
-        };
-        Ok::<_, String>((item, dib, decode_ms, write_ms, dib_ms, thumb_ms))
-    })
-    .await??;
-
-    let t_clip = Instant::now();
-    let mut copied = false;
-    if let Some(dib_bytes) = dib {
-        match copy_dib_to_clipboard(&app, dib_bytes).await {
-            Ok(()) => copied = true,
-            Err(err) => debug::note("error", format!("буфер скриншота: {err}")),
-        }
-    }
-    let clipboard_ms = elapsed_ms(t_clip);
-
-    let _ = app.emit("screenshot-history-changed", ());
-    let notice = if copied {
-        format!("{} · скопировано", item.name)
-    } else {
-        item.name.clone()
-    };
-    crate::shell::notify::show(
-        &app,
-        crate::shell::notify::NoticeRequest::success("Скриншот сохранён", &notice)
-            .with_source("Скриншот"),
-    );
-    debug::note(
-        "info",
-        format!(
-            "[perf:shot] save TOTAL={:.1}ms (decode_png={decode_ms:.1} write={write_ms:.1} dib={dib_ms:.1} thumb={thumb_ms:.1} clipboard={clipboard_ms:.1}) {}x{} b64={b64_kb:.1}KB",
-            elapsed_ms(t_total),
-            item.width,
-            item.height,
-        ),
-    );
-    Ok(item)
-}
-
-#[tauri::command]
-pub async fn screenshot_copy_only(app: AppHandle, png_base64: String) -> Result<(), String> {
-    let t_total = Instant::now();
-    {
-        let state = app.state::<AppState>();
-        catalog::require(&state, "capture")?;
-    }
-    finish_session(&app, true);
-    let b64_kb = png_base64.len() as f64 / 1024.0;
-    let (dims, dib, decode_ms, dib_ms) = off_ui(move || {
-        let t_dec = Instant::now();
-        let (_, img) = decode_png_rgba(&png_base64)?;
-        let decode_ms = elapsed_ms(t_dec);
-        let dims = format!("{}×{}", img.width(), img.height());
-        let t_dib = Instant::now();
-        let dib = crate::features::phone_companion::build_cf_dib(
-            img.width(),
-            img.height(),
-            img.as_raw(),
-        )?;
-        let dib_ms = elapsed_ms(t_dib);
-        Ok::<_, String>((dims, dib, decode_ms, dib_ms))
-    })
-    .await??;
-
-    let t_clip = Instant::now();
-    copy_dib_to_clipboard(&app, dib).await?;
-    let clipboard_ms = elapsed_ms(t_clip);
-    crate::shell::notify::show(
-        &app,
-        crate::shell::notify::NoticeRequest::success("Скопировано", &dims)
-            .with_source("Скриншот"),
-    );
-    debug::note(
-        "info",
-        format!(
-            "[perf:shot] copy TOTAL={:.1}ms (decode_png={decode_ms:.1} dib={dib_ms:.1} clipboard={clipboard_ms:.1}) {dims} b64={b64_kb:.1}KB",
-            elapsed_ms(t_total),
-        ),
-    );
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn screenshot_ocr_png(app: AppHandle, png_base64: String) -> Result<OcrResult, String> {
-    {
-        let state = app.state::<AppState>();
-        catalog::require(&state, "capture")?;
-    }
-    let handle = app.clone();
-    off_ui(move || {
-        let (bytes, img) = decode_png_rgba(&png_base64)?;
-        let preview = jpeg_preview(&img)?;
-        let result = match recognize_png(&bytes) {
-            Ok(text) => {
-                let error = if text.trim().is_empty() {
-                    Some("В области не нашлось текста".into())
-                } else {
-                    None
-                };
-                OcrResult {
-                    text,
-                    preview,
-                    error,
-                }
-            }
-            Err(err) => OcrResult {
-                text: String::new(),
-                preview,
-                error: Some(err),
-            },
-        };
-        finish_session(&handle, false);
-        let _ = handle.emit("screenshot-ocr-result", &result);
-        let open_handle = handle.clone();
-        let _ = handle.run_on_main_thread(move || {
-            window::open(&open_handle, "capture");
-        });
-        Ok(result)
-    })
-    .await?
 }
 
 #[tauri::command]
@@ -2112,8 +1435,8 @@ pub async fn screenshot_set_dir(
 #[cfg(test)]
 mod tests {
     use super::{
-        bgra_to_rgba_bytes, build_cf_dib_from_bgra, build_top_down_bmp, crop_bgra,
-        force_opaque_alpha_inplace, ScreenshotRegion,
+        bgra_to_rgba_bytes, build_cf_dib_from_bgra, crop_bgra, force_opaque_alpha_inplace,
+        ScreenshotRegion,
     };
 
     #[test]
@@ -2156,9 +1479,5 @@ mod tests {
         // Bottom-up DIB has row 1 first, then row 0.
         assert_eq!(&dib[40..44], &[10, 11, 12, 255]);
         assert_eq!(&dib[44..48], &[4, 5, 6, 255]);
-
-        let bmp = build_top_down_bmp(w, h, &cropped).unwrap();
-        assert_eq!(&bmp[0..2], b"BM");
-        assert_eq!(&bmp[54..], cropped.as_slice());
     }
 }

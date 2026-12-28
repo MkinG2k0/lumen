@@ -5,7 +5,8 @@ import { api, desktop } from "@shared/api";
 import { sampleHwMon } from "@shared/api/mocks";
 import type { HwMonSnapshot, HwSensor } from "@shared/model/types";
 
-const MAX_HISTORY_POINTS = 48;
+/** 15 минут при шаге hwmon-tick 1с. */
+export const MAX_HISTORY_POINTS = 15 * 60;
 
 const EMPTY_SNAPSHOT: HwMonSnapshot = {
   ts: 0,
@@ -21,6 +22,9 @@ type HwMonStore = {
   snapshot: HwMonSnapshot;
   history: Record<string, number[]>;
 };
+
+let cachedHistory: Record<string, number[]> = {};
+let cachedLastTs = 0;
 
 function appendHistory(
   prev: Record<string, number[]>,
@@ -44,22 +48,34 @@ function appendHistory(
 export function useHwMon() {
   const [store, setStore] = useState<HwMonStore>(() => {
     const initial = desktop() ? EMPTY_SNAPSHOT : sampleHwMon;
+    if (Object.keys(cachedHistory).length === 0 && initial.hardware.length > 0) {
+      cachedHistory = appendHistory({}, initial);
+      cachedLastTs = initial.ts;
+    }
     return {
       snapshot: initial,
-      history: appendHistory({}, initial),
+      history: cachedHistory,
     };
   });
 
   useEffect(() => {
     let alive = true;
+    const ingest = (snap: HwMonSnapshot) => {
+      if (snap.ts === 0 || snap.ts !== cachedLastTs || Object.keys(cachedHistory).length === 0) {
+        cachedHistory = appendHistory(cachedHistory, snap);
+        if (snap.ts > 0) cachedLastTs = snap.ts;
+      }
+      setStore({
+        snapshot: snap,
+        history: cachedHistory,
+      });
+    };
+
     void api
       .hwmonSnapshot()
       .then((snap) => {
         if (!alive) return;
-        setStore((prev) => ({
-          snapshot: snap,
-          history: appendHistory(prev.history, snap),
-        }));
+        ingest(snap);
       })
       .catch(() => undefined);
 
@@ -71,11 +87,7 @@ export function useHwMon() {
 
     const sub = listen<HwMonSnapshot>("hwmon-tick", (event) => {
       if (!alive || !event.payload) return;
-      const snap = event.payload;
-      setStore((prev) => ({
-        snapshot: snap,
-        history: appendHistory(prev.history, snap),
-      }));
+      ingest(event.payload);
     });
 
     return () => {
@@ -108,9 +120,11 @@ export function useHwMon() {
 
   const resetStats = async () => {
     const next = await api.hwmonResetStats();
+    cachedHistory = appendHistory({}, next);
+    cachedLastTs = next.ts;
     setStore({
       snapshot: next,
-      history: appendHistory({}, next),
+      history: cachedHistory,
     });
   };
 

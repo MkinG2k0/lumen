@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import { percent } from "@shared/lib/format";
 import type { MachineStats } from "@shared/model/types";
 
-export const HISTORY_LIMIT = 36;
+/** 15 минут при шаге stats-tick 1.5с (900 / 1.5 = 600). */
+export const HISTORY_LIMIT = 600;
 
 export type LoadHistory = {
   cpu: number[];

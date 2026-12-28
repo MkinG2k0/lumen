@@ -1,6 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::mem::size_of;
 use std::net::IpAddr;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,106 @@ use crate::features::system::sensors::{drive_instance, Sensors};
 use crate::features::system::tops;
 
 const PROCESSOR_PERFORMANCE: u32 = 8;
+pub const HISTORY_WINDOW_SECS: u64 = 15 * 60;
+const HISTORY_MAX_POINTS: usize = 700;
+
+#[derive(Clone, Debug, Default)]
+pub struct StatsHistorySnapshot {
+    pub cpu: Vec<f32>,
+    pub ram: Vec<f32>,
+    pub gpu: Vec<f32>,
+    pub disk: Vec<f32>,
+    pub net_bps: Vec<f32>,
+    pub span_secs: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct HistoryPoint {
+    at: Instant,
+    cpu: f32,
+    ram: f32,
+    gpu: f32,
+    disk: f32,
+    net_bps: f32,
+}
+
+fn history_ring() -> &'static Mutex<VecDeque<HistoryPoint>> {
+    static RING: OnceLock<Mutex<VecDeque<HistoryPoint>>> = OnceLock::new();
+    RING.get_or_init(|| Mutex::new(VecDeque::with_capacity(HISTORY_MAX_POINTS)))
+}
+
+fn push_history_point(ring: &mut VecDeque<HistoryPoint>, now: Instant, stats: &MachineStats) {
+    let ram = if stats.mem_total > 0 {
+        (stats.mem_used as f32 / stats.mem_total as f32 * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let disk = stats
+        .disks
+        .iter()
+        .map(|d| d.load)
+        .fold(0.0f32, f32::max)
+        .clamp(0.0, 100.0);
+    let net_bps = stats.net_rx_bps.saturating_add(stats.net_tx_bps) as f32;
+    ring.push_back(HistoryPoint {
+        at: now,
+        cpu: stats.cpu.clamp(0.0, 100.0),
+        ram,
+        gpu: stats.gpu_load.unwrap_or(0.0).clamp(0.0, 100.0),
+        disk,
+        net_bps,
+    });
+    let window = Duration::from_secs(HISTORY_WINDOW_SECS);
+    while ring.len() > HISTORY_MAX_POINTS
+        || ring
+            .front()
+            .is_some_and(|first| now.saturating_duration_since(first.at) > window)
+    {
+        ring.pop_front();
+    }
+}
+
+fn snapshot_history_ring(ring: &VecDeque<HistoryPoint>) -> StatsHistorySnapshot {
+    let n = ring.len();
+    let mut cpu = Vec::with_capacity(n);
+    let mut ram = Vec::with_capacity(n);
+    let mut gpu = Vec::with_capacity(n);
+    let mut disk = Vec::with_capacity(n);
+    let mut net_bps = Vec::with_capacity(n);
+    for p in ring {
+        cpu.push(p.cpu);
+        ram.push(p.ram);
+        gpu.push(p.gpu);
+        disk.push(p.disk);
+        net_bps.push(p.net_bps);
+    }
+    let span_secs = match (ring.front(), ring.back()) {
+        (Some(first), Some(last)) => last
+            .at
+            .saturating_duration_since(first.at)
+            .as_secs()
+            .min(HISTORY_WINDOW_SECS),
+        _ => 0,
+    };
+    StatsHistorySnapshot {
+        cpu,
+        ram,
+        gpu,
+        disk,
+        net_bps,
+        span_secs,
+    }
+}
+
+fn record_history(stats: &MachineStats) {
+    let mut ring = history_ring().lock().unwrap_or_else(|e| e.into_inner());
+    push_history_point(&mut ring, Instant::now(), stats);
+}
+
+pub fn history_snapshot() -> StatsHistorySnapshot {
+    let ring = history_ring().lock().unwrap_or_else(|e| e.into_inner());
+    snapshot_history_ring(&ring)
+}
 
 #[link(name = "ntdll")]
 extern "system" {
@@ -149,6 +250,7 @@ pub fn spawn(app: AppHandle) {
             if let Some(state) = app.try_state::<StatsState>() {
                 *guard(&state.stats) = stats.clone();
             }
+            record_history(&stats);
             crate::core::debug::event(format!(
                 "нагрузка cpu={:.0}% {}МГц {} gpu={} ram={}/{}ГБ",
                 stats.cpu,
@@ -475,4 +577,57 @@ fn collect_disks(disks: &Disks) -> Vec<DiskStat> {
     }
     out.sort_by(|a, b| a.mount.cmp(&b.mount));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_stats(cpu: f32, mem_used: u64, gpu: f32, disk_load: f32, net: u64) -> MachineStats {
+        MachineStats {
+            cpu,
+            mem_used,
+            mem_total: 1000,
+            gpu_load: Some(gpu),
+            net_rx_bps: net,
+            net_tx_bps: 0,
+            disks: vec![DiskStat {
+                mount: "C:".into(),
+                name: String::new(),
+                fs: String::new(),
+                kind: "SSD".into(),
+                used: 0,
+                total: 1,
+                load: disk_load,
+                read_bps: 0,
+                write_bps: 0,
+            }],
+            ..MachineStats::empty()
+        }
+    }
+
+    #[test]
+    fn history_keeps_15_minutes_and_prunes_older() {
+        let mut ring = VecDeque::new();
+        let t0 = Instant::now();
+        push_history_point(&mut ring, t0, &sample_stats(10.0, 200, 30.0, 5.0, 1000));
+        push_history_point(
+            &mut ring,
+            t0 + Duration::from_secs(600),
+            &sample_stats(40.0, 500, 60.0, 25.0, 4000),
+        );
+        push_history_point(
+            &mut ring,
+            t0 + Duration::from_secs(HISTORY_WINDOW_SECS + 5),
+            &sample_stats(80.0, 750, 90.0, 50.0, 9000),
+        );
+
+        let snap = snapshot_history_ring(&ring);
+        assert_eq!(snap.cpu, vec![40.0, 80.0]);
+        assert_eq!(snap.ram, vec![50.0, 75.0]);
+        assert_eq!(snap.gpu, vec![60.0, 90.0]);
+        assert_eq!(snap.disk, vec![25.0, 50.0]);
+        assert_eq!(snap.net_bps, vec![4000.0, 9000.0]);
+        assert_eq!(snap.span_secs, 305);
+    }
 }

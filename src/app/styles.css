@@ -395,12 +395,6 @@ html.studio #root {
   background: var(--color-panel);
 }
 
-html.notice-win,
-html.notice-win body,
-html.notice-win #root,
-html.volume-osd-win,
-html.volume-osd-win body,
-html.volume-osd-win #root,
 html.hud-win,
 html.hud-win body,
 html.hud-win #root {
@@ -475,25 +469,6 @@ html.hud-win #root {
   .notice-enter-bottom {
     animation: none;
   }
-}
-
-html.clipboard-win,
-html.clipboard-win body,
-html.clipboard-win #root,
-html.audio-win,
-html.audio-win body,
-html.audio-win #root {
-  height: 100%;
-  background: transparent;
-}
-
-html.screenshot-win,
-html.screenshot-win body,
-html.screenshot-win #root {
-  height: 100%;
-  background: transparent;
-  overflow: hidden;
-  user-select: none;
 }
 
 html.studio #root {

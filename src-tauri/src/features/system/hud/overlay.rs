@@ -1,58 +1,50 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::thread;
-use std::time::Duration;
+//! Нативный GPU-оверлей мониторинга (FPS / frametime / датчики) без WebView2.
+//!
+//! В обычном режиме окно сжимается точно до габаритов активных виджетов и ставится
+//! в полностью прозрачный для кликов режим (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`).
+//! В режиме редактирования (`edit_mode == true`) разворачивается на выбранный монитор
+//! и позволяет перетаскивать блоки с привязкой к сетке 8px прямо на 240 Гц.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
-use tauri::{
-    window::Color, AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder,
-};
-use windows::Win32::Foundation::HWND;
+use tauri::{AppHandle, Emitter, Manager};
+use windows::core::w;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
-    SW_SHOWNOACTIVATE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW, RegisterClassW,
+    SetCursor, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
+    IDC_SIZEALL, MA_NOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_SETCURSOR, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use super::config::HudConfig;
+use super::config::{self, HudConfig};
+use super::{HudState, HudTelemetrySnapshot};
+use crate::core::debug;
+use crate::core::state::{guard, AppState};
+use crate::features::system::hwmon::{self, HwMonSnapshot};
+use crate::shell::native_ui::gpu::{with_gpu, Surface};
+use crate::shell::native_ui::runtime;
+use crate::shell::native_ui::Rect;
 
-pub const HUD_WINDOW_LABEL: &str = "hud";
-const HUD_WINDOW_VISIBILITY_EVENT: &str = "hud-window-visibility";
-const DESTROY_DELAY_MS: u64 = 80;
+mod paint;
 
-const STATE_IDLE: u8 = 0;
-const STATE_PENDING: u8 = 1;
-const STATE_DESTROYING: u8 = 2;
+use paint::{active_scene, container_origin, edit_banner_rects, RenderState, GRID_STEP, PAD};
 
-static DESTROY_STATE: AtomicU8 = AtomicU8::new(STATE_IDLE);
-static DESTROY_GEN: AtomicU64 = AtomicU64::new(0);
-static REOPEN_AFTER_DESTROY: AtomicBool = AtomicBool::new(false);
+const CLASS: windows::core::PCWSTR = w!("Lumen.NativeHudOverlay");
+const HISTORY_CAP: usize = 15 * 60;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SyncAction {
-    Noop,
-    ShowOrReuse,
-    WaitForDestroyThenReopen,
-    HideAndScheduleDestroy,
-}
+static ACTIVE: AtomicBool = AtomicBool::new(false);
 
-fn decide_sync_action(state: u8, want_visible: bool, window_exists: bool) -> SyncAction {
-    if want_visible {
-        if state == STATE_DESTROYING && window_exists {
-            SyncAction::WaitForDestroyThenReopen
-        } else {
-            SyncAction::ShowOrReuse
-        }
-    } else if !window_exists || state == STATE_DESTROYING {
-        SyncAction::Noop
-    } else {
-        SyncAction::HideAndScheduleDestroy
-    }
-}
-
-pub fn is_active_for_events(app: &AppHandle) -> bool {
-    DESTROY_STATE.load(Ordering::SeqCst) == STATE_IDLE
-        && app.get_webview_window(HUD_WINDOW_LABEL).is_some()
+thread_local! {
+    static CLASS_REGISTERED: RefCell<bool> = const { RefCell::new(false) };
+    static HOST: RefCell<Option<HudHost>> = const { RefCell::new(None) };
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,11 +60,63 @@ pub struct HudMonitorInfo {
     pub primary: bool,
 }
 
+#[derive(Clone)]
+struct MonitorRect {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    scale: f32,
+}
+
+struct DragState {
+    widget_id: String,
+    start_x: f32,
+    start_y: f32,
+    orig_x: f64,
+    orig_y: f64,
+    last_x: f64,
+    last_y: f64,
+}
+
+struct HudHost {
+    hwnd: HWND,
+    surface: Surface,
+    app: AppHandle,
+    cfg: HudConfig,
+    telemetry: HudTelemetrySnapshot,
+    hwmon: HwMonSnapshot,
+    last_hwmon_ts: i64,
+    sensor_history: HashMap<String, Vec<f64>>,
+    scale: f32,
+    win_x: i32,
+    win_y: i32,
+    win_w_px: i32,
+    win_h_px: i32,
+    win_w_dip: f32,
+    win_h_dip: f32,
+    origin_x: f32,
+    origin_y: f32,
+    edit_mode: bool,
+    drag: Option<DragState>,
+    hover_widget: Option<String>,
+    hover_done_btn: bool,
+    pressing_done_btn: bool,
+}
+
+#[derive(Default)]
+struct PointerOutcome {
+    capture: Option<bool>,
+    exit_edit: bool,
+    save_move: Option<(String, f64, f64)>,
+}
+
+pub fn is_active_for_events(_app: &AppHandle) -> bool {
+    ACTIVE.load(Ordering::SeqCst)
+}
+
 pub fn list_monitors(app: &AppHandle) -> Vec<HudMonitorInfo> {
-    let Some(win) = app
-        .get_webview_window(HUD_WINDOW_LABEL)
-        .or_else(|| app.get_webview_window("main"))
-    else {
+    let Some(win) = app.get_webview_window("main") else {
         return Vec::new();
     };
     let primary_pos = win
@@ -90,7 +134,12 @@ pub fn list_monitors(app: &AppHandle) -> Vec<HudMonitorInfo> {
             let pos = *m.position();
             let size = *m.size();
             let primary = primary_pos
-                .map(|(pp, ps)| pp.x == pos.x && pp.y == pos.y && ps.width == size.width && ps.height == size.height)
+                .map(|(pp, ps)| {
+                    pp.x == pos.x
+                        && pp.y == pos.y
+                        && ps.width == size.width
+                        && ps.height == size.height
+                })
                 .unwrap_or(idx == 0);
             let raw_name = m
                 .name()
@@ -116,312 +165,594 @@ pub fn list_monitors(app: &AppHandle) -> Vec<HudMonitorInfo> {
         .collect()
 }
 
-fn pick_monitor(window: &WebviewWindow, monitor_pref: &str) -> Option<tauri::Monitor> {
-    let monitors = window.available_monitors().ok()?;
-    if monitors.is_empty() {
-        return None;
-    }
-    if monitor_pref == "cursor" {
-        if let Ok(cursor) = window.cursor_position() {
-            if let Some(hit) = monitors.iter().find(|m| {
-                let p = m.position();
-                let s = m.size();
-                cursor.x >= p.x as f64
-                    && cursor.x < p.x as f64 + s.width as f64
-                    && cursor.y >= p.y as f64
-                    && cursor.y < p.y as f64 + s.height as f64
-            }) {
-                return Some(hit.clone());
+fn pick_monitor_rect(app: &AppHandle, monitor_pref: &str) -> MonitorRect {
+    if let Some(win) = app.get_webview_window("main") {
+        if let Ok(monitors) = win.available_monitors() {
+            let picked = if monitor_pref == "cursor" {
+                win.cursor_position().ok().and_then(|cursor| {
+                    monitors
+                        .iter()
+                        .find(|m| {
+                            let p = m.position();
+                            let s = m.size();
+                            cursor.x >= p.x as f64
+                                && cursor.x < p.x as f64 + s.width as f64
+                                && cursor.y >= p.y as f64
+                                && cursor.y < p.y as f64 + s.height as f64
+                        })
+                        .cloned()
+                })
+            } else if let Some(idx_str) = monitor_pref.strip_prefix("monitor:") {
+                idx_str
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|idx| monitors.get(idx).cloned())
+            } else {
+                None
+            };
+            let mon = picked
+                .or_else(|| win.primary_monitor().ok().flatten())
+                .or_else(|| monitors.into_iter().next());
+            if let Some(m) = mon {
+                return MonitorRect {
+                    x: m.position().x,
+                    y: m.position().y,
+                    w: m.size().width as i32,
+                    h: m.size().height as i32,
+                    scale: (m.scale_factor() as f32).max(0.5),
+                };
             }
         }
     }
-    if let Some(idx_str) = monitor_pref.strip_prefix("monitor:") {
-        if let Ok(idx) = idx_str.parse::<usize>() {
-            if let Some(m) = monitors.get(idx) {
-                return Some(m.clone());
-            }
-        }
-    }
-    window
-        .primary_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| monitors.into_iter().next())
-}
-
-/// Применяет Win32-стили click-through (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`).
-/// В режиме редактирования (`edit_mode == true`) временно снимает `WS_EX_TRANSPARENT`, чтобы можно было перетаскивать блоки мышью.
-pub fn apply_window_styles(window: &WebviewWindow, edit_mode: bool) {
-    let _ = window.set_background_color(Some(Color(0, 0, 0, 0)));
-    let _ = window.set_focusable(false);
-    let _ = window.set_ignore_cursor_events(!edit_mode);
-
-    let Ok(foreign) = window.hwnd() else {
-        return;
-    };
-    let hwnd = HWND(foreign.0);
-    unsafe {
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let base_flags = (WS_EX_LAYERED.0 | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize;
-        let transparent_flag = WS_EX_TRANSPARENT.0 as isize;
-        let next = if edit_mode {
-            (ex | base_flags) & !transparent_flag
-        } else {
-            ex | base_flags | transparent_flag
-        };
-        if next != ex {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
-        }
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        );
+    let m = runtime::primary_monitor();
+    MonitorRect {
+        x: m.work.left,
+        y: m.work.top,
+        w: (m.work.right - m.work.left).max(1280),
+        h: (m.work.bottom - m.work.top).max(720),
+        scale: m.scale.max(0.5),
     }
 }
 
-fn ensure_hud_window(app: &AppHandle) -> Option<WebviewWindow> {
-    if let Some(existing) = app.get_webview_window(HUD_WINDOW_LABEL) {
-        return Some(existing);
-    }
-    let built = WebviewWindowBuilder::new(
-        app,
-        HUD_WINDOW_LABEL,
-        WebviewUrl::App("index.html?hud=1".into()),
-    )
-    .title("Игровой оверлей")
-    .inner_size(1280.0, 720.0)
-    .resizable(false)
-    .decorations(false)
-    .transparent(true)
-    .background_color(Color(0, 0, 0, 0))
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .focusable(false)
-    .visible(false)
-    .shadow(false)
-    .disable_drag_drop_handler()
-    .build()
-    .ok()?;
-    let _ = built.set_background_color(Some(Color(0, 0, 0, 0)));
-    let handle = app.clone();
-    built.on_window_event(move |event| match event {
-        tauri::WindowEvent::CloseRequested { api, .. } => {
-            api.prevent_close();
-            super::hide_from_window_close(&handle);
-        }
-        tauri::WindowEvent::Destroyed => {
-            DESTROY_STATE.store(STATE_IDLE, Ordering::SeqCst);
-            crate::core::debug::note("info", "hud overlay destroyed");
-            if REOPEN_AFTER_DESTROY.swap(false, Ordering::SeqCst) {
-                super::queue_overlay_sync(&handle);
-            }
-        }
-        _ => {}
-    });
-    Some(built)
-}
-
-fn hide_window_visually(window: &WebviewWindow) {
-    let _ = window.set_always_on_top(false);
-    let _ = window.set_ignore_cursor_events(true);
-    if let Ok(foreign) = window.hwnd() {
-        unsafe {
-            let _ = ShowWindow(HWND(foreign.0), SW_HIDE);
-        }
-    }
-    let _ = window.hide();
-}
-
-/// Синхронизирует видимость, размер на весь выбранный монитор и режим click-through окна `"hud"`.
 pub fn sync_window(app: &AppHandle, cfg: &HudConfig, feature_enabled: bool) {
     let want_visible = feature_enabled && cfg.visible;
-    let window_exists = app.get_webview_window(HUD_WINDOW_LABEL).is_some();
-    let state = DESTROY_STATE.load(Ordering::SeqCst);
-
-    match decide_sync_action(state, want_visible, window_exists) {
-        SyncAction::HideAndScheduleDestroy => {
-            hide_immediate(app);
-            return;
-        }
-        SyncAction::Noop => {
-            if !want_visible {
-                REOPEN_AFTER_DESTROY.store(false, Ordering::SeqCst);
-                if !window_exists {
-                    DESTROY_STATE.store(STATE_IDLE, Ordering::SeqCst);
-                }
-            }
-            return;
-        }
-        SyncAction::WaitForDestroyThenReopen => {
-            DESTROY_GEN.fetch_add(1, Ordering::SeqCst);
-            REOPEN_AFTER_DESTROY.store(true, Ordering::SeqCst);
-            return;
-        }
-        SyncAction::ShowOrReuse => {
-            DESTROY_GEN.fetch_add(1, Ordering::SeqCst);
-            REOPEN_AFTER_DESTROY.store(false, Ordering::SeqCst);
-            DESTROY_STATE.store(STATE_IDLE, Ordering::SeqCst);
-        }
-    }
-
-    let Some(window) = ensure_hud_window(app) else {
+    if !want_visible {
+        hide_immediate(app);
         return;
-    };
-    let was_visible = window.is_visible().unwrap_or(false);
-
-    if let Some(mon) = pick_monitor(&window, &cfg.monitor) {
-        let pos = mon.position();
-        let size = mon.size();
-        let _ = window.set_size(PhysicalSize::new(size.width, size.height));
-        let _ = window.set_position(PhysicalPosition::new(pos.x, pos.y));
-        if let Ok(foreign) = window.hwnd() {
-            unsafe {
-                let _ = SetWindowPos(
-                    HWND(foreign.0),
-                    Some(HWND_TOPMOST),
-                    pos.x,
-                    pos.y,
-                    size.width as i32,
-                    size.height as i32,
-                    SWP_NOACTIVATE,
-                );
-            }
+    }
+    ACTIVE.store(true, Ordering::SeqCst);
+    let mon = pick_monitor_rect(app, &cfg.monitor);
+    let cfg_owned = cfg.clone();
+    let hwmon_snap = hwmon::read_snapshot(app);
+    let telemetry = app
+        .try_state::<HudState>()
+        .map(|st| super::build_telemetry(&st))
+        .unwrap_or_default();
+    let handle = app.clone();
+    runtime::post(move || {
+        if !ACTIVE.load(Ordering::SeqCst) {
+            close_on_ui();
+            return;
         }
-    }
-
-    apply_window_styles(&window, cfg.edit_mode);
-
-    if let Ok(foreign) = window.hwnd() {
-        unsafe {
-            let _ = ShowWindow(HWND(foreign.0), SW_SHOWNOACTIVATE);
-            let _ = SetWindowPos(
-                HWND(foreign.0),
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
+        if let Err(err) = apply_on_ui(handle, cfg_owned, mon, telemetry, hwmon_snap) {
+            close_on_ui();
+            ACTIVE.store(false, Ordering::SeqCst);
+            debug::note("warn", format!("Native HUD overlay: {err}"));
         }
-    } else {
-        let _ = window.show();
-    }
-    if !was_visible {
-        crate::core::debug::note("info", format!("hud overlay show edit={}", cfg.edit_mode));
-    }
-    let _ = app.emit_to(HUD_WINDOW_LABEL, HUD_WINDOW_VISIBILITY_EVENT, true);
+    });
 }
 
-/// Мгновенно скрывает окно и безопасно уничтожает WebView2 после короткой паузы,
-/// чтобы React успел отмонтировать таймеры/подписки вне IPC-коллбэка.
-pub fn hide_immediate(app: &AppHandle) {
-    REOPEN_AFTER_DESTROY.store(false, Ordering::SeqCst);
-    let Some(window) = app.get_webview_window(HUD_WINDOW_LABEL) else {
-        DESTROY_STATE.store(STATE_IDLE, Ordering::SeqCst);
-        return;
-    };
-    let state = DESTROY_STATE.load(Ordering::SeqCst);
-    if state == STATE_DESTROYING {
+pub fn push_data(telemetry: HudTelemetrySnapshot, hwmon_snap: HwMonSnapshot) {
+    if !ACTIVE.load(Ordering::SeqCst) {
         return;
     }
-
-    if window.is_visible().unwrap_or(false) {
-        crate::core::debug::note("info", "hud overlay hide -> scheduled destroy");
-    }
-    hide_window_visually(&window);
-    let _ = app.emit_to(HUD_WINDOW_LABEL, HUD_WINDOW_VISIBILITY_EVENT, false);
-
-    if state == STATE_PENDING {
-        return;
-    }
-    DESTROY_STATE.store(STATE_PENDING, Ordering::SeqCst);
-    let gen = DESTROY_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-
-    let app_for_timer = app.clone();
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(DESTROY_DELAY_MS));
-        if DESTROY_GEN.load(Ordering::SeqCst) != gen {
-            return;
-        }
-        let handle = app_for_timer.clone();
-        let _ = app_for_timer.run_on_main_thread(move || {
-            if DESTROY_GEN.load(Ordering::SeqCst) != gen {
-                return;
-            }
-            let still_hidden = handle
-                .try_state::<super::HudState>()
-                .is_none_or(|state| {
-                    !crate::core::catalog::enabled(&handle, "hud")
-                        || !crate::core::state::guard(&state.config).visible
-                });
-            if !still_hidden {
-                DESTROY_STATE.store(STATE_IDLE, Ordering::SeqCst);
-                return;
-            }
-            let Some(window) = handle.get_webview_window(HUD_WINDOW_LABEL) else {
-                DESTROY_STATE.store(STATE_IDLE, Ordering::SeqCst);
+    runtime::post(move || {
+        HOST.with(|slot| {
+            let Ok(mut borrow) = slot.try_borrow_mut() else {
                 return;
             };
-            DESTROY_STATE.store(STATE_DESTROYING, Ordering::SeqCst);
-            crate::core::debug::note("info", "hud overlay destroy");
-            if window.destroy().is_err() {
-                DESTROY_STATE.store(STATE_IDLE, Ordering::SeqCst);
-            }
+            let Some(host) = borrow.as_mut() else {
+                return;
+            };
+            host.telemetry = telemetry;
+            host.record_hwmon(hwmon_snap);
+            let _ = host.draw();
         });
     });
 }
 
-/// Немедленно скрывает и уничтожает окно оверлея (используется при выходе из приложения).
+pub fn hide_immediate(_app: &AppHandle) {
+    let was = ACTIVE.swap(false, Ordering::SeqCst);
+    if was {
+        debug::note("info", "hud overlay hide (native)");
+    }
+    runtime::post(close_on_ui);
+}
+
 pub fn destroy_immediate(app: &AppHandle) {
-    DESTROY_GEN.fetch_add(1, Ordering::SeqCst);
-    REOPEN_AFTER_DESTROY.store(false, Ordering::SeqCst);
-    let Some(window) = app.get_webview_window(HUD_WINDOW_LABEL) else {
-        DESTROY_STATE.store(STATE_IDLE, Ordering::SeqCst);
-        return;
-    };
-    hide_window_visually(&window);
-    DESTROY_STATE.store(STATE_DESTROYING, Ordering::SeqCst);
-    crate::core::debug::note("info", "hud overlay destroy (shutdown)");
-    if window.destroy().is_err() {
-        DESTROY_STATE.store(STATE_IDLE, Ordering::SeqCst);
+    hide_immediate(app);
+}
+
+fn compute_frame(cfg: &HudConfig, mon: &MonitorRect) -> (i32, i32, i32, i32, f32, f32, f32, f32) {
+    let scale = mon.scale.max(0.5);
+    let mon_w_dip = mon.w as f32 / scale;
+    let mon_h_dip = mon.h as f32 / scale;
+    let (cx, cy, sw, sh) = active_scene(cfg)
+        .map(|scene| container_origin(cfg, scene, mon_w_dip, mon_h_dip))
+        .unwrap_or((16.0, 16.0, 240.0, 96.0));
+
+    if cfg.edit_mode {
+        (mon.x, mon.y, mon.w, mon.h, mon_w_dip, mon_h_dip, cx, cy)
+    } else {
+        let win_w_dip = (sw + PAD * 2.0).max(64.0);
+        let win_h_dip = (sh + PAD * 2.0).max(40.0);
+        let win_x = mon.x + ((cx - PAD) * scale).round() as i32;
+        let win_y = mon.y + ((cy - PAD) * scale).round() as i32;
+        let win_w_px = (win_w_dip * scale).round() as i32;
+        let win_h_px = (win_h_dip * scale).round() as i32;
+        (win_x, win_y, win_w_px, win_h_px, win_w_dip, win_h_dip, PAD, PAD)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{decide_sync_action, SyncAction, STATE_DESTROYING, STATE_IDLE, STATE_PENDING};
+fn apply_on_ui(
+    app: AppHandle,
+    cfg: HudConfig,
+    mon: MonitorRect,
+    telemetry: HudTelemetrySnapshot,
+    hwmon_snap: HwMonSnapshot,
+) -> Result<(), String> {
+    let scale = mon.scale.max(0.5);
+    let (win_x, win_y, win_w_px, win_h_px, win_w_dip, win_h_dip, origin_x, origin_y) =
+        compute_frame(&cfg, &mon);
+    let edit_mode = cfg.edit_mode;
 
-    #[test]
-    fn lifecycle_transitions_handle_hide_cancel_and_reopen() {
-        assert_eq!(
-            decide_sync_action(STATE_IDLE, false, true),
-            SyncAction::HideAndScheduleDestroy
+    let updated = HOST.with(|slot| -> Result<Option<(HWND, bool)>, String> {
+        let mut borrow = slot.borrow_mut();
+        let Some(host) = borrow.as_mut() else {
+            return Ok(None);
+        };
+        let mode_changed = host.edit_mode != edit_mode;
+        let size_changed = host.win_w_px != win_w_px
+            || host.win_h_px != win_h_px
+            || (host.scale - scale).abs() > 0.001;
+        host.app = app.clone();
+        host.cfg = cfg.clone();
+        host.telemetry = telemetry.clone();
+        host.record_hwmon(hwmon_snap.clone());
+        host.scale = scale;
+        host.win_x = win_x;
+        host.win_y = win_y;
+        host.win_w_px = win_w_px;
+        host.win_h_px = win_h_px;
+        host.win_w_dip = win_w_dip;
+        host.win_h_dip = win_h_dip;
+        host.origin_x = origin_x;
+        host.origin_y = origin_y;
+        host.edit_mode = edit_mode;
+        if !edit_mode {
+            host.drag = None;
+            host.hover_widget = None;
+            host.hover_done_btn = false;
+            host.pressing_done_btn = false;
+        }
+        if size_changed {
+            with_gpu(|gpu| host.surface.resize(gpu, win_w_px as u32, win_h_px as u32, scale))
+                .map_err(|e| e.to_string())?;
+        }
+        host.draw().map_err(|e| e.to_string())?;
+        Ok(Some((host.hwnd, mode_changed)))
+    })?;
+
+    if let Some((hwnd, mode_changed)) = updated {
+        unsafe {
+            if mode_changed {
+                apply_clickthrough_exstyle(hwnd, edit_mode);
+            }
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                win_x,
+                win_y,
+                win_w_px,
+                win_h_px,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW | if mode_changed { SWP_FRAMECHANGED } else { Default::default() },
+            );
+        }
+        return Ok(());
+    }
+
+    let hwnd = create_window(win_x, win_y, win_w_px, win_h_px, edit_mode)
+        .map_err(|e| e.to_string())?;
+    let surface = with_gpu(|gpu| Surface::new(gpu, hwnd, win_w_px as u32, win_h_px as u32, scale))
+        .map_err(|e| e.to_string())?;
+
+    let mut host = HudHost {
+        hwnd,
+        surface,
+        app,
+        cfg,
+        telemetry,
+        hwmon: HwMonSnapshot::empty(),
+        last_hwmon_ts: 0,
+        sensor_history: HashMap::new(),
+        scale,
+        win_x,
+        win_y,
+        win_w_px,
+        win_h_px,
+        win_w_dip,
+        win_h_dip,
+        origin_x,
+        origin_y,
+        edit_mode,
+        drag: None,
+        hover_widget: None,
+        hover_done_btn: false,
+        pressing_done_btn: false,
+    };
+    host.record_hwmon(hwmon_snap);
+    host.draw().map_err(|e| e.to_string())?;
+    HOST.with(|slot| *slot.borrow_mut() = Some(host));
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            win_x,
+            win_y,
+            win_w_px,
+            win_h_px,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
-        assert_eq!(
-            decide_sync_action(STATE_IDLE, false, false),
-            SyncAction::Noop
-        );
-        assert_eq!(
-            decide_sync_action(STATE_PENDING, true, true),
-            SyncAction::ShowOrReuse
-        );
-        assert_eq!(
-            decide_sync_action(STATE_DESTROYING, true, true),
-            SyncAction::WaitForDestroyThenReopen
-        );
-        assert_eq!(
-            decide_sync_action(STATE_DESTROYING, true, false),
-            SyncAction::ShowOrReuse
-        );
-        assert_eq!(
-            decide_sync_action(STATE_DESTROYING, false, true),
-            SyncAction::Noop
-        );
+    }
+    debug::note("info", format!("hud overlay show (native) edit={edit_mode}"));
+    Ok(())
+}
+
+unsafe fn apply_clickthrough_exstyle(hwnd: HWND, edit_mode: bool) {
+    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    let transparent = WS_EX_TRANSPARENT.0 as isize;
+    let next = if edit_mode {
+        ex & !transparent
+    } else {
+        ex | transparent
+    };
+    if next != ex {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+    }
+}
+
+fn create_window(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    edit_mode: bool,
+) -> windows::core::Result<HWND> {
+    unsafe {
+        let instance = GetModuleHandleW(None)?.into();
+        let registered = CLASS_REGISTERED.with(|flag| {
+            let mut flag = flag.borrow_mut();
+            if !*flag {
+                let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+                let ok = RegisterClassW(&WNDCLASSW {
+                    lpfnWndProc: Some(window_proc),
+                    hInstance: instance,
+                    hCursor: cursor,
+                    lpszClassName: CLASS,
+                    ..Default::default()
+                }) != 0;
+                *flag = ok;
+            }
+            *flag
+        });
+        if !registered {
+            return Err(windows::core::Error::from_win32());
+        }
+        let mut ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+        if !edit_mode {
+            ex |= WS_EX_TRANSPARENT;
+        }
+        CreateWindowExW(
+            ex,
+            CLASS,
+            w!("Lumen — Игровой оверлей"),
+            WS_POPUP,
+            x,
+            y,
+            w,
+            h,
+            None,
+            None,
+            Some(instance),
+            None,
+        )
+    }
+}
+
+fn close_on_ui() {
+    let host = HOST.with(|slot| slot.borrow_mut().take());
+    if let Some(host) = host {
+        unsafe {
+            let _ = ReleaseCapture();
+            let _ = DestroyWindow(host.hwnd);
+        }
+    }
+}
+
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_SETCURSOR => {
+            let id = HOST.with(|slot| {
+                slot.try_borrow()
+                    .ok()
+                    .and_then(|b| {
+                        b.as_ref().map(|h| {
+                            if h.hover_done_btn {
+                                IDC_HAND
+                            } else if h.drag.is_some() || h.hover_widget.is_some() {
+                                IDC_SIZEALL
+                            } else {
+                                IDC_ARROW
+                            }
+                        })
+                    })
+                    .unwrap_or(IDC_ARROW)
+            });
+            if let Ok(cursor) = LoadCursorW(None, id) {
+                SetCursor(Some(cursor));
+                return LRESULT(1);
+            }
+        }
+        WM_CLOSE => {
+            let app = HOST.with(|slot| slot.try_borrow().ok().and_then(|b| b.as_ref().map(|h| h.app.clone())));
+            if let Some(app) = app {
+                super::hide_from_window_close(&app);
+            } else {
+                close_on_ui();
+            }
+        }
+        WM_CAPTURECHANGED => {
+            HOST.with(|slot| {
+                if let Ok(mut borrow) = slot.try_borrow_mut() {
+                    if let Some(host) = borrow.as_mut() {
+                        host.drag = None;
+                        host.pressing_done_btn = false;
+                    }
+                }
+            });
+        }
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
+            let (outcome, app_opt) = HOST.with(|slot| {
+                let Ok(mut borrow) = slot.try_borrow_mut() else {
+                    return (PointerOutcome::default(), None);
+                };
+                let Some(host) = borrow.as_mut() else {
+                    return (PointerOutcome::default(), None);
+                };
+                let out = host.pointer(message, lparam);
+                (out, Some(host.app.clone()))
+            });
+            if let Some(cap) = outcome.capture {
+                if cap {
+                    let _ = SetCapture(hwnd);
+                } else {
+                    let _ = ReleaseCapture();
+                }
+            }
+            if let Some(app) = app_opt {
+                if let Some((widget_id, nx, ny)) = outcome.save_move {
+                    persist_widget_move(app.clone(), widget_id, nx, ny);
+                }
+                if outcome.exit_edit {
+                    persist_exit_edit(app);
+                }
+            }
+        }
+        _ => return DefWindowProcW(hwnd, message, wparam, lparam),
+    }
+    LRESULT(0)
+}
+
+fn persist_widget_move(app: AppHandle, widget_id: String, nx: f64, ny: f64) {
+    let Some(state) = app.try_state::<HudState>() else {
+        return;
+    };
+    let clean = {
+        let mut cfg = guard(&state.config);
+        let active_id = cfg.active_scene_id.clone();
+        if let Some(scene) = cfg.scenes.iter_mut().find(|s| s.id == active_id) {
+            if let Some(w) = scene.widgets.iter_mut().find(|w| w.id == widget_id) {
+                w.x = nx;
+                w.y = ny;
+            }
+        }
+        cfg.clone()
+    };
+    if let Some(app_state) = app.try_state::<AppState>() {
+        let root = app_state.root.clone();
+        let save_cfg = clean.clone();
+        std::thread::spawn(move || {
+            let _ = config::save(&root, &save_cfg);
+        });
+    }
+    let _ = app.emit_to("main", "hud-config", clean);
+}
+
+fn persist_exit_edit(app: AppHandle) {
+    let Some(state) = app.try_state::<HudState>() else {
+        return;
+    };
+    let clean = {
+        let mut cfg = guard(&state.config);
+        cfg.edit_mode = false;
+        cfg.clone()
+    };
+    if let Some(app_state) = app.try_state::<AppState>() {
+        let root = app_state.root.clone();
+        let save_cfg = clean.clone();
+        std::thread::spawn(move || {
+            let _ = config::save(&root, &save_cfg);
+        });
+    }
+    let _ = app.emit_to("main", "hud-config", clean);
+    super::queue_overlay_sync(&app);
+}
+
+impl HudHost {
+    fn record_hwmon(&mut self, snap: HwMonSnapshot) {
+        let is_new_tick = snap.ts == 0 || snap.ts != self.last_hwmon_ts || self.sensor_history.is_empty();
+        if is_new_tick {
+            if snap.ts > 0 {
+                self.last_hwmon_ts = snap.ts;
+            }
+            for hw in &snap.hardware {
+                for s in &hw.sensors {
+                    if let Some(v) = s.value {
+                        if v.is_finite() {
+                            let hist = self.sensor_history.entry(s.id.clone()).or_default();
+                            if hist.len() >= HISTORY_CAP {
+                                hist.remove(0);
+                            }
+                            hist.push(v);
+                        }
+                    }
+                }
+            }
+        }
+        self.hwmon = snap;
+    }
+
+    fn draw(&self) -> windows::core::Result<()> {
+        let Some(scene) = active_scene(&self.cfg) else {
+            return Ok(());
+        };
+        let drag_override = self
+            .drag
+            .as_ref()
+            .map(|d| (d.widget_id.as_str(), d.last_x, d.last_y));
+        let state = RenderState {
+            cfg: &self.cfg,
+            scene,
+            telemetry: &self.telemetry,
+            hwmon: &self.hwmon,
+            sensor_history: &self.sensor_history,
+            origin_x: self.origin_x,
+            origin_y: self.origin_y,
+            win_w_dip: self.win_w_dip,
+            win_h_dip: self.win_h_dip,
+            drag_override,
+            hover_widget: self.hover_widget.as_deref(),
+            hover_done_btn: self.hover_done_btn,
+        };
+        with_gpu(|gpu| self.surface.draw(gpu, |ctx| paint::render(ctx, &state)))
+    }
+
+    fn hit_widget(&self, lx: f32, ly: f32) -> Option<(String, f64, f64)> {
+        let scene = active_scene(&self.cfg)?;
+        let scale = (scene.style.scale as f32).clamp(0.5, 3.0);
+        for w in scene.widgets.iter().rev() {
+            let r = Rect::new(
+                self.origin_x + w.x as f32 * scale,
+                self.origin_y + w.y as f32 * scale,
+                w.w as f32 * scale,
+                w.h as f32 * scale,
+            );
+            if r.contains(lx, ly) {
+                return Some((w.id.clone(), w.x, w.y));
+            }
+        }
+        None
+    }
+
+    fn pointer(&mut self, message: u32, lparam: LPARAM) -> PointerOutcome {
+        let mut out = PointerOutcome::default();
+        if !self.edit_mode {
+            return out;
+        }
+        let lx = (lparam.0 as i16 as i32) as f32 / self.scale;
+        let ly = ((lparam.0 >> 16) as i16 as i32) as f32 / self.scale;
+        let (_, done_btn) = edit_banner_rects(self.win_w_dip);
+
+        match message {
+            WM_MOUSEMOVE => {
+                if let Some(ref mut drag) = self.drag {
+                    let scene_scale = active_scene(&self.cfg)
+                        .map(|s| s.style.scale.clamp(0.5, 3.0))
+                        .unwrap_or(1.0);
+                    let dx = f64::from(lx - drag.start_x) / scene_scale;
+                    let dy = f64::from(ly - drag.start_y) / scene_scale;
+                    let nx = ((drag.orig_x + dx) / GRID_STEP).round().max(0.0) * GRID_STEP;
+                    let ny = ((drag.orig_y + dy) / GRID_STEP).round().max(0.0) * GRID_STEP;
+                    if (nx - drag.last_x).abs() > 0.1 || (ny - drag.last_y).abs() > 0.1 {
+                        drag.last_x = nx;
+                        drag.last_y = ny;
+                        let _ = self.draw();
+                    }
+                    return out;
+                }
+                let next_done = done_btn.contains(lx, ly);
+                let next_w = if next_done {
+                    None
+                } else {
+                    self.hit_widget(lx, ly).map(|(id, _, _)| id)
+                };
+                if next_done != self.hover_done_btn || next_w != self.hover_widget {
+                    self.hover_done_btn = next_done;
+                    self.hover_widget = next_w;
+                    let _ = self.draw();
+                }
+            }
+            WM_LBUTTONDOWN => {
+                if done_btn.contains(lx, ly) {
+                    self.pressing_done_btn = true;
+                    out.capture = Some(true);
+                } else if let Some((id, orig_x, orig_y)) = self.hit_widget(lx, ly) {
+                    self.drag = Some(DragState {
+                        widget_id: id,
+                        start_x: lx,
+                        start_y: ly,
+                        orig_x,
+                        orig_y,
+                        last_x: orig_x,
+                        last_y: orig_y,
+                    });
+                    out.capture = Some(true);
+                    let _ = self.draw();
+                }
+            }
+            WM_LBUTTONUP => {
+                out.capture = Some(false);
+                if self.pressing_done_btn {
+                    self.pressing_done_btn = false;
+                    if done_btn.contains(lx, ly) {
+                        out.exit_edit = true;
+                    }
+                    return out;
+                }
+                if let Some(drag) = self.drag.take() {
+                    if (drag.last_x - drag.orig_x).abs() > 0.1
+                        || (drag.last_y - drag.orig_y).abs() > 0.1
+                    {
+                        let active_id = self.cfg.active_scene_id.clone();
+                        if let Some(scene) = self.cfg.scenes.iter_mut().find(|s| s.id == active_id) {
+                            if let Some(w) = scene.widgets.iter_mut().find(|w| w.id == drag.widget_id) {
+                                w.x = drag.last_x;
+                                w.y = drag.last_y;
+                            }
+                        }
+                        out.save_move = Some((drag.widget_id, drag.last_x, drag.last_y));
+                    }
+                    let _ = self.draw();
+                }
+            }
+            _ => {}
+        }
+        out
     }
 }

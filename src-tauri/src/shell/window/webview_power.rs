@@ -74,7 +74,10 @@ pub fn sleep_now(window: &WebviewWindow) {
                 let _ = wv19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
             }
             if let Ok(wv3) = core.cast::<ICoreWebView2_3>() {
-                let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+                let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| {
+                    crate::core::debug::trim_working_set();
+                    Ok(())
+                }));
                 let _ = wv3.TrySuspend(&handler);
             }
         }

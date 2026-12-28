@@ -773,9 +773,6 @@ pub async fn debug_trim_memory(app: AppHandle) -> Result<u64, String> {
     let handle = app.clone();
     crate::shell::run_on_main(&app, move || {
         crate::shell::window::destroy_idle_popups(&handle);
-        crate::shell::notify::destroy_if_idle(&handle);
-        crate::features::audio::volume_osd::destroy_if_idle(&handle);
-        crate::features::screenshot::destroy_if_idle(&handle);
     })
     .await?;
     trim_working_set();

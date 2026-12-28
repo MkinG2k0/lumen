@@ -1425,7 +1425,7 @@ pub async fn phone_companion_thumb(
 
         if let Some(state) = app.try_state::<PhoneCompanionState>() {
             let mut cache = guard(&state.thumb_cache);
-            if cache.len() > 400 {
+            if cache.len() > 36 {
                 cache.clear();
             }
             cache.insert(cache_key, data_url.clone());

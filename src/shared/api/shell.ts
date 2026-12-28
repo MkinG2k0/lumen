@@ -63,14 +63,6 @@ export const shellApi = {
     call<WindowPrefs>("set_audio_volume_osd_style", { value }),
   setAudioVolumeOsdSide: (value: "left" | "right" | "top" | "bottom") =>
     call<WindowPrefs>("set_audio_volume_osd_side", { value }),
-  volumeOsdHover: (hovered: boolean) =>
-    desktop() ? call<void>("volume_osd_hover", { hovered }) : Promise.resolve(),
-  volumeOsdSnapshot: () =>
-    desktop() ? call<Record<string, unknown> | null>("volume_osd_snapshot") : Promise.resolve(null),
-  volumeOsdSetLevel: (level: number, kind?: "volume" | "mic") =>
-    desktop() ? call<void>("volume_osd_set_level", { level, kind: kind ?? null }) : Promise.resolve(),
-  volumeOsdToggleMute: (kind?: "volume" | "mic") =>
-    desktop() ? call<void>("volume_osd_toggle_mute", { kind: kind ?? null }) : Promise.resolve(),
   holdDismiss: (hold: boolean) =>
     desktop() ? call<void>("hold_dismiss", { hold }) : Promise.resolve(),
   dragWindow: () => (desktop() ? getCurrentWindow().startDragging() : Promise.resolve()),
@@ -119,10 +111,6 @@ export const shellApi = {
   }) => (desktop() ? call<void>("notify_show", { request }) : Promise.resolve()),
   notifyDismiss: (id?: number) =>
     desktop() ? call<void>("notify_dismiss", { id: id ?? null }) : Promise.resolve(),
-  notifyHover: (hovered: boolean) =>
-    desktop() ? call<void>("notify_hover", { hovered }) : Promise.resolve(),
-  notifySnapshot: () =>
-    desktop() ? call<Record<string, unknown> | null>("notify_snapshot") : Promise.resolve(null),
   setNotificationsPrefs: (value: NotificationPrefs) =>
     desktop()
       ? call<WindowPrefs>("set_notifications_prefs", { value })

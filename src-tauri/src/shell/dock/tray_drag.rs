@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     COLORREF, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT,
-    RECT, SIZE, WPARAM,
+    SIZE, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
@@ -20,15 +20,14 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
-    IsWindowVisible, PeekMessageW, RegisterClassExW, SetWindowPos, TranslateMessage, HWND_TOPMOST,
+    PeekMessageW, RegisterClassExW, SetWindowPos, TranslateMessage, HWND_TOPMOST,
     MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, ULW_ALPHA,
     UpdateLayeredWindow, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use super::flyout::{open_kind, FLYOUT_PAD};
-use super::win32::window_rect;
-use super::{placed_get, FLYOUT_LABEL, TOOLS_LABEL};
+use super::{placed_get, TOOLS_LABEL};
 use crate::core::state::{guard, AppState};
 
 static DRAGGING: AtomicBool = AtomicBool::new(false);
@@ -372,26 +371,11 @@ unsafe fn move_ghost_window(hwnd: HWND, x: i32, y: i32) {
     );
 }
 
-fn visible_window_rect(app: &AppHandle, label: &str) -> Option<(i32, i32, i32, i32)> {
-    let win = app.get_webview_window(label)?;
-    let foreign = win.hwnd().ok()?;
-    let hwnd = HWND(foreign.0);
-    if !unsafe { IsWindowVisible(hwnd).as_bool() } {
-        return None;
-    }
-    let mut rect = RECT::default();
-    if window_rect(hwnd, &mut rect).is_err() {
-        return None;
-    }
-    Some((rect.left, rect.top, rect.right, rect.bottom))
-}
-
 fn emit_drag_event(app: &AppHandle, payload: &DockTrayDragEvent) {
-    for label in [TOOLS_LABEL, FLYOUT_LABEL] {
-        if let Some(win) = app.get_webview_window(label) {
-            let _ = win.emit("dock-tray-drag", payload);
-        }
+    if let Some(win) = app.get_webview_window(TOOLS_LABEL) {
+        let _ = win.emit("dock-tray-drag", payload);
     }
+    super::flyout::handle_tray_drag(payload);
 }
 
 #[tauri::command]
@@ -469,9 +453,9 @@ pub fn dock_tray_drag_start(
                 }
                 was_esc = esc;
 
-                let tools_rect = visible_window_rect(&thread_app, TOOLS_LABEL);
+                let tools_rect = super::native_bar::visible_rect_of(TOOLS_LABEL);
                 let flyout_rect = if open_kind().as_deref() == Some("tray") {
-                    visible_window_rect(&thread_app, FLYOUT_LABEL)
+                    super::flyout::native_visible_rect()
                 } else {
                     None
                 };

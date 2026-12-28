@@ -86,9 +86,6 @@ pub fn run() {
     let setup_root = root.clone();
 
     tauri::Builder::default()
-        .register_asynchronous_uri_scheme_protocol("lumenshot", |ctx, request, responder| {
-            screenshot::serve_protocol(ctx.app_handle().clone(), request, responder);
-        })
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if !autostart::from_args(&args) {
                 window::open_menu(app);
@@ -172,95 +169,11 @@ pub fn run() {
                 });
             }
 
-            if let Some(hud_win) = app.get_webview_window(hud::HUD_WINDOW_LABEL) {
-                let handle = app.handle().clone();
-                let _ = hud_win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-                hud_win.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { api, .. } = event {
-                        api.prevent_close();
-                        hud::overlay::hide_immediate(&handle);
-                    }
-                });
-            }
-
-            if let Some(notice) = app.get_webview_window(shell::notify::NOTICE_WINDOW_LABEL) {
-                let handle = app.handle().clone();
-                let _ = notice.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-                notice.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { api, .. } = event {
-                        api.prevent_close();
-                        shell::notify::hide_immediate(&handle);
-                    }
-                });
-            }
-
-            if let Some(vol_osd) =
-                app.get_webview_window(audio::volume_osd::VOLUME_OSD_WINDOW_LABEL)
-            {
-                let handle = app.handle().clone();
-                let _ = vol_osd.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-                vol_osd.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { api, .. } = event {
-                        api.prevent_close();
-                        audio::volume_osd::hide_immediate(&handle);
-                    }
-                });
-            }
             if let Some(state) = app.try_state::<AppState>() {
                 let vol_osd_enabled = core::state::guard(&state.prefs).audio_volume_osd;
                 if vol_osd_enabled {
                     audio::volume_osd::set_enabled(app.handle(), true);
                 }
-            }
-
-            if let Some(audio_win) = app.get_webview_window("audio") {
-                let handle = app.handle().clone();
-                window::fit_shape(&audio_win, true);
-                audio_win.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { api, .. } = event {
-                        api.prevent_close();
-                        window::hide_audio(&handle);
-                    }
-                });
-            }
-
-            if let Some(clip) = app.get_webview_window("clipboard") {
-                let handle = app.handle().clone();
-                window::fit_shape(&clip, true);
-                clip.on_window_event(move |event| match event {
-                    WindowEvent::CloseRequested { api, .. } => {
-                        api.prevent_close();
-                        window::hide_clipboard(&handle);
-                    }
-                    WindowEvent::Resized(_) => {
-                        if let Some(win) = handle.get_webview_window("clipboard") {
-                            window::fit_shape(&win, true);
-                        }
-                    }
-                    // Фокус не забираем, иначе пропадает выделение в поле.
-                    // Закрытие — клик снаружи и Alt+V, не blur.
-                    _ => {}
-                });
-            }
-
-            for label in ["dock", "dock-tools", "dock-sensors", "dock-flyout", "start-menu"] {
-                let Some(dock) = app.get_webview_window(label) else {
-                    continue;
-                };
-                let handle = app.handle().clone();
-                let name = label.to_string();
-                dock.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { api, .. } = event {
-                        api.prevent_close();
-                        if name == "dock-flyout" {
-                            dock::flyout::close(&handle);
-                        } else if name == "start-menu" {
-                            dock::start_menu::close(&handle);
-                        } else if let Some(window) = handle.get_webview_window(&name) {
-                            let _ = window.hide();
-                        }
-                    }
-                });
             }
 
             {
@@ -335,15 +248,6 @@ pub fn run() {
             capture::capture_recognize,
             capture::capture_cancel,
             screenshot::screenshot_begin,
-            screenshot::screenshot_pending,
-            screenshot::screenshot_frame,
-            screenshot::screenshot_reveal,
-            screenshot::screenshot_cancel,
-            screenshot::screenshot_save,
-            screenshot::screenshot_save_region,
-            screenshot::screenshot_copy_only,
-            screenshot::screenshot_copy_region,
-            screenshot::screenshot_ocr_png,
             screenshot::screenshot_list,
             screenshot::screenshot_read,
             screenshot::screenshot_copy_file,
@@ -509,10 +413,6 @@ pub fn run() {
             shell::window::commands::set_audio_volume_osd,
             shell::window::commands::set_audio_volume_osd_style,
             shell::window::commands::set_audio_volume_osd_side,
-            audio::volume_osd::volume_osd_hover,
-            audio::volume_osd::volume_osd_snapshot,
-            audio::volume_osd::volume_osd_set_level,
-            audio::volume_osd::volume_osd_toggle_mute,
             shell::window::commands::open_panel_studio,
             shell::window::commands::close_panel_studio,
             shell::window::commands::window_prefs,
@@ -531,8 +431,6 @@ pub fn run() {
             shell::window::commands::set_window_placement,
             shell::notify::notify_show,
             shell::notify::notify_dismiss,
-            shell::notify::notify_hover,
-            shell::notify::notify_snapshot,
             shell::notify::set_notifications_prefs,
             shell::window::commands::set_autostart,
             shell::window::commands::set_pinned,
@@ -647,9 +545,6 @@ pub fn run() {
                             debug::note("error", format!("меню Win: {err}"));
                         }
                         dock::start_menu::warmup(app.clone());
-                    }
-                    if prefs.is_active("capture") {
-                        screenshot::warmup(app.clone());
                     }
                 }
             }

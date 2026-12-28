@@ -159,6 +159,7 @@ pub fn maybe_run_guardian() -> bool {
     let pid = match &mode {
         GuardianMode::System { pid, .. } | GuardianMode::LegacyTaskbar { pid, .. } => *pid,
     };
+    crate::core::debug::trim_working_set();
     unsafe {
         if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
             let _ = WaitForSingleObject(handle, INFINITE);

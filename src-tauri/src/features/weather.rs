@@ -670,6 +670,16 @@ pub fn spawn(app: AppHandle) {
     });
 }
 
+pub fn cached_status(app: &AppHandle) -> Option<WeatherStatus> {
+    let prefs = read_prefs(app);
+    let state = app.try_state::<WeatherState>()?;
+    let cache = guard(&state.cache);
+    cache
+        .status
+        .is_some()
+        .then(|| build_fallback_status(&cache, &prefs))
+}
+
 #[tauri::command]
 pub async fn weather_status(app: AppHandle) -> Result<WeatherStatus, String> {
     let prefs = read_prefs(&app);

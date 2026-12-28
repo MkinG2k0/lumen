@@ -5,13 +5,12 @@
 //! (и WM_APPCOMMAND на главном окне Lumen), меняет громкость напрямую через WASAPI
 //! и показывает интерактивное окно `volume-osd` внизу по центру основного монитора.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use serde::Serialize;
-use tauri::{AppHandle, Emitter, LogicalSize, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
@@ -23,28 +22,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowPos,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, HWND_TOPMOST,
-    KBDLLHOOKSTRUCT, LLKHF_UP, MSG, PM_NOREMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    WH_KEYBOARD_LL, WM_APPCOMMAND, WM_HOTKEY, WM_KEYUP, WM_QUIT, WM_SYSKEYUP,
+    CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, LLKHF_UP,
+    MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WM_APPCOMMAND, WM_HOTKEY, WM_KEYUP, WM_QUIT, WM_SYSKEYUP,
 };
 
 use super::{wasapi, with_audio};
-use crate::core::models::{normalize_audio_volume_osd_side, normalize_audio_volume_osd_style};
-use crate::core::state::{guard, AppState};
-use crate::shell::window::{hide_popup_window, place_overlay, show_overlay_window, webview_power};
-
-pub const VOLUME_OSD_WINDOW_LABEL: &str = "volume-osd";
-pub const VOLUME_OSD_EVENT: &str = "volume-osd-show";
-pub const VOLUME_OSD_HIDE_EVENT: &str = "volume-osd-hide";
-pub const VOLUME_OSD_W: f64 = 256.0;
-pub const VOLUME_OSD_H: f64 = 56.0;
-pub const NOTCH_OSD_W: f64 = 44.0;
-pub const NOTCH_OSD_H: f64 = 220.0;
+mod native;
 
 const VOLUME_STEP: i8 = 2;
-const HIDE_DELAY_MS: u32 = 1800;
-const BOTTOM_MARGIN: u32 = 14;
 const MAIN_APPCOMMAND_SUBCLASS: usize = 0x4C55_4D56;
 
 const APPCOMMAND_VOLUME_MUTE: u16 = 8;
@@ -62,165 +48,12 @@ enum VolumeAction {
     ToggleMute,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VolumeOsdPayload {
-    id: u64,
-    volume: u8,
-    muted: bool,
-    fresh: bool,
-    kind: String,
-    label: String,
-    style: String,
-    side: String,
-}
-
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static HOOK_TID: AtomicU32 = AtomicU32::new(0);
-static OSD_GEN: AtomicU64 = AtomicU64::new(0);
-static OSD_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
-static OSD_OPEN_GEN: AtomicU64 = AtomicU64::new(0);
-static OSD_WANT_SHOW: AtomicBool = AtomicBool::new(false);
-static OSD_LOADED: AtomicBool = AtomicBool::new(false);
-static OSD_HOVERED: AtomicBool = AtomicBool::new(false);
-
-const OSD_IDLE_SLEEP: Duration = Duration::from_secs(5);
 static MAIN_SUBCLASSED: AtomicBool = AtomicBool::new(false);
 static LIFECYCLE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static ACTION_TX: OnceLock<Mutex<Option<Sender<VolumeAction>>>> = OnceLock::new();
 static HOOK_DONE: OnceLock<Mutex<Option<Receiver<()>>>> = OnceLock::new();
-static LAST_LAYOUT: OnceLock<Mutex<Option<(String, String)>>> = OnceLock::new();
-static LAST_PAYLOAD: OnceLock<Mutex<Option<VolumeOsdPayload>>> = OnceLock::new();
-
-fn last_layout() -> &'static Mutex<Option<(String, String)>> {
-    LAST_LAYOUT.get_or_init(|| Mutex::new(None))
-}
-
-fn last_payload() -> &'static Mutex<Option<VolumeOsdPayload>> {
-    LAST_PAYLOAD.get_or_init(|| Mutex::new(None))
-}
-
-fn ensure_volume_osd_window(app: &AppHandle) -> Option<(tauri::WebviewWindow, bool)> {
-    if let Some(existing) = app.get_webview_window(VOLUME_OSD_WINDOW_LABEL) {
-        return Some((existing, false));
-    }
-    OSD_LOADED.store(false, Ordering::SeqCst);
-    let built = tauri::WebviewWindowBuilder::new(
-        app,
-        VOLUME_OSD_WINDOW_LABEL,
-        tauri::WebviewUrl::App("index.html?volume-osd=1".into()),
-    )
-    .title("Громкость")
-    .inner_size(256.0, 56.0)
-    .resizable(false)
-    .decorations(false)
-    .transparent(true)
-    .background_color(tauri::window::Color(0, 0, 0, 0))
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .focusable(false)
-    .visible(false)
-    .shadow(false)
-    .disable_drag_drop_handler()
-    .build()
-    .ok()?;
-    let _ = built.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-    let handle = app.clone();
-    built.on_window_event(move |event| match event {
-        tauri::WindowEvent::CloseRequested { api, .. } => {
-            api.prevent_close();
-            hide_immediate(&handle);
-        }
-        tauri::WindowEvent::Destroyed => {
-            OSD_LOADED.store(false, Ordering::SeqCst);
-            OSD_WANT_SHOW.store(false, Ordering::SeqCst);
-        }
-        _ => {}
-    });
-    Some((built, true))
-}
-
-fn schedule_idle_destroy(app: &AppHandle, delay_ms: u64) {
-    let gen = OSD_IDLE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    let handle = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(delay_ms));
-        if OSD_IDLE_GEN.load(Ordering::SeqCst) != gen {
-            return;
-        }
-        let target = handle.clone();
-        let _ = handle.run_on_main_thread(move || {
-            if OSD_IDLE_GEN.load(Ordering::SeqCst) != gen {
-                return;
-            }
-            destroy_if_idle(&target);
-        });
-    });
-}
-
-pub fn on_volume_osd_ready(app: &AppHandle) {
-    OSD_LOADED.store(true, Ordering::SeqCst);
-    reveal_volume_osd_on_main(app, OSD_OPEN_GEN.load(Ordering::SeqCst));
-}
-
-fn reveal_volume_osd_on_main(app: &AppHandle, expected_gen: u64) {
-    if !OSD_WANT_SHOW.load(Ordering::SeqCst) || OSD_OPEN_GEN.load(Ordering::SeqCst) != expected_gen {
-        return;
-    }
-    let Some(window) = app.get_webview_window(VOLUME_OSD_WINDOW_LABEL) else {
-        OSD_WANT_SHOW.store(false, Ordering::SeqCst);
-        return;
-    };
-    OSD_WANT_SHOW.store(false, Ordering::SeqCst);
-    let (style, side) = osd_appearance(app);
-    let (width, height, position, margin) = osd_layout(&style, &side);
-    show_overlay_window(&window);
-    place_overlay(&window, width, height, position, "primary", margin);
-}
-
-pub fn destroy_if_idle(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window(VOLUME_OSD_WINDOW_LABEL) {
-        if !win.is_visible().unwrap_or(false) {
-            OSD_LOADED.store(false, Ordering::SeqCst);
-            OSD_WANT_SHOW.store(false, Ordering::SeqCst);
-            OSD_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
-            OSD_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
-            let _ = win.destroy();
-        }
-    }
-}
-
-#[tauri::command]
-pub fn volume_osd_snapshot() -> Option<VolumeOsdPayload> {
-    last_payload()
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .clone()
-}
-
-fn osd_appearance(app: &AppHandle) -> (String, String) {
-    if let Some(state) = app.try_state::<AppState>() {
-        let prefs = guard(&state.prefs);
-        return (
-            normalize_audio_volume_osd_style(&prefs.audio_volume_osd_style),
-            normalize_audio_volume_osd_side(&prefs.audio_volume_osd_side),
-        );
-    }
-    ("bar".into(), "left".into())
-}
-
-fn osd_layout(style: &str, side: &str) -> (f64, f64, &'static str, u32) {
-    if style == "notch" {
-        match side {
-            "right" => (NOTCH_OSD_W, NOTCH_OSD_H, "center-right", 0),
-            "top" => (NOTCH_OSD_H, NOTCH_OSD_W, "top-center", 0),
-            "bottom" => (NOTCH_OSD_H, NOTCH_OSD_W, "bottom-center", 0),
-            _ => (NOTCH_OSD_W, NOTCH_OSD_H, "center-left", 0),
-        }
-    } else {
-        (VOLUME_OSD_W, VOLUME_OSD_H, "bottom-center", BOTTOM_MARGIN)
-    }
-}
 
 fn lifecycle_lock() -> &'static Mutex<()> {
     LIFECYCLE_LOCK.get_or_init(|| Mutex::new(()))
@@ -300,19 +133,11 @@ pub fn set_enabled(app: &AppHandle, enabled: bool) {
     } else {
         stop_hook_and_worker();
         hide_immediate(app);
-        schedule_idle_destroy(app, 80);
     }
 }
 
 pub fn hide_immediate(app: &AppHandle) {
-    OSD_GEN.fetch_add(1, Ordering::SeqCst);
-    OSD_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
-    OSD_WANT_SHOW.store(false, Ordering::SeqCst);
-    OSD_HOVERED.store(false, Ordering::SeqCst);
-    let handle = app.clone();
-    crate::shell::post_to_main(app, move || {
-        hide_popup_window(&handle, VOLUME_OSD_WINDOW_LABEL);
-    });
+    native::dismiss(app);
 }
 
 fn ensure_main_appcommand_subclass(app: &AppHandle) {
@@ -384,6 +209,7 @@ fn start_hook_and_worker(app: AppHandle) {
             if let Ok((volume, muted)) = result {
                 present(&worker_app, volume, muted);
                 let _ = worker_app.emit("audio-changed", ());
+                super::popup::refresh_if_open(&worker_app);
             }
         }
     });
@@ -498,7 +324,9 @@ unsafe extern "system" fn hook_proc(code: i32, w_param: WPARAM, l_param: LPARAM)
 }
 
 fn present(app: &AppHandle, volume: u8, muted: bool) {
-    present_kind(app, volume, muted, "volume", "");
+    if is_enabled() {
+        native::present(app, volume, muted, false);
+    }
 }
 
 pub fn preview(app: &AppHandle) {
@@ -514,216 +342,5 @@ pub fn preview(app: &AppHandle) {
 }
 
 pub fn present_mic(app: &AppHandle, volume: u8, muted: bool) {
-    present_kind(app, volume, muted, "mic", "Микрофон");
-}
-
-fn present_kind(app: &AppHandle, volume: u8, muted: bool, kind: &str, label: &str) {
-    let gen = OSD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    let (style, side) = osd_appearance(app);
-    let handle = app.clone();
-    let kind = kind.to_string();
-    let label = label.to_string();
-    crate::shell::post_to_main(app, move || {
-        webview_power::cancel_idle_sleep(&OSD_IDLE_GEN);
-        let Some((window, created)) = ensure_volume_osd_window(&handle) else {
-            return;
-        };
-        webview_power::wake(&window);
-        let warm = !created && OSD_LOADED.load(Ordering::SeqCst);
-        let already_visible = window.is_visible().unwrap_or(false);
-        let layout_changed = {
-            let mut slot = last_layout()
-                .lock()
-                .unwrap_or_else(|err| err.into_inner());
-            let next = Some((style.clone(), side.clone()));
-            let changed = *slot != next;
-            *slot = next;
-            changed
-        };
-        let (width, height, position, margin) = osd_layout(&style, &side);
-        let payload = VolumeOsdPayload {
-            id: gen,
-            volume,
-            muted,
-            fresh: !already_visible || layout_changed,
-            kind,
-            label,
-            style,
-            side,
-        };
-        *last_payload()
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = Some(payload.clone());
-        let _ = handle.emit_to(VOLUME_OSD_WINDOW_LABEL, VOLUME_OSD_EVENT, &payload);
-        if !already_visible || layout_changed {
-            OSD_HOVERED.store(false, Ordering::SeqCst);
-            let _ = window.set_size(LogicalSize::new(width, height));
-            place_overlay(&window, width, height, position, "primary", margin);
-            if warm || already_visible {
-                OSD_WANT_SHOW.store(false, Ordering::SeqCst);
-                OSD_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
-                if !already_visible {
-                    show_overlay_window(&window);
-                }
-                place_overlay(&window, width, height, position, "primary", margin);
-            } else {
-                let open_gen = OSD_OPEN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-                OSD_WANT_SHOW.store(true, Ordering::SeqCst);
-                let fb_handle = handle.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(400));
-                    if OSD_OPEN_GEN.load(Ordering::SeqCst) != open_gen
-                        || !OSD_WANT_SHOW.load(Ordering::SeqCst)
-                    {
-                        return;
-                    }
-                    let target = fb_handle.clone();
-                    let _ = fb_handle.run_on_main_thread(move || {
-                        reveal_volume_osd_on_main(&target, open_gen);
-                    });
-                });
-            }
-        } else if let Ok(foreign) = window.hwnd() {
-            unsafe {
-                let _ = SetWindowPos(
-                    HWND(foreign.0),
-                    Some(HWND_TOPMOST),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
-            }
-        }
-    });
-
-    schedule_hide(app.clone(), gen);
-}
-
-fn schedule_hide(handle: AppHandle, gen: u64) {
-    std::thread::spawn(move || {
-        let tick = Duration::from_millis(50);
-        'outer: loop {
-            let mut elapsed = 0u32;
-            while elapsed < HIDE_DELAY_MS {
-                std::thread::sleep(tick);
-                if OSD_GEN.load(Ordering::SeqCst) != gen {
-                    return;
-                }
-                if !OSD_HOVERED.load(Ordering::SeqCst) {
-                    elapsed = elapsed.saturating_add(50);
-                }
-            }
-            if OSD_GEN.load(Ordering::SeqCst) != gen {
-                return;
-            }
-            if osd_appearance(&handle).0 == "notch" {
-                let _ = handle.emit_to(VOLUME_OSD_WINDOW_LABEL, VOLUME_OSD_HIDE_EVENT, gen);
-                let retract_tick = Duration::from_millis(20);
-                for _ in 0..10 {
-                    std::thread::sleep(retract_tick);
-                    if OSD_GEN.load(Ordering::SeqCst) != gen {
-                        return;
-                    }
-                    if OSD_HOVERED.load(Ordering::SeqCst) {
-                        continue 'outer;
-                    }
-                }
-            }
-            break;
-        }
-        let target = handle.clone();
-        let _ = handle.run_on_main_thread(move || {
-            if OSD_GEN.load(Ordering::SeqCst) == gen && !OSD_HOVERED.load(Ordering::SeqCst) {
-                OSD_WANT_SHOW.store(false, Ordering::SeqCst);
-                OSD_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
-                hide_popup_window(&target, VOLUME_OSD_WINDOW_LABEL);
-                if let Some(win) = target.get_webview_window(VOLUME_OSD_WINDOW_LABEL) {
-                    webview_power::set_low_memory(&win, true);
-                }
-                webview_power::schedule_idle_sleep(
-                    &target,
-                    VOLUME_OSD_WINDOW_LABEL,
-                    &OSD_IDLE_GEN,
-                    OSD_IDLE_SLEEP,
-                );
-            }
-        });
-    });
-}
-
-#[tauri::command]
-pub fn volume_osd_hover(hovered: bool) {
-    OSD_HOVERED.store(hovered, Ordering::SeqCst);
-}
-
-#[tauri::command]
-pub async fn volume_osd_set_level(
-    app: AppHandle,
-    level: u8,
-    kind: Option<String>,
-) -> Result<(), String> {
-    let clamped = level.min(100);
-    let is_mic = kind.as_deref() == Some("mic");
-    let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        if is_mic {
-            with_audio(|| wasapi::write_mic_level(None, clamped))?;
-        } else {
-            with_audio(|| wasapi::write_level("master", clamped))?;
-        }
-        let gen = OSD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-        let (style, side) = osd_appearance(&handle);
-        let payload = VolumeOsdPayload {
-            id: gen,
-            volume: clamped,
-            muted: false,
-            fresh: false,
-            kind: if is_mic { "mic".into() } else { "volume".into() },
-            label: if is_mic { "Микрофон".into() } else { String::new() },
-            style,
-            side,
-        };
-        let _ = handle.emit_to(VOLUME_OSD_WINDOW_LABEL, VOLUME_OSD_EVENT, &payload);
-        let _ = handle.emit("audio-changed", ());
-        schedule_hide(handle, gen);
-        Ok::<(), String>(())
-    })
-    .await
-    .map_err(|err| err.to_string())?
-}
-
-#[tauri::command]
-pub async fn volume_osd_toggle_mute(
-    app: AppHandle,
-    kind: Option<String>,
-) -> Result<(), String> {
-    let is_mic = kind.as_deref() == Some("mic");
-    let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let (volume, muted) = if is_mic {
-            with_audio(wasapi::toggle_default_mic_mute)?
-        } else {
-            with_audio(wasapi::toggle_master_mute)?
-        };
-        let gen = OSD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-        let (style, side) = osd_appearance(&handle);
-        let payload = VolumeOsdPayload {
-            id: gen,
-            volume,
-            muted,
-            fresh: false,
-            kind: if is_mic { "mic".into() } else { "volume".into() },
-            label: if is_mic { "Микрофон".into() } else { String::new() },
-            style,
-            side,
-        };
-        let _ = handle.emit_to(VOLUME_OSD_WINDOW_LABEL, VOLUME_OSD_EVENT, &payload);
-        let _ = handle.emit("audio-changed", ());
-        schedule_hide(handle, gen);
-        Ok::<(), String>(())
-    })
-    .await
-    .map_err(|err| err.to_string())?
+    native::present(app, volume, muted, true);
 }

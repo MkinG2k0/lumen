@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Mutex};
 
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::AppHandle;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -134,12 +134,7 @@ pub fn stop() {
     }
 }
 
-pub fn start(app: AppHandle) {
-    let hwnd_raw = app
-        .get_webview_window("clipboard")
-        .and_then(|window| window.hwnd().ok())
-        .map(|hwnd| hwnd.0 as isize)
-        .unwrap_or(0);
+pub fn start_for_hwnd(app: AppHandle, hwnd_raw: isize) {
     if hwnd_raw == 0 {
         return;
     }
@@ -186,12 +181,11 @@ pub fn start(app: AppHandle) {
             }
             while let Ok(key) = rx.try_recv() {
                 if key == NavKey::Escape {
-                    let handle = app.clone();
-                    let _ = app.run_on_main_thread(move || super::lifecycle::hide_clipboard(&handle));
+                    crate::features::clipboard::popup::hide(&app);
                     break;
                 }
                 if let Some(dir) = key.event_name() {
-                    let _ = app.emit_to("clipboard", "clipboard-nav", dir);
+                    crate::features::clipboard::popup::handle_nav(dir);
                 }
             }
         }

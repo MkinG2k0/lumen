@@ -23,8 +23,6 @@ use self::etw::{EtwStatus, HudProcessInfo, PresentEvent};
 use self::fps::{is_process_ignored, normalize_process_name, FpsMetrics, FrameBuffer, GraphicsApi};
 use self::overlay::HudMonitorInfo;
 
-pub use self::overlay::HUD_WINDOW_LABEL;
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HudTelemetrySnapshot {
@@ -222,10 +220,7 @@ fn build_telemetry(state: &HudState) -> HudTelemetrySnapshot {
 }
 
 fn emit_hud_event<T: Serialize + Clone>(app: &AppHandle, event: &str, payload: T) {
-    let _ = app.emit_to("main", event, payload.clone());
-    if overlay::is_active_for_events(app) {
-        let _ = app.emit_to(HUD_WINDOW_LABEL, event, payload);
-    }
+    let _ = app.emit_to("main", event, payload);
 }
 
 /// Read visibility when the UI task runs, not when it is queued. A quick
@@ -305,7 +300,7 @@ pub fn spawn(app: AppHandle) {
             let telemetry = build_telemetry(&state);
             let _ = app.emit_to("main", "hud-telemetry", telemetry.clone());
             if guard(&state.config).visible && overlay::is_active_for_events(&app) {
-                let _ = app.emit_to(HUD_WINDOW_LABEL, "hud-telemetry", telemetry);
+                overlay::push_data(telemetry, hwmon::read_snapshot(&app));
             }
 
             thread::sleep(Duration::from_millis(250));
@@ -421,6 +416,7 @@ pub fn cycle_scene_hotkey(app: &AppHandle) {
         cloned
     };
     emit_hud_event(app, "hud-config", cfg);
+    queue_overlay_sync(app);
 }
 
 pub fn reset_stats_hotkey(app: &AppHandle) {
@@ -431,7 +427,10 @@ pub fn reset_stats_hotkey(app: &AppHandle) {
         }
         drop(lock);
         let snap = build_telemetry(&state);
-        emit_hud_event(app, "hud-telemetry", snap);
+        emit_hud_event(app, "hud-telemetry", snap.clone());
+        if guard(&state.config).visible && overlay::is_active_for_events(app) {
+            overlay::push_data(snap, hwmon::read_snapshot(app));
+        }
     }
 }
 

@@ -2,6 +2,7 @@ pub mod autostart;
 pub mod dock;
 pub mod guardian;
 pub mod hotkeys;
+pub mod native_ui;
 pub mod notify;
 pub mod start_guard;
 pub mod system_notify;
@@ -39,6 +40,8 @@ pub fn shutdown_all(app: &tauri::AppHandle) {
     let _ = app.global_shortcut().unregister_all();
     crate::features::devices::shutdown();
     crate::features::audio::volume_osd::shutdown(app);
+    crate::features::audio::popup::shutdown();
+    crate::features::clipboard::popup::shutdown();
     start_guard::shutdown();
     winkey::shutdown();
     crate::features::zones::shutdown();

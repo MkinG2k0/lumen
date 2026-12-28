@@ -9,7 +9,6 @@ export {
   type NoticeStackProps,
   type StackCardGeometry,
 } from "./notice-stack";
-export { NoticeWindow } from "./notice-window";
 export { extractErrorMessage, notify } from "./notify";
 export type {
   NoticeInput,

@@ -211,12 +211,25 @@ export function Sparkline({
       </div>
 
       <div className="mt-1 flex items-center justify-between font-mono text-[9.5px] uppercase tracking-[0.05em] text-faint">
-        <span>−30с</span>
-        <span>−15с</span>
+        <span>{formatAgoLabel(data.length)}</span>
+        <span>{formatAgoLabel(Math.ceil(data.length / 2))}</span>
         <span className="text-muted">сейчас</span>
       </div>
     </div>
   );
+}
+
+function formatAgoLabel(sampleCount: number): string {
+  const secs = Math.min(900, Math.round(Math.max(0, sampleCount - 1) * 1.5));
+  if (secs <= 0) return "−15м";
+  if (secs >= 870) return "−15м";
+  if (secs >= 60) {
+    const mins = secs / 60;
+    return mins >= 10 || Math.abs(mins - Math.round(mins)) < 0.05
+      ? `−${Math.round(mins)}м`
+      : `−${mins.toFixed(1)}м`;
+  }
+  return `−${secs}с`;
 }
 
 export function MiniBars({
@@ -231,10 +244,19 @@ export function MiniBars({
   height?: number;
 }) {
   const padded: number[] = [];
-  const slice = data.slice(-bars);
-  const missing = Math.max(0, bars - slice.length);
-  for (let i = 0; i < missing; i += 1) padded.push(0);
-  for (const item of slice) padded.push(item);
+  if (data.length > bars) {
+    for (let i = 0; i < bars; i += 1) {
+      const start = Math.floor((i * data.length) / bars);
+      const end = Math.max(start + 1, Math.floor(((i + 1) * data.length) / bars));
+      let sum = 0;
+      for (let j = start; j < end; j += 1) sum += data[j] ?? 0;
+      padded.push(sum / (end - start));
+    }
+  } else {
+    const missing = Math.max(0, bars - data.length);
+    for (let i = 0; i < missing; i += 1) padded.push(0);
+    for (const item of data) padded.push(item);
+  }
 
   const peak = Math.max(...padded, 1);
 
