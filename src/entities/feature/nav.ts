@@ -19,6 +19,7 @@ export const NAV: { id: Mode; label: string }[] = [
   { id: "hud", label: "Оверлей" },
   { id: "devices", label: "Устройства" },
   { id: "ups", label: "ИБП" },
+  { id: "bambu", label: "3D-принтер" },
   { id: "climate", label: "Климат" },
   { id: "prayer", label: "Намаз" },
   { id: "weather", label: "Погода" },

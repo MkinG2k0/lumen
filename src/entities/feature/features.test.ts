@@ -42,6 +42,7 @@ const modes: Mode[] = [
   "hud",
   "devices",
   "ups",
+  "bambu",
   "climate",
   "prayer",
   "weather",
@@ -107,6 +108,20 @@ describe("features", () => {
     expect(modeAllowed("tools", features)).toBe(false);
     features.panel = true;
     expect(modeAllowed("panel", features)).toBe(true);
+  });
+
+  it("Bambu is an independent optional feature", () => {
+    const features = defaultFeatures();
+    const installed = defaultInstalled();
+    expect(installed.bambu).toBe(false);
+    expect(modeAllowed("bambu", features)).toBe(false);
+    installed.bambu = true;
+    features.bambu = true;
+    features.panel = false;
+    expect(modeAllowed("bambu", effectiveFeatures(features, installed))).toBe(true);
+    expect(visibleNav(effectiveFeatures(features, installed)).map((item) => item.id)).toContain("bambu");
+    features.bambu = false;
+    expect(modeAllowed("bambu", effectiveFeatures(features, installed))).toBe(false);
   });
 
   it("drops a disabled section from the nav and keeps settings", () => {
@@ -177,7 +192,7 @@ describe("features", () => {
   });
 
   it("exposes integrations and publicSettings metadata", () => {
-    expect(CATALOG.length).toBe(28);
+    expect(CATALOG.length).toBe(29);
     expect(integratesWith("clipboard").map((item) => item.id)).toContain("obsidian");
     expect(integratesWith("rgb").map((item) => item.id)).toEqual(
       expect.arrayContaining(["load", "sensors"]),

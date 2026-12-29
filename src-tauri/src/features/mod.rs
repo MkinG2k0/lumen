@@ -1,6 +1,7 @@
 pub mod ai;
 pub mod ambilight;
 pub mod audio;
+pub mod bambu;
 pub mod clipboard;
 pub mod devices;
 pub mod media;
