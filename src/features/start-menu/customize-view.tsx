@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 
+import { useMainState } from "@entities/app";
 import {
   ColorField,
   Flag,
@@ -14,8 +14,6 @@ import { api, desktop } from "@shared/api";
 import type {
   DockPrefs,
   DockThemeColors,
-  StartMenuCatalogSnapshot,
-  StartMenuPin,
   StartMenuPrefs,
 } from "@shared/model/types";
 import { EditIcon, ExpandIcon } from "@shared/ui";
@@ -43,20 +41,16 @@ function colorsEqual(a: DockThemeColors | null | undefined, b: DockThemeColors):
 export function StartMenuCustomizeView({
   prefs,
   dock,
-  enabled = true,
-  onEnable,
   onChange,
   onToggleOpen,
 }: {
   prefs: StartMenuPrefs;
   dock: DockPrefs;
-  enabled?: boolean;
-  onEnable?: () => void;
   onChange: (next: StartMenuPrefs) => void;
   onToggleOpen: () => void;
 }) {
+  const { features } = useMainState();
   const live = desktop();
-  const [previewSection, setPreviewSection] = useState<"pinned" | "all">("pinned");
   const initialColors = resolveStartMenuThemeColors(prefs, dock);
   const [customOpen, setCustomOpen] = useState(false);
   const [customThemes, setCustomThemes] = useState<CustomStartMenuTheme[]>(() =>
@@ -75,55 +69,17 @@ export function StartMenuCustomizeView({
     syncDockTheme: boolean;
   } | null>(null);
 
-  const [catalog, setCatalog] = useState<StartMenuCatalogSnapshot | null>(null);
-  const [userProfile, setUserProfile] = useState<{
-    userName: string;
-    userAvatar: string;
-    userAvatarColor: string;
-  } | null>(null);
   const [catalogBusy, setCatalogBusy] = useState(false);
   const [confirmResetPins, setConfirmResetPins] = useState(false);
   const [catalogNote, setCatalogNote] = useState("");
+  const [previewNonce, setPreviewNonce] = useState(0);
   const resetTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!live) return;
-    let stop = false;
-    void api
-      .startMenuBoot()
-      .then((boot) => {
-        if (!stop) {
-          setUserProfile({
-            userName: boot.userName,
-            userAvatar: boot.userAvatar,
-            userAvatarColor: boot.userAvatarColor,
-          });
-        }
-      })
-      .catch(() => undefined);
-    void api
-      .startMenuCatalog(false)
-      .then((snap) => {
-        if (!stop) setCatalog(snap);
-      })
-      .catch(() => undefined);
-
-    const subCat = listen<StartMenuCatalogSnapshot>("start-menu-catalog", (event) => {
-      if (!stop && event.payload) setCatalog(event.payload);
-    });
-    const subPins = listen<StartMenuPin[]>("start-menu-pins", (event) => {
-      if (!stop && Array.isArray(event.payload)) {
-        setCatalog((cur) => (cur ? { ...cur, pins: event.payload } : cur));
-      }
-    });
-
     return () => {
-      stop = true;
       if (resetTimerRef.current !== null) window.clearTimeout(resetTimerRef.current);
-      void subCat.then((drop) => drop());
-      void subPins.then((drop) => drop());
     };
-  }, [live]);
+  }, []);
 
   const set = (patch: Partial<StartMenuPrefs>) =>
     onChange(clampStartMenu({ ...prefs, ...patch }));
@@ -206,53 +162,20 @@ export function StartMenuCustomizeView({
 
   return (
     <div className="flex flex-col gap-2.5">
-      {!enabled ? (
-        <section className={`${dockCardClass} flex items-center justify-between gap-3 px-3 py-2.5`}>
-          <p className="m-0 text-[12px] leading-relaxed text-muted">
-            Сейчас клавиша Win открывает стандартный Пуск Windows. Включите перехват, чтобы на Win открывалось это меню.
-          </p>
-          {onEnable ? (
-            <button
-              type="button"
-              className={`${dockPrimaryButtonClass} shrink-0`}
-              onClick={onEnable}
-            >
-              Включить
-            </button>
-          ) : null}
-        </section>
-      ) : null}
-      <section className={dockCardClass}>
-        <StartMenuPreview
-          prefs={prefs}
-          dockPrefs={dock}
-          section={previewSection}
-          catalog={catalog}
-          userName={catalog?.userName || userProfile?.userName}
-          userAvatar={catalog?.userAvatar ?? userProfile?.userAvatar}
-          userAvatarColor={catalog?.userAvatarColor || userProfile?.userAvatarColor}
-        />
-        <div className="flex flex-wrap items-center justify-between gap-2 px-2 pt-2 pb-1">
-          <div className="flex items-center gap-1">
-            <Pick
-              pressed={previewSection === "pinned"}
-              label="Закреплено"
-              onClick={() => setPreviewSection("pinned")}
-            />
-            <Pick
-              pressed={previewSection === "all"}
-              label="Все"
-              onClick={() => setPreviewSection("all")}
-            />
-          </div>
+      <section aria-labelledby="start-preview-heading" className="rounded-xl border border-line bg-panel p-1.5">
+        <div className="flex min-h-8 flex-wrap items-center justify-between gap-2 px-2 pb-1.5">
+          <h2 id="start-preview-heading" className="m-0 text-[12px] font-semibold text-ink">
+            Предпросмотр меню «Пуск»
+          </h2>
           <button
             type="button"
             className={dockPrimaryButtonClass}
             onClick={onToggleOpen}
           >
-            Открыть на экране
+            Открыть меню
           </button>
         </div>
+        <StartMenuPreview prefs={prefs} dockPrefs={dock} refreshNonce={previewNonce} />
       </section>
 
       <section className={`${dockCardClass} p-3`}>
@@ -645,6 +568,16 @@ export function StartMenuCustomizeView({
           on={prefs.showCalendar}
           onToggle={() => set({ showCalendar: !prefs.showCalendar })}
         />
+        <Flag
+          label={features.phone ? "Панель телефона" : "Панель телефона (расширение выключено)"}
+          on={prefs.showPhone}
+          onToggle={() => set({ showPhone: !prefs.showPhone })}
+        />
+        <Flag
+          label={features.media ? "Мини-плеер" : "Мини-плеер (расширение выключено)"}
+          on={prefs.showMedia}
+          onToggle={() => set({ showMedia: !prefs.showMedia })}
+        />
         {live ? (
           <div className="mt-1.5 flex flex-wrap items-center gap-2 border-t border-line px-2.5 pt-2.5 pb-1">
             <button
@@ -657,7 +590,7 @@ export function StartMenuCustomizeView({
                 void api
                   .startMenuCatalog(true)
                   .then((snap) => {
-                    setCatalog(snap);
+                    setPreviewNonce((prev) => prev + 1);
                     setCatalogNote(`Найдено приложений: ${snap.apps.length}`);
                   })
                   .catch(() => {
@@ -690,8 +623,8 @@ export function StartMenuCustomizeView({
                 setCatalogBusy(true);
                 void api
                   .startMenuResetPins()
-                  .then((pins) => {
-                    setCatalog((cur) => (cur ? { ...cur, pins } : cur));
+                  .then(() => {
+                    setPreviewNonce((prev) => prev + 1);
                     setCatalogNote("Закрепления сброшены");
                   })
                   .catch(() => {

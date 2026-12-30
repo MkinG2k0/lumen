@@ -14,18 +14,17 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_ESCAPE,
-    VK_RETURN,
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetWindowLongPtrW, GetWindowRect, IsWindowVisible,
     LoadCursorW, RegisterClassW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, GWL_EXSTYLE, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MA_NOACTIVATE,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SW_HIDE, SW_SHOWNOACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SETCURSOR,
-    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    SW_HIDE, SW_SHOWNOACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_IME_CHAR, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
+    WM_SETCURSOR, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::super::commands::{dock_app_menu_action, dock_app_menu_info, dock_tray_action, dock_tray_move};
@@ -37,14 +36,14 @@ use super::super::notifications::{
 };
 use super::super::quick::{
     dock_audio_outputs, dock_audio_select, dock_bt_list, dock_bt_toggle, dock_bt_toggle_device,
-    dock_mic_mute, dock_night_light_toggle, dock_quick_state, dock_volume_mute, dock_volume_set,
+    dock_night_light_toggle, dock_quick_state, dock_volume_mute, dock_volume_set,
     dock_wifi_connect, dock_wifi_disconnect, dock_wifi_list, dock_wifi_toggle, DockBtDevice,
     DockQuickState, DockWifiNetwork,
 };
 use super::super::tray_drag::{dock_tray_drag_start, DockTrayDragEvent};
 use super::super::{placed_get, DockAppMenuInfo, DockTray, APPS_LABEL, TOOLS_LABEL};
 use super::{dock_open_settings, flyout_rect, flyout_rect_anchored, FLYOUT_PAD};
-use crate::core::models::MachineStats;
+use crate::core::models::{MachineStats, QuickWidget};
 use crate::core::state::{guard, AppState};
 use crate::features::audio::AudioDevice;
 use crate::features::prayer::{prayer_status, PrayerStatus};
@@ -52,12 +51,14 @@ use crate::features::system::stats::{self, StatsHistorySnapshot};
 use crate::features::ups::{UpsState, UpsStatus};
 use crate::features::weather::{weather_status, WeatherStatus};
 use crate::shell::native_ui::gpu::{with_gpu, Surface};
+use crate::shell::native_ui::motion::{self, Motion};
 use crate::shell::native_ui::runtime;
+use crate::shell::native_ui::text_input::{TextInput, TextKeyOutcome};
 use crate::shell::native_ui::theme::{DockPalette, Rect};
 
 use paint::{
     app_menu_height, calendar_height, lang_height, paint_flyout, quick_height, tray_size,
-    ups_height, Hit, QuickSub, SensorTab, ViewData, CAL_W, PRAYER_H, PRAYER_W, QUICK_W, SENSORS_H,
+    ups_height, Hit, QuickSub, SensorFrame, SensorTab, ViewData, CAL_W, PRAYER_H, PRAYER_W, QUICK_W, SENSORS_H,
     SENSORS_W, TRAY_CELL, TRAY_COLS, TRAY_GAP, TRAY_PAD, UPS_W, WEATHER_H, WEATHER_W,
 };
 
@@ -90,7 +91,7 @@ pub(crate) struct OpenSpec {
 enum WinAction {
     None,
     Capture,
-    Release,
+    Release(Option<Box<dyn FnOnce() + Send>>),
     SetFocusable(bool),
     CloseFlyout(AppHandle),
     RunAsync(Box<dyn FnOnce() + Send + 'static>),
@@ -113,12 +114,13 @@ struct FlyoutWindow {
     opening: bool,
     closing: bool,
     anim: f32,
+    motion_enabled: bool,
     last_tick: Instant,
     focusable: bool,
     hover: Option<Hit>,
     hits: Vec<(Rect, Hit)>,
     vol_track: Option<Rect>,
-    dragging_vol: bool,
+    volume_preview: Option<u8>,
     tray_down: Option<(String, String, f32, f32)>,
     scroll_y: f32,
     max_scroll: f32,
@@ -141,14 +143,23 @@ struct FlyoutWindow {
     cal_collapsed: bool,
     quick: DockQuickState,
     quick_sub: QuickSub,
+    quick_transition: Option<Motion>,
+    quick_widgets: Vec<QuickWidget>,
+    quick_draft: Vec<QuickWidget>,
+    quick_pending: bool,
+    quick_error: Option<String>,
+    clipboard_enabled: bool,
+    screenshot_enabled: bool,
     wifi_list: Vec<DockWifiNetwork>,
     bt_list: Vec<DockBtDevice>,
     outputs: Vec<AudioDevice>,
     quick_loading: bool,
     wifi_pw_ssid: Option<String>,
-    wifi_pw_text: String,
+    wifi_pw_text: TextInput,
     wifi_error: Option<String>,
     sensor_tab: SensorTab,
+    sensor_transition: Option<Motion>,
+    sensor_from: SensorFrame,
     stats: Option<MachineStats>,
     sensor_hist: StatsHistorySnapshot,
 }
@@ -210,7 +221,7 @@ pub(crate) fn close_now() {
             st.opening = false;
             st.closing = false;
             st.anim = 0.0;
-            st.dragging_vol = false;
+            st.volume_preview = None;
             st.focusable = false;
             let _ = with_gpu(|gpu| {
                 st.surface.shrink_idle(gpu);
@@ -316,7 +327,7 @@ fn ensure_ticker() {
     });
 }
 
-fn tick_on_ui(_now: Instant) -> bool {
+fn tick_on_ui(now: Instant) -> bool {
     let mut hide_hwnd: Option<HWND> = None;
     let keep = STATE.with(|slot| {
         let Ok(mut guard) = slot.try_borrow_mut() else {
@@ -328,9 +339,14 @@ fn tick_on_ui(_now: Instant) -> bool {
         if !st.visible {
             return false;
         }
-        let dt = st.last_tick.elapsed().as_secs_f32().clamp(0.001, 0.05);
-        st.last_tick = Instant::now();
-        let mut dirty = false;
+        let dt = if st.motion_enabled {
+            now.saturating_duration_since(st.last_tick).as_secs_f32().clamp(0.001, 0.05)
+        } else {
+            1.0
+        };
+        st.last_tick = now;
+        let mut dirty = Motion::advance(&mut st.sensor_transition, now)
+            | Motion::advance(&mut st.quick_transition, now);
 
         if st.opening {
             st.anim = (st.anim + dt / ANIM_OPEN_SECS).min(1.0);
@@ -356,7 +372,7 @@ fn tick_on_ui(_now: Instant) -> bool {
         if dirty && hide_hwnd.is_none() {
             st.render();
         }
-        st.opening || st.closing
+        st.opening || st.closing || st.sensor_transition.is_some() || st.quick_transition.is_some()
     });
 
     if let Some(hwnd) = hide_hwnd {
@@ -505,7 +521,7 @@ fn default_card_size(kind: &str, req_w: f64, req_h: f64, ups_show_temp: bool) ->
         "ups" => (UPS_W, ups_height(ups_show_temp)),
         "weather" => (WEATHER_W, WEATHER_H),
         "calendar" => (CAL_W, calendar_height(0, false)),
-        "quick" => (QUICK_W, quick_height(QuickSub::Main, 0, false)),
+        "quick" => (QUICK_W, quick_height(QuickSub::Main, QuickWidget::DEFAULT.len(), false)),
         k if k == "sensors" || k.starts_with("sensors:") => {
             let w = if req_w >= 320.0 { req_w as f32 } else { SENSORS_W };
             (w, SENSORS_H)
@@ -515,6 +531,28 @@ fn default_card_size(kind: &str, req_w: f64, req_h: f64, ups_show_temp: bool) ->
 }
 
 fn show_on_ui(spec: OpenSpec) {
+    let reused = STATE.with(|slot| {
+        let Ok(mut state) = slot.try_borrow_mut() else { return false };
+        let Some(st) = state.as_mut() else { return false };
+        if !st.visible
+            || st.closing
+            || !super::is_sensors_kind(&st.kind)
+            || !super::is_sensors_kind(&spec.kind)
+            || st.anchor_label != spec.anchor_label
+            || st.anchor_point != spec.anchor_point
+            || st.align != spec.align
+        {
+            return false;
+        }
+        st.kind.clone_from(&spec.kind);
+        st.set_sensor_tab(SensorTab::from_kind(&spec.kind));
+        true
+    });
+    if reused {
+        return;
+    }
+
+    let motion_enabled = motion::enabled();
     let (palette, ups_show_temp) = palette_from_app(&spec.app);
     let (card_w, card_h) = default_card_size(&spec.kind, spec.width, spec.height, ups_show_temp);
     let (x, y, w_px, h_px, scale, edge) = resolve_placement(
@@ -552,12 +590,13 @@ fn show_on_ui(spec: OpenSpec) {
                     opening: false,
                     closing: false,
                     anim: 0.0,
+                    motion_enabled,
                     last_tick: Instant::now(),
                     focusable: false,
                     hover: None,
                     hits: Vec::new(),
                     vol_track: None,
-                    dragging_vol: false,
+                    volume_preview: None,
                     tray_down: None,
                     scroll_y: 0.0,
                     max_scroll: 0.0,
@@ -593,14 +632,23 @@ fn show_on_ui(spec: OpenSpec) {
                         mic_muted: false,
                     },
                     quick_sub: QuickSub::Main,
+                    quick_transition: None,
+                    quick_widgets: Vec::new(),
+                    quick_draft: Vec::new(),
+                    quick_pending: false,
+                    quick_error: None,
+                    clipboard_enabled: false,
+                    screenshot_enabled: false,
                     wifi_list: Vec::new(),
                     bt_list: Vec::new(),
                     outputs: Vec::new(),
                     quick_loading: false,
                     wifi_pw_ssid: None,
-                    wifi_pw_text: String::new(),
+                    wifi_pw_text: TextInput::new_secret(96),
                     wifi_error: None,
                     sensor_tab: SensorTab::All,
+                    sensor_transition: None,
+                    sensor_from: SensorFrame::at(SensorTab::All),
                     stats: None,
                     sensor_hist: StatsHistorySnapshot::default(),
                 });
@@ -617,9 +665,21 @@ fn show_on_ui(spec: OpenSpec) {
             st.ups_show_temp = ups_show_temp;
             st.scroll_y = 0.0;
             st.hover = None;
-            st.dragging_vol = false;
+            st.volume_preview = None;
             st.focusable = false;
             st.quick_sub = QuickSub::Main;
+            st.quick_transition = None;
+            st.sensor_transition = None;
+            st.quick_pending = false;
+            st.quick_error = None;
+            st.quick_loading = st.kind == "quick";
+            if st.kind == "quick" {
+                let state = st.app.state::<AppState>();
+                let prefs = crate::core::state::guard(&state.prefs);
+                st.quick_widgets = QuickWidget::normalize(&prefs.dock_quick_widgets);
+                st.clipboard_enabled = prefs.is_active("clipboard");
+                st.screenshot_enabled = prefs.is_active("capture");
+            }
             st.wifi_pw_ssid = None;
             st.wifi_pw_text.clear();
             st.wifi_error = None;
@@ -664,9 +724,10 @@ fn show_on_ui(spec: OpenSpec) {
             st.edge = ed;
             let _ = st.surface.resize(gpu, rw as u32, rh as u32, sc);
             st.visible = true;
-            st.opening = true;
+            st.motion_enabled = motion_enabled;
+            st.opening = motion_enabled;
             st.closing = false;
-            st.anim = 0.08;
+            st.anim = if motion_enabled { 0.08 } else { 1.0 };
             st.last_tick = Instant::now();
             st.render_with(gpu);
             Some((st.hwnd, rx, ry, rw, rh))
@@ -744,15 +805,15 @@ fn spawn_fetch_for(app: AppHandle, kind: String, quick_sub: QuickSub) {
             }
             "quick" => match quick_sub {
                 QuickSub::Main => {
-                    if let Ok(q) = dock_quick_state().await {
-                        update_on_ui(gen, move |st| {
-                            if !st.dragging_vol {
-                                st.quick = q;
-                            }
-                            st.quick_loading = false;
-                            false
-                        });
-                    }
+                    let result = dock_quick_state().await;
+                    update_on_ui(gen, move |st| {
+                        match result {
+                            Ok(q) => st.quick = q,
+                            Err(error) => st.quick_error = Some(error),
+                        }
+                        st.quick_loading = false;
+                        false
+                    });
                 }
                 QuickSub::Wifi => {
                     let list = dock_wifi_list(Some(true)).await.unwrap_or_default();
@@ -778,6 +839,7 @@ fn spawn_fetch_for(app: AppHandle, kind: String, quick_sub: QuickSub) {
                         true
                     });
                 }
+                QuickSub::Edit => {}
             },
             k if k == "sensors" || k.starts_with("sensors:") => {
                 // Синхронно заполняется при открытии и обновляется 1 Гц в `start_live_loop`.
@@ -851,7 +913,8 @@ impl FlyoutWindow {
             "calendar" => (CAL_W, calendar_height(self.notifs.items.len(), self.cal_collapsed)),
             "quick" => {
                 let n = match self.quick_sub {
-                    QuickSub::Main => 0,
+                    QuickSub::Main => self.quick_widgets.len(),
+                    QuickSub::Edit => 0,
                     QuickSub::Wifi => self.wifi_list.len(),
                     QuickSub::Bt => self.bt_list.len(),
                     QuickSub::Audio => self.outputs.len(),
@@ -871,6 +934,7 @@ impl FlyoutWindow {
     }
 
     fn render_with(&mut self, gpu: &crate::shell::native_ui::gpu::GpuContext) {
+        let now = Instant::now();
         let ease = 1.0 - (1.0 - self.anim).powi(3);
         let slide = (1.0 - ease) * match self.edge {
             DockEdge::Bottom => 10.0,
@@ -902,15 +966,27 @@ impl FlyoutWindow {
             cal_selected: self.cal_selected,
             cal_collapsed: self.cal_collapsed,
             quick: &self.quick,
+            volume_preview: self.volume_preview,
             quick_sub: self.quick_sub,
+            quick_transition: self.quick_transition.as_ref().map_or(1.0, |m| m.value(now)),
+            quick_widgets: if self.quick_sub == QuickSub::Edit {
+                &self.quick_draft
+            } else {
+                &self.quick_widgets
+            },
+            quick_pending: self.quick_pending || (self.quick_loading && self.quick_sub == QuickSub::Main),
+            quick_error: self.quick_error.as_deref(),
+            clipboard_enabled: self.clipboard_enabled,
+            screenshot_enabled: self.screenshot_enabled,
             wifi_list: &self.wifi_list,
             bt_list: &self.bt_list,
             outputs: &self.outputs,
             quick_loading: self.quick_loading,
             wifi_pw_ssid: self.wifi_pw_ssid.as_deref(),
-            wifi_pw_text: &self.wifi_pw_text,
+            wifi_pw_text: self.wifi_pw_text.view(),
             wifi_error: self.wifi_error.as_deref(),
             sensor_tab: self.sensor_tab,
+            sensor_frame: self.sensor_frame(now),
             stats: self.stats.as_ref(),
             sensor_hist: &self.sensor_hist,
         };
@@ -935,19 +1011,43 @@ impl FlyoutWindow {
         None
     }
 
-    fn update_volume_from_x(&mut self, x_dip: f32) -> Option<u8> {
-        let track = self.vol_track?;
-        let frac = ((x_dip - track.x) / track.w.max(1.0)).clamp(0.0, 1.0);
-        let vol = (frac * 100.0).round() as u8;
-        if self.quick.volume != vol || (vol > 0 && self.quick.muted) {
-            self.quick.volume = vol;
-            if vol > 0 {
-                self.quick.muted = false;
-            }
-            self.render();
-            return Some(vol);
+    fn set_sensor_tab(&mut self, tab: SensorTab) {
+        if tab == self.sensor_tab {
+            return;
         }
-        None
+        self.sensor_from = self.sensor_frame(Instant::now());
+        self.sensor_tab = tab;
+        self.sensor_transition = self.motion_enabled.then(|| Motion::new(0.0, 1.0, 170));
+        self.hover = None;
+        self.render();
+        runtime::request_animation();
+    }
+
+    fn sensor_frame(&self, now: Instant) -> SensorFrame {
+        if let Some(motion) = &self.sensor_transition {
+            self.sensor_from.toward(self.sensor_tab, motion.value(now))
+        } else {
+            SensorFrame::at(self.sensor_tab)
+        }
+    }
+
+    fn set_quick_sub(&mut self, sub: QuickSub) {
+        if self.quick_sub != sub {
+            self.quick_sub = sub;
+            self.hover = None;
+            self.quick_transition = self.motion_enabled.then(|| Motion::new(0.0, 1.0, 150));
+            runtime::request_animation();
+        }
+    }
+
+    fn preview_volume_at(&mut self, x_dip: f32) {
+        let Some(track) = self.vol_track else { return };
+        let frac = ((x_dip - track.x) / track.w.max(1.0)).clamp(0.0, 1.0);
+        let volume = (frac * 100.0).round() as u8;
+        if self.volume_preview != Some(volume) {
+            self.volume_preview = Some(volume);
+            self.render();
+        }
     }
 
     fn resize_and_render(&mut self) -> Option<(HWND, i32, i32, i32, i32)> {
@@ -976,13 +1076,10 @@ impl FlyoutWindow {
         };
         match hit {
             Hit::QuickVolSlider => {
-                self.dragging_vol = true;
-                if let Some(vol) = self.update_volume_from_x(x) {
-                    let app = self.app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let _ = dock_volume_set(app, vol).await;
-                    });
+                if self.quick_pending || self.quick_loading {
+                    return (WinAction::None, None);
                 }
+                self.preview_volume_at(x);
                 (WinAction::Capture, None)
             }
             Hit::TrayCell(id) => {
@@ -994,8 +1091,44 @@ impl FlyoutWindow {
         }
     }
 
+    fn run_quick_change(
+        &mut self,
+        work: impl std::future::Future<Output = Result<DockQuickState, String>> + Send + 'static,
+    ) -> WinAction {
+        if self.quick_pending || self.quick_loading {
+            return WinAction::None;
+        }
+        self.quick_pending = true;
+        self.quick_error = None;
+        self.render();
+        let ticket = LIVE_GEN.load(Ordering::SeqCst);
+        WinAction::RunAsync(Box::new(move || {
+            tauri::async_runtime::spawn(async move {
+                let result = work.await;
+                runtime::post(move || {
+                    if LIVE_GEN.load(Ordering::SeqCst) != ticket {
+                        return;
+                    }
+                    STATE.with(|slot| {
+                        if let Some(st) = slot.borrow_mut().as_mut() {
+                            st.quick_pending = false;
+                            match result {
+                                Ok(quick) => st.quick = quick,
+                                Err(error) => st.quick_error = Some(error),
+                            }
+                            st.render();
+                        }
+                    });
+                });
+            });
+        }))
+    }
+
     fn activate_hit(&mut self, hit: Hit) -> (WinAction, Option<(HWND, i32, i32, i32, i32)>) {
         let app = self.app.clone();
+        if self.kind == "quick" && self.quick_pending {
+            return (WinAction::None, None);
+        }
         match hit {
             Hit::LangItem(hkl) => (
                 WinAction::RunAsync(Box::new(move || {
@@ -1090,26 +1223,12 @@ impl FlyoutWindow {
             }
             Hit::QuickWifiToggle => {
                 let next = !self.quick.wifi_enabled;
-                self.quick.wifi_enabled = next;
-                self.render();
-                (
-                    WinAction::RunAsync(Box::new(move || {
-                        let gen = FETCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-                        tauri::async_runtime::spawn(async move {
-                            if let Ok(q) = dock_wifi_toggle(next).await {
-                                update_on_ui(gen, move |st| {
-                                    st.quick = q;
-                                    false
-                                });
-                            }
-                        });
-                    })),
-                    None,
-                )
+                (self.run_quick_change(dock_wifi_toggle(next)), None)
             }
             Hit::QuickWifiOpen => {
-                self.quick_sub = QuickSub::Wifi;
+                self.set_quick_sub(QuickSub::Wifi);
                 self.quick_loading = true;
+                self.quick_error = None;
                 self.scroll_y = 0.0;
                 self.wifi_pw_ssid = None;
                 self.wifi_error = None;
@@ -1119,26 +1238,12 @@ impl FlyoutWindow {
             }
             Hit::QuickBtToggle => {
                 let next = !self.quick.bt_enabled;
-                self.quick.bt_enabled = next;
-                self.render();
-                (
-                    WinAction::RunAsync(Box::new(move || {
-                        let gen = FETCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-                        tauri::async_runtime::spawn(async move {
-                            if let Ok(q) = dock_bt_toggle(next).await {
-                                update_on_ui(gen, move |st| {
-                                    st.quick = q;
-                                    false
-                                });
-                            }
-                        });
-                    })),
-                    None,
-                )
+                (self.run_quick_change(dock_bt_toggle(next)), None)
             }
             Hit::QuickBtOpen => {
-                self.quick_sub = QuickSub::Bt;
+                self.set_quick_sub(QuickSub::Bt);
                 self.quick_loading = true;
+                self.quick_error = None;
                 self.scroll_y = 0.0;
                 let pos = self.resize_and_render();
                 spawn_fetch_for(app, "quick".into(), QuickSub::Bt);
@@ -1146,64 +1251,97 @@ impl FlyoutWindow {
             }
             Hit::QuickNightToggle => {
                 let next = !self.quick.night_light;
-                self.quick.night_light = next;
-                self.render();
-                (
-                    WinAction::RunAsync(Box::new(move || {
-                        let gen = FETCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-                        tauri::async_runtime::spawn(async move {
-                            if let Ok(q) = dock_night_light_toggle(next).await {
-                                update_on_ui(gen, move |st| {
-                                    st.quick = q;
-                                    false
-                                });
-                            }
-                        });
-                    })),
-                    None,
-                )
+                let action = self.run_quick_change(async move {
+                    match dock_night_light_toggle(next).await {
+                        Err(error) if error == "NEEDS_SETTINGS" => {
+                            dock_open_settings(app, "ms-settings:nightlight".into()).await?;
+                            dock_quick_state().await
+                        }
+                        result => result,
+                    }
+                });
+                (action, None)
             }
             Hit::QuickMute => {
                 let next = !self.quick.muted;
-                self.quick.muted = next;
-                self.render();
-                (
-                    WinAction::RunAsync(Box::new(move || {
-                        tauri::async_runtime::spawn(async move {
-                            let _ = dock_volume_mute(app, next).await;
-                        });
-                    })),
-                    None,
-                )
+                let action = self.run_quick_change(async move {
+                    dock_volume_mute(app, next).await?;
+                    dock_quick_state().await
+                });
+                (action, None)
             }
             Hit::QuickAudioOpen => {
-                self.quick_sub = QuickSub::Audio;
+                self.set_quick_sub(QuickSub::Audio);
                 self.quick_loading = true;
+                self.quick_error = None;
                 self.scroll_y = 0.0;
                 let pos = self.resize_and_render();
                 spawn_fetch_for(app, "quick".into(), QuickSub::Audio);
                 (WinAction::None, pos)
             }
-            Hit::QuickMicMute => {
-                self.quick.mic_muted = !self.quick.mic_muted;
+            Hit::QuickScreenshot => (
+                WinAction::RunAsync(Box::new(move || {
+                    let handle = app.clone();
+                    crate::shell::post_to_main(&handle, move || {
+                        super::close_immediate(&app);
+                        crate::features::screenshot::start_from_hotkey(&app);
+                    });
+                })),
+                None,
+            ),
+            Hit::QuickEdit => {
+                self.quick_draft.clone_from(&self.quick_widgets);
+                self.set_quick_sub(QuickSub::Edit);
+                self.quick_error = None;
+                self.hover = None;
+                self.focusable = true;
+                (WinAction::SetFocusable(true), self.resize_and_render())
+            }
+            Hit::QuickEditToggle(widget) => {
+                if let Some(i) = self.quick_draft.iter().position(|&w| w == widget) {
+                    self.quick_draft.remove(i);
+                } else {
+                    self.quick_draft.push(widget);
+                }
+                self.quick_error = None;
+                self.hover = None;
                 self.render();
-                (
-                    WinAction::RunAsync(Box::new(move || {
-                        let gen = FETCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-                        tauri::async_runtime::spawn(async move {
-                            if let Ok(q) = dock_mic_mute(app).await {
-                                update_on_ui(gen, move |st| {
-                                    st.quick = q;
-                                    false
-                                });
-                            }
-                        });
-                    })),
-                    None,
-                )
+                (WinAction::None, None)
+            }
+            Hit::QuickEditMove(from, to) => {
+                self.quick_draft.swap(from, to);
+                self.hover = None;
+                self.render();
+                (WinAction::None, None)
+            }
+            Hit::QuickEditReset => {
+                self.quick_draft = QuickWidget::DEFAULT.to_vec();
+                self.quick_error = None;
+                self.render();
+                (WinAction::None, None)
+            }
+            Hit::QuickEditSave => {
+                let state = app.state::<AppState>();
+                let mut prefs = guard(&state.prefs);
+                let mut updated = prefs.clone();
+                updated.dock_quick_widgets.clone_from(&self.quick_draft);
+                if crate::shell::window::write_prefs(&state.root, &updated).is_err() {
+                    self.quick_error = Some("Не удалось сохранить виджеты".into());
+                    drop(prefs);
+                    self.render();
+                    return (WinAction::None, None);
+                }
+                *prefs = updated;
+                drop(prefs);
+                self.quick_widgets.clone_from(&self.quick_draft);
+                self.activate_hit(Hit::QuickBack)
             }
             Hit::QuickBack => {
-                self.quick_sub = QuickSub::Main;
+                self.set_quick_sub(QuickSub::Main);
+                self.quick_draft.clear();
+                self.quick_error = None;
+                self.quick_loading = true;
+                self.hover = None;
                 self.scroll_y = 0.0;
                 self.wifi_pw_ssid = None;
                 self.wifi_pw_text.clear();
@@ -1214,6 +1352,8 @@ impl FlyoutWindow {
                 (WinAction::SetFocusable(false), pos)
             }
             Hit::QuickRefresh => {
+                self.quick_error = None;
+                self.wifi_error = None;
                 self.quick_loading = true;
                 self.render();
                 spawn_fetch_for(app, "quick".into(), self.quick_sub);
@@ -1223,10 +1363,11 @@ impl FlyoutWindow {
                 WinAction::RunAsync(Box::new(move || {
                     let gen = FETCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
                     tauri::async_runtime::spawn(async move {
-                        let _ = dock_wifi_disconnect().await;
+                        let error = dock_wifi_disconnect().await.err();
                         let list = dock_wifi_list(Some(false)).await.unwrap_or_default();
                         update_on_ui(gen, move |st| {
                             st.wifi_list = list;
+                            st.wifi_error = error;
                             true
                         });
                     });
@@ -1280,7 +1421,7 @@ impl FlyoutWindow {
                 let Some(ssid) = self.wifi_pw_ssid.clone() else {
                     return (WinAction::None, None);
                 };
-                let pw = self.wifi_pw_text.clone();
+                let pw = self.wifi_pw_text.as_str().to_string();
                 (
                     WinAction::RunAsync(Box::new(move || {
                         let gen = FETCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1315,7 +1456,17 @@ impl FlyoutWindow {
                 WinAction::RunAsync(Box::new(move || {
                     let gen = FETCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
                     tauri::async_runtime::spawn(async move {
-                        let _ = dock_bt_toggle_device(addr, connect).await;
+                        if let Err(error) = dock_bt_toggle_device(addr, connect).await {
+                            if error == "NEEDS_SETTINGS" {
+                                let _ = dock_open_settings(app, "ms-settings:bluetooth".into()).await;
+                                return;
+                            }
+                            update_on_ui(gen, move |st| {
+                                st.quick_error = Some(error);
+                                false
+                            });
+                            return;
+                        }
                         let list = dock_bt_list().await.unwrap_or_default();
                         update_on_ui(gen, move |st| {
                             st.bt_list = list;
@@ -1329,10 +1480,11 @@ impl FlyoutWindow {
                 WinAction::RunAsync(Box::new(move || {
                     let gen = FETCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
                     tauri::async_runtime::spawn(async move {
-                        let _ = dock_audio_select(app, id).await;
+                        let result = dock_audio_select(app, id).await;
                         let list = dock_audio_outputs().await.unwrap_or_default();
                         update_on_ui(gen, move |st| {
                             st.outputs = list;
+                            st.quick_error = result.err();
                             false
                         });
                     });
@@ -1340,8 +1492,12 @@ impl FlyoutWindow {
                 None,
             ),
             Hit::SensorTabSelect(tab) => {
-                self.sensor_tab = tab;
-                self.render();
+                if self.sensor_tab != tab {
+                    let next = tab.kind();
+                    super::select_sensor_kind(&app, &self.kind, next);
+                    self.kind = next.into();
+                    self.set_sensor_tab(tab);
+                }
                 (WinAction::None, None)
             }
             Hit::KillProgram(name) => (
@@ -1399,9 +1555,12 @@ fn run_win_action(hwnd: HWND, action: WinAction, repos: Option<(HWND, i32, i32, 
         WinAction::Capture => unsafe {
             let _ = SetCapture(hwnd);
         },
-        WinAction::Release => unsafe {
-            let _ = ReleaseCapture();
-        },
+        WinAction::Release(after) => {
+            unsafe { let _ = ReleaseCapture(); }
+            if let Some(after) = after {
+                after();
+            }
+        }
         WinAction::SetFocusable(allow) => set_focusable_win32(hwnd, allow),
         WinAction::CloseFlyout(app) => {
             let a2 = app.clone();
@@ -1484,7 +1643,6 @@ unsafe extern "system" fn window_proc(
         WM_MOUSEMOVE => {
             let (x_px, y_px) = lparam_xy(lparam);
             let mut drag_start: Option<(AppHandle, String, String)> = None;
-            let mut vol_set: Option<(AppHandle, u8)> = None;
             let need_track = STATE.with(|slot| {
                 let Ok(mut guard) = slot.try_borrow_mut() else {
                     return false;
@@ -1494,10 +1652,8 @@ unsafe extern "system" fn window_proc(
                 };
                 let x = x_px / st.scale;
                 let y = y_px / st.scale;
-                if st.dragging_vol {
-                    if let Some(v) = st.update_volume_from_x(x) {
-                        vol_set = Some((st.app.clone(), v));
-                    }
+                if st.volume_preview.is_some() {
+                    st.preview_volume_at(x);
                     return false;
                 }
                 if let Some((id, icon, sx, sy)) = st.tray_down.clone() {
@@ -1524,11 +1680,6 @@ unsafe extern "system" fn window_proc(
                     dwHoverTime: 0,
                 };
                 let _ = TrackMouseEvent(&mut tme);
-            }
-            if let Some((app, v)) = vol_set {
-                tauri::async_runtime::spawn(async move {
-                    let _ = dock_volume_set(app, v).await;
-                });
             }
             if let Some((app, id, icon)) = drag_start {
                 let _ = dock_tray_drag_start(app, id, "flyout".into(), Some(icon));
@@ -1570,9 +1721,18 @@ unsafe extern "system" fn window_proc(
                 let Some(st) = guard.as_mut() else {
                     return WinAction::None;
                 };
-                if st.dragging_vol {
-                    st.dragging_vol = false;
-                    return WinAction::Release;
+                if st.volume_preview.is_some() {
+                    st.preview_volume_at(lparam_xy(lparam).0 / st.scale);
+                    let volume = st.volume_preview.take().unwrap_or(st.quick.volume);
+                    let app = st.app.clone();
+                    let action = st.run_quick_change(async move {
+                        dock_volume_set(app, volume).await?;
+                        dock_quick_state().await
+                    });
+                    return WinAction::Release(match action {
+                        WinAction::RunAsync(work) => Some(work),
+                        _ => None,
+                    });
                 }
                 if let Some((id, _, _, _)) = st.tray_down.take() {
                     let app = st.app.clone();
@@ -1615,7 +1775,9 @@ unsafe extern "system" fn window_proc(
             STATE.with(|slot| {
                 if let Ok(mut guard) = slot.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
-                        st.dragging_vol = false;
+                        if st.volume_preview.take().is_some() {
+                            st.render();
+                        }
                         st.tray_down = None;
                     }
                 }
@@ -1649,14 +1811,17 @@ unsafe extern "system" fn window_proc(
                     return (WinAction::None, None);
                 };
                 if vk == VK_ESCAPE.0 as u32 {
+                    if st.kind == "quick" && st.quick_sub != QuickSub::Main {
+                        return st.activate_hit(Hit::QuickBack);
+                    }
                     return (WinAction::CloseFlyout(st.app.clone()), None);
                 }
                 if st.wifi_pw_ssid.is_some() {
-                    if vk == VK_BACK.0 as u32 {
-                        st.wifi_pw_text.pop();
-                        st.render();
-                    } else if vk == VK_RETURN.0 as u32 {
+                    if vk == VK_RETURN.0 as u32 {
                         return st.activate_hit(Hit::WifiPasswordSubmit);
+                    }
+                    if st.wifi_pw_text.handle_key_down(vk) != TextKeyOutcome::Ignored {
+                        st.render();
                     }
                 }
                 (WinAction::None, None)
@@ -1664,20 +1829,17 @@ unsafe extern "system" fn window_proc(
             run_win_action(hwnd, action, repos);
             return LRESULT(0);
         }
-        WM_CHAR => {
+        WM_CHAR | WM_IME_CHAR => {
             if let Some(ch) = char::from_u32(wparam.0 as u32) {
-                if !ch.is_control() {
-                    STATE.with(|slot| {
-                        if let Ok(mut guard) = slot.try_borrow_mut() {
-                            if let Some(st) = guard.as_mut() {
-                                if st.wifi_pw_ssid.is_some() && st.wifi_pw_text.len() < 96 {
-                                    st.wifi_pw_text.push(ch);
-                                    st.render();
-                                }
+                STATE.with(|slot| {
+                    if let Ok(mut guard) = slot.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            if st.wifi_pw_ssid.is_some() && st.wifi_pw_text.insert_char(ch) {
+                                st.render();
                             }
                         }
-                    });
-                }
+                    }
+                });
             }
             return LRESULT(0);
         }

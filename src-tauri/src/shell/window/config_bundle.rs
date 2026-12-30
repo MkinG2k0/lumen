@@ -97,9 +97,11 @@ pub(crate) fn validate_bundle(raw_json: &str) -> Result<ConfigBundle, String> {
 
     bundle.prefs.sync_installed_invariant();
     bundle.prefs.dock = bundle.prefs.dock.clamped();
+    bundle.prefs.sync_toolbar_clock_format();
     bundle.prefs.start_menu = bundle.prefs.start_menu.clamped();
     bundle.prefs.zones = bundle.prefs.zones.clamped();
     bundle.prefs.notifications = bundle.prefs.notifications.clamped();
+    bundle.prefs.dictation = bundle.prefs.dictation.clamped();
     bundle.prefs.panel_ignored_ports = normalize_ignored_ports(bundle.prefs.panel_ignored_ports);
     hotkeys::validate_unique(&bundle.prefs)?;
 

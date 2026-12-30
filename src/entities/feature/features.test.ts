@@ -177,7 +177,7 @@ describe("features", () => {
   });
 
   it("exposes integrations and publicSettings metadata", () => {
-    expect(CATALOG.length).toBe(28);
+    expect(CATALOG.length).toBe(29);
     expect(integratesWith("clipboard").map((item) => item.id)).toContain("obsidian");
     expect(integratesWith("rgb").map((item) => item.id)).toEqual(
       expect.arrayContaining(["load", "sensors"]),

@@ -57,7 +57,7 @@ pub enum OpenPlace {
     Leave,
 }
 
-/// Компактное окно буфера (Alt+V) — рядом с полем или центр монитора.
+/// Компактное окно буфера (Alt+V) — рядом с полем или заголовком под курсором.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipPlace {
     NearAnchor,
@@ -229,9 +229,9 @@ pub fn header_on_cursor(
     )
 }
 
-/// Окно у курсора, если поле не выбрано. Не влезло справа или снизу — в другую сторону.
+/// Заголовок «Буфер обмена» под курсором, с учётом границ рабочей области.
 #[allow(clippy::too_many_arguments)]
-pub fn near_cursor(
+pub fn clipboard_title_on_cursor(
     mon_left: f64,
     mon_top: f64,
     mon_width: f64,
@@ -241,20 +241,18 @@ pub fn near_cursor(
     width: f64,
     height: f64,
 ) -> (f64, f64) {
-    let mon_right = mon_left + mon_width;
-    let mon_bottom = mon_top + mon_height;
-    let x = if cursor_x + INPUT_GAP + width <= mon_right {
-        cursor_x + INPUT_GAP
-    } else {
-        cursor_x - INPUT_GAP - width
-    };
-    let y = if cursor_y + INPUT_GAP + height <= mon_bottom {
-        cursor_y + INPUT_GAP
-    } else {
-        cursor_y - INPUT_GAP - height
-    };
+    // Inside the title text, relative to the visible card rather than its shadow.
+    let title_x = 42.0;
+    let title_y = 22.0;
     clamp_in_monitor(
-        mon_left, mon_top, mon_width, mon_height, x, y, width, height,
+        mon_left,
+        mon_top,
+        mon_width,
+        mon_height,
+        cursor_x - title_x,
+        cursor_y - title_y,
+        width,
+        height,
     )
 }
 
@@ -279,8 +277,8 @@ pub fn window_fixed_size(window: &WebviewWindow) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::{
-        center_on_cursor, clamp_in_monitor, clamp_size, decide_clipboard_place,
-        decide_open_place, dismiss_armed, header_on_cursor, near_cursor, near_field,
+        center_on_cursor, clamp_in_monitor, clamp_size, clipboard_title_on_cursor,
+        decide_clipboard_place, decide_open_place, dismiss_armed, header_on_cursor, near_field,
         place_in_bounds, prefs_size, ClipPlace, OpenPlace, AUDIO_HEADER_OFFSET, CLIP_H, CLIP_W,
         DEFAULT_H, DEFAULT_W, INPUT_GAP, MAX_H, MAX_W, MIN_H, MIN_W,
     };
@@ -433,17 +431,23 @@ mod tests {
     }
 
     #[test]
-    fn near_cursor_sits_below_right() {
-        let (x, y) = near_cursor(0.0, 0.0, 1920.0, 1080.0, 100.0, 80.0, 360.0, 480.0);
-        assert!((x - (100.0 + INPUT_GAP)).abs() < 0.01);
-        assert!((y - (80.0 + INPUT_GAP)).abs() < 0.01);
+    fn clipboard_puts_its_title_under_the_cursor() {
+        let (x, y) = clipboard_title_on_cursor(
+            -1280.0, -200.0, 1280.0, 1000.0, -950.0, 80.0, CLIP_W, CLIP_H,
+        );
+        assert_eq!((-950.0 - x, 80.0 - y), (42.0, 22.0));
     }
 
     #[test]
-    fn near_cursor_flips_at_the_edges() {
-        let (x, y) = near_cursor(0.0, 0.0, 1920.0, 1080.0, 1800.0, 1000.0, 360.0, 480.0);
-        assert!((x - (1800.0 - INPUT_GAP - 360.0)).abs() < 0.01);
-        assert!((y - (1000.0 - INPUT_GAP - 480.0)).abs() < 0.01);
+    fn clipboard_stays_in_the_work_area_at_the_edges() {
+        let (x, y) = clipboard_title_on_cursor(
+            0.0, 0.0, 1920.0, 1040.0, 1910.0, 1000.0, CLIP_W, CLIP_H,
+        );
+        assert_eq!((x + CLIP_W, y + CLIP_H), (1920.0, 1040.0));
+        let (x, y) = clipboard_title_on_cursor(
+            0.0, 0.0, 1920.0, 1040.0, 8.0, 4.0, CLIP_W, CLIP_H,
+        );
+        assert_eq!((x, y), (0.0, 0.0));
     }
 
     #[test]

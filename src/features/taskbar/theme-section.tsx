@@ -118,12 +118,12 @@ export function DockThemeSection({
 
   return (
     <section className={`${dockCardClass} p-3`}>
-      <div className="flex items-baseline justify-between gap-3 px-0 pb-0.5 text-[11px] tracking-[0.01em] text-muted">
-        <span>тема тулбара</span>
-        <span className="text-faint">{activeLabel}</span>
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 className="m-0 text-[12px] font-semibold text-ink">Тема тулбара</h2>
+        <span className="truncate text-[11px] text-muted">{activeLabel}</span>
       </div>
 
-      <div className="mt-1 grid grid-cols-2 gap-2">
+      <div className="mt-2 grid grid-cols-2 gap-1.5 min-[510px]:grid-cols-3">
         {DOCK_THEMES.map((item) => {
           const { bg, ink, surface, accent } = item.colors;
           const pressed = !dock.customTheme && dock.theme === item.id;
@@ -131,7 +131,8 @@ export function DockThemeSection({
             <button
               key={item.id}
               type="button"
-              className="flex flex-col gap-2 rounded-xl border border-line bg-surface p-2.5 text-left transition-[border-color,background-color] duration-150 hover:border-[color-mix(in_srgb,var(--color-ink)_18%,var(--color-line))] aria-pressed:border-[color-mix(in_srgb,var(--color-signal)_55%,var(--color-line))] aria-pressed:bg-[linear-gradient(180deg,var(--color-sheen),transparent_50%),var(--color-surface)] aria-pressed:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-signal)_25%,transparent)] hover:aria-pressed:border-[color-mix(in_srgb,var(--color-signal)_55%,var(--color-line))]"
+              title={item.hint}
+              className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-line bg-surface p-2 text-left transition-colors hover:border-muted aria-pressed:border-signal focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-signal"
               aria-pressed={pressed}
               onClick={() => {
                 beforeEditRef.current = null;
@@ -142,7 +143,7 @@ export function DockThemeSection({
               }}
             >
               <span
-                className="grid h-9 grid-cols-4 overflow-hidden rounded-lg border border-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] [&_i]:block"
+                className="grid h-4 w-full grid-cols-4 overflow-hidden rounded-sm border border-line [&_i]:block"
                 aria-hidden="true"
               >
                 <i style={{ background: bg }} />
@@ -150,8 +151,7 @@ export function DockThemeSection({
                 <i style={{ background: surface }} />
                 <i style={{ background: accent }} />
               </span>
-              <span className="text-[12px] tracking-[-0.01em] text-ink">{item.label}</span>
-              <span className="text-[11px] text-faint">{item.hint}</span>
+              <span className="max-w-full truncate text-[12px] text-ink">{item.label}</span>
             </button>
           );
         })}
@@ -169,7 +169,7 @@ export function DockThemeSection({
             setCustomOpen((open) => !open);
           }}
         >
-          <span>своя тема</span>
+          <span>Своя тема</span>
           <ExpandIcon open={customOpen} />
         </button>
 

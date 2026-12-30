@@ -85,6 +85,16 @@ pub async fn hide_window(app: AppHandle, label: Option<String>) -> Result<(), St
     .await
 }
 
+/// Полный выход: снимает хуки и возвращает Windows, как пункт «Выход» в трее.
+#[tauri::command]
+pub async fn quit_app(app: AppHandle) -> Result<(), String> {
+    debug::note("info", "quit");
+    let shutdown_handle = app.clone();
+    crate::shell::run_on_main(&app, move || crate::shell::shutdown_all(&shutdown_handle)).await?;
+    app.exit(0);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn popup_ready(_app: AppHandle, _label: String) -> Result<(), String> {
     Ok(())
@@ -652,6 +662,9 @@ fn sync_feature_side_effects(
     if side_effect_matches(ids, "hud") {
         crate::features::system::hud::sync_feature(app, snapshot.is_active("hud"));
     }
+    if side_effect_matches(ids, "dictation") && !snapshot.is_active("dictation") {
+        crate::features::dictation::disable(app);
+    }
     let handle = app.clone();
     crate::shell::post_to_main(app, move || hotkeys::apply(&handle));
 }
@@ -777,6 +790,9 @@ pub fn set_extension_setting(
         prefs.clone()
     };
     write_prefs(&state.root, &snapshot)?;
+    if ext_id == "dictation" && key == "doubleTapLock" {
+        crate::features::dictation::hotkey::set_double_tap_lock(snapshot.dictation.double_tap_lock);
+    }
     let _ = app.emit(
         "extension-setting-changed",
         serde_json::json!({

@@ -97,6 +97,19 @@ fn is_sensors_kind(kind: &str) -> bool {
     kind == "sensors" || kind.starts_with("sensors:")
 }
 
+fn select_sensor_kind(app: &AppHandle, previous: &str, next: &str) {
+    let updated = {
+        let mut current = OPEN_FLYOUT.lock().unwrap_or_else(|err| err.into_inner());
+        if current.as_deref() != Some(previous) {
+            return;
+        }
+        let updated = next.to_owned();
+        *current = Some(updated.clone());
+        updated
+    };
+    emit_flyout_state(app, Some(updated));
+}
+
 fn emit_flyout_state(app: &AppHandle, kind: Option<String>) -> u64 {
     let seq = FLYOUT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let width = if kind.is_some() {
@@ -120,6 +133,7 @@ fn emit_flyout_state(app: &AppHandle, kind: Option<String>) -> u64 {
             let _ = win.emit("dock-flyout", &payload);
         }
     }
+    super::native_bar::repaint_now();
     seq
 }
 
@@ -302,9 +316,13 @@ fn watch_flyout_dismiss(app: AppHandle) {
                 continue;
             }
             let esc = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } < 0;
-            if esc && !was_esc {
+            if esc && !was_esc && unsafe { GetForegroundWindow() } != flyout_hwnd {
                 let handle = app.clone();
-                let _ = app.run_on_main_thread(move || close(&handle));
+                let _ = app.run_on_main_thread(move || {
+                    if FLYOUT_WATCH.load(Ordering::SeqCst) == ticket {
+                        close(&handle);
+                    }
+                });
                 return;
             }
             was_esc = esc;
@@ -345,7 +363,11 @@ fn watch_flyout_dismiss(app: AppHandle) {
                 continue;
             }
             let handle = app.clone();
-            let _ = app.run_on_main_thread(move || close(&handle));
+            let _ = app.run_on_main_thread(move || {
+                if FLYOUT_WATCH.load(Ordering::SeqCst) == ticket {
+                    close(&handle);
+                }
+            });
             return;
         }
     });
@@ -360,9 +382,20 @@ fn point_in_hwnd(hwnd: HWND, pt: POINT) -> bool {
 }
 
 fn show_flyout_with_meta(handle: &AppHandle, kind: String, meta: FlyoutMeta) {
-    capture_foreground();
-    super::start_menu::close(handle);
-    super::preview_win::hide_now();
+    let active = open_kind();
+    let same_sensor_anchor = active.as_deref().is_some_and(is_sensors_kind)
+        && is_sensors_kind(&kind)
+        && {
+            let previous = FLYOUT_META.lock().unwrap_or_else(|err| err.into_inner());
+            previous.anchor_label == meta.anchor_label
+                && previous.anchor_point == meta.anchor_point
+                && previous.align == meta.align
+        };
+    if !same_sensor_anchor {
+        capture_foreground();
+        super::start_menu::close(handle);
+        super::preview_win::hide_now();
+    }
     {
         let mut slot = OPEN_FLYOUT.lock().unwrap_or_else(|err| err.into_inner());
         *slot = Some(kind.clone());
@@ -381,7 +414,9 @@ fn show_flyout_with_meta(handle: &AppHandle, kind: String, meta: FlyoutMeta) {
         anchor_label: meta.anchor_label,
         anchor_point: meta.anchor_point,
     });
-    watch_flyout_dismiss(handle.clone());
+    if !same_sensor_anchor {
+        watch_flyout_dismiss(handle.clone());
+    }
 }
 
 pub(crate) fn toggle_from_native(
@@ -543,6 +578,8 @@ pub(crate) fn is_allowed_settings_uri(uri: &str) -> bool {
             | "ms-settings:bluetooth"
             | "ms-settings:nightlight"
             | "ms-settings:sound"
+            | "ms-settings:display"
+            | "ms-settings:powersleep"
             | "ms-settings:notifications"
     )
 }

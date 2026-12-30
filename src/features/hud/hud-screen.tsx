@@ -163,24 +163,34 @@ export function HudScreen({ hotkeys }: Props) {
           <button
             type="button"
             onClick={() => void setVisible(!config.visible)}
-            className={`rounded-lg px-2.5 py-1 text-[12px] font-medium transition-colors ${
+            className={`inline-grid shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[12px] font-medium transition-colors ${
               config.visible
-                ? "bg-signal text-panel"
-                : "border border-line bg-panel text-ink hover:bg-[var(--color-hover)]"
+                ? "border-transparent bg-signal text-panel"
+                : "border-line bg-panel text-ink hover:bg-[var(--color-hover)]"
             }`}
           >
-            {config.visible ? "Оверлей включён" : "Показать оверлей"}
+            <span className={`col-start-1 row-start-1 ${config.visible ? "invisible" : ""}`}>
+              Показать оверлей
+            </span>
+            <span className={`col-start-1 row-start-1 ${config.visible ? "" : "invisible"}`}>
+              Оверлей включён
+            </span>
           </button>
           <button
             type="button"
             onClick={() => void setEditMode(!config.editMode)}
-            className={`rounded-lg border px-2.5 py-1 text-[11px] transition-colors ${
+            className={`inline-grid shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] transition-colors ${
               config.editMode
                 ? "border-mid/50 bg-mid/15 text-mid"
                 : "border-line bg-panel text-muted hover:text-ink"
             }`}
           >
-            {config.editMode ? "Зафиксировать" : "Двигать на экране"}
+            <span className={`col-start-1 row-start-1 ${config.editMode ? "invisible" : ""}`}>
+              Двигать на экране
+            </span>
+            <span className={`col-start-1 row-start-1 ${config.editMode ? "" : "invisible"}`}>
+              Зафиксировать
+            </span>
           </button>
         </div>
 

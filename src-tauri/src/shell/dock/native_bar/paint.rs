@@ -3,7 +3,7 @@ use crate::features::prayer::PrayerStatus;
 use crate::features::ups::UpsStatus;
 use crate::features::weather::WeatherStatus;
 use crate::shell::dock::modules::{parse_layout, ParsedPlacement};
-use crate::shell::dock::sensors_model::{select_metrics, SensorsBundle};
+use crate::shell::dock::sensors_model::{metric_flyout_kind, select_metrics, SensorsBundle};
 use crate::shell::dock::{DockSnapshot, DockTray};
 use crate::shell::native_ui::gpu::{FontFamily, GpuContext, TextAlign};
 use crate::shell::native_ui::icons::{draw_icon, Icon};
@@ -218,6 +218,8 @@ pub struct BarRenderState<'a> {
     pub start_open: bool,
     pub active_flyout: Option<&'a str>,
     pub hover: Option<&'a DockHit>,
+    pub previous_hover: Option<&'a DockHit>,
+    pub hover_progress: f32,
     pub time_str: &'a str,
     pub date_str: &'a str,
 }
@@ -377,6 +379,30 @@ pub fn paint_bar(gpu: &GpuContext, s: &BarRenderState<'_>) -> BarPaintOut {
     out
 }
 
+fn paint_feedback(
+    gpu: &GpuContext,
+    state: &BarRenderState<'_>,
+    rect: Rect,
+    radius: f32,
+    hit: &DockHit,
+    active_color: Option<Color>,
+) {
+    if let Some(color) = active_color {
+        gpu.fill_rounded_rect(rect, radius, color);
+        return;
+    }
+    let opacity = if state.hover == Some(hit) {
+        state.hover_progress
+    } else if state.previous_hover == Some(hit) {
+        1.0 - state.hover_progress
+    } else {
+        0.0
+    };
+    if opacity > 0.0 {
+        gpu.fill_rounded_rect(rect, radius, state.palette.hover.with_alpha(opacity));
+    }
+}
+
 fn paint_apps(gpu: &GpuContext, s: &BarRenderState<'_>, out: &mut BarPaintOut) {
     let p = s.palette;
     let pad = 8.0;
@@ -389,12 +415,8 @@ fn paint_apps(gpu: &GpuContext, s: &BarRenderState<'_>, out: &mut BarPaintOut) {
 
     if s.cfg.show_start {
         let r = Rect::new(x, by, btn, btn);
-        let hovered = s.hover == Some(&DockHit::Start);
-        if s.start_open {
-            gpu.fill_rounded_rect(r, 8.0, p.accent.with_alpha(0.22));
-        } else if hovered {
-            gpu.fill_rounded_rect(r, 8.0, p.hover);
-        }
+        paint_feedback(gpu, s, r, 8.0, &DockHit::Start,
+            s.start_open.then(|| p.accent.with_alpha(0.22)));
         draw_start_glyph(gpu, r, if s.start_open { p.accent } else { p.ink });
         out.hits.push((r, DockHit::Start));
         x += btn;
@@ -406,9 +428,7 @@ fn paint_apps(gpu: &GpuContext, s: &BarRenderState<'_>, out: &mut BarPaintOut) {
             x += gap;
         }
         let r = Rect::new(x, by, btn, btn);
-        if s.hover == Some(&DockHit::Search) {
-            gpu.fill_rounded_rect(r, 8.0, p.hover);
-        }
+        paint_feedback(gpu, s, r, 8.0, &DockHit::Search, None);
         draw_icon(gpu, Icon::Search, Rect::new(r.x + (r.w - 16.0) * 0.5, r.y + (r.h - 16.0) * 0.5, 16.0, 16.0), 1.6, p.ink);
         out.hits.push((r, DockHit::Search));
         x += btn;
@@ -424,13 +444,8 @@ fn paint_apps(gpu: &GpuContext, s: &BarRenderState<'_>, out: &mut BarPaintOut) {
     for (idx, app) in s.snap.apps.iter().enumerate() {
         let r = Rect::new(x, by, btn, btn);
         let hit = DockHit::App(idx);
-        let hovered = s.hover == Some(&hit);
         let running = !app.hwnd.is_empty() && !app.hwnd.starts_with("pin:");
-        if app.active {
-            gpu.fill_rounded_rect(r, 8.0, p.hover_strong);
-        } else if hovered {
-            gpu.fill_rounded_rect(r, 8.0, p.hover);
-        }
+        paint_feedback(gpu, s, r, 8.0, &hit, app.active.then_some(p.hover_strong));
 
         let ix = r.x + (r.w - icon_sz) * 0.5;
         let iy = r.y + (r.h - icon_sz) * 0.5 - if running { 1.5 } else { 0.0 };
@@ -480,9 +495,7 @@ fn paint_tools(gpu: &GpuContext, s: &BarRenderState<'_>, out: &mut BarPaintOut) 
                 if has_hidden {
                     let r = Rect::new(x, by, 24.0, bh);
                     let active = s.active_flyout == Some("tray");
-                    if active || s.hover == Some(&DockHit::TrayChevron) {
-                        gpu.fill_rounded_rect(r, 7.0, if active { p.hover_strong } else { p.hover });
-                    }
+                    paint_feedback(gpu, s, r, 7.0, &DockHit::TrayChevron, active.then_some(p.hover_strong));
                     draw_icon(
                         gpu,
                         if active { Icon::ChevronDown } else { Icon::ChevronUp },
@@ -496,9 +509,7 @@ fn paint_tools(gpu: &GpuContext, s: &BarRenderState<'_>, out: &mut BarPaintOut) 
                 for icon in &visible_tray {
                     let r = Rect::new(x, by, 26.0, bh);
                     let hit = DockHit::TrayIcon(icon.id.clone());
-                    if s.hover == Some(&hit) {
-                        gpu.fill_rounded_rect(r, 7.0, p.hover);
-                    }
+                    paint_feedback(gpu, s, r, 7.0, &hit, None);
                     let ic = Rect::new(r.x + 5.0, r.y + (r.h - 16.0) * 0.5, 16.0, 16.0);
                     if !icon.icon.is_empty() {
                         let _ = gpu.draw_data_url_icon(&icon.icon, ic);
@@ -515,9 +526,7 @@ fn paint_tools(gpu: &GpuContext, s: &BarRenderState<'_>, out: &mut BarPaintOut) 
             "lang" if s.prefs.lang => {
                 let r = Rect::new(x, by, 34.0, bh);
                 let active = s.active_flyout == Some("lang");
-                if active || s.hover == Some(&DockHit::Lang) {
-                    gpu.fill_rounded_rect(r, 7.0, if active { p.hover_strong } else { p.hover });
-                }
+                paint_feedback(gpu, s, r, 7.0, &DockHit::Lang, active.then_some(p.hover_strong));
                 let code = if s.snap.lang.is_empty() { "EN" } else { &s.snap.lang };
                 gpu.draw_text(code, r, FontFamily::Mono, 11.0, 600, TextAlign::Center, true, false, p.ink);
                 out.hits.push((r, DockHit::Lang));
@@ -526,9 +535,7 @@ fn paint_tools(gpu: &GpuContext, s: &BarRenderState<'_>, out: &mut BarPaintOut) 
             "quick" if s.prefs.network || s.prefs.volume => {
                 let r = Rect::new(x, by, 50.0, bh);
                 let active = s.active_flyout == Some("quick");
-                if active || s.hover == Some(&DockHit::Quick) {
-                    gpu.fill_rounded_rect(r, 7.0, if active { p.hover_strong } else { p.hover });
-                }
+                paint_feedback(gpu, s, r, 7.0, &DockHit::Quick, active.then_some(p.hover_strong));
                 let net_r = Rect::new(r.x + 5.0, r.y + (r.h - 16.0) * 0.5, 18.0, 16.0);
                 let vol_r = Rect::new(r.x + 27.0, r.y + (r.h - 16.0) * 0.5, 18.0, 16.0);
                 draw_net_icon(gpu, net_r, s.snap.online, if s.snap.online { p.ink } else { p.muted });
@@ -538,11 +545,8 @@ fn paint_tools(gpu: &GpuContext, s: &BarRenderState<'_>, out: &mut BarPaintOut) 
             }
             "mic" if s.snap.mic_available => {
                 let r = Rect::new(x, by, 28.0, bh);
-                if s.snap.mic_muted {
-                    gpu.fill_rounded_rect(r, 7.0, p.danger.with_alpha(0.18));
-                } else if s.hover == Some(&DockHit::Mic) {
-                    gpu.fill_rounded_rect(r, 7.0, p.hover);
-                }
+                paint_feedback(gpu, s, r, 7.0, &DockHit::Mic,
+                    s.snap.mic_muted.then(|| p.danger.with_alpha(0.18)));
                 draw_mic_icon(gpu, r, s.snap.mic_muted, if s.snap.mic_muted { p.danger } else { p.ink });
                 out.hits.push((r, DockHit::Mic));
                 x += 32.0;
@@ -551,9 +555,7 @@ fn paint_tools(gpu: &GpuContext, s: &BarRenderState<'_>, out: &mut BarPaintOut) 
                 if let Some(u) = s.ups {
                     let r = Rect::new(x, by, 48.0, bh);
                     let active = s.active_flyout == Some("ups");
-                    if active || s.hover == Some(&DockHit::Ups) {
-                        gpu.fill_rounded_rect(r, 7.0, if active { p.hover_strong } else { p.hover });
-                    }
+                    paint_feedback(gpu, s, r, 7.0, &DockHit::Ups, active.then_some(p.hover_strong));
                     let fg = if u.low_battery { p.danger } else if u.on_battery { p.warn } else { p.ok };
                     gpu.draw_text(&format!("{}%", u.charge), r, FontFamily::Mono, 11.0, 600, TextAlign::Center, true, false, fg);
                     out.hits.push((r, DockHit::Ups));
@@ -567,9 +569,7 @@ fn paint_tools(gpu: &GpuContext, s: &BarRenderState<'_>, out: &mut BarPaintOut) 
                     let w = (14.0 + icon_w + txt.chars().count() as f32 * 6.5).clamp(48.0, 118.0);
                     let r = Rect::new(x, by, w, bh);
                     let active = s.active_flyout == Some("prayer");
-                    if active || s.hover == Some(&DockHit::Prayer) {
-                        gpu.fill_rounded_rect(r, 7.0, if active { p.hover_strong } else { p.hover });
-                    }
+                    paint_feedback(gpu, s, r, 7.0, &DockHit::Prayer, active.then_some(p.hover_strong));
                     if s.cfg.prayer_show_icon {
                         draw_crescent_icon(gpu, Rect::new(r.x + 6.0, r.y + (r.h - 14.0) * 0.5, 14.0, 14.0), p.muted);
                     }
@@ -593,9 +593,7 @@ fn paint_tools(gpu: &GpuContext, s: &BarRenderState<'_>, out: &mut BarPaintOut) 
                 if let Some(wt) = s.weather {
                     let r = Rect::new(x, by, 52.0, bh);
                     let active = s.active_flyout == Some("weather");
-                    if active || s.hover == Some(&DockHit::Weather) {
-                        gpu.fill_rounded_rect(r, 7.0, if active { p.hover_strong } else { p.hover });
-                    }
+                    paint_feedback(gpu, s, r, 7.0, &DockHit::Weather, active.then_some(p.hover_strong));
                     let temp = if wt.unit == "f" {
                         wt.current.temp * 9.0 / 5.0 + 32.0
                     } else {
@@ -610,9 +608,7 @@ fn paint_tools(gpu: &GpuContext, s: &BarRenderState<'_>, out: &mut BarPaintOut) 
                 let clock_w = (s.w_dip - x - 8.0).max(48.0);
                 let clock_r = Rect::new(x, by, clock_w, bh);
                 let cal_active = s.active_flyout == Some("calendar");
-                if cal_active || s.hover == Some(&DockHit::Clock) {
-                    gpu.fill_rounded_rect(clock_r, 7.0, if cal_active { p.hover_strong } else { p.hover });
-                }
+                paint_feedback(gpu, s, clock_r, 7.0, &DockHit::Clock, cal_active.then_some(p.hover_strong));
                 if s.cfg.clock_date {
                     gpu.draw_text(
                         s.time_str,
@@ -665,19 +661,10 @@ fn paint_sensors(gpu: &GpuContext, s: &BarRenderState<'_>, out: &mut BarPaintOut
             gpu.fill_rect(Rect::new(cx, cy + 6.0, 1.0, cell_h - 12.0), p.sep);
         }
         let r = Rect::new(cx + 2.0, cy, (cell_w - 4.0).max(20.0), cell_h);
-        let fly_kind: &'static str = match m.id {
-            "cpu" => "sensors:cpu",
-            "ram" => "sensors:ram",
-            "disk" => "sensors:disk",
-            "net" => "sensors:net",
-            "gpu" => "sensors:gpu",
-            _ => "sensors",
-        };
+        let fly_kind = metric_flyout_kind(m.id);
         let hit = DockHit::Sensor(fly_kind);
         let active = s.active_flyout == Some(fly_kind);
-        if active || s.hover == Some(&hit) {
-            gpu.fill_rounded_rect(r, 7.0, if active { p.hover_strong } else { p.hover });
-        }
+        paint_feedback(gpu, s, r, 7.0, &hit, active.then_some(p.hover_strong));
 
         // Живой спарклайн на фоне ячейки.
         if s.cfg.sensors_sparklines {

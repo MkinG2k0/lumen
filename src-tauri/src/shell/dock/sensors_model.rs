@@ -13,6 +13,12 @@ use crate::features::system::stats;
 use crate::shell::native_ui::theme::Color;
 
 pub const HISTORY_WINDOW_SECS: u64 = 15 * 60;
+pub(super) const CPU_ACCENT: Color = Color::hex(0x22d3ee);
+pub(super) const RAM_ACCENT: Color = Color::hex(0xa78bfa);
+pub(super) const DISK_ACCENT: Color = Color::hex(0xf59e0b);
+pub(super) const NET_ACCENT: Color = Color::hex(0x34d399);
+pub(super) const GPU_ACCENT: Color = Color::hex(0xf472b6);
+
 const MAX_HISTORY: usize = 1000;
 const FALLBACK_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -35,6 +41,17 @@ pub struct SensorMetric {
 pub struct SensorsBundle {
     pub metrics: Vec<SensorMetric>,
     pub history: HashMap<&'static str, Vec<f32>>,
+}
+
+pub(super) fn metric_flyout_kind(id: &str) -> &'static str {
+    match id {
+        "cpu" => "sensors:cpu",
+        "ram" => "sensors:ram",
+        "disk" => "sensors:disk",
+        "net" => "sensors:net",
+        "gpu" => "sensors:gpu",
+        _ => "sensors",
+    }
 }
 
 #[derive(Default)]
@@ -241,7 +258,7 @@ fn extract_cpu(hardware: &[HwNode], fallback: Option<&MachineStats>) -> SensorMe
     SensorMetric {
         id: "cpu",
         label: "CPU",
-        accent: Color::hex(0x22d3ee),
+        accent: CPU_ACCENT,
         primary: load
             .map(|v| format!("{}", v.round() as i64))
             .or_else(|| temp.map(|v| format!("{}", v.round() as i64)))
@@ -317,7 +334,7 @@ fn extract_ram(hardware: &[HwNode], fallback: Option<&MachineStats>) -> SensorMe
     SensorMetric {
         id: "ram",
         label: "ОЗУ",
-        accent: Color::hex(0xa78bfa),
+        accent: RAM_ACCENT,
         primary: used
             .map(|v| format!("{:.1}", v))
             .or_else(|| pct.map(|v| format!("{}", v.round() as i64)))
@@ -383,7 +400,7 @@ fn extract_disk(hardware: &[HwNode]) -> SensorMetric {
     SensorMetric {
         id: "disk",
         label: "Диск",
-        accent: Color::hex(0xf59e0b),
+        accent: DISK_ACCENT,
         primary: if has_tp {
             rv
         } else if let Some(a) = max_act {
@@ -453,7 +470,7 @@ fn extract_net(hardware: &[HwNode]) -> SensorMetric {
     SensorMetric {
         id: "net",
         label: "Сеть",
-        accent: Color::hex(0x34d399),
+        accent: NET_ACCENT,
         primary: if has_net { tv } else { "—".into() },
         unit: if has_net { tu } else { String::new() },
         subline: if has_net { format!("↓{dc} ↑{uc}") } else { String::new() },
@@ -524,7 +541,7 @@ fn extract_gpu(hardware: &[HwNode], fallback: Option<&MachineStats>) -> SensorMe
     SensorMetric {
         id: "gpu",
         label: "GPU",
-        accent: Color::hex(0xf472b6),
+        accent: GPU_ACCENT,
         primary: load
             .map(|v| format!("{}", v.round() as i64))
             .or_else(|| temp.map(|v| format!("{}", v.round() as i64)))
@@ -552,7 +569,7 @@ mod tests {
         SensorMetric {
             id,
             label: id,
-            accent: Color::hex(0x22d3ee),
+            accent: CPU_ACCENT,
             primary: String::new(),
             unit: String::new(),
             subline: String::new(),

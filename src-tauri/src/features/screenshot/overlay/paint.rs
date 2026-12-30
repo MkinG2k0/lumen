@@ -9,12 +9,15 @@ pub enum ToolKind {
     Select,
     Pen,
     Rect,
+    Ellipse,
     Arrow,
     Blur,
 }
 
 impl ToolKind {
-    pub const ALL: [Self; 5] = [Self::Select, Self::Pen, Self::Rect, Self::Arrow, Self::Blur];
+    pub const ALL: [Self; 6] = [
+        Self::Select, Self::Pen, Self::Rect, Self::Ellipse, Self::Arrow, Self::Blur,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +98,11 @@ pub enum Annotation {
         width: f32,
         rect: PxRect,
     },
+    Ellipse {
+        color: Color,
+        width: f32,
+        rect: PxRect,
+    },
     Arrow {
         color: Color,
         width: f32,
@@ -161,7 +169,10 @@ pub fn build_toolbar_layout(
     dip_w: f32,
     tool: ToolKind,
 ) -> ToolbarLayout {
-    let show_colors = matches!(tool, ToolKind::Pen | ToolKind::Rect | ToolKind::Arrow);
+    let show_colors = matches!(
+        tool,
+        ToolKind::Pen | ToolKind::Rect | ToolKind::Ellipse | ToolKind::Arrow
+    );
     let show_sizes = tool != ToolKind::Select;
 
     let btn = 26.0f32;
@@ -170,7 +181,8 @@ pub fn build_toolbar_layout(
     let pad_x = 6.0f32;
     let bar_h = 36.0f32;
 
-    let mut total_w = pad_x * 2.0 + 5.0 * btn + 4.0 * gap;
+    let tool_count = ToolKind::ALL.len() as f32;
+    let mut total_w = pad_x * 2.0 + tool_count * btn + (tool_count - 1.0) * gap;
     if show_colors {
         total_w += sep_w + 4.0 + 7.0 * 18.0 + 6.0 * 2.0;
     }
@@ -325,7 +337,9 @@ pub fn paint(gpu: &GpuContext, state: &PaintState<'_>, toolbar: &ToolbarLayout) 
 
     // 5. Нижняя подсказка.
     let hint = if state.tool == ToolKind::Select {
-        "Клик — объект · Потяни — область · Колесо — глубина · Esc — отмена"
+        "Клик — снимок · Потяни — область · Колесо — блоки и экран · Esc — отмена"
+    } else if state.tool == ToolKind::Ellipse {
+        "Потяни — эллипс · Shift — круг · Enter — сохранить · Ctrl+C — копировать"
     } else {
         "Потяни — нарисовать · Enter — сохранить · Ctrl+C — копировать · Ctrl+Z — отмена"
     };
@@ -413,6 +427,9 @@ fn draw_annotation(gpu: &GpuContext, ann: &Annotation, scale: f32) {
                 return;
             }
             gpu.stroke_rounded_rect(r, 0.0, (*width / scale).max(1.0), *color);
+        }
+        Annotation::Ellipse { color, width, rect } => {
+            gpu.stroke_ellipse(rect.to_dip(scale), *width / scale, *color);
         }
         Annotation::Arrow {
             color,
@@ -610,6 +627,9 @@ fn draw_tool_icon(gpu: &GpuContext, r: Rect, kind: ToolKind, color: Color) {
         ToolKind::Rect => {
             gpu.stroke_rounded_rect(Rect::new(cx - 5.5, cy - 4.5, 11.0, 9.0), 1.4, 1.4, color);
         }
+        ToolKind::Ellipse => {
+            gpu.stroke_circle(cx, cy, 5.0, 1.4, color);
+        }
         ToolKind::Arrow => {
             gpu.draw_line(cx - 4.5, cy + 4.5, cx + 4.5, cy - 4.5, 1.5, color);
             gpu.draw_polyline(&[pt(cx - 0.5, cy - 4.5), pt(cx + 4.5, cy - 4.5), pt(cx + 4.5, cy + 0.5)], 1.5, false, color);
@@ -778,6 +798,11 @@ pub enum ExportAnnotation {
         width: f32,
         rect: PxRect,
     },
+    Ellipse {
+        color: Color,
+        width: f32,
+        rect: PxRect,
+    },
     Arrow {
         color: Color,
         width: f32,
@@ -799,6 +824,11 @@ impl From<&Annotation> for ExportAnnotation {
                 points: points.clone(),
             },
             Annotation::Rect { color, width, rect } => Self::Rect {
+                color: *color,
+                width: *width,
+                rect: *rect,
+            },
+            Annotation::Ellipse { color, width, rect } => Self::Ellipse {
                 color: *color,
                 width: *width,
                 rect: *rect,
@@ -900,6 +930,23 @@ pub fn rasterize_annotations_bgra(
                 draw_capsule_bgra(bgra, w, h, x + rw, y, x + rw, y + rh, rad, *color);
                 draw_capsule_bgra(bgra, w, h, x + rw, y + rh, x, y + rh, rad, *color);
                 draw_capsule_bgra(bgra, w, h, x, y + rh, x, y, rad, *color);
+            }
+            ExportAnnotation::Ellipse { color, width, rect } => {
+                let rx = rect.w * 0.5;
+                let ry = rect.h * 0.5;
+                let cx = rect.x - crop_x + rx;
+                let cy = rect.y - crop_y + ry;
+                let rad = *width * 0.5;
+                // Bound the deviation from the ellipse to roughly 1/8 pixel per chord.
+                let segments = (std::f32::consts::TAU * rx.max(ry).sqrt()).ceil().max(12.0) as u32;
+                let mut from = (cx + rx, cy);
+                for step in 1..=segments {
+                    let angle = std::f32::consts::TAU * step as f32 / segments as f32;
+                    let (sin, cos) = angle.sin_cos();
+                    let to = (cx + rx * cos, cy + ry * sin);
+                    draw_capsule_bgra(bgra, w, h, from.0, from.1, to.0, to.1, rad, *color);
+                    from = to;
+                }
             }
             ExportAnnotation::Arrow { color, width, from, to } => {
                 let fx = from.0 - crop_x;
@@ -1015,5 +1062,41 @@ fn fill_triangle_bgra(
                 blend_pixel(bgra, idx, color, 1.0);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{rasterize_annotations_bgra, Annotation, Color, ExportAnnotation, PxRect};
+
+    #[test]
+    fn exports_ellipse_outline_with_crop_offset() {
+        let mut pixels = vec![0; 32 * 24 * 4];
+        let annotation = Annotation::Ellipse {
+            color: Color::rgb(255, 0, 0),
+            width: 2.0,
+            rect: PxRect {
+                x: 105.0,
+                y: 56.0,
+                w: 22.0,
+                h: 12.0,
+            },
+        };
+        rasterize_annotations_bgra(
+            &mut pixels,
+            32,
+            24,
+            100.0,
+            50.0,
+            &[ExportAnnotation::from(&annotation)],
+        );
+
+        let red = |x: usize, y: usize| pixels[(y * 32 + x) * 4 + 2];
+        assert!(red(5, 12) > 200);
+        assert!(red(16, 6) > 200);
+        assert!(red(26, 12) > 200);
+        assert!(red(16, 17) > 200);
+        assert_eq!(red(16, 12), 0);
+        assert_eq!(red(5, 6), 0);
     }
 }

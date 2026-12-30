@@ -1,5 +1,7 @@
 //! Полноэкранный оверлей-редактор тулбара и меню «Пуск» (`dock-editor`).
 
+pub(crate) mod native_preview;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -82,10 +84,11 @@ pub async fn dock_editor_open(app: AppHandle) -> Result<(), String> {
     let handle = app.clone();
     crate::shell::run_on_main(&app, move || -> Result<(), String> {
         let state = handle.state::<AppState>();
-        let monitor_pref = guard(&state.prefs).dock.monitor.clone();
-        let (mx, my, mw, mh, _scale) = target_monitor_geometry(&handle, &monitor_pref);
+        let prefs_snapshot = guard(&state.prefs).clone();
+        let (mx, my, mw, mh, _scale) = target_monitor_geometry(&handle, &prefs_snapshot.dock.monitor);
 
         EDITOR_OPEN.store(true, Ordering::SeqCst);
+        native_preview::clear_sources();
         SHOWN.store(false, Ordering::SeqCst);
         EPOCH.fetch_add(1, Ordering::SeqCst);
         SLIDE_GEN.fetch_add(1, Ordering::SeqCst);
@@ -97,6 +100,7 @@ pub async fn dock_editor_open(app: AppHandle) -> Result<(), String> {
         reveal_overlay::hide();
         start_menu::hide_immediate(&handle);
         modules::hide_all_modules(&handle);
+        super::native_bar::sync(&handle, &prefs_snapshot, false);
         for label in [APPS_LABEL, TOOLS_LABEL, SENSORS_LABEL] {
             if let Some(win) = handle.get_webview_window(label) {
                 let _ = win.hide();
@@ -147,6 +151,7 @@ pub async fn dock_editor_open(app: AppHandle) -> Result<(), String> {
 
 pub(crate) fn close_inner(app: &AppHandle) {
     EDITOR_OPEN.store(false, Ordering::SeqCst);
+    native_preview::clear_sources();
     if let Some(win) = app.get_webview_window(EDITOR_LABEL) {
         let _ = win.hide();
         let _ = win.destroy();

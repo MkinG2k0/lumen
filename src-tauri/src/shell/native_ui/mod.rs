@@ -8,7 +8,9 @@
 
 pub mod gpu;
 pub mod icons;
+pub mod motion;
 pub mod runtime;
+pub mod text_input;
 pub mod theme;
 
 pub use theme::{Rect, Theme};

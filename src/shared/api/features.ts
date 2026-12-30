@@ -82,6 +82,10 @@ import {
 } from "./mocks";
 
 export const featuresApi = {
+  dictationStatus: () =>
+    desktop()
+      ? call<{ state: "idle" | "loading" | "ready" | "error"; error?: string }>("dictation_status")
+      : Promise.resolve({ state: "idle" as const }),
   peripherals: () =>
     desktop() ? call<PeripheralInfo[]>("peripherals_list") : Promise.resolve(samplePeripherals),
   peripheralConflicts: () =>

@@ -2848,10 +2848,11 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lumen"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
+ "flate2",
  "fontdue",
  "hidapi",
  "image",
@@ -2868,6 +2869,7 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "tinyasr",
  "urlencoding",
  "webview2-com",
  "windows 0.61.3",
@@ -5520,6 +5522,12 @@ dependencies = [
  "num-conv",
  "time-core",
 ]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "535bb570b41437c9e33f180bcd2a36182c0c6a312b115cfb6cdaa7f48ab85a22"
 
 [[package]]
 name = "tinystr"

@@ -42,6 +42,8 @@ const ACTIONS: &[&str] = &[
     "translate.watch",
     "capture.open",
     "capture.region",
+    "dictation.open",
+    "dictation.hold",
     "notes.open",
     "obsidian.open",
     "timer.open",
@@ -64,6 +66,7 @@ pub fn default_hotkey(action: &str) -> &'static str {
         "translate.repeat" => "ctrl+shift+y",
         "translate.watch" => "ctrl+shift+w",
         "capture.region" => "printscreen",
+        "dictation.hold" => "alt+space",
         "hud.toggle" => "ctrl+shift+f10",
         "hud.cycle_scene" => "ctrl+shift+f11",
         "hud.reset_stats" => "ctrl+shift+f12",
@@ -245,6 +248,37 @@ pub fn parse_hook_chord(normalized: &str, action: &str) -> Option<winkey::ChordB
     })
 }
 
+pub(crate) fn parse_hold_binding(
+    normalized: &str,
+) -> Option<crate::features::dictation::hotkey::HoldBinding> {
+    let parts: Vec<&str> = normalized.split('+').filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let mut ctrl = false;
+    let mut alt = false;
+    let mut shift = false;
+    let mut win = false;
+    let mut vk = None;
+    for part in parts {
+        match part {
+            "ctrl" => ctrl = true,
+            "alt" => alt = true,
+            "shift" => shift = true,
+            "super" => win = true,
+            other => vk = token_to_vk(other),
+        }
+    }
+    let vk = vk?;
+    Some(crate::features::dictation::hotkey::HoldBinding {
+        ctrl,
+        alt,
+        shift,
+        win,
+        vk,
+    })
+}
+
 #[cfg(test)]
 pub fn parse_win_chord(normalized: &str, action: &str) -> Option<winkey::ChordBinding> {
     parse_hook_chord(normalized, action).filter(|binding| binding.win)
@@ -337,18 +371,25 @@ pub fn apply(app: &AppHandle) {
     if let Err(err) = validate_unique(&prefs) {
         *guard(&state.shortcut_error) = Some(err);
         let _ = winkey::set_chords(Vec::new());
+        let _ = crate::features::dictation::hotkey::sync(app, None);
+        crate::features::dictation::hotkey::set_double_tap_lock(prefs.dictation.double_tap_lock);
         register_reload(app);
         return;
     }
 
     let mut errors = Vec::new();
     let mut win_chords = Vec::new();
+    let mut dictation_binding = None;
     for action in ACTIONS {
         if !action_enabled(action, &prefs) {
             continue;
         }
         let value = resolve(&prefs, action);
         if value.is_empty() {
+            continue;
+        }
+        if *action == "dictation.hold" {
+            dictation_binding = parse_hold_binding(&value);
             continue;
         }
         if let Some(binding) = parse_hook_chord(&value, action) {
@@ -368,6 +409,10 @@ pub fn apply(app: &AppHandle) {
         }
     }
     if let Err(err) = winkey::set_chords(win_chords) {
+        errors.push(err);
+    }
+    crate::features::dictation::hotkey::set_double_tap_lock(prefs.dictation.double_tap_lock);
+    if let Err(err) = crate::features::dictation::hotkey::sync(app, dictation_binding) {
         errors.push(err);
     }
     register_reload(app);
@@ -534,6 +579,7 @@ pub fn format_hotkey(raw: &str) -> String {
             "pageup" => "PgUp".to_string(),
             "pagedown" => "PgDn".to_string(),
             "printscreen" => "PrtScr".to_string(),
+            "space" => "Space".to_string(),
             other if other.len() == 1 => other.to_ascii_uppercase(),
             other => {
                 let mut chars = other.chars();
@@ -754,6 +800,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn dictation_hold_defaults_to_alt_space_and_gates_on_feature() {
+        use super::{action_enabled, default_hotkey, parse_hold_binding};
+        use crate::core::models::WindowPrefs;
+
+        assert_eq!(default_hotkey("dictation.hold"), "alt+space");
+        assert_eq!(format_hotkey("alt+space"), "Alt+Space");
+        let parsed = parse_hold_binding("alt+space").expect("alt+space binding");
+        assert!(parsed.alt && !parsed.ctrl && !parsed.shift && !parsed.win);
+        assert_eq!(parsed.vk, 0x20);
+        assert!(parse_hold_binding("").is_none());
+
+        let mut prefs = WindowPrefs::default();
+        assert!(action_enabled("dictation.hold", &prefs));
+        prefs.features.set_flag("dictation", false).unwrap();
+        assert!(!action_enabled("dictation.hold", &prefs));
     }
 
     #[test]

@@ -10,7 +10,8 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationValuePattern, UIA_ValuePatternId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationValuePattern,
+    UIA_EditControlTypeId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
@@ -18,8 +19,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VK_A, VK_CONTROL, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, GetGUIThreadInfo,
-    GetWindowRect, GetWindowThreadProcessId, IsIconic, SetForegroundWindow, ShowWindow,
+    AllowSetForegroundWindow, BringWindowToTop, GetClassNameW, GetForegroundWindow,
+    GetGUIThreadInfo, GetWindowRect, GetWindowThreadProcessId, IsIconic, SetForegroundWindow, ShowWindow,
     SwitchToThisWindow, ASFW_ANY, GUITHREADINFO, SW_RESTORE,
 };
 
@@ -49,7 +50,7 @@ pub fn input_anchor() -> Option<RECT> {
     if pid == std::process::id() {
         return None;
     }
-    if let Some(rect) = focused_element_rect() {
+    if let Some(rect) = focused_input_rect() {
         if looks_like_field(&rect) {
             return Some(rect);
         }
@@ -57,7 +58,7 @@ pub fn input_anchor() -> Option<RECT> {
     if let Some(rect) = caret_rect(thread) {
         return Some(rect);
     }
-    focus_window_rect(thread).filter(looks_like_field)
+    focused_edit_window_rect(thread).filter(looks_like_field)
 }
 
 pub fn remember_paste_target(app: &AppHandle) {
@@ -281,11 +282,20 @@ fn run_uia_mta<T: Send + 'static>(
     rx.recv_timeout(Duration::from_millis(timeout_ms)).ok()
 }
 
-fn focused_element_rect() -> Option<RECT> {
+fn focused_input_rect() -> Option<RECT> {
     run_uia_mta(200, || unsafe {
         let automation: IUIAutomation =
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
         let element = automation.GetFocusedElement().ok()?;
+        let is_edit = element.CurrentControlType().ok() == Some(UIA_EditControlTypeId);
+        let writable = element
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .and_then(|value| value.CurrentIsReadOnly())
+            .map(|read_only| !read_only.as_bool())
+            .unwrap_or(is_edit);
+        if !writable {
+            return None;
+        }
         let rect = element.CurrentBoundingRectangle().ok()?;
         (rect.right > rect.left && rect.bottom > rect.top).then_some(rect)
     })
@@ -437,9 +447,15 @@ fn caret_rect(thread: u32) -> Option<RECT> {
     })
 }
 
-fn focus_window_rect(thread: u32) -> Option<RECT> {
+fn focused_edit_window_rect(thread: u32) -> Option<RECT> {
     let info = gui_info(thread)?;
     if info.hwndFocus.0.is_null() {
+        return None;
+    }
+    let mut name = [0u16; 64];
+    let len = unsafe { GetClassNameW(info.hwndFocus, &mut name) };
+    let class = String::from_utf16_lossy(&name[..len.max(0) as usize]).to_ascii_lowercase();
+    if class != "edit" && !class.starts_with("richedit") {
         return None;
     }
     let mut rect = RECT::default();

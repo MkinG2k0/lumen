@@ -364,6 +364,54 @@ export type ShellEditorBoot = {
   features: Partial<Record<FeatureId, boolean>>;
 };
 
+export type EditorPreviewItemKind =
+  | "bar-apps"
+  | "bar-tools"
+  | "bar-sensors"
+  | "start-main"
+  | "start-sidebar";
+
+export type EditorPreviewSidebarKind = "sensors" | "phone" | "weather" | "calendar";
+
+export type EditorPreviewItemRequest = {
+  id: string;
+  kind: EditorPreviewItemKind;
+  sidebarKind?: EditorPreviewSidebarKind;
+  width?: number;
+  height?: number;
+  settings?: Record<string, unknown>;
+};
+
+export type EditorPreviewRequest = {
+  dock: DockPrefs;
+  startMenu: StartMenuPrefs;
+  shellLayout?: ShellLayout | null;
+  features?: Partial<Record<FeatureId, boolean>>;
+  scale: number;
+  startOpen: boolean;
+  items: EditorPreviewItemRequest[];
+};
+
+export type EditorPreviewHit = {
+  kind: ShellBlockKind;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+};
+
+export type EditorPreviewItemResult = {
+  id: string;
+  dataUrl: string;
+  width: number;
+  height: number;
+  hits?: EditorPreviewHit[];
+};
+
+export type EditorPreviewResponse = {
+  items: EditorPreviewItemResult[];
+};
+
 export type DockFlyoutKind =
   | "lang"
   | "tray"
@@ -549,6 +597,7 @@ export const MODES = [
   "phone",
   "dispatcher",
   "translate",
+  "dictation",
   "capture",
   "notes",
   "obsidian",

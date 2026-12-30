@@ -11,6 +11,7 @@ use crate::core::models::{NotificationPrefs, WindowPrefs};
 use crate::core::state::{guard, AppState};
 use crate::shell::window::write_prefs;
 
+mod chime;
 mod native;
 
 use native::NoticeItem;
@@ -202,7 +203,7 @@ fn snapshot_items() -> Vec<NoticeItem> {
         .collect()
 }
 
-fn push_native_state(app: &AppHandle, play_sound: bool) {
+fn push_native_state(app: &AppHandle) {
     let (prefs, theme) = read_prefs_and_theme(app);
     let items = snapshot_items();
     if items.is_empty() {
@@ -210,7 +211,7 @@ fn push_native_state(app: &AppHandle, play_sound: bool) {
         native::close();
         return;
     }
-    native::sync(items, prefs, theme, play_sound);
+    native::sync(items, prefs, theme);
 }
 
 pub(super) fn on_native_hover(hovered: bool) {
@@ -229,7 +230,7 @@ pub(super) fn on_native_dismiss(id: Option<u64>) {
         }
     }
     if let Some(app) = APP_HANDLE.get() {
-        push_native_state(app, false);
+        push_native_state(app);
     } else {
         native::close();
     }
@@ -269,7 +270,7 @@ fn ensure_ticker(app: &AppHandle) {
                 (stack.len() != before, stack.len())
             };
             if changed {
-                push_native_state(&handle, false);
+                push_native_state(&handle);
             }
             if remaining_count == 0 {
                 break;
@@ -346,7 +347,10 @@ pub fn show(app: &AppHandle, request: NoticeRequest) {
     };
 
     let play_sound = prefs.sound || priority;
-    native::sync(items, prefs, theme, play_sound);
+    native::sync(items, prefs, theme);
+    if play_sound {
+        chime::play(request.tone);
+    }
     ensure_ticker(app);
 }
 
@@ -418,7 +422,7 @@ pub async fn set_notifications_prefs(
     if !normalized.enabled {
         hide_immediate(&app);
     } else {
-        push_native_state(&app, false);
+        push_native_state(&app);
     }
     let snap_for_disk = snapshot.clone();
     crate::shell::off_ui(move || write_prefs(&root, &snap_for_disk)).await??;

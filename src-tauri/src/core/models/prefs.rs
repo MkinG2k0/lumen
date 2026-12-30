@@ -333,6 +333,40 @@ impl DockThemeColors {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QuickWidget {
+    Wifi,
+    Bluetooth,
+    NightLight,
+    Clipboard,
+    Display,
+    Screenshot,
+    Power,
+    #[serde(other)]
+    Unknown,
+}
+
+impl QuickWidget {
+    pub const ALL: [Self; 7] = [
+        Self::Wifi, Self::Bluetooth, Self::NightLight, Self::Clipboard,
+        Self::Display, Self::Screenshot, Self::Power,
+    ];
+    pub const DEFAULT: [Self; 5] = [
+        Self::Wifi, Self::Bluetooth, Self::NightLight, Self::Clipboard, Self::Display,
+    ];
+
+    pub fn normalize(widgets: &[Self]) -> Vec<Self> {
+        let mut ordered = Vec::new();
+        for &widget in widgets {
+            if widget != Self::Unknown && !ordered.contains(&widget) {
+                ordered.push(widget);
+            }
+        }
+        ordered
+    }
+}
+
 /// Свой тулбар на месте панели Windows. Появляется, только когда панель скрыта.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -1170,6 +1204,80 @@ impl WeatherPrefs {
     }
 }
 
+fn default_dictation_hud_position() -> String {
+    "center".into()
+}
+
+pub fn normalize_dictation_hud_position(value: &str) -> String {
+    match value {
+        "center" | "above-input" => value.to_string(),
+        _ => default_dictation_hud_position(),
+    }
+}
+
+fn default_dictation_language() -> String {
+    "ru".into()
+}
+
+pub fn normalize_dictation_language(value: &str) -> String {
+    match value {
+        "ru" | "auto" | "en" | "uk" => value.to_string(),
+        _ => default_dictation_language(),
+    }
+}
+
+fn default_dictation_double_tap_lock() -> bool {
+    true
+}
+
+fn default_dictation_stop_word() -> String {
+    "стоп".into()
+}
+
+pub fn normalize_dictation_stop_word(value: &str) -> String {
+    value.trim().chars().take(64).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DictationPrefs {
+    #[serde(default = "default_dictation_hud_position")]
+    pub hud_position: String,
+    #[serde(default = "default_dictation_language")]
+    pub language: String,
+    #[serde(default)]
+    pub input_device_id: String,
+    #[serde(default)]
+    pub copy_on_insert: bool,
+    #[serde(default = "default_dictation_double_tap_lock")]
+    pub double_tap_lock: bool,
+    #[serde(default = "default_dictation_stop_word")]
+    pub stop_word: String,
+}
+
+impl Default for DictationPrefs {
+    fn default() -> Self {
+        Self {
+            hud_position: default_dictation_hud_position(),
+            language: default_dictation_language(),
+            input_device_id: String::new(),
+            copy_on_insert: false,
+            double_tap_lock: default_dictation_double_tap_lock(),
+            stop_word: default_dictation_stop_word(),
+        }
+    }
+}
+
+impl DictationPrefs {
+    pub fn clamped(mut self) -> Self {
+        self.hud_position = normalize_dictation_hud_position(&self.hud_position);
+        self.language = normalize_dictation_language(&self.language);
+        self.input_device_id = self.input_device_id.trim().chars().take(256).collect();
+        self.stop_word = normalize_dictation_stop_word(&self.stop_word);
+        self
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WindowPrefs {
@@ -1220,6 +1328,7 @@ pub struct WindowPrefs {
     /// Свой тулбар. Виден на экране, только когда `taskbar_shown == false` и `enabled`.
     #[serde(default)]
     pub dock: DockPrefs,
+    pub dock_quick_widgets: Vec<QuickWidget>,
     /// Кастомное меню «Пуск».
     #[serde(default)]
     pub start_menu: StartMenuPrefs,
@@ -1301,6 +1410,9 @@ pub struct WindowPrefs {
     /// Настройки фичи «Погода».
     #[serde(default)]
     pub weather: WeatherPrefs,
+    /// Настройки фичи «Диктовка».
+    #[serde(default)]
+    pub dictation: DictationPrefs,
 }
 
 impl Default for WindowPrefs {
@@ -1330,6 +1442,7 @@ impl Default for WindowPrefs {
             taskbar_shown: true,
             win_menu: true,
             dock: DockPrefs::default(),
+            dock_quick_widgets: QuickWidget::DEFAULT.to_vec(),
             start_menu: StartMenuPrefs::default(),
             shell_layout: None,
             theme: default_theme(),
@@ -1357,11 +1470,42 @@ impl Default for WindowPrefs {
             notifications: NotificationPrefs::default(),
             prayer: PrayerPrefs::default(),
             weather: WeatherPrefs::default(),
+            dictation: DictationPrefs::default(),
         }
     }
 }
 
 impl WindowPrefs {
+    pub(crate) fn sync_toolbar_clock_format(&mut self) -> bool {
+        let Some(blocks) = self
+            .shell_layout
+            .as_mut()
+            .and_then(|layout| layout.get_mut("blocks"))
+            .and_then(serde_json::Value::as_array_mut)
+        else {
+            return false;
+        };
+
+        let mut changed = false;
+        for block in blocks {
+            if block["kind"] != "clock" {
+                continue;
+            }
+            if let Some(settings) = block
+                .get_mut("settings")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                if settings.get("hour24").and_then(serde_json::Value::as_bool)
+                    != Some(self.dock.hour24)
+                {
+                    settings.insert("hour24".into(), self.dock.hour24.into());
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     pub fn is_installed(&self, id: &str) -> bool {
         self.installed_features.has(id)
     }

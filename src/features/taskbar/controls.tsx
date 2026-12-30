@@ -25,8 +25,8 @@ export function PlacePick({
   onChange: (place: ToolsPlace) => void;
 }) {
   return (
-    <div className="flex items-center gap-2 px-2.5 py-1.5">
-      <span className="w-[148px] shrink-0 text-[12px] text-ink">Значки</span>
+    <div className="grid gap-1.5 px-2.5 py-1.5 min-[400px]:grid-cols-[128px_1fr] min-[400px]:items-center">
+      <span className="text-[12px] text-ink">Значки рядом с приложениями</span>
       <div className="flex flex-wrap gap-1">
         {PLACES.map((place) => (
           <Pick
@@ -51,8 +51,8 @@ export function EdgePick({
   onChange: (edge: DockEdge) => void;
 }) {
   return (
-    <div className="flex items-center gap-2 px-2.5 py-1.5">
-      <span className="w-[148px] shrink-0 text-[12px] text-ink">{label}</span>
+    <div className="grid gap-1.5 px-2.5 py-1.5 min-[400px]:grid-cols-[128px_1fr] min-[400px]:items-center">
+      <span className="text-[12px] text-ink">{label}</span>
       <div className="flex flex-wrap gap-1">
         {EDGES.map((edge) => (
           <Pick

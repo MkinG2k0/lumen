@@ -15,6 +15,8 @@ import type {
   DockQuickState,
   DockSnapshot,
   DockWifiNetwork,
+  EditorPreviewRequest,
+  EditorPreviewResponse,
   FancyZonesLayout,
   FeatureId,
   Features,
@@ -49,6 +51,7 @@ export const shellApi = {
     desktop()
       ? call<void>("hide_window", { label: getCurrentWindow().label })
       : Promise.resolve(),
+  quit: () => (desktop() ? call<void>("quit_app") : Promise.resolve()),
   popupReady: (label: string) =>
     desktop() ? call<void>("popup_ready", { label }) : Promise.resolve(),
   reloadWindow: () => (desktop() ? call<void>("reload_window") : Promise.resolve()),
@@ -165,6 +168,10 @@ export const shellApi = {
     desktop() ? call<void>("dock_editor_open") : Promise.resolve(),
   dockEditorClose: () =>
     desktop() ? call<void>("dock_editor_close") : Promise.resolve(),
+  dockEditorNativePreview: (request: EditorPreviewRequest) =>
+    desktop()
+      ? call<EditorPreviewResponse>("dock_editor_native_preview", { request })
+      : Promise.resolve<EditorPreviewResponse>({ items: [] }),
   setShellLayout: (payload: {
     shellLayout: ShellLayout;
     dock?: DockPrefs;

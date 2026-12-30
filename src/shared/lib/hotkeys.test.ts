@@ -23,10 +23,16 @@ describe("hotkeys", () => {
     expect(normalizeHotkey("Ctrl+PrintScreen")).toBe("ctrl+printscreen");
     expect(resolveHotkey({}, "capture.region")).toBe("printscreen");
     expect(formatHotkey("printscreen")).toBe("PrtScr");
+    expect(resolveHotkey({}, "dictation.hold")).toBe("alt+space");
+    expect(formatHotkey("alt+space")).toBe("Alt+Space");
   });
 
   it("gives translate several slots and taskbar none", () => {
     expect(featureHotkeys("translate").map((slot) => slot.id)).toContain("translate.overlay");
+    expect(featureHotkeys("dictation").map((slot) => slot.id)).toEqual([
+      "dictation.hold",
+      "dictation.open",
+    ]);
     expect(featureHotkeys("capture").map((slot) => slot.id)).toEqual([
       "capture.region",
       "capture.open",

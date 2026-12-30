@@ -1,4 +1,10 @@
 use std::collections::HashMap;
+use std::mem::ManuallyDrop;
+
+use windows_numerics::Matrix3x2;
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
+};
 
 use crate::core::models::StartMenuPrefs;
 use crate::features::phone_companion::{CompanionInfo, CompanionLiveStatus, CompanionMediaItem};
@@ -9,6 +15,7 @@ use crate::shell::dock::start_menu_catalog::{
 };
 use crate::shell::native_ui::gpu::{FontFamily, GpuContext, TextAlign};
 use crate::shell::native_ui::icons::{draw_icon, Icon};
+use crate::shell::native_ui::text_input::{paint_single_line, TextInputView};
 use crate::shell::native_ui::theme::{parse_hex, Color, DockPalette, Rect};
 
 pub const CATEGORY_ORDER: &[(&str, &str)] = &[
@@ -38,6 +45,8 @@ pub enum StartHit {
     CloseFolder,
     OpenCategory(String),
     CloseCategory,
+    ModalBackdrop,
+    ModalSurface,
     QuickAction(&'static str),
     PowerToggle,
     AccountToggle,
@@ -60,6 +69,46 @@ pub enum FooterPopup {
     None,
     Account,
     Power,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModalKind {
+    Folder(String),
+    Category(String),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PopupView {
+    pub progress: f32,
+    pub closing: bool,
+}
+
+pub struct ModalView<'a> {
+    pub kind: &'a ModalKind,
+    pub scroll_y: f32,
+    pub progress: f32,
+    pub closing: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyKind {
+    Home,
+    Recommended,
+    Search,
+}
+
+pub struct BodyAnimView<'a> {
+    pub from: BodyKind,
+    pub prev_scroll_y: f32,
+    pub prev_search: &'a str,
+    pub progress: f32,
+    pub dir_x: f32,
+}
+
+pub struct AllViewAnimView<'a> {
+    pub from: &'a str,
+    pub prev_scroll_y: f32,
+    pub progress: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -94,6 +143,7 @@ pub struct PhoneWidgetData {
 pub struct PaintOut {
     pub hits: Vec<(Rect, StartHit)>,
     pub max_scroll: f32,
+    pub modal_max_scroll: f32,
     pub card_rects: Vec<Rect>,
 }
 
@@ -105,15 +155,16 @@ pub struct StartView<'a> {
     pub anim: f32,
     pub slide_dy: f32,
     pub catalog: &'a StartMenuCatalogSnapshot,
-    pub search: &'a str,
+    pub search: TextInputView<'a>,
     pub sub_recommended: bool,
     pub all_view: &'a str,
-    pub view_menu_open: bool,
-    pub open_folder: Option<&'a str>,
-    pub open_category: Option<&'a str>,
-    pub footer_popup: FooterPopup,
+    pub view_menu: Option<PopupView>,
+    pub modal: Option<ModalView<'a>>,
+    pub footer_popup: Option<(FooterPopup, PopupView)>,
     pub confirm_power: Option<&'static str>,
-    pub ctx_menu: Option<&'a CtxMenu>,
+    pub ctx_menu: Option<(&'a CtxMenu, PopupView)>,
+    pub body_anim: Option<BodyAnimView<'a>>,
+    pub all_view_anim: Option<AllViewAnimView<'a>>,
     pub selected_idx: usize,
     pub scroll_y: f32,
     pub hover: Option<&'a StartHit>,
@@ -126,28 +177,83 @@ pub struct StartView<'a> {
     pub phone: &'a PhoneWidgetData,
 }
 
+const EN_LAYOUT: &[char] = &[
+    'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', 'a', 's', 'd', 'f', 'g', 'h', 'j',
+    'k', 'l', ';', '\'', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '`',
+];
+const RU_LAYOUT: &[char] = &[
+    'й', 'ц', 'у', 'к', 'е', 'н', 'г', 'ш', 'щ', 'з', 'х', 'ъ', 'ф', 'ы', 'в', 'а', 'п', 'р', 'о',
+    'л', 'д', 'ж', 'э', 'я', 'ч', 'с', 'м', 'и', 'т', 'ь', 'б', 'ю', 'ё',
+];
+
+fn flip_keyboard_layout(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|ch| {
+            if let Some(idx) = EN_LAYOUT.iter().position(|&c| c == ch) {
+                RU_LAYOUT[idx]
+            } else if let Some(idx) = RU_LAYOUT.iter().position(|&c| c == ch) {
+                EN_LAYOUT[idx]
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+fn score_app_match(app: &StartMenuApp, query: &str) -> u8 {
+    if query.is_empty() {
+        return 0;
+    }
+    let name = app.name.to_lowercase();
+    if name == query {
+        return 4;
+    }
+    if name.starts_with(query) {
+        return 3;
+    }
+    if name
+        .split(|c: char| c.is_whitespace() || matches!(c, '-' | '_' | '.' | '(' | ')'))
+        .filter(|w| !w.is_empty())
+        .any(|w| w.starts_with(query))
+    {
+        return 2;
+    }
+    if name.contains(query) {
+        return 1;
+    }
+    if !app.category.is_empty() && app.category.to_lowercase().contains(query) {
+        return 1;
+    }
+    0
+}
+
 pub fn filtered_apps<'a>(apps: &'a [StartMenuApp], query: &str) -> Vec<&'a StartMenuApp> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return Vec::new();
     }
-    let mut exact = Vec::new();
-    let mut prefix = Vec::new();
-    let mut contains = Vec::new();
+    let flipped = flip_keyboard_layout(&q);
+    let mut scored: Vec<(&StartMenuApp, u8, bool, String)> = Vec::new();
     for app in apps {
-        let low = app.name.to_lowercase();
-        if low == q {
-            exact.push(app);
-        } else if low.starts_with(&q) {
-            prefix.push(app);
-        } else if low.contains(&q) {
-            contains.push(app);
+        let direct_score = score_app_match(app, &q);
+        let flipped_score = if flipped != q {
+            score_app_match(app, &flipped)
+        } else {
+            0
+        };
+        let best = direct_score.max(flipped_score);
+        if best > 0 {
+            scored.push((app, best, direct_score >= flipped_score, app.name.to_lowercase()));
         }
     }
-    exact.extend(prefix);
-    exact.extend(contains);
-    exact.truncate(40);
-    exact
+    scored.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.3.cmp(&b.3))
+    });
+    scored.truncate(40);
+    scored.into_iter().map(|(app, _, _, _)| app).collect()
 }
 
 pub struct CategoryGroup<'a> {
@@ -193,6 +299,7 @@ pub fn paint_start(gpu: &GpuContext, v: &StartView<'_>) -> PaintOut {
     let mut out = PaintOut {
         hits: Vec::with_capacity(140),
         max_scroll: 0.0,
+        modal_max_scroll: 0.0,
         card_rects: Vec::with_capacity(1 + v.sidebars.len()),
     };
     let a = v.anim.clamp(0.0, 1.0);
@@ -202,35 +309,72 @@ pub fn paint_start(gpu: &GpuContext, v: &StartView<'_>) -> PaintOut {
 
     let radius = (v.prefs.radius as f32).clamp(10.0, 26.0);
     let side_radius = radius.min(20.0);
-
-    // 1. Боковые карточки из shellLayout (отрисовка всех видимых виджетов «Пуск»).
-    for sb in v.sidebars {
-        let r = Rect::new(sb.rect.x, sb.rect.y + v.slide_dy, sb.rect.w, sb.rect.h);
-        out.card_rects.push(r);
-        match sb.kind.as_str() {
-            "sensors" => paint_sensors_sidebar(gpu, v, r, side_radius, &sb.settings, &mut out),
-            "phone" => paint_phone_sidebar(gpu, v, r, side_radius, &mut out),
-            "weather" => paint_weather_sidebar(gpu, v, r, side_radius, &mut out),
-            "calendar" => paint_calendar_sidebar(gpu, v, r, side_radius, &sb.settings, &mut out),
-            _ => {}
-        }
-    }
-
-    // 2. Главная карточка «Пуск» (рисуется последней, чтобы поповеры/тени не перекрывались).
     let card = Rect::new(
         v.main_card.x,
         v.main_card.y + v.slide_dy,
         v.main_card.w,
         v.main_card.h,
     );
+    let sidebars = v.sidebars.iter().filter_map(|sb| {
+        let kind = sb.kind.as_str();
+        if !matches!(kind, "sensors" | "phone" | "weather" | "calendar") {
+            return None;
+        }
+        let r = Rect::new(sb.rect.x, sb.rect.y + v.slide_dy, sb.rect.w, sb.rect.h);
+        Some((sb, r))
+    });
+
+    // Тени соседних карточек лежат под всеми поверхностями.
+    for (_, r) in sidebars.clone() {
+        gpu.draw_card_shadow(r, side_radius, a);
+    }
+    gpu.draw_card_shadow(card, radius, a);
+
+    for (sb, r) in sidebars {
+        out.card_rects.push(r);
+        paint_sidebar(gpu, v, sb, r, side_radius, &mut out);
+    }
+
+    // Главная карточка рисуется последней, чтобы её меню открывались поверх виджетов.
     out.card_rects.push(card);
     paint_main_card(gpu, v, card, radius, &mut out);
 
     out
 }
 
+pub(in crate::shell::dock) fn paint_editor_preview(
+    gpu: &GpuContext,
+    view: &StartView<'_>,
+    sidebar: Option<&SidebarCard>,
+) {
+    let mut out = PaintOut {
+        hits: Vec::new(),
+        max_scroll: 0.0,
+        modal_max_scroll: 0.0,
+        card_rects: Vec::new(),
+    };
+    let Some(sidebar) = sidebar else {
+        let radius = (view.prefs.radius as f32).clamp(10.0, 26.0);
+        paint_main_card(gpu, view, view.main_card, radius, &mut out);
+        return;
+    };
+    let radius = (view.prefs.radius as f32).clamp(10.0, 20.0);
+    paint_sidebar(gpu, view, sidebar, sidebar.rect, radius, &mut out);
+}
+
+fn paint_sidebar(
+    gpu: &GpuContext, v: &StartView<'_>, sb: &SidebarCard, r: Rect, radius: f32, out: &mut PaintOut,
+) {
+    match sb.kind.as_str() {
+        "sensors" => paint_sensors_sidebar(gpu, v, r, radius, &sb.settings, out),
+        "phone" => paint_phone_sidebar(gpu, v, r, radius, out),
+        "weather" => paint_weather_sidebar(gpu, v, r, radius, out),
+        "calendar" => paint_calendar_sidebar(gpu, v, r, radius, &sb.settings, out),
+        _ => {}
+    }
+}
+
 fn paint_card_shell(gpu: &GpuContext, r: Rect, radius: f32, p: DockPalette, a: f32) {
-    gpu.draw_card_shadow(r, radius, a);
     gpu.fill_rounded_rect(r, radius, p.card_bg.with_alpha(a));
     gpu.stroke_rounded_rect(
         Rect::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0),
@@ -260,7 +404,16 @@ fn paint_main_card(
     let footer_y = card.bottom() - footer_h;
 
     let mut content_top = card.y + 20.0;
-    let show_search = v.prefs.show_search || !v.search.is_empty();
+    let show_search = v.prefs.show_search || !v.search.text.is_empty();
+
+    let modal_blocks_bg = v.modal.is_some();
+    let bg_hover = if modal_blocks_bg { None } else { v.hover };
+    let mut dummy_out = PaintOut {
+        hits: Vec::new(),
+        max_scroll: 0.0,
+        modal_max_scroll: 0.0,
+        card_rects: Vec::new(),
+    };
 
     if show_search {
         let sr = Rect::new(inner_x, content_top, inner_w, 36.0);
@@ -274,32 +427,29 @@ fn paint_main_card(
             p.muted.with_alpha(a),
         );
 
-        if v.search.is_empty() {
-            gpu.draw_text(
-                "Поиск приложений…",
-                Rect::new(sr.x + 34.0, sr.y, sr.w - 48.0, sr.h),
-                FontFamily::Sans,
-                12.5,
-                400,
-                TextAlign::Left,
-                true,
-                true,
-                p.faint.with_alpha(a),
-            );
+        let text_w = if v.search.text.is_empty() {
+            sr.w - 48.0
         } else {
-            gpu.draw_text(
-                v.search,
-                Rect::new(sr.x + 34.0, sr.y, sr.w - 64.0, sr.h),
-                FontFamily::Sans,
-                12.5,
-                500,
-                TextAlign::Left,
-                true,
-                true,
-                p.ink.with_alpha(a),
-            );
+            sr.w - 64.0
+        };
+        paint_single_line(
+            gpu,
+            Rect::new(sr.x + 34.0, sr.y, text_w.max(20.0), sr.h),
+            v.search,
+            "Поиск приложений…",
+            false,
+            !modal_blocks_bg && !v.search.text.is_empty(),
+            FontFamily::Sans,
+            12.5,
+            500,
+            p.ink.with_alpha(a),
+            p.faint.with_alpha(a),
+            p.accent.with_alpha(0.32 * a),
+            p.ink.with_alpha(0.85 * a),
+        );
+        if !v.search.text.is_empty() {
             let clr = Rect::new(sr.right() - 28.0, sr.y + 6.0, 22.0, 24.0);
-            if v.hover == Some(&StartHit::ClearSearch) {
+            if bg_hover == Some(&StartHit::ClearSearch) {
                 gpu.fill_rounded_rect(clr, 6.0, p.hover.with_alpha(a));
             }
             gpu.draw_text("×", clr, FontFamily::Sans, 14.0, 500, TextAlign::Center, true, false, p.muted.with_alpha(a));
@@ -312,45 +462,196 @@ fn paint_main_card(
     let body_r = Rect::new(inner_x, content_top, inner_w, (footer_y - content_top - 8.0).max(80.0));
     gpu.push_clip(body_r);
 
-    if !v.search.trim().is_empty() {
-        paint_search_results(gpu, v, body_r, out);
+    let active_body = if !v.search.text.trim().is_empty() {
+        BodyKind::Search
     } else if v.sub_recommended {
-        paint_recommended_subview(gpu, v, body_r, out);
+        BodyKind::Recommended
     } else {
-        paint_main_home(gpu, v, &apps_by_id, body_r, out);
+        BodyKind::Home
+    };
+
+    if let Some(ba) = v.body_anim.as_ref().filter(|b| b.progress < 0.999) {
+        let t = ba.progress.clamp(0.0, 1.0);
+        let out_alpha = (1.0 - t * 1.35).max(0.0) * a;
+        let in_alpha = t * a;
+        let (out_dx, out_dy, in_dx, in_dy) = if ba.dir_x.abs() > 0.1 {
+            (-ba.dir_x * 18.0 * t, 0.0, ba.dir_x * 18.0 * (1.0 - t), 0.0)
+        } else {
+            (0.0, -5.0 * t, 0.0, 7.0 * (1.0 - t))
+        };
+        let cx = body_r.x + body_r.w * 0.5;
+        let cy = body_r.y + body_r.h * 0.5;
+        let layer_bounds = expand_rect(body_r, 24.0);
+
+        if out_alpha > 0.01 {
+            with_transform(gpu, cx, cy, 1.0, out_dx, out_dy, || {
+                with_layer(gpu, layer_bounds, out_alpha, || match ba.from {
+                    BodyKind::Search => paint_search_results(
+                        gpu,
+                        v,
+                        ba.prev_search,
+                        ba.prev_scroll_y,
+                        body_r,
+                        None,
+                        1.0,
+                        false,
+                        &mut dummy_out,
+                    ),
+                    BodyKind::Recommended => paint_recommended_subview(
+                        gpu,
+                        v,
+                        ba.prev_scroll_y,
+                        body_r,
+                        None,
+                        1.0,
+                        false,
+                        &mut dummy_out,
+                    ),
+                    BodyKind::Home => paint_main_home(
+                        gpu,
+                        v,
+                        &apps_by_id,
+                        ba.prev_scroll_y,
+                        body_r,
+                        None,
+                        1.0,
+                        false,
+                        &mut dummy_out,
+                    ),
+                });
+            });
+        }
+
+        with_transform(gpu, cx, cy, 1.0, in_dx, in_dy, || {
+            with_layer(gpu, layer_bounds, in_alpha, || match active_body {
+                BodyKind::Search => paint_search_results(
+                    gpu,
+                    v,
+                    v.search.text,
+                    v.scroll_y,
+                    body_r,
+                    bg_hover,
+                    1.0,
+                    !modal_blocks_bg,
+                    out,
+                ),
+                BodyKind::Recommended => paint_recommended_subview(
+                    gpu,
+                    v,
+                    v.scroll_y,
+                    body_r,
+                    bg_hover,
+                    1.0,
+                    !modal_blocks_bg,
+                    out,
+                ),
+                BodyKind::Home => paint_main_home(
+                    gpu,
+                    v,
+                    &apps_by_id,
+                    v.scroll_y,
+                    body_r,
+                    bg_hover,
+                    1.0,
+                    !modal_blocks_bg,
+                    out,
+                ),
+            });
+        });
+    } else {
+        match active_body {
+            BodyKind::Search => paint_search_results(
+                gpu,
+                v,
+                v.search.text,
+                v.scroll_y,
+                body_r,
+                bg_hover,
+                a,
+                !modal_blocks_bg,
+                out,
+            ),
+            BodyKind::Recommended => paint_recommended_subview(
+                gpu,
+                v,
+                v.scroll_y,
+                body_r,
+                bg_hover,
+                a,
+                !modal_blocks_bg,
+                out,
+            ),
+            BodyKind::Home => paint_main_home(
+                gpu,
+                v,
+                &apps_by_id,
+                v.scroll_y,
+                body_r,
+                bg_hover,
+                a,
+                !modal_blocks_bg,
+                out,
+            ),
+        }
     }
 
     gpu.pop_clip();
 
-    // Оверлеи внутри главной карточки (папка, категория, выпадашка «Вид», контекстное меню).
-    if let Some(fid) = v.open_folder {
-        paint_folder_overlay(gpu, v, card, fid, &apps_by_id, out);
-    }
-    if let Some(cid) = v.open_category {
-        paint_category_overlay(gpu, v, card, cid, out);
-    }
-    if v.view_menu_open {
+    // Выпадашка «Вид» (внутри основной области, под модалкой).
+    if let Some(vm) = v.view_menu {
         let menu_x = inner_x + inner_w - 134.0;
         let menu_y = content_top + 28.0;
-        paint_view_dropdown(gpu, v, menu_x, menu_y, out);
+        let interactive = !vm.closing && !modal_blocks_bg;
+        let target = if interactive { &mut *out } else { &mut dummy_out };
+        paint_view_dropdown(gpu, v, menu_x, menu_y, vm, bg_hover, interactive, target);
     }
 
-    // Футер.
+    // Футер рисуется до модалки, чтобы backdrop папки/категории затемнял и блокировал всю карточку.
     gpu.fill_rect(Rect::new(card.x + 1.0, footer_y, card.w - 2.0, 1.0), p.sep.with_alpha(a));
-    paint_footer(gpu, v, card, footer_y, footer_h, out);
+    paint_footer(gpu, v, card, footer_y, footer_h, bg_hover, out);
 
-    if v.footer_popup != FooterPopup::None {
-        paint_footer_popup(gpu, v, card, footer_y, out);
+    if let Some((fp_kind, fp_view)) = v.footer_popup {
+        if fp_kind != FooterPopup::None {
+            let interactive = !fp_view.closing && !modal_blocks_bg;
+            let target = if interactive { &mut *out } else { &mut dummy_out };
+            paint_footer_popup(gpu, v, card, footer_y, fp_kind, fp_view, bg_hover, interactive, target);
+        }
     }
-    if let Some(ctx) = v.ctx_menu {
-        paint_ctx_menu(gpu, v, card, ctx, out);
+
+    // Модалка папки или категории поверх всей карточки (включая футер).
+    if let Some(modal) = &v.modal {
+        match modal.kind {
+            ModalKind::Folder(fid) => {
+                paint_folder_overlay(gpu, v, card, radius, fid, &apps_by_id, modal, out);
+            }
+            ModalKind::Category(cid) => {
+                paint_category_overlay(gpu, v, card, radius, cid, modal, out);
+            }
+        }
+    }
+
+    // Контекстное меню всегда рисуется поверх модалки.
+    if let Some((ctx, ctx_view)) = v.ctx_menu {
+        let interactive = !ctx_view.closing;
+        let target = if interactive { &mut *out } else { &mut dummy_out };
+        paint_ctx_menu(gpu, v, card, ctx, ctx_view, interactive, target);
     }
 }
 
-fn paint_search_results(gpu: &GpuContext, v: &StartView<'_>, body: Rect, out: &mut PaintOut) {
-    let a = v.anim;
+#[allow(clippy::too_many_arguments)]
+fn paint_search_results(
+    gpu: &GpuContext,
+    v: &StartView<'_>,
+    query: &str,
+    scroll_y: f32,
+    body: Rect,
+    hover: Option<&StartHit>,
+    a: f32,
+    interactive: bool,
+    out: &mut PaintOut,
+) {
     let p = v.palette;
-    let list = filtered_apps(&v.catalog.apps, v.search);
+    let list = filtered_apps(&v.catalog.apps, query);
     if list.is_empty() {
         gpu.draw_text(
             "Ничего не найдено",
@@ -366,14 +667,16 @@ fn paint_search_results(gpu: &GpuContext, v: &StartView<'_>, body: Rect, out: &m
         return;
     }
     let row_h = 44.0;
-    out.max_scroll = (list.len() as f32 * row_h - body.h).max(0.0);
-    let mut y = body.y - v.scroll_y;
+    if interactive {
+        out.max_scroll = (list.len() as f32 * row_h - body.h).max(0.0);
+    }
+    let mut y = body.y - scroll_y;
     for (idx, app) in list.iter().enumerate() {
         let r = Rect::new(body.x, y, body.w, row_h - 4.0);
         if r.bottom() >= body.y && r.y <= body.bottom() {
             let hit = StartHit::LaunchApp(app.id.clone());
             let selected = idx == v.selected_idx;
-            if selected || v.hover == Some(&hit) {
+            if selected || hover == Some(&hit) {
                 gpu.fill_rounded_rect(r, 9.0, (if selected { p.hover_strong } else { p.hover }).with_alpha(a));
             }
             draw_app_icon(gpu, Rect::new(r.x + 10.0, r.y + 7.0, 26.0, 26.0), &app.icon, &app.name, p, a);
@@ -399,21 +702,34 @@ fn paint_search_results(gpu: &GpuContext, v: &StartView<'_>, body: Rect, out: &m
                 true,
                 p.muted.with_alpha(a),
             );
-            out.hits.push((r, hit));
+            if interactive {
+                out.hits.push((r, hit));
+            }
         }
         y += row_h;
     }
 }
 
-fn paint_recommended_subview(gpu: &GpuContext, v: &StartView<'_>, body: Rect, out: &mut PaintOut) {
-    let a = v.anim;
+#[allow(clippy::too_many_arguments)]
+fn paint_recommended_subview(
+    gpu: &GpuContext,
+    v: &StartView<'_>,
+    scroll_y: f32,
+    body: Rect,
+    hover: Option<&StartHit>,
+    a: f32,
+    interactive: bool,
+    out: &mut PaintOut,
+) {
     let p = v.palette;
     let back = Rect::new(body.x, body.y, 82.0, 26.0);
-    if v.hover == Some(&StartHit::BackToMain) {
+    if hover == Some(&StartHit::BackToMain) {
         gpu.fill_rounded_rect(back, 7.0, p.hover.with_alpha(a));
     }
     gpu.draw_text("‹ Назад", back, FontFamily::Sans, 12.0, 600, TextAlign::Left, true, false, p.muted.with_alpha(a));
-    out.hits.push((back, StartHit::BackToMain));
+    if interactive {
+        out.hits.push((back, StartHit::BackToMain));
+    }
     gpu.draw_text(
         "Рекомендуемые",
         Rect::new(body.x + 92.0, body.y, body.w - 92.0, 26.0),
@@ -445,14 +761,16 @@ fn paint_recommended_subview(gpu: &GpuContext, v: &StartView<'_>, body: Rect, ou
     let col_w = (body.w - 10.0) * 0.5;
     let row_h = 52.0;
     let rows = (v.catalog.recent.len() + 1) / 2;
-    out.max_scroll = (36.0 + rows as f32 * row_h - body.h).max(0.0);
+    if interactive {
+        out.max_scroll = (36.0 + rows as f32 * row_h - body.h).max(0.0);
+    }
 
     for (idx, item) in v.catalog.recent.iter().enumerate() {
         let col = idx % 2;
         let row = idx / 2;
         let r = Rect::new(
             body.x + col as f32 * (col_w + 10.0),
-            y0 - v.scroll_y + row as f32 * row_h,
+            y0 - scroll_y + row as f32 * row_h,
             col_w,
             46.0,
         );
@@ -460,7 +778,7 @@ fn paint_recommended_subview(gpu: &GpuContext, v: &StartView<'_>, body: Rect, ou
             continue;
         }
         let hit = StartHit::LaunchRecent(item.id.clone());
-        if v.hover == Some(&hit) {
+        if hover == Some(&hit) {
             gpu.fill_rounded_rect(r, 9.0, p.hover.with_alpha(a));
         }
         draw_app_icon(gpu, Rect::new(r.x + 10.0, r.y + 9.0, 28.0, 28.0), &item.icon, &item.name, p, a);
@@ -486,20 +804,27 @@ fn paint_recommended_subview(gpu: &GpuContext, v: &StartView<'_>, body: Rect, ou
             true,
             p.muted.with_alpha(a),
         );
-        out.hits.push((r, hit));
+        if interactive {
+            out.hits.push((r, hit));
+        }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_main_home(
     gpu: &GpuContext,
     v: &StartView<'_>,
     apps_by_id: &HashMap<&str, &StartMenuApp>,
+    scroll_y: f32,
     body: Rect,
+    hover: Option<&StartHit>,
+    a: f32,
+    interactive: bool,
     out: &mut PaintOut,
 ) {
-    let a = v.anim;
     let p = v.palette;
-    let mut cur_y = body.y - v.scroll_y;
+    let mut cur_y = body.y - scroll_y;
+    let view_menu_active = v.view_menu.is_some_and(|vm| !vm.closing);
 
     // --- Шапка «Закреплено» + «Рекомендуемые ›» + «Вид ▾» ---
     let hdr_h = 26.0;
@@ -521,7 +846,7 @@ fn paint_main_home(
             let vw = 58.0;
             rx -= vw;
             let vr = Rect::new(rx, cur_y + 1.0, vw, 24.0);
-            if v.view_menu_open || v.hover == Some(&StartHit::ToggleViewMenu) {
+            if view_menu_active || hover == Some(&StartHit::ToggleViewMenu) {
                 gpu.fill_rounded_rect(vr, 7.0, p.hover.with_alpha(a));
             }
             gpu.draw_text(
@@ -535,14 +860,16 @@ fn paint_main_home(
                 false,
                 p.muted.with_alpha(a),
             );
-            out.hits.push((vr, StartHit::ToggleViewMenu));
+            if interactive {
+                out.hits.push((vr, StartHit::ToggleViewMenu));
+            }
             rx -= 6.0;
         }
         if v.prefs.show_recommended {
             let rw = 122.0;
             rx -= rw;
             let rr = Rect::new(rx, cur_y + 1.0, rw, 24.0);
-            if v.hover == Some(&StartHit::OpenRecommended) {
+            if hover == Some(&StartHit::OpenRecommended) {
                 gpu.fill_rounded_rect(rr, 7.0, p.hover.with_alpha(a));
             }
             gpu.draw_text(
@@ -556,7 +883,9 @@ fn paint_main_home(
                 false,
                 p.muted.with_alpha(a),
             );
-            out.hits.push((rr, StartHit::OpenRecommended));
+            if interactive {
+                out.hits.push((rr, StartHit::OpenRecommended));
+            }
         }
     }
     cur_y += hdr_h + 10.0;
@@ -618,7 +947,7 @@ fn paint_main_home(
                 StartMenuPin::App { app_id } => {
                     let Some(app) = app_opt else { continue };
                     let hit = StartHit::LaunchApp(app_id.clone());
-                    if v.hover == Some(&hit) {
+                    if hover == Some(&hit) {
                         gpu.fill_rounded_rect(r, 10.0, p.hover.with_alpha(a));
                     }
                     let ic = Rect::new(r.x + (r.w - icon_sz) * 0.5, r.y + 7.0, icon_sz, icon_sz);
@@ -634,11 +963,13 @@ fn paint_main_home(
                         true,
                         p.ink.with_alpha(0.92 * a),
                     );
-                    out.hits.push((r, hit));
+                    if interactive {
+                        out.hits.push((r, hit));
+                    }
                 }
                 StartMenuPin::Folder { id, name, .. } => {
                     let hit = StartHit::OpenFolder(id.clone());
-                    if v.hover == Some(&hit) {
+                    if hover == Some(&hit) {
                         gpu.fill_rounded_rect(r, 10.0, p.hover.with_alpha(a));
                     }
                     let box_sz = (icon_sz + 6.0).clamp(36.0, 50.0);
@@ -657,7 +988,9 @@ fn paint_main_home(
                         true,
                         p.ink.with_alpha(0.92 * a),
                     );
-                    out.hits.push((r, hit));
+                    if interactive {
+                        out.hits.push((r, hit));
+                    }
                 }
             }
         }
@@ -680,131 +1013,230 @@ fn paint_main_home(
             );
         }
         cur_y += 32.0;
+        let all_top_offset = cur_y + scroll_y;
 
-        match v.all_view {
-            "list" => {
-                let mut sorted: Vec<&StartMenuApp> = v.catalog.apps.iter().collect();
-                sorted.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-                let row_h = 38.0;
-                for app in sorted {
-                    let r = Rect::new(body.x, cur_y, body.w, row_h - 4.0);
-                    if r.bottom() >= body.y && r.y <= body.bottom() {
-                        let hit = StartHit::LaunchApp(app.id.clone());
-                        if v.hover == Some(&hit) {
-                            gpu.fill_rounded_rect(r, 8.0, p.hover.with_alpha(a));
-                        }
-                        draw_app_icon(gpu, Rect::new(r.x + 8.0, r.y + 5.0, 24.0, 24.0), &app.icon, &app.name, p, a);
-                        gpu.draw_text(
-                            &app.name,
-                            Rect::new(r.x + 42.0, r.y, r.w - 50.0, r.h),
-                            FontFamily::Sans,
-                            12.0,
-                            500,
-                            TextAlign::Left,
-                            true,
-                            true,
-                            p.ink.with_alpha(a),
+        if let Some(av) = v.all_view_anim.as_ref().filter(|x| interactive && x.progress < 0.999) {
+            let t = av.progress.clamp(0.0, 1.0);
+            let out_alpha = (1.0 - t * 1.45).max(0.0) * a;
+            let in_alpha = t * a;
+            let cx = body.x + body.w * 0.5;
+            let cy = (cur_y + body.bottom()) * 0.5;
+            let layer_bounds = expand_rect(body, 20.0);
+
+            if out_alpha > 0.01 {
+                let mut dummy_out = PaintOut {
+                    hits: Vec::new(),
+                    max_scroll: 0.0,
+                    modal_max_scroll: 0.0,
+                    card_rects: Vec::new(),
+                };
+                let old_cur_y = all_top_offset - av.prev_scroll_y;
+                with_transform(gpu, cx, cy, 1.0, 0.0, -6.0 * t, || {
+                    with_layer(gpu, layer_bounds, out_alpha, || {
+                        let _ = paint_all_section(
+                            gpu,
+                            v,
+                            body,
+                            old_cur_y,
+                            av.from,
+                            cols,
+                            icon_sz,
+                            tile_h,
+                            None,
+                            1.0,
+                            false,
+                            &mut dummy_out,
                         );
-                        out.hits.push((r, hit));
-                    }
-                    cur_y += row_h;
-                }
+                    });
+                });
             }
-            "grid" => {
-                let mut sorted: Vec<&StartMenuApp> = v.catalog.apps.iter().collect();
-                sorted.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-                let gcols = cols;
-                let gw = body.w / gcols as f32;
-                let gh = tile_h;
-                let grows = (sorted.len() + gcols - 1) / gcols;
-                for (idx, app) in sorted.iter().enumerate() {
-                    let col = idx % gcols;
-                    let row = idx / gcols;
-                    let r = Rect::new(
-                        body.x + col as f32 * gw + 3.0,
-                        cur_y + row as f32 * gh,
-                        gw - 6.0,
-                        gh - 6.0,
-                    );
-                    if r.bottom() < body.y || r.y > body.bottom() {
-                        continue;
-                    }
-                    let hit = StartHit::LaunchApp(app.id.clone());
-                    if v.hover == Some(&hit) {
-                        gpu.fill_rounded_rect(r, 10.0, p.hover.with_alpha(a));
-                    }
-                    let ic = Rect::new(r.x + (r.w - icon_sz) * 0.5, r.y + 7.0, icon_sz, icon_sz);
-                    draw_app_icon(gpu, ic, &app.icon, &app.name, p, a);
-                    gpu.draw_text(
-                        &app.name,
-                        Rect::new(r.x + 3.0, ic.bottom() + 5.0, r.w - 6.0, 22.0),
-                        FontFamily::Sans,
-                        10.8,
-                        400,
-                        TextAlign::Center,
-                        false,
-                        true,
-                        p.ink.with_alpha(0.92 * a),
-                    );
-                    out.hits.push((r, hit));
-                }
-                cur_y += grows as f32 * gh;
-            }
-            _ => {
-                // Категории (5 колонок, крупные скруглённые квадраты с 2×2 иконками — как на скриншоте!).
-                let groups = group_by_category(&v.catalog.apps);
-                let ccols = 5usize;
-                let gap = 12.0;
-                let cw = (body.w - gap * (ccols - 1) as f32) / ccols as f32;
-                let box_h = (cw - 8.0).clamp(84.0, 118.0);
-                let cell_h = box_h + 26.0;
-                let crows = (groups.len() + ccols - 1) / ccols;
 
-                for (idx, grp) in groups.iter().enumerate() {
-                    let col = idx % ccols;
-                    let row = idx / ccols;
-                    let x = body.x + col as f32 * (cw + gap);
-                    let y = cur_y + row as f32 * (cell_h + 8.0);
-                    let r = Rect::new(x, y, cw, cell_h);
-                    if r.bottom() < body.y || r.y > body.bottom() {
-                        continue;
-                    }
-                    let hit = StartHit::OpenCategory(grp.id.clone());
-                    let hovered = v.hover == Some(&hit);
-
-                    let box_r = Rect::new(x + 4.0, y, cw - 8.0, box_h);
-                    gpu.fill_rounded_rect(
-                        box_r,
-                        16.0,
-                        if hovered {
-                            p.hover_strong.with_alpha(a)
-                        } else {
-                            p.surface.with_alpha(0.52 * a)
-                        },
-                    );
-                    gpu.stroke_rounded_rect(box_r, 16.0, 1.0, p.border.with_alpha(0.9 * a));
-                    draw_category_2x2(gpu, box_r, &grp.items, p, a);
-
-                    gpu.draw_text(
-                        &grp.name,
-                        Rect::new(x, box_r.bottom() + 5.0, cw, 18.0),
-                        FontFamily::Sans,
-                        11.0,
-                        500,
-                        TextAlign::Center,
+            let mut next_y = cur_y;
+            with_transform(gpu, cx, cy, 1.0, 0.0, 8.0 * (1.0 - t), || {
+                with_layer(gpu, layer_bounds, in_alpha, || {
+                    next_y = paint_all_section(
+                        gpu,
+                        v,
+                        body,
+                        cur_y,
+                        v.all_view,
+                        cols,
+                        icon_sz,
+                        tile_h,
+                        hover,
+                        1.0,
                         true,
-                        true,
-                        p.ink.with_alpha(0.92 * a),
+                        out,
                     );
-                    out.hits.push((r, hit));
-                }
-                cur_y += crows as f32 * (cell_h + 8.0);
-            }
+                });
+            });
+            cur_y = next_y;
+        } else {
+            cur_y = paint_all_section(
+                gpu,
+                v,
+                body,
+                cur_y,
+                v.all_view,
+                cols,
+                icon_sz,
+                tile_h,
+                hover,
+                a,
+                interactive,
+                out,
+            );
         }
     }
 
-    let total_h = (cur_y + v.scroll_y) - body.y + 8.0;
-    out.max_scroll = (total_h - body.h).max(0.0);
+    if interactive {
+        let total_h = (cur_y + scroll_y) - body.y + 8.0;
+        out.max_scroll = (total_h - body.h).max(0.0);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_all_section(
+    gpu: &GpuContext,
+    v: &StartView<'_>,
+    body: Rect,
+    mut cur_y: f32,
+    mode: &str,
+    cols: usize,
+    icon_sz: f32,
+    tile_h: f32,
+    hover: Option<&StartHit>,
+    a: f32,
+    interactive: bool,
+    out: &mut PaintOut,
+) -> f32 {
+    let p = v.palette;
+    match mode {
+        "list" => {
+            let mut sorted: Vec<&StartMenuApp> = v.catalog.apps.iter().collect();
+            sorted.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            let row_h = 38.0;
+            for app in sorted {
+                let r = Rect::new(body.x, cur_y, body.w, row_h - 4.0);
+                if r.bottom() >= body.y && r.y <= body.bottom() {
+                    let hit = StartHit::LaunchApp(app.id.clone());
+                    if hover == Some(&hit) {
+                        gpu.fill_rounded_rect(r, 8.0, p.hover.with_alpha(a));
+                    }
+                    draw_app_icon(gpu, Rect::new(r.x + 8.0, r.y + 5.0, 24.0, 24.0), &app.icon, &app.name, p, a);
+                    gpu.draw_text(
+                        &app.name,
+                        Rect::new(r.x + 42.0, r.y, r.w - 50.0, r.h),
+                        FontFamily::Sans,
+                        12.0,
+                        500,
+                        TextAlign::Left,
+                        true,
+                        true,
+                        p.ink.with_alpha(a),
+                    );
+                    if interactive {
+                        out.hits.push((r, hit));
+                    }
+                }
+                cur_y += row_h;
+            }
+        }
+        "grid" => {
+            let mut sorted: Vec<&StartMenuApp> = v.catalog.apps.iter().collect();
+            sorted.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            let gcols = cols;
+            let gw = body.w / gcols as f32;
+            let gh = tile_h;
+            let grows = (sorted.len() + gcols - 1) / gcols;
+            for (idx, app) in sorted.iter().enumerate() {
+                let col = idx % gcols;
+                let row = idx / gcols;
+                let r = Rect::new(
+                    body.x + col as f32 * gw + 3.0,
+                    cur_y + row as f32 * gh,
+                    gw - 6.0,
+                    gh - 6.0,
+                );
+                if r.bottom() < body.y || r.y > body.bottom() {
+                    continue;
+                }
+                let hit = StartHit::LaunchApp(app.id.clone());
+                if hover == Some(&hit) {
+                    gpu.fill_rounded_rect(r, 10.0, p.hover.with_alpha(a));
+                }
+                let ic = Rect::new(r.x + (r.w - icon_sz) * 0.5, r.y + 7.0, icon_sz, icon_sz);
+                draw_app_icon(gpu, ic, &app.icon, &app.name, p, a);
+                gpu.draw_text(
+                    &app.name,
+                    Rect::new(r.x + 3.0, ic.bottom() + 5.0, r.w - 6.0, 22.0),
+                    FontFamily::Sans,
+                    10.8,
+                    400,
+                    TextAlign::Center,
+                    false,
+                    true,
+                    p.ink.with_alpha(0.92 * a),
+                );
+                if interactive {
+                    out.hits.push((r, hit));
+                }
+            }
+            cur_y += grows as f32 * gh;
+        }
+        _ => {
+            let groups = group_by_category(&v.catalog.apps);
+            let ccols = 5usize;
+            let gap = 12.0;
+            let cw = (body.w - gap * (ccols - 1) as f32) / ccols as f32;
+            let box_h = (cw - 8.0).clamp(84.0, 118.0);
+            let cell_h = box_h + 26.0;
+            let crows = (groups.len() + ccols - 1) / ccols;
+
+            for (idx, grp) in groups.iter().enumerate() {
+                let col = idx % ccols;
+                let row = idx / ccols;
+                let x = body.x + col as f32 * (cw + gap);
+                let y = cur_y + row as f32 * (cell_h + 8.0);
+                let r = Rect::new(x, y, cw, cell_h);
+                if r.bottom() < body.y || r.y > body.bottom() {
+                    continue;
+                }
+                let hit = StartHit::OpenCategory(grp.id.clone());
+                let hovered = hover == Some(&hit);
+
+                let box_r = Rect::new(x + 4.0, y, cw - 8.0, box_h);
+                gpu.fill_rounded_rect(
+                    box_r,
+                    16.0,
+                    if hovered {
+                        p.hover_strong.with_alpha(a)
+                    } else {
+                        p.surface.with_alpha(0.52 * a)
+                    },
+                );
+                gpu.stroke_rounded_rect(box_r, 16.0, 1.0, p.border.with_alpha(0.9 * a));
+                draw_category_2x2(gpu, box_r, &grp.items, p, a);
+
+                gpu.draw_text(
+                    &grp.name,
+                    Rect::new(x, box_r.bottom() + 5.0, cw, 18.0),
+                    FontFamily::Sans,
+                    11.0,
+                    500,
+                    TextAlign::Center,
+                    true,
+                    true,
+                    p.ink.with_alpha(0.92 * a),
+                );
+                if interactive {
+                    out.hits.push((r, hit));
+                }
+            }
+            cur_y += crows as f32 * (cell_h + 8.0);
+        }
+    }
+    cur_y
 }
 
 fn draw_mini_2x2(gpu: &GpuContext, box_r: Rect, kids: &[&StartMenuApp], p: DockPalette, a: f32) {
@@ -844,12 +1276,15 @@ fn draw_category_2x2(gpu: &GpuContext, box_r: Rect, items: &[&StartMenuApp], p: 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_folder_overlay(
     gpu: &GpuContext,
     v: &StartView<'_>,
     card: Rect,
+    card_radius: f32,
     fid: &str,
     apps_by_id: &HashMap<&str, &StartMenuApp>,
+    modal: &ModalView<'_>,
     out: &mut PaintOut,
 ) {
     let Some((name, kids)) = v.catalog.pins.iter().find_map(|pin| match pin {
@@ -864,129 +1299,310 @@ fn paint_folder_overlay(
     }) else {
         return;
     };
-    paint_app_modal(gpu, v, card, name, &kids, StartHit::CloseFolder, out);
+    paint_app_modal(
+        gpu,
+        v,
+        card,
+        card_radius,
+        name,
+        &kids,
+        StartHit::CloseFolder,
+        modal,
+        !modal.closing,
+        out,
+    );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_category_overlay(
     gpu: &GpuContext,
     v: &StartView<'_>,
     card: Rect,
+    card_radius: f32,
     cid: &str,
+    modal: &ModalView<'_>,
     out: &mut PaintOut,
 ) {
     let groups = group_by_category(&v.catalog.apps);
     let Some(grp) = groups.into_iter().find(|g| g.id == cid) else {
         return;
     };
-    paint_app_modal(gpu, v, card, &grp.name, &grp.items, StartHit::CloseCategory, out);
+    paint_app_modal(
+        gpu,
+        v,
+        card,
+        card_radius,
+        &grp.name,
+        &grp.items,
+        StartHit::CloseCategory,
+        modal,
+        !modal.closing,
+        out,
+    );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_app_modal(
     gpu: &GpuContext,
     v: &StartView<'_>,
     card: Rect,
+    card_radius: f32,
     title: &str,
     apps: &[&StartMenuApp],
     close_hit: StartHit,
+    modal: &ModalView<'_>,
+    interactive: bool,
     out: &mut PaintOut,
 ) {
     let a = v.anim;
+    let t = modal.progress.clamp(0.0, 1.0);
     let p = v.palette;
-    gpu.fill_rounded_rect(card, 20.0, Color::rgba(0, 0, 0, 0.45 * a));
-    out.hits.push((card, close_hit.clone()));
+
+    // Backdrop всегда перехватывает клики (включая момент закрытия), чтобы не было click-through.
+    gpu.fill_rounded_rect(card, card_radius, Color::rgba(0, 0, 0, 0.46 * a * t));
+    out.hits.push((card, StartHit::ModalBackdrop));
+
+    if t <= 0.005 {
+        return;
+    }
 
     let cols = 4usize;
-    let rows = ((apps.len().max(1) + cols - 1) / cols).min(4);
+    let row_h = 80.0;
+    let header_h = 50.0;
+    let bottom_pad = 12.0;
+    let total_rows = (apps.len().max(1) + cols - 1) / cols;
+    let max_rows_fit = (((card.h - 72.0 - header_h - bottom_pad) / row_h).floor() as usize).clamp(3, 5);
+    let visible_rows = total_rows.min(max_rows_fit);
     let pw = (card.w - 84.0).clamp(320.0, 480.0);
-    let ph = (72.0 + rows as f32 * 82.0).min(card.h - 90.0);
-    let pr = Rect::new(card.x + (card.w - pw) * 0.5, card.y + (card.h - ph) * 0.5, pw, ph);
-
-    gpu.draw_card_shadow(pr, 16.0, a);
-    gpu.fill_rounded_rect(pr, 16.0, p.card_bg.with_alpha(a));
-    gpu.stroke_rounded_rect(pr, 16.0, 1.0, p.border.with_alpha(a));
-    gpu.draw_text(
-        title,
-        Rect::new(pr.x + 20.0, pr.y + 14.0, pr.w - 56.0, 26.0),
-        FontFamily::Sans,
-        14.0,
-        600,
-        TextAlign::Left,
-        true,
-        true,
-        p.ink.with_alpha(a),
+    let ph = (header_h + bottom_pad + visible_rows as f32 * row_h + 6.0)
+        .min((card.h - 72.0).max(160.0));
+    let pr = Rect::new(
+        card.x + (card.w - pw) * 0.5,
+        card.y + (card.h - ph) * 0.5,
+        pw,
+        ph,
     );
-    let close_r = Rect::new(pr.right() - 36.0, pr.y + 14.0, 24.0, 24.0);
-    if v.hover == Some(&close_hit) {
-        gpu.fill_rounded_rect(close_r, 6.0, p.hover.with_alpha(a));
-    }
-    gpu.draw_text("×", close_r, FontFamily::Sans, 15.0, 500, TextAlign::Center, true, false, p.muted.with_alpha(a));
-    out.hits.push((close_r, close_hit));
 
-    let tw = (pr.w - 32.0) / cols as f32;
-    for (i, app) in apps.iter().take(16).enumerate() {
-        let r = Rect::new(pr.x + 16.0 + (i % cols) as f32 * tw, pr.y + 52.0 + (i / cols) as f32 * 80.0, tw, 76.0);
-        let hit = StartHit::LaunchApp(app.id.clone());
-        if v.hover == Some(&hit) {
-            gpu.fill_rounded_rect(r, 9.0, p.hover.with_alpha(a));
-        }
-        let ic = Rect::new(r.x + (r.w - 36.0) * 0.5, r.y + 6.0, 36.0, 36.0);
-        draw_app_icon(gpu, ic, &app.icon, &app.name, p, a);
-        gpu.draw_text(
-            &app.name,
-            Rect::new(r.x + 3.0, ic.bottom() + 5.0, r.w - 6.0, 20.0),
-            FontFamily::Sans,
-            10.5,
-            400,
-            TextAlign::Center,
-            false,
-            true,
-            p.ink.with_alpha(a),
+    let panel_hits = out.hits.len();
+    // Заголовок и отступы тоже поглощают клики.
+    out.hits.push((pr, StartHit::ModalSurface));
+
+    let grid_r = Rect::new(
+        pr.x + 12.0,
+        pr.y + header_h,
+        pr.w - 24.0,
+        (pr.bottom() - bottom_pad - (pr.y + header_h)).max(60.0),
+    );
+    let content_h = total_rows as f32 * row_h;
+    let max_scroll = (content_h - grid_r.h).max(0.0);
+    if interactive {
+        out.modal_max_scroll = max_scroll;
+    }
+    let scroll_y = modal.scroll_y.clamp(0.0, max_scroll);
+
+    let scale = 0.93 + 0.07 * t;
+    let dy = (1.0 - t) * if modal.closing { 8.0 } else { 12.0 };
+    let cx = pr.x + pr.w * 0.5;
+    let cy = pr.y + pr.h * 0.5;
+    let layer_bounds = expand_rect(pr, 28.0);
+
+    with_transform(gpu, cx, cy, scale, 0.0, dy, || {
+        with_layer(gpu, layer_bounds, a * t, || {
+            gpu.draw_card_shadow(pr, 16.0, 1.0);
+            gpu.fill_rounded_rect(pr, 16.0, p.card_bg);
+            gpu.stroke_rounded_rect(pr, 16.0, 1.0, p.border);
+
+            let count_w = if apps.len() > 1 { 34.0 } else { 0.0 };
+            gpu.draw_text(
+                title,
+                Rect::new(pr.x + 20.0, pr.y + 13.0, pr.w - 64.0 - count_w, 26.0),
+                FontFamily::Sans,
+                14.0,
+                600,
+                TextAlign::Left,
+                true,
+                true,
+                p.ink,
+            );
+            if apps.len() > 1 {
+                gpu.draw_text(
+                    &apps.len().to_string(),
+                    Rect::new(pr.right() - 72.0, pr.y + 13.0, 30.0, 26.0),
+                    FontFamily::Mono,
+                    11.0,
+                    500,
+                    TextAlign::Right,
+                    true,
+                    false,
+                    p.muted,
+                );
+            }
+            let close_r = Rect::new(pr.right() - 36.0, pr.y + 14.0, 24.0, 24.0);
+            if interactive && v.hover == Some(&close_hit) {
+                gpu.fill_rounded_rect(close_r, 6.0, p.hover);
+            }
+            gpu.draw_text(
+                "×",
+                close_r,
+                FontFamily::Sans,
+                15.0,
+                500,
+                TextAlign::Center,
+                true,
+                false,
+                p.muted,
+            );
+            if interactive {
+                out.hits.push((close_r, close_hit.clone()));
+            }
+
+            if scroll_y > 1.0 {
+                gpu.fill_rect(
+                    Rect::new(pr.x + 16.0, pr.y + header_h - 4.0, pr.w - 32.0, 1.0),
+                    p.sep,
+                );
+            }
+
+            let inner_w = if max_scroll > 0.5 {
+                grid_r.w - 10.0
+            } else {
+                grid_r.w - 8.0
+            };
+            let start_x = grid_r.x + 4.0;
+            let tw = inner_w / cols as f32;
+
+            gpu.push_clip(grid_r);
+            for (i, app) in apps.iter().enumerate() {
+                let row = i / cols;
+                let col = i % cols;
+                let y = grid_r.y + row as f32 * row_h - scroll_y;
+                if y + 76.0 < grid_r.y || y > grid_r.bottom() {
+                    continue;
+                }
+                let r = Rect::new(start_x + col as f32 * tw, y, tw, 76.0);
+                let hit = StartHit::LaunchApp(app.id.clone());
+                if interactive && v.hover == Some(&hit) {
+                    gpu.fill_rounded_rect(r, 9.0, p.hover);
+                }
+                let ic = Rect::new(r.x + (r.w - 36.0) * 0.5, r.y + 6.0, 36.0, 36.0);
+                draw_app_icon(gpu, ic, &app.icon, &app.name, p, 1.0);
+                gpu.draw_text(
+                    &app.name,
+                    Rect::new(r.x + 3.0, ic.bottom() + 5.0, r.w - 6.0, 20.0),
+                    FontFamily::Sans,
+                    10.5,
+                    400,
+                    TextAlign::Center,
+                    false,
+                    true,
+                    p.ink,
+                );
+                if interactive {
+                    if let Some(hit_r) = intersect_rect(r, grid_r) {
+                        out.hits.push((hit_r, hit));
+                    }
+                }
+            }
+            gpu.pop_clip();
+
+            if max_scroll > 0.5 {
+                draw_scrollbar(gpu, grid_r, scroll_y, max_scroll, p, 1.0);
+            }
+        });
+    });
+    for (r, _) in &mut out.hits[panel_hits..] {
+        *r = Rect::new(
+            cx + (r.x - cx) * scale,
+            cy + (r.y - cy) * scale + dy,
+            r.w * scale,
+            r.h * scale,
         );
-        out.hits.push((r, hit));
     }
 }
 
-fn paint_view_dropdown(gpu: &GpuContext, v: &StartView<'_>, x: f32, y: f32, out: &mut PaintOut) {
-    let a = v.anim;
+#[allow(clippy::too_many_arguments)]
+fn paint_view_dropdown(
+    gpu: &GpuContext,
+    v: &StartView<'_>,
+    x: f32,
+    y: f32,
+    anim: PopupView,
+    hover: Option<&StartHit>,
+    interactive: bool,
+    out: &mut PaintOut,
+) {
+    let t = anim.progress.clamp(0.0, 1.0);
+    if t <= 0.005 {
+        return;
+    }
+    let a = v.anim * t;
     let p = v.palette;
     let rows = [("categories", "Категории"), ("grid", "Сетка"), ("list", "Список")];
     let r = Rect::new(x, y, 134.0, 12.0 + rows.len() as f32 * 28.0);
-    gpu.draw_card_shadow(r, 10.0, a);
-    gpu.fill_rounded_rect(r, 10.0, p.card_bg.with_alpha(a));
-    gpu.stroke_rounded_rect(r, 10.0, 1.0, p.border.with_alpha(a));
-    for (i, (id, lbl)) in rows.iter().enumerate() {
-        let rr = Rect::new(r.x + 6.0, r.y + 6.0 + i as f32 * 28.0, r.w - 12.0, 26.0);
-        let hit = StartHit::SetAllView(id);
-        let active = v.all_view == *id;
-        if active || v.hover == Some(&hit) {
-            gpu.fill_rounded_rect(rr, 6.0, (if active { p.hover_strong } else { p.hover }).with_alpha(a));
-        }
-        gpu.draw_text(lbl, Rect::new(rr.x + 10.0, rr.y, rr.w - 20.0, rr.h), FontFamily::Sans, 11.5, if active { 600 } else { 400 }, TextAlign::Left, true, false, p.ink.with_alpha(a));
-        out.hits.push((rr, hit));
-    }
+    let scale = 0.95 + 0.05 * t;
+    let dy = -(1.0 - t) * 6.0;
+
+    with_transform(gpu, r.right() - 16.0, r.y, scale, 0.0, dy, || {
+        with_layer(gpu, expand_rect(r, 18.0), a, || {
+            gpu.draw_card_shadow(r, 10.0, 1.0);
+            gpu.fill_rounded_rect(r, 10.0, p.card_bg);
+            gpu.stroke_rounded_rect(r, 10.0, 1.0, p.border);
+            for (i, (id, lbl)) in rows.iter().enumerate() {
+                let rr = Rect::new(r.x + 6.0, r.y + 6.0 + i as f32 * 28.0, r.w - 12.0, 26.0);
+                let hit = StartHit::SetAllView(id);
+                let active = v.all_view == *id;
+                if active || (interactive && hover == Some(&hit)) {
+                    gpu.fill_rounded_rect(
+                        rr,
+                        6.0,
+                        if active { p.hover_strong } else { p.hover },
+                    );
+                }
+                gpu.draw_text(
+                    lbl,
+                    Rect::new(rr.x + 10.0, rr.y, rr.w - 20.0, rr.h),
+                    FontFamily::Sans,
+                    11.5,
+                    if active { 600 } else { 400 },
+                    TextAlign::Left,
+                    true,
+                    false,
+                    p.ink,
+                );
+                if interactive {
+                    out.hits.push((rr, hit));
+                }
+            }
+        });
+    });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_footer(
     gpu: &GpuContext,
     v: &StartView<'_>,
     card: Rect,
     footer_y: f32,
     footer_h: f32,
+    hover: Option<&StartHit>,
     out: &mut PaintOut,
 ) {
     let a = v.anim;
     let p = v.palette;
     let cy = footer_y + footer_h * 0.5;
+    let active_fp = v
+        .footer_popup
+        .filter(|(_, pv)| !pv.closing)
+        .map(|(k, _)| k)
+        .unwrap_or(FooterPopup::None);
 
     let acc_r = Rect::new(card.x + 20.0, cy - 17.0, 180.0, 34.0);
-    if v.footer_popup == FooterPopup::Account || v.hover == Some(&StartHit::AccountToggle) {
+    if active_fp == FooterPopup::Account || hover == Some(&StartHit::AccountToggle) {
         gpu.fill_rounded_rect(acc_r, 9.0, p.hover.with_alpha(a));
     }
     let av_r = Rect::new(acc_r.x + 5.0, acc_r.y + 4.0, 26.0, 26.0);
     let av_col = parse_hex(&v.catalog.user_avatar_color).unwrap_or(Color::hex(0xd946ef));
-    if !v.catalog.user_avatar.is_empty()
-        && gpu.draw_data_url_cover("start-user-avatar", &v.catalog.user_avatar, av_r, a)
-    {
+    if gpu.draw_data_url_ellipse("start-user-avatar", &v.catalog.user_avatar, av_r, a) {
         gpu.stroke_circle(av_r.x + 13.0, av_r.y + 13.0, 13.0, 1.0, p.border.with_alpha(a));
     } else {
         gpu.fill_circle(av_r.x + 13.0, av_r.y + 13.0, 13.0, av_col.with_alpha(a));
@@ -1009,7 +1625,7 @@ fn paint_footer(
     let mut rx = card.right() - 20.0;
     rx -= 34.0;
     let pwr = Rect::new(rx, cy - 17.0, 34.0, 34.0);
-    if v.footer_popup == FooterPopup::Power || v.hover == Some(&StartHit::PowerToggle) {
+    if active_fp == FooterPopup::Power || hover == Some(&StartHit::PowerToggle) {
         gpu.fill_rounded_rect(pwr, 9.0, p.hover.with_alpha(a));
     }
     draw_power_icon(gpu, pwr, p.ink.with_alpha(a));
@@ -1029,7 +1645,7 @@ fn paint_footer(
         rx -= 36.0;
         let qr = Rect::new(rx, cy - 17.0, 32.0, 34.0);
         let hit = StartHit::QuickAction(action);
-        if v.hover == Some(&hit) {
+        if hover == Some(&hit) {
             gpu.fill_rounded_rect(qr, 9.0, p.hover.with_alpha(a));
         }
         draw_icon(
@@ -1043,56 +1659,97 @@ fn paint_footer(
     }
 }
 
-fn paint_footer_popup(gpu: &GpuContext, v: &StartView<'_>, card: Rect, footer_y: f32, out: &mut PaintOut) {
-    let a = v.anim;
+#[allow(clippy::too_many_arguments)]
+fn paint_footer_popup(
+    gpu: &GpuContext,
+    v: &StartView<'_>,
+    card: Rect,
+    footer_y: f32,
+    kind: FooterPopup,
+    anim: PopupView,
+    hover: Option<&StartHit>,
+    interactive: bool,
+    out: &mut PaintOut,
+) {
+    let t = anim.progress.clamp(0.0, 1.0);
+    if t <= 0.005 {
+        return;
+    }
+    let a = v.anim * t;
     let p = v.palette;
-    let rows: Vec<(&'static str, &str)> = match v.footer_popup {
+    let rows: Vec<(&'static str, &str)> = match kind {
         FooterPopup::Account => vec![("lock", "Заблокировать"), ("signout", "Выйти из системы")],
         FooterPopup::Power => vec![("sleep", "Сон"), ("restart", "Перезагрузка"), ("shutdown", "Завершение работы")],
         FooterPopup::None => return,
     };
     let w = 186.0;
     let h = 14.0 + rows.len() as f32 * 32.0;
-    let x = if v.footer_popup == FooterPopup::Account {
+    let x = if kind == FooterPopup::Account {
         card.x + 20.0
     } else {
         card.right() - w - 20.0
     };
     let y = footer_y - h - 8.0;
     let box_r = Rect::new(x, y, w, h);
-    gpu.draw_card_shadow(box_r, 11.0, a);
-    gpu.fill_rounded_rect(box_r, 11.0, p.card_bg.with_alpha(a));
-    gpu.stroke_rounded_rect(box_r, 11.0, 1.0, p.border.with_alpha(a));
+    let pivot_x = if kind == FooterPopup::Account {
+        box_r.x + 24.0
+    } else {
+        box_r.right() - 20.0
+    };
+    let scale = 0.94 + 0.06 * t;
+    let dy = (1.0 - t) * 8.0;
 
-    let mut ry = y + 7.0;
-    for (act, lbl) in rows {
-        let r = Rect::new(x + 6.0, ry, w - 12.0, 30.0);
-        let hit = StartHit::PowerAction(act);
-        let confirm = v.confirm_power == Some(act);
-        if confirm {
-            gpu.fill_rounded_rect(r, 7.0, p.danger.with_alpha(0.24 * a));
-        } else if v.hover == Some(&hit) {
-            gpu.fill_rounded_rect(r, 7.0, p.hover.with_alpha(a));
-        }
-        let text = if confirm { format!("Подтвердить: {lbl}?") } else { lbl.to_string() };
-        gpu.draw_text(
-            &text,
-            Rect::new(r.x + 10.0, r.y, r.w - 20.0, r.h),
-            FontFamily::Sans,
-            11.5,
-            if confirm { 600 } else { 400 },
-            TextAlign::Left,
-            true,
-            true,
-            (if confirm { p.danger } else { p.ink }).with_alpha(a),
-        );
-        out.hits.push((r, hit));
-        ry += 32.0;
-    }
+    with_transform(gpu, pivot_x, box_r.bottom(), scale, 0.0, dy, || {
+        with_layer(gpu, expand_rect(box_r, 18.0), a, || {
+            gpu.draw_card_shadow(box_r, 11.0, 1.0);
+            gpu.fill_rounded_rect(box_r, 11.0, p.card_bg);
+            gpu.stroke_rounded_rect(box_r, 11.0, 1.0, p.border);
+
+            let mut ry = y + 7.0;
+            for (act, lbl) in rows {
+                let r = Rect::new(x + 6.0, ry, w - 12.0, 30.0);
+                let hit = StartHit::PowerAction(act);
+                let confirm = v.confirm_power == Some(act);
+                if confirm {
+                    gpu.fill_rounded_rect(r, 7.0, p.danger.with_alpha(0.24));
+                } else if interactive && hover == Some(&hit) {
+                    gpu.fill_rounded_rect(r, 7.0, p.hover);
+                }
+                let text = if confirm { format!("Подтвердить: {lbl}?") } else { lbl.to_string() };
+                gpu.draw_text(
+                    &text,
+                    Rect::new(r.x + 10.0, r.y, r.w - 20.0, r.h),
+                    FontFamily::Sans,
+                    11.5,
+                    if confirm { 600 } else { 400 },
+                    TextAlign::Left,
+                    true,
+                    true,
+                    if confirm { p.danger } else { p.ink },
+                );
+                if interactive {
+                    out.hits.push((r, hit));
+                }
+                ry += 32.0;
+            }
+        });
+    });
 }
 
-fn paint_ctx_menu(gpu: &GpuContext, v: &StartView<'_>, card: Rect, ctx: &CtxMenu, out: &mut PaintOut) {
-    let a = v.anim;
+fn paint_ctx_menu(
+    gpu: &GpuContext,
+    v: &StartView<'_>,
+    card: Rect,
+    ctx: &CtxMenu,
+    anim: PopupView,
+    interactive: bool,
+    out: &mut PaintOut,
+) {
+    let t = anim.progress.clamp(0.0, 1.0);
+    if t <= 0.005 {
+        return;
+    }
+    let a = v.anim * t;
     let p = v.palette;
     let mut rows: Vec<(&str, StartHit)> = Vec::new();
     if ctx.can_admin {
@@ -1110,19 +1767,123 @@ fn paint_ctx_menu(gpu: &GpuContext, v: &StartView<'_>, card: Rect, ctx: &CtxMenu
     let x = ctx.x.clamp(card.x + 8.0, (card.x + card.w - w - 8.0).max(card.x + 8.0));
     let y = ctx.y.clamp(card.y + 8.0, (card.y + card.h - h - 8.0).max(card.y + 8.0));
     let box_r = Rect::new(x, y, w, h);
-    gpu.draw_card_shadow(box_r, 9.0, a);
-    gpu.fill_rounded_rect(box_r, 9.0, p.card_bg.with_alpha(a));
-    gpu.stroke_rounded_rect(box_r, 9.0, 1.0, p.border.with_alpha(a));
-    let mut ry = y + 6.0;
-    for (lbl, hit) in rows {
-        let r = Rect::new(x + 6.0, ry, w - 12.0, 28.0);
-        if v.hover == Some(&hit) {
-            gpu.fill_rounded_rect(r, 6.0, p.hover.with_alpha(a));
-        }
-        gpu.draw_text(lbl, Rect::new(r.x + 10.0, r.y, r.w - 20.0, r.h), FontFamily::Sans, 11.5, 400, TextAlign::Left, true, true, p.ink.with_alpha(a));
-        out.hits.push((r, hit));
-        ry += 30.0;
+    let scale = 0.94 + 0.06 * t;
+    let dy = (1.0 - t) * 4.0;
+
+    with_transform(gpu, box_r.x + 16.0, box_r.y + 8.0, scale, 0.0, dy, || {
+        with_layer(gpu, expand_rect(box_r, 18.0), a, || {
+            gpu.draw_card_shadow(box_r, 9.0, 1.0);
+            gpu.fill_rounded_rect(box_r, 9.0, p.card_bg);
+            gpu.stroke_rounded_rect(box_r, 9.0, 1.0, p.border);
+            let mut ry = y + 6.0;
+            for (lbl, hit) in rows {
+                let r = Rect::new(x + 6.0, ry, w - 12.0, 28.0);
+                if interactive && v.hover == Some(&hit) {
+                    gpu.fill_rounded_rect(r, 6.0, p.hover);
+                }
+                gpu.draw_text(
+                    lbl,
+                    Rect::new(r.x + 10.0, r.y, r.w - 20.0, r.h),
+                    FontFamily::Sans,
+                    11.5,
+                    400,
+                    TextAlign::Left,
+                    true,
+                    true,
+                    p.ink,
+                );
+                if interactive {
+                    out.hits.push((r, hit));
+                }
+                ry += 30.0;
+            }
+        });
+    });
+}
+
+fn expand_rect(r: Rect, pad: f32) -> Rect {
+    Rect::new(r.x - pad, r.y - pad, r.w + pad * 2.0, r.h + pad * 2.0)
+}
+
+fn intersect_rect(a: Rect, b: Rect) -> Option<Rect> {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = a.right().min(b.right());
+    let y1 = a.bottom().min(b.bottom());
+    (x1 > x0 && y1 > y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
+}
+
+fn draw_scrollbar(
+    gpu: &GpuContext,
+    viewport: Rect,
+    scroll_y: f32,
+    max_scroll: f32,
+    p: DockPalette,
+    alpha: f32,
+) {
+    if max_scroll <= 0.5 || viewport.h <= 16.0 {
+        return;
     }
+    let track_h = (viewport.h - 8.0).max(16.0);
+    let ratio = (viewport.h / (viewport.h + max_scroll)).clamp(0.12, 0.92);
+    let thumb_h = (track_h * ratio).clamp(24.0_f32.min(track_h), track_h);
+    let frac = (scroll_y / max_scroll).clamp(0.0, 1.0);
+    let ty = viewport.y + 4.0 + frac * (track_h - thumb_h);
+    let thumb = Rect::new(viewport.right() - 4.0, ty, 3.5, thumb_h);
+    gpu.fill_rounded_rect(thumb, 2.0, p.muted.with_alpha(0.42 * alpha));
+}
+
+fn with_layer(gpu: &GpuContext, bounds: Rect, opacity: f32, f: impl FnOnce()) {
+    let opacity = opacity.clamp(0.0, 1.0);
+    if opacity <= 0.001 {
+        return;
+    }
+    if opacity >= 0.999 {
+        f();
+        return;
+    }
+    let layer = D2D1_LAYER_PARAMETERS1 {
+        contentBounds: bounds.d2d(),
+        geometricMask: ManuallyDrop::new(None),
+        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        maskTransform: Matrix3x2::identity(),
+        opacity,
+        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        ..Default::default()
+    };
+    unsafe { gpu.dc.PushLayer(&layer, None) };
+    f();
+    unsafe { gpu.dc.PopLayer() };
+    drop(ManuallyDrop::into_inner(layer.geometricMask));
+}
+
+fn with_transform(
+    gpu: &GpuContext,
+    pivot_x: f32,
+    pivot_y: f32,
+    scale: f32,
+    dx: f32,
+    dy: f32,
+    f: impl FnOnce(),
+) {
+    let is_identity = (scale - 1.0).abs() < 0.0005 && dx.abs() < 0.05 && dy.abs() < 0.05;
+    if is_identity {
+        f();
+        return;
+    }
+    let mut prev = Matrix3x2::identity();
+    unsafe { gpu.dc.GetTransform(&mut prev) };
+    let local = Matrix3x2 {
+        M11: scale,
+        M12: 0.0,
+        M21: 0.0,
+        M22: scale,
+        M31: pivot_x + dx - pivot_x * scale,
+        M32: pivot_y + dy - pivot_y * scale,
+    };
+    unsafe { gpu.dc.SetTransform(&(local * prev)) };
+    f();
+    unsafe { gpu.dc.SetTransform(&prev) };
 }
 
 /// Левый виджет «Нагрузка #2» (`sensors`, 5 строк CPU / ОЗУ / Диск / Сеть / GPU со спарклайнами и деталями).
@@ -1165,12 +1926,12 @@ fn paint_sensors_sidebar(
             gpu.fill_rounded_rect(cell, 10.0, p.hover.with_alpha(a));
         }
 
-        // Фоновый спарклайн на всю ширину ячейки.
+        // История на фоне всей ячейки, под показаниями датчиков.
         if show_spark {
             if let Some(pts) = v.sensors.history.get(m.id) {
                 gpu.push_clip(cell);
                 gpu.draw_sparkline(
-                    Rect::new(cell.x + 4.0, cell.y + cell.h * 0.28, cell.w - 8.0, cell.h * 0.68),
+                    Rect::new(cell.x + 4.0, cell.y, cell.w - 8.0, cell.h),
                     pts,
                     m.graph_max,
                     m.accent,
@@ -1811,4 +2572,42 @@ fn weekday_mon0(year: i32, month: u32, day: u32) -> usize {
     let y = if month < 3 { year - 1 } else { year };
     let sun0 = (y + y / 4 - y / 100 + y / 400 + T[(month - 1) as usize] + day as i32).rem_euclid(7);
     ((sun0 + 6) % 7) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(id: &str, name: &str, category: &str) -> StartMenuApp {
+        StartMenuApp {
+            id: id.into(),
+            name: name.into(),
+            icon: String::new(),
+            category_id: "other".into(),
+            category: category.into(),
+            can_run_as_admin: false,
+            can_open_location: false,
+        }
+    }
+
+    #[test]
+    fn filtered_apps_supports_wrong_keyboard_layout_and_word_prefix() {
+        let apps = vec![
+            app("chrome", "Google Chrome", "Интернет"),
+            app("calc", "Калькулятор", "Утилиты"),
+            app("code", "Visual Studio Code", "Разработка"),
+        ];
+
+        let ru_for_chrome = filtered_apps(&apps, "сркщьу");
+        assert_eq!(ru_for_chrome.first().map(|a| a.id.as_str()), Some("chrome"));
+
+        let en_for_calc = filtered_apps(&apps, "rfkmr");
+        assert_eq!(en_for_calc.first().map(|a| a.id.as_str()), Some("calc"));
+
+        let by_word = filtered_apps(&apps, "studio");
+        assert_eq!(by_word.first().map(|a| a.id.as_str()), Some("code"));
+
+        let by_cat = filtered_apps(&apps, "утилиты");
+        assert_eq!(by_cat.first().map(|a| a.id.as_str()), Some("calc"));
+    }
 }

@@ -28,6 +28,8 @@ export type HotkeyActionId =
   | "translate.copy"
   | "translate.repeat"
   | "translate.watch"
+  | "dictation.hold"
+  | "dictation.open"
   | "capture.open"
   | "capture.region"
   | "notes.open"
@@ -75,6 +77,8 @@ export const DEFAULT_HOTKEYS: Record<HotkeyActionId, string> = {
   "translate.copy": "ctrl+shift+e",
   "translate.repeat": "ctrl+shift+y",
   "translate.watch": "ctrl+shift+w",
+  "dictation.hold": "alt+space",
+  "dictation.open": "",
   "capture.open": "",
   "capture.region": "printscreen",
   "notes.open": "",
@@ -97,6 +101,8 @@ const SLOT_LABEL: Record<string, string> = {
   "translate.copy": "Копия OCR",
   "translate.repeat": "Повтор последней",
   "translate.watch": "Наблюдение",
+  "dictation.hold": "Удерживать для диктовки",
+  "dictation.open": "Открыть настройки диктовки",
   "capture.open": "Открыть историю",
   "capture.region": "Снимок области / окна",
   "hud.open": "Открыть конструктор",
@@ -136,6 +142,8 @@ const ACTION_LABELS: Record<HotkeyActionId, string> = {
   "translate.copy": "Перевод · OCR",
   "translate.repeat": "Перевод · повтор",
   "translate.watch": "Перевод · наблюдение",
+  "dictation.hold": "Диктовка · удерживать для записи",
+  "dictation.open": "Диктовка · настройки",
   "capture.open": "Снимок",
   "capture.region": "Снимок · область / окно",
   "notes.open": "Заметки",

@@ -1,28 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { hexToHsv, hexToRgb, hsvToHex, rgbToHex } from "./color-picker";
-import {
-  getCachedBt,
-  getCachedLang,
-  getCachedNotifs,
-  getCachedOutputs,
-  getCachedQuick,
-  getCachedTray,
-  getCachedWifi,
-  resetFlyoutCache,
-  selectTrayIcons,
-  setCachedBt,
-  setCachedLang,
-  setCachedNotifs,
-  setCachedOutputs,
-  setCachedQuick,
-  setCachedTray,
-  setCachedWifi,
-} from "./flyout/cache";
 import { clampDock, defaultDock, dockFace, dockParts, dockPrefsKey, formatDockDate, formatDockTime, shortTitle, type DockPrefs } from "./model";
-import { buildDockNotchPath, dockNotchContentTransform } from "./dock-notch";
 import { deriveDockThemeVars, readStoredDockThemes, upsertDockTheme } from "./themes";
-import { adjustMoveIndex, computeBarInsertIndex, computeGridInsertIndex, type RectLike } from "./tray-dnd";
 
 describe("dock title", () => {
   it("keeps the folder name from an explorer caption", () => {
@@ -234,24 +214,6 @@ describe("dock theme derivation", () => {
     expect(vars["--dock-accent-ink"]).toBe("#161616");
   });
 
-  it("builds notch SVG paths and content transforms for edge-attached mode", () => {
-    const collapsed = buildDockNotchPath(360, 52, 0, 14, false);
-    expect(collapsed).toMatch(/^M [\d.]+ 0 L [\d.]+ 0 Z$/);
-
-    const open = buildDockNotchPath(360, 52, 1, 14, false);
-    expect(open).toContain("C ");
-    expect(open).toContain("A ");
-    expect(open).toContain("52.00");
-
-    const openVert = buildDockNotchPath(52, 360, 1, 14, true);
-    expect(openVert).toContain("C ");
-    expect(openVert).toContain("52.00");
-
-    expect(dockNotchContentTransform(0, "bottom", 52)).toBe("translate3d(0, 52.00px, 0)");
-    expect(dockNotchContentTransform(1, "bottom", 52)).toBe("translate3d(0, 0.00px, 0)");
-    expect(dockNotchContentTransform(0, "top", 52)).toBe("translate3d(0, -52.00px, 0)");
-  });
-
   it("derives light palette and high-contrast accent ink for windows-light", () => {
     const vars = deriveDockThemeVars({ ...defaultDock(), theme: "windows-light", customTheme: null });
     expect(vars["--dock-bg-rgb"]).toBe("243, 243, 243");
@@ -293,59 +255,6 @@ describe("dock color picker math", () => {
       const hsv = hexToHsv(hex);
       expect(hsvToHex(hsv.h, hsv.s, hsv.v)).toBe(hex);
     }
-  });
-});
-
-describe("flyout cache", () => {
-  it("returns only hidden tray icons", () => {
-    const visible = { id: "v1", tip: "Visible", icon: "", hidden: false };
-    const hidden = { id: "h1", tip: "Hidden", icon: "", hidden: true };
-    expect(selectTrayIcons([visible, hidden])).toEqual([hidden]);
-    expect(selectTrayIcons([visible])).toEqual([]);
-    expect(selectTrayIcons([])).toEqual([]);
-  });
-
-  it("stores, reads, and resets cached flyout snapshots", () => {
-    resetFlyoutCache();
-    expect(getCachedTray()).toBeNull();
-    expect(getCachedLang()).toBeNull();
-    expect(getCachedQuick()).toBeNull();
-    expect(getCachedWifi()).toBeNull();
-    expect(getCachedBt()).toBeNull();
-    expect(getCachedOutputs()).toBeNull();
-    expect(getCachedNotifs()).toBeNull();
-
-    setCachedTray([{ id: "1", tip: "App", icon: "", hidden: true }]);
-    setCachedLang([{ hkl: "0419", code: "РУС", name: "Русский", layoutName: "Русская", active: true }]);
-    setCachedQuick({
-      wifiAvailable: true,
-      wifiEnabled: true,
-      wifiSsid: "Home",
-      btAvailable: true,
-      btEnabled: false,
-      btLabel: "Не подключено",
-      nightLight: false,
-      volume: 60,
-      muted: false,
-      outputName: "Speakers",
-    });
-    setCachedWifi([{ ssid: "Home", signal: 90, secured: true, connected: true, hasProfile: true }]);
-    setCachedBt([{ id: "bt1", name: "Mouse", address: "11:22:33:44:55:66", connected: true, kind: "mouse", battery: 80 }]);
-    setCachedOutputs([{ id: "out1", name: "Speakers", form: "speakers", selected: true }]);
-    setCachedNotifs({ dnd: true, items: [] });
-
-    expect(getCachedTray()).toHaveLength(1);
-    expect(getCachedLang()).toHaveLength(1);
-    expect(getCachedQuick()?.wifiSsid).toBe("Home");
-    expect(getCachedWifi()).toHaveLength(1);
-    expect(getCachedBt()).toHaveLength(1);
-    expect(getCachedOutputs()).toHaveLength(1);
-    expect(getCachedNotifs()?.dnd).toBe(true);
-
-    resetFlyoutCache();
-    expect(getCachedTray()).toBeNull();
-    expect(getCachedQuick()).toBeNull();
-    expect(getCachedNotifs()).toBeNull();
   });
 });
 
@@ -407,51 +316,5 @@ describe("upsertDockTheme", () => {
         (globalThis as { window?: unknown }).window = prevWindow;
       }
     }
-  });
-});
-
-function rect(left: number, top: number, width: number, height: number): RectLike {
-  return { left, top, right: left + width, bottom: top + height, width, height };
-}
-
-describe("tray dnd math", () => {
-  it("computes horizontal and vertical bar insertion indices", () => {
-    const horizontal = [rect(10, 0, 30, 36), rect(42, 0, 30, 36), rect(74, 0, 30, 36)];
-    expect(computeBarInsertIndex(horizontal, 12, 10, false)).toBe(0);
-    expect(computeBarInsertIndex(horizontal, 35, 10, false)).toBe(1);
-    expect(computeBarInsertIndex(horizontal, 60, 10, false)).toBe(2);
-    expect(computeBarInsertIndex(horizontal, 95, 10, false)).toBe(3);
-    expect(computeBarInsertIndex([], 10, 10, false)).toBe(0);
-
-    const vertical = [rect(0, 10, 36, 30), rect(0, 42, 36, 30)];
-    expect(computeBarInsertIndex(vertical, 10, 20, true)).toBe(0);
-    expect(computeBarInsertIndex(vertical, 10, 50, true)).toBe(1);
-    expect(computeBarInsertIndex(vertical, 10, 70, true)).toBe(2);
-  });
-
-  it("computes multi-row grid insertion indices", () => {
-    expect(computeGridInsertIndex([], 20, 20)).toBe(0);
-    const cells = [
-      rect(10, 10, 42, 42),
-      rect(56, 10, 42, 42),
-      rect(102, 10, 42, 42),
-      rect(148, 10, 42, 42),
-      rect(194, 10, 42, 42),
-      rect(10, 56, 42, 42),
-      rect(56, 56, 42, 42),
-    ];
-    expect(computeGridInsertIndex(cells, 20, 25)).toBe(0);
-    expect(computeGridInsertIndex(cells, 45, 25)).toBe(1);
-    expect(computeGridInsertIndex(cells, 230, 25)).toBe(5);
-    expect(computeGridInsertIndex(cells, 20, 70)).toBe(5);
-    expect(computeGridInsertIndex(cells, 85, 70)).toBe(7);
-    // Below bottom row still snaps to nearest bottom row cell
-    expect(computeGridInsertIndex(cells, 120, 120)).toBe(7);
-  });
-
-  it("adjusts move index when reordering within the same list", () => {
-    expect(adjustMoveIndex(3, 0)).toBe(2);
-    expect(adjustMoveIndex(1, 3)).toBe(1);
-    expect(adjustMoveIndex(2, -1)).toBe(2);
   });
 });

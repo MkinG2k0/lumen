@@ -9,7 +9,6 @@ use std::time::Instant;
 
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
@@ -17,7 +16,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowRect, LoadCursorW, RegisterClassW,
     SetCursor, SetWindowPos, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
-    MA_NOACTIVATE, MB_OK, SWP_NOACTIVATE, SWP_SHOWWINDOW, WM_CLOSE, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    MA_NOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, WM_CLOSE, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_SETCURSOR, WNDCLASSW, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -75,17 +74,7 @@ struct NoticeHost {
     logical_h: f32,
 }
 
-pub(super) fn sync(
-    items: Vec<NoticeItem>,
-    prefs: NotificationPrefs,
-    theme_name: String,
-    play_sound: bool,
-) {
-    if play_sound {
-        std::thread::spawn(|| unsafe {
-            let _ = MessageBeep(MB_OK);
-        });
-    }
+pub(super) fn sync(items: Vec<NoticeItem>, prefs: NotificationPrefs, theme_name: String) {
     runtime::post(move || {
         runtime::register_ticker(tick_animation);
         if items.is_empty() || !prefs.enabled {

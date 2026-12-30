@@ -175,6 +175,15 @@ function featurePaths(id: FeatureId): ReactNode {
           <path d="M15.5 16h5" />
         </>
       );
+    case "dictation":
+      return (
+        <>
+          <rect x="9" y="3" width="6" height="10" rx="3" />
+          <path d="M6 10.5a6 6 0 0 0 12 0" />
+          <path d="M12 16.5V21" />
+          <path d="M9 21h6" />
+        </>
+      );
     case "capture":
       return (
         <>
@@ -286,6 +295,7 @@ function modePaths(mode: Mode): ReactNode {
     case "phone":
     case "dispatcher":
     case "translate":
+    case "dictation":
     case "capture":
     case "notes":
     case "obsidian":

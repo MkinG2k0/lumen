@@ -52,6 +52,26 @@ pub fn fnv(bytes: &[u8]) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quick_widget_prefs_preserve_order_and_explicit_empty_layout() {
+        use super::{QuickWidget, WindowPrefs};
+
+        let legacy: WindowPrefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.dock_quick_widgets, QuickWidget::DEFAULT);
+
+        let mut prefs: WindowPrefs = serde_json::from_str(
+            r#"{"dockQuickWidgets":["display","futureWidget","wifi","display"]}"#,
+        )
+        .unwrap();
+        prefs.dock_quick_widgets = QuickWidget::normalize(&prefs.dock_quick_widgets);
+        assert_eq!(prefs.dock_quick_widgets, [QuickWidget::Display, QuickWidget::Wifi]);
+
+        prefs.dock_quick_widgets.clear();
+        let saved = serde_json::to_string(&prefs).unwrap();
+        let reopened: WindowPrefs = serde_json::from_str(&saved).unwrap();
+        assert!(reopened.dock_quick_widgets.is_empty());
+    }
+
     use super::{
         clamp_window_margin, normalize_window_monitor, normalize_window_position, DockPrefs,
         DockThemeColors, Features, NormZone, NotificationPrefs, StartMenuPrefs, WindowPrefs,
@@ -352,5 +372,53 @@ mod tests {
         assert!(clamped.compact);
         assert!(clamped.sound);
         assert!(clamped.replace_system);
+    }
+
+    #[test]
+    fn dictation_prefs_defaults_and_clamps_work() {
+        use super::DictationPrefs;
+
+        let defaults = DictationPrefs::default();
+        assert_eq!(defaults.hud_position, "center");
+        assert_eq!(defaults.language, "ru");
+        assert!(defaults.input_device_id.is_empty());
+        assert!(!defaults.copy_on_insert);
+        assert!(defaults.double_tap_lock);
+        assert_eq!(defaults.stop_word, "стоп");
+
+        let legacy: WindowPrefs = serde_json::from_str("{}").expect("prefs");
+        assert_eq!(legacy.dictation, DictationPrefs::default());
+
+        let clamped = DictationPrefs {
+            hud_position: "bottom-left".into(),
+            language: "de".into(),
+            input_device_id: format!("  {}  ", "a".repeat(300)),
+            copy_on_insert: true,
+            double_tap_lock: false,
+            stop_word: format!("  {}  ", "с".repeat(90)),
+        }
+        .clamped();
+        assert_eq!(clamped.hud_position, "center");
+        assert_eq!(clamped.language, "ru");
+        assert_eq!(clamped.input_device_id.len(), 256);
+        assert!(clamped.copy_on_insert);
+        assert!(!clamped.double_tap_lock);
+        assert_eq!(clamped.stop_word.chars().count(), 64);
+
+        let valid = DictationPrefs {
+            hud_position: "above-input".into(),
+            language: "auto".into(),
+            input_device_id: "mic-1".into(),
+            copy_on_insert: true,
+            double_tap_lock: true,
+            stop_word: "конец".into(),
+        }
+        .clamped();
+        assert_eq!(valid.hud_position, "above-input");
+        assert_eq!(valid.language, "auto");
+        assert_eq!(valid.input_device_id, "mic-1");
+        assert!(valid.copy_on_insert);
+        assert!(valid.double_tap_lock);
+        assert_eq!(valid.stop_word, "конец");
     }
 }

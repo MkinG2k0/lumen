@@ -631,6 +631,14 @@ pub async fn clipboard_write(app: AppHandle, text: String) -> Result<(), String>
     Ok(())
 }
 
+pub(crate) fn write_text_raw(
+    app: &AppHandle,
+    text: String,
+    ignore_in_watcher: bool,
+) -> Result<(), String> {
+    write_payload_to_clipboard(app, ClipPayload::Text(text), ignore_in_watcher)
+}
+
 #[tauri::command]
 pub fn clipboard_pin(
     state: State<'_, AppState>,

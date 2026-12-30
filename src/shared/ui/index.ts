@@ -1,4 +1,5 @@
 export * from "./icons";
+export { Select, type SelectOption } from "./select";
 export { RegionSelect } from "./region";
 export { ReloadButton, reloadWindow } from "./reload";
 export { appColor, cpuItems, gpuItems, memItems, shareSlices, TopRows } from "./top-load";

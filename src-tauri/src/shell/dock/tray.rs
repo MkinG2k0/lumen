@@ -106,7 +106,7 @@ pub(crate) struct RegistryTrayMeta {
     pub(crate) exe_path: Option<String>,
     pub(crate) guid: Option<String>,
     pub(crate) uid: Option<u32>,
-    pub(crate) promoted: bool,
+    pub(crate) promoted: Option<bool>,
     pub(crate) snapshot_png: Option<String>,
 }
 
@@ -289,7 +289,7 @@ impl PromotionTable {
             if meta.snapshot_png.is_some() {
                 base += 15;
             }
-            if meta.promoted == !in_overflow {
+            if meta.promoted.unwrap_or_default() != in_overflow {
                 base += 10;
             }
             if meta
@@ -327,8 +327,8 @@ fn uia_tray_cache() -> &'static Mutex<Option<(Instant, Vec<UiaTrayIcon>)>> {
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
-fn active_registry_cache() -> &'static Mutex<Option<(Instant, Vec<ActiveRegistryTray>)>> {
-    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<ActiveRegistryTray>)>>> = OnceLock::new();
+fn active_registry_cache() -> &'static Mutex<Option<(Instant, bool, Vec<ActiveRegistryTray>)>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, bool, Vec<ActiveRegistryTray>)>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
@@ -1090,7 +1090,7 @@ fn load_promotion_table() -> PromotionTable {
             sub_z.push(0);
             let mut sub = HKEY::default();
             if RegOpenKeyExW(root, PCWSTR(sub_z.as_ptr()), Some(0), KEY_READ, &mut sub).is_ok() {
-                let promoted = reg_read_dword(sub, "IsPromoted").is_some_and(|v| v != 0);
+                let promoted = reg_read_dword(sub, "IsPromoted").map(|v| v != 0);
                 let guid = reg_read_string(sub, "IconGuid");
                 let exe_raw = reg_read_string(sub, "ExecutablePath");
                 let exe_path = exe_raw.as_deref().map(resolve_known_folder_path_display);
@@ -1098,10 +1098,14 @@ fn load_promotion_table() -> PromotionTable {
                 let tip = reg_read_string(sub, "InitialTooltip").unwrap_or_default();
                 let snapshot_png = reg_read_binary_png(sub, "IconSnapshot");
                 if let Some(ref g) = guid {
-                    table.by_guid.insert(g.to_ascii_lowercase(), promoted);
+                    table
+                        .by_guid
+                        .insert(g.to_ascii_lowercase(), promoted.unwrap_or_default());
                 }
                 if let (Some(resolved), Some(u)) = (exe_path.as_deref(), uid) {
-                    table.by_exe_uid.insert((normalize_path(resolved), u), promoted);
+                    table
+                        .by_exe_uid
+                        .insert((normalize_path(resolved), u), promoted.unwrap_or_default());
                 }
                 table.entries.push(RegistryTrayMeta {
                     subkey,
@@ -1649,6 +1653,7 @@ fn collect_active_registry_tray_icons_live(
     known_guids: &HashSet<String>,
     known_hwnd_uids: &HashSet<(usize, u32)>,
     known_exe_uids: &HashSet<(String, u32)>,
+    overflow_unavailable: bool,
 ) -> Vec<ActiveRegistryTray> {
     let mut sys = sysinfo::System::new();
     sys.refresh_processes_specifics(
@@ -1739,7 +1744,7 @@ fn collect_active_registry_tray_icons_live(
                 guid: Some(guid_str.clone()),
                 exe_path: meta.exe_path.clone(),
                 tip,
-                promoted: meta.promoted,
+                promoted: meta.promoted.unwrap_or_default(),
                 snapshot_png: meta.snapshot_png.clone(),
             });
         }
@@ -1824,7 +1829,7 @@ fn collect_active_registry_tray_icons_live(
                             guid: None,
                             exe_path: actual_exe,
                             tip,
-                            promoted: meta.promoted,
+                            promoted: meta.promoted.unwrap_or_default(),
                             snapshot_png: meta.snapshot_png.clone(),
                         });
                         break;
@@ -1834,19 +1839,92 @@ fn collect_active_registry_tray_icons_live(
         }
     }
 
+    if overflow_unavailable {
+        // Explorer can save a UID that differs from the ID registered by the app.
+        // Use the saved icon while the overflow UIA tree is unavailable, provided
+        // the executable is running and has a single record with a saved placement.
+        let observed_paths: HashSet<String> = known_exe_uids
+            .iter()
+            .map(|(exe, _)| exe.clone())
+            .chain(
+                out.iter()
+                    .filter_map(|reg| reg.exe_path.as_deref().map(normalize_path)),
+            )
+            .collect();
+        out.extend(registry_overflow_fallback(
+            entries,
+            &pids_by_path,
+            &observed_paths,
+            MAX_TRAY_ITEMS.saturating_sub(out.len()),
+        ));
+    }
+
+    out
+}
+
+fn registry_overflow_fallback(
+    entries: &[RegistryTrayMeta],
+    pids_by_path: &HashMap<String, Vec<u32>>,
+    observed_paths: &HashSet<String>,
+    limit: usize,
+) -> Vec<ActiveRegistryTray> {
+    let mut records_by_path = HashMap::new();
+    for meta in entries {
+        if let Some(exe) = meta.exe_path.as_deref() {
+            let path = normalize_path(exe);
+            *records_by_path.entry(path).or_insert(0) += 1;
+        }
+    }
+    let mut out = Vec::new();
+    for meta in entries {
+        if out.len() >= limit {
+            break;
+        }
+        let (Some(exe), Some(uid), Some(icon), Some(promoted)) =
+            (&meta.exe_path, meta.uid, &meta.snapshot_png, meta.promoted)
+        else {
+            continue;
+        };
+        let path = normalize_path(exe);
+        if meta.guid.is_some()
+            || !pids_by_path.contains_key(&path)
+            || records_by_path.get(&path) != Some(&1)
+            || observed_paths.contains(&path)
+        {
+            continue;
+        }
+        let tip = if meta.tip.trim().is_empty() {
+            friendly_tip_from_exe(Some(exe))
+        } else {
+            meta.tip.trim().to_string()
+        };
+        out.push(ActiveRegistryTray {
+            subkey: meta.subkey.clone(),
+            hwnd: 0,
+            uid,
+            guid: None,
+            exe_path: Some(exe.clone()),
+            tip,
+            promoted,
+            snapshot_png: Some(icon.clone()),
+        });
+    }
     out
 }
 
 fn collect_active_registry_tray_icons_cached(
     proxy_entries: &[TrayEntry],
     registry_entries: &[RegistryTrayMeta],
+    overflow_unavailable: bool,
 ) -> Vec<ActiveRegistryTray> {
     {
         let guard = active_registry_cache()
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        if let Some((at, ref list)) = *guard {
-            if at.elapsed() < Duration::from_millis(1500) {
+        if let Some((at, cached_overflow_unavailable, ref list)) = *guard {
+            if cached_overflow_unavailable == overflow_unavailable
+                && at.elapsed() < Duration::from_millis(1500)
+            {
                 return list.clone();
             }
         }
@@ -1870,11 +1948,12 @@ fn collect_active_registry_tray_icons_cached(
         &known_guids,
         &known_hwnd_uids,
         &known_exe_uids,
+        overflow_unavailable,
     );
     let mut guard = active_registry_cache()
         .lock()
         .unwrap_or_else(|err| err.into_inner());
-    *guard = Some((Instant::now(), fresh.clone()));
+    *guard = Some((Instant::now(), overflow_unavailable, fresh.clone()));
     fresh
 }
 
@@ -2559,7 +2638,7 @@ pub(crate) fn merge_tray_items(
         } else if reg.hwnd != 0 {
             format!("hwnd:{:x}:{}", reg.hwnd, reg.uid)
         } else {
-            format!("reg:{}", reg.subkey)
+            format!("uia:{}", reg.subkey)
         };
         let pref_key = tray_pref_key(reg.guid.as_deref(), reg.exe_path.as_deref(), reg.uid, &id);
         let promoted = visibility
@@ -2623,7 +2702,11 @@ pub(crate) fn list_tray(
     let legacy_raw = collect_legacy_tray_raw();
     let uia_icons = collect_uia_tray_icons_cached();
     let registry_entries = with_promotions(|promotions| promotions.entries.clone());
-    let active_registry = collect_active_registry_tray_icons_cached(&entries, &registry_entries);
+    let active_registry = collect_active_registry_tray_icons_cached(
+        &entries,
+        &registry_entries,
+        !uia_icons.iter().any(|icon| icon.in_overflow),
+    );
     with_promotions(|promotions| {
         merge_tray_items(
             entries,
@@ -3413,7 +3496,7 @@ mod tests {
             exe_path: Some(r"c:\windows\system32\driverstore\display.nvcontainer\nvdisplay.container.exe".into()),
             guid: None,
             uid: Some(1051),
-            promoted: false,
+            promoted: Some(false),
             snapshot_png: Some("data:image/png;base64,nv".into()),
         });
         table.entries.push(RegistryTrayMeta {
@@ -3422,7 +3505,7 @@ mod tests {
             exe_path: Some(r"c:\program files\sotaconnect\sotavpn.exe".into()),
             guid: None,
             uid: Some(0),
-            promoted: false,
+            promoted: Some(false),
             snapshot_png: Some("data:image/png;base64,sota".into()),
         });
 
@@ -3451,7 +3534,7 @@ mod tests {
             exe_path: Some(r"c:\windows\nvdisplay.container.exe".into()),
             guid: None,
             uid: Some(1051),
-            promoted: false,
+            promoted: Some(false),
             snapshot_png: Some("data:image/png;base64,nv".into()),
         });
         table.entries.push(RegistryTrayMeta {
@@ -3460,7 +3543,7 @@ mod tests {
             exe_path: Some(r"c:\program files\sotaconnect\sotavpn.exe".into()),
             guid: None,
             uid: Some(0),
-            promoted: false,
+            promoted: Some(false),
             snapshot_png: Some("data:image/png;base64,sota".into()),
         });
         table.entries.push(RegistryTrayMeta {
@@ -3469,7 +3552,7 @@ mod tests {
             exe_path: Some(r"c:\program files\obs-studio\bin\64bit\obs64.exe".into()),
             guid: None,
             uid: Some(0),
-            promoted: false,
+            promoted: Some(false),
             snapshot_png: Some("data:image/png;base64,obs".into()),
         });
         table.entries.push(RegistryTrayMeta {
@@ -3478,7 +3561,7 @@ mod tests {
             exe_path: Some(r"c:\windows\explorer.exe".into()),
             guid: Some("{7820ae83-23e3-4229-82c1-e41cb67d5b9c}".into()),
             uid: None,
-            promoted: true,
+            promoted: Some(true),
             snapshot_png: Some("data:image/png;base64,vol".into()),
         });
 
@@ -3579,7 +3662,7 @@ mod tests {
             exe_path: Some(r"c:\program files\sotaconnect\sotavpn.exe".into()),
             guid: None,
             uid: Some(0),
-            promoted: false,
+            promoted: Some(false),
             snapshot_png: Some("data:image/png;base64,sota".into()),
         });
         table.entries.push(RegistryTrayMeta {
@@ -3588,7 +3671,7 @@ mod tests {
             exe_path: Some(r"c:\program files\windowsapps\whatsapp\whatsapp.root.exe".into()),
             guid: Some("{0d84ab2f-a782-b785-fc54-2e0821fe10a6}".into()),
             uid: None,
-            promoted: false,
+            promoted: Some(false),
             snapshot_png: Some("data:image/png;base64,wa".into()),
         });
 
@@ -3686,6 +3769,62 @@ mod tests {
     }
 
     #[test]
+    fn registry_overflow_fallback_restores_a_hidden_icon_until_uia_is_available() {
+        let exe = r"C:\Program Files\SotaConnect\SotaVPN.exe";
+        let meta = RegistryTrayMeta {
+            subkey: "sota".into(),
+            tip: String::new(),
+            exe_path: Some(exe.into()),
+            guid: None,
+            uid: Some(0),
+            promoted: Some(false),
+            snapshot_png: Some("data:image/png;base64,sota".into()),
+        };
+        let running = HashMap::from([(normalize_path(exe), vec![42])]);
+        let table = PromotionTable {
+            entries: vec![meta.clone()],
+            ..Default::default()
+        };
+        let active = registry_overflow_fallback(&table.entries, &running, &HashSet::new(), 64);
+        let (cold, _) = merge_tray_items(
+            Vec::new(), Vec::new(), &[], &active, &table, &HashMap::new(), &[],
+        );
+        let uia = [UiaTrayIcon {
+            tip: "Sota Connect — Connected".into(),
+            in_overflow: true,
+        }];
+        let (warm, _) = merge_tray_items(
+            Vec::new(), Vec::new(), &uia, &[], &table, &HashMap::new(), &[],
+        );
+        assert_eq!(cold.len(), 1);
+        assert_eq!(warm.len(), 1);
+        assert_eq!(cold[0].id, warm[0].id);
+        assert_eq!(cold[0].icon, warm[0].icon);
+        assert!(cold[0].hidden);
+
+        let promoted = [RegistryTrayMeta {
+            promoted: Some(true),
+            ..meta.clone()
+        }];
+        let promoted = registry_overflow_fallback(&promoted, &running, &HashSet::new(), 64);
+        assert!(promoted[0].promoted);
+
+        let observed = HashSet::from([normalize_path(exe)]);
+        assert!(registry_overflow_fallback(&table.entries, &running, &observed, 64).is_empty());
+        assert!(registry_overflow_fallback(
+            &table.entries, &HashMap::new(), &HashSet::new(), 64,
+        ).is_empty());
+        let ambiguous = [
+            meta.clone(),
+            RegistryTrayMeta {
+                uid: Some(1),
+                ..meta
+            },
+        ];
+        assert!(registry_overflow_fallback(&ambiguous, &running, &HashSet::new(), 64).is_empty());
+    }
+
+    #[test]
     fn friendly_tip_and_meaningful_title_helpers_handle_real_apps() {
         assert_eq!(
             friendly_tip_from_exe(Some(r"C:\Program Files\SotaConnect\SotaVPN.exe")),
@@ -3719,7 +3858,7 @@ mod tests {
             exe_path: Some(r"C:\Program Files\WindowsApps\OpenAI.Codex\app\ChatGPT.exe".into()),
             guid: Some("{e5768d8b-6936-4f45-b1ad-4c5fb414cb35}".into()),
             uid: None,
-            promoted: false,
+            promoted: Some(false),
             snapshot_png: Some("data:image/png;base64,gpt".into()),
         });
         table.entries.push(RegistryTrayMeta {
@@ -3728,7 +3867,7 @@ mod tests {
             exe_path: Some(r"C:\Program Files\WindowsApps\5319275A.WhatsAppDesktop\WhatsApp.Root.exe".into()),
             guid: Some("{0d84ab2f-a782-b785-fc54-2e0821fe10a6}".into()),
             uid: None,
-            promoted: false,
+            promoted: Some(false),
             snapshot_png: Some("data:image/png;base64,wa".into()),
         });
         table.entries.push(RegistryTrayMeta {
@@ -3737,7 +3876,7 @@ mod tests {
             exe_path: Some(r"C:\Program Files (x86)\AmbiBox\AmbiBox.exe".into()),
             guid: None,
             uid: Some(0),
-            promoted: false,
+            promoted: Some(false),
             snapshot_png: Some("data:image/png;base64,ambi".into()),
         });
         table.entries.push(RegistryTrayMeta {
@@ -3746,7 +3885,7 @@ mod tests {
             exe_path: Some(r"D:\Pro\RambiBox.exe".into()),
             guid: Some("{5faf2e2d-fffc-f2a7-a644-9ab7a5f5c05b}".into()),
             uid: None,
-            promoted: false,
+            promoted: Some(false),
             snapshot_png: Some("data:image/png;base64,rambi".into()),
         });
         table.entries.push(RegistryTrayMeta {
@@ -3755,7 +3894,7 @@ mod tests {
             exe_path: Some(r"C:\Program Files\LGHUB\system_tray\lghub_system_tray.exe".into()),
             guid: None,
             uid: Some(532175291),
-            promoted: false,
+            promoted: Some(false),
             snapshot_png: Some("data:image/png;base64,ghub".into()),
         });
 

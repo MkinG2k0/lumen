@@ -1,4 +1,4 @@
-use crate::core::models::MachineStats;
+use crate::core::models::{MachineStats, QuickWidget};
 use crate::features::audio::AudioDevice;
 use crate::features::prayer::{PrayerName, PrayerStatus};
 use crate::features::system::stats::{StatsHistorySnapshot, HISTORY_WINDOW_SECS};
@@ -7,9 +7,11 @@ use crate::features::weather::WeatherStatus;
 use crate::shell::dock::lang::DockLangItem;
 use crate::shell::dock::notifications::DockNotificationsSnapshot;
 use crate::shell::dock::quick::{DockBtDevice, DockQuickState, DockWifiNetwork};
+use crate::shell::dock::sensors_model::{CPU_ACCENT, DISK_ACCENT, GPU_ACCENT, NET_ACCENT, RAM_ACCENT};
 use crate::shell::dock::{DockAppMenuInfo, DockTray};
 use crate::shell::native_ui::gpu::{FontFamily, GpuContext, TextAlign};
 use crate::shell::native_ui::icons::{draw_icon, Icon};
+use crate::shell::native_ui::text_input::{paint_single_line, TextInputView};
 use crate::shell::native_ui::theme::{pt, Color, DockPalette, Rect};
 
 use super::FLYOUT_PAD;
@@ -20,6 +22,7 @@ pub enum QuickSub {
     Wifi,
     Bt,
     Audio,
+    Edit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +49,17 @@ impl SensorTab {
         }
     }
 
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::All => "sensors",
+            Self::Cpu => "sensors:cpu",
+            Self::Ram => "sensors:ram",
+            Self::Gpu => "sensors:gpu",
+            Self::Disk => "sensors:disk",
+            Self::Net => "sensors:net",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::All => "Все",
@@ -55,6 +69,49 @@ impl SensorTab {
             Self::Disk => "Диск",
             Self::Net => "Сеть",
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SensorFrame {
+    weights: [f32; SensorTab::ALL.len()],
+    indicator: f32,
+}
+
+impl SensorFrame {
+    pub fn at(tab: SensorTab) -> Self {
+        let mut weights = [0.0; SensorTab::ALL.len()];
+        weights[tab as usize] = 1.0;
+        Self { weights, indicator: tab as usize as f32 }
+    }
+
+    pub fn toward(self, tab: SensorTab, progress: f32) -> Self {
+        let target = tab as usize;
+        let mut weights = self.weights.map(|weight| weight * (1.0 - progress));
+        weights[target] += progress;
+        Self {
+            weights,
+            indicator: self.indicator + (target as f32 - self.indicator) * progress,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SensorFrame, SensorTab};
+
+    #[test]
+    fn interrupted_sensor_transition_keeps_the_current_graph_mix() {
+        let visible = SensorFrame::at(SensorTab::Cpu).toward(SensorTab::Gpu, 0.25);
+        let redirected = visible.toward(SensorTab::Net, 0.0);
+        assert_eq!(redirected.weights, visible.weights);
+        assert_eq!(redirected.indicator, visible.indicator);
+
+        let middle = visible.toward(SensorTab::Net, 0.5);
+        assert_eq!(middle.weights, [0.0, 0.375, 0.0, 0.125, 0.0, 0.5]);
+        let settled = visible.toward(SensorTab::Net, 1.0);
+        assert_eq!(settled.weights, SensorFrame::at(SensorTab::Net).weights);
+        assert_eq!(settled.indicator, SensorTab::Net as usize as f32);
     }
 }
 
@@ -86,7 +143,12 @@ pub enum Hit {
     QuickMute,
     QuickVolSlider,
     QuickAudioOpen,
-    QuickMicMute,
+    QuickScreenshot,
+    QuickEdit,
+    QuickEditToggle(QuickWidget),
+    QuickEditMove(usize, usize),
+    QuickEditReset,
+    QuickEditSave,
     QuickBack,
     QuickRefresh,
     WifiConnect(String),
@@ -106,6 +168,7 @@ pub struct LayoutOut {
     pub max_scroll: f32,
 }
 
+#[derive(Clone, Copy)]
 pub struct ViewData<'a> {
     pub kind: &'a str,
     pub card_w: f32,
@@ -139,16 +202,24 @@ pub struct ViewData<'a> {
     pub cal_collapsed: bool,
     // quick
     pub quick: &'a DockQuickState,
+    pub volume_preview: Option<u8>,
     pub quick_sub: QuickSub,
+    pub quick_transition: f32,
+    pub quick_widgets: &'a [QuickWidget],
+    pub quick_pending: bool,
+    pub quick_error: Option<&'a str>,
+    pub clipboard_enabled: bool,
+    pub screenshot_enabled: bool,
     pub wifi_list: &'a [DockWifiNetwork],
     pub bt_list: &'a [DockBtDevice],
     pub outputs: &'a [AudioDevice],
     pub quick_loading: bool,
     pub wifi_pw_ssid: Option<&'a str>,
-    pub wifi_pw_text: &'a str,
+    pub wifi_pw_text: TextInputView<'a>,
     pub wifi_error: Option<&'a str>,
     // sensors
     pub sensor_tab: SensorTab,
+    pub(super) sensor_frame: SensorFrame,
     pub stats: Option<&'a MachineStats>,
     pub sensor_hist: &'a StatsHistorySnapshot,
 }
@@ -1143,7 +1214,8 @@ pub const QUICK_W: f32 = 356.0;
 
 pub fn quick_height(sub: QuickSub, list_len: usize, has_pw: bool) -> f32 {
     match sub {
-        QuickSub::Main => 232.0,
+        QuickSub::Main => 126.0 + list_len.div_ceil(3).max(1) as f32 * 72.0,
+        QuickSub::Edit => 360.0,
         QuickSub::Wifi => {
             let extra = if has_pw { 88.0 } else { 0.0 };
             (92.0 + (list_len.clamp(1, 6) as f32) * 44.0 + extra).clamp(200.0, 440.0)
@@ -1155,12 +1227,19 @@ pub fn quick_height(sub: QuickSub, list_len: usize, has_pw: bool) -> f32 {
 }
 
 fn paint_quick(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut LayoutOut) {
+    let progress = d.quick_transition;
+    let direction = if d.quick_sub == QuickSub::Main { -1.0 } else { 1.0 };
+    let body = card.translate((1.0 - progress) * 7.0 * direction, 0.0);
+    let animated = ViewData { anim: d.anim * (0.50 + 0.50 * progress), ..*d };
+    gpu.push_clip(card.inset(1.0));
     match d.quick_sub {
-        QuickSub::Main => paint_quick_main(gpu, d, card, out),
-        QuickSub::Wifi => paint_quick_wifi(gpu, d, card, out),
-        QuickSub::Bt => paint_quick_bt(gpu, d, card, out),
-        QuickSub::Audio => paint_quick_audio(gpu, d, card, out),
+        QuickSub::Main => paint_quick_main(gpu, &animated, body, out),
+        QuickSub::Wifi => paint_quick_wifi(gpu, &animated, body, out),
+        QuickSub::Bt => paint_quick_bt(gpu, &animated, body, out),
+        QuickSub::Audio => paint_quick_audio(gpu, &animated, body, out),
+        QuickSub::Edit => paint_quick_editor(gpu, &animated, body, out),
     }
+    gpu.pop_clip();
 }
 
 fn paint_quick_main(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut LayoutOut) {
@@ -1168,72 +1247,65 @@ fn paint_quick_main(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut La
     let p = d.palette;
     let q = d.quick;
 
-    let tile_gap = 10.0;
-    let tile_w = (card.w - 28.0 - tile_gap * 2.0) / 3.0;
-    let tile_h = 46.0;
-    let tx0 = card.x + 14.0;
-    let ty = card.y + 16.0;
-
-    // 1) Wi-Fi split tile
-    let wifi_caption = if !q.wifi_available {
-        "Нет Wi-Fi"
-    } else if !q.wifi_enabled {
-        "Выкл."
-    } else if !q.wifi_ssid.is_empty() {
-        q.wifi_ssid.as_str()
-    } else {
-        "Wi-Fi"
-    };
-    draw_split_tile(
-        gpu,
-        Rect::new(tx0, ty, tile_w, tile_h),
-        q.wifi_enabled && q.wifi_available,
-        "wifi",
-        wifi_caption,
-        Hit::QuickWifiToggle,
-        Hit::QuickWifiOpen,
-        d,
-        out,
-    );
-
-    // 2) Bluetooth split tile
-    draw_split_tile(
-        gpu,
-        Rect::new(tx0 + tile_w + tile_gap, ty, tile_w, tile_h),
-        q.bt_enabled && q.bt_available,
-        "bt",
-        if q.bt_label.is_empty() { "Bluetooth" } else { &q.bt_label },
-        Hit::QuickBtToggle,
-        Hit::QuickBtOpen,
-        d,
-        out,
-    );
-
-    // 3) Night Light single tile
-    let nl_r = Rect::new(tx0 + (tile_w + tile_gap) * 2.0, ty, tile_w, tile_h);
-    let nl_hit = Hit::QuickNightToggle;
-    let nl_hov = d.hover == Some(&nl_hit);
-    let nl_bg = if q.night_light {
-        p.accent
-    } else if nl_hov {
-        p.hover_strong
-    } else {
-        p.surface
+    let tile_w = (card.w - 48.0) / 3.0;
+    for (i, &widget) in d.quick_widgets.iter().enumerate() {
+        let r = Rect::new(
+            card.x + 14.0 + (i % 3) as f32 * (tile_w + 10.0),
+            card.y + 16.0 + (i / 3) as f32 * 72.0, tile_w, 46.0,
+        );
+        let (label, icon) = quick_widget_info(widget);
+        let (active, enabled, hit) = match widget {
+            QuickWidget::Wifi => {
+                let caption = if !q.wifi_available { "Нет Wi-Fi" }
+                    else if !q.wifi_enabled { "Wi-Fi выкл." }
+                    else if q.wifi_ssid.is_empty() { label } else { &q.wifi_ssid };
+                draw_split_tile(gpu, r, q.wifi_enabled && q.wifi_available, "wifi",
+                    caption, Hit::QuickWifiToggle, Hit::QuickWifiOpen, d, out);
+                continue;
+            }
+            QuickWidget::Bluetooth => {
+                let caption = if !q.bt_available { "Нет Bluetooth" }
+                    else if q.bt_label.is_empty() { label } else { &q.bt_label };
+                draw_split_tile(gpu, r, q.bt_enabled && q.bt_available, "bt",
+                    caption, Hit::QuickBtToggle, Hit::QuickBtOpen, d, out);
+                continue;
+            }
+            QuickWidget::NightLight => (q.night_light, true, Hit::QuickNightToggle),
+            QuickWidget::Clipboard => (false, d.clipboard_enabled, Hit::OpenMainTab("clipboard")),
+            QuickWidget::Display => (false, true, Hit::OpenSettings("ms-settings:display")),
+            QuickWidget::Screenshot => (false, d.screenshot_enabled, Hit::QuickScreenshot),
+            QuickWidget::Power => (false, true, Hit::OpenSettings("ms-settings:powersleep")),
+            QuickWidget::Unknown => continue,
+        };
+        let bg = if active { p.accent } else if d.hover == Some(&hit) { p.hover_strong }
+            else { p.surface };
+        gpu.fill_rounded_rect(r, 8.0, bg.with_alpha(a));
+        gpu.stroke_rounded_rect(r, 8.0, 1.0, p.border.with_alpha(a));
+        let fg = if active { p.accent_ink } else if enabled { p.ink } else { p.faint };
+        draw_icon(gpu, icon, Rect::new(r.x + (r.w - 18.0) * 0.5, r.y + 14.0, 18.0, 18.0),
+            1.75, fg.with_alpha(a));
+        let caption = if enabled { label } else if widget == QuickWidget::Screenshot {
+            "Скриншот выкл."
+        } else {
+            "Буфер выкл."
+        };
+        gpu.draw_text(caption, Rect::new(r.x, r.y + r.h + 4.0, r.w, 16.0),
+            FontFamily::Sans, 10.5, 500, TextAlign::Center, true, true, p.muted.with_alpha(a));
+        if enabled {
+            out.hits.push((r, hit));
+        }
     }
-    .with_alpha(a);
-    gpu.fill_rounded_rect(nl_r, 8.0, nl_bg);
-    gpu.stroke_rounded_rect(nl_r, 8.0, 1.0, p.border.with_alpha(a));
-    let nl_fg = (if q.night_light { p.accent_ink } else { p.ink }).with_alpha(a);
-    draw_small_glyph(gpu, Rect::new(nl_r.x + (nl_r.w - 18.0) * 0.5, nl_r.y + 14.0, 18.0, 18.0), "moon", nl_fg);
-    gpu.draw_text("Ночной свет", Rect::new(nl_r.x, nl_r.y + nl_r.h + 4.0, nl_r.w, 16.0), FontFamily::Sans, 10.5, 500, TextAlign::Center, true, true, p.muted.with_alpha(a));
-    out.hits.push((nl_r, nl_hit));
 
-    // Разделитель.
-    let div_y = ty + tile_h + 32.0;
+    if d.quick_widgets.is_empty() {
+        gpu.draw_text("Добавьте плитки через редактор", Rect::new(card.x + 14.0, card.y + 16.0, card.w - 28.0, 60.0),
+            FontFamily::Sans, 12.0, 500, TextAlign::Center, true, false, p.muted.with_alpha(a));
+    }
+
+    let div_y = card.y + 20.0 + d.quick_widgets.len().div_ceil(3).max(1) as f32 * 72.0;
     gpu.fill_rect(Rect::new(card.x + 14.0, div_y, card.w - 28.0, 1.0), p.sep.with_alpha(a));
-
-    // Ряд громкости.
-    let vol_y = div_y + 16.0;
+    let vol_y = div_y + 9.0;
+    let volume = d.volume_preview.unwrap_or(q.volume);
+    let muted = q.muted && !d.volume_preview.is_some_and(|level| level > 0);
     let mute_r = Rect::new(card.x + 14.0, vol_y, 32.0, 32.0);
     if d.hover == Some(&Hit::QuickMute) {
         gpu.fill_rounded_rect(mute_r, 7.0, p.hover.with_alpha(a));
@@ -1241,7 +1313,7 @@ fn paint_quick_main(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut La
     draw_small_glyph(
         gpu,
         Rect::new(mute_r.x + 7.0, mute_r.y + 7.0, 18.0, 18.0),
-        if q.muted || q.volume == 0 { "vol_mute" } else { "vol" },
+        if muted || volume == 0 { "vol_mute" } else { "vol" },
         p.ink.with_alpha(a),
     );
     out.hits.push((mute_r, Hit::QuickMute));
@@ -1261,7 +1333,7 @@ fn paint_quick_main(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut La
 
     let slider_hit = Rect::new(mute_r.x + mute_r.w + 8.0, vol_y + 2.0, out_r.x - (mute_r.x + mute_r.w + 16.0), 28.0);
     let track_y = slider_hit.y + slider_hit.h * 0.5;
-    let frac = if q.muted { 0.0 } else { q.volume as f32 / 100.0 }.clamp(0.0, 1.0);
+    let frac = if muted { 0.0 } else { volume as f32 / 100.0 }.clamp(0.0, 1.0);
     gpu.fill_rounded_rect(Rect::new(slider_hit.x, track_y - 2.0, slider_hit.w, 4.0), 2.0, p.surface.with_alpha(a));
     if frac > 0.005 {
         gpu.fill_rounded_rect(Rect::new(slider_hit.x, track_y - 2.0, slider_hit.w * frac, 4.0), 2.0, p.accent.with_alpha(a));
@@ -1272,33 +1344,11 @@ fn paint_quick_main(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut La
     out.vol_track = Some(slider_hit);
     out.hits.push((slider_hit, Hit::QuickVolSlider));
 
-    // Футер: микрофон + настройки Windows.
     let fy = card.y + card.h - 42.0;
+    draw_quick_status(gpu, card, fy - 20.0, d);
     gpu.fill_rect(Rect::new(card.x + 1.0, fy, card.w - 2.0, 1.0), p.sep.with_alpha(a));
-    if q.mic_available {
-        let mic_r = Rect::new(card.x + 12.0, fy + 7.0, 96.0, 28.0);
-        let mic_hit = Hit::QuickMicMute;
-        let bg = if q.mic_muted {
-            p.danger.with_alpha(0.20 * a)
-        } else if d.hover == Some(&mic_hit) {
-            p.hover.with_alpha(a)
-        } else {
-            p.surface.with_alpha(0.7 * a)
-        };
-        gpu.fill_rounded_rect(mic_r, 7.0, bg);
-        gpu.draw_text(
-            if q.mic_muted { "Мик выкл" } else { "Мик вкл" },
-            mic_r,
-            FontFamily::Sans,
-            11.0,
-            600,
-            TextAlign::Center,
-            true,
-            false,
-            (if q.mic_muted { p.danger } else { p.ink }).with_alpha(a),
-        );
-        out.hits.push((mic_r, mic_hit));
-    }
+    draw_quick_button(gpu, Rect::new(card.x + 12.0, fy + 7.0, 145.0, 28.0),
+        "Редактор виджетов", Hit::QuickEdit, false, d, out);
     let gear_r = Rect::new(card.x + card.w - 40.0, fy + 7.0, 28.0, 28.0);
     let gear_hit = Hit::OpenSettings("ms-settings:");
     if d.hover == Some(&gear_hit) {
@@ -1312,6 +1362,89 @@ fn paint_quick_main(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut La
         p.muted.with_alpha(a),
     );
     out.hits.push((gear_r, gear_hit));
+}
+
+fn quick_widget_info(widget: QuickWidget) -> (&'static str, Icon) {
+    match widget {
+        QuickWidget::Wifi => ("Wi-Fi", Icon::Wifi),
+        QuickWidget::Bluetooth => ("Bluetooth", Icon::Bluetooth),
+        QuickWidget::NightLight => ("Ночной свет", Icon::Moon),
+        QuickWidget::Clipboard => ("Буфер обмена", Icon::FileText),
+        QuickWidget::Display => ("Дисплей", Icon::Sun),
+        QuickWidget::Screenshot => ("Скриншот", Icon::Image),
+        QuickWidget::Power => ("Питание и сон", Icon::Power),
+        QuickWidget::Unknown => ("", Icon::Square),
+    }
+}
+
+fn draw_quick_status(gpu: &GpuContext, card: Rect, y: f32, d: &ViewData<'_>) {
+    let (text, color) = if let Some(error) = d.quick_error {
+        (error, d.palette.danger)
+    } else if d.quick_pending {
+        ("Применяем изменение…", d.palette.muted)
+    } else {
+        return;
+    };
+    gpu.draw_text(text, Rect::new(card.x + 14.0, y, card.w - 28.0, 19.0),
+        FontFamily::Sans, 10.5, 500, TextAlign::Left, true, true, color.with_alpha(d.anim));
+}
+
+fn draw_quick_button(
+    gpu: &GpuContext, r: Rect, label: &str, hit: Hit, primary: bool,
+    d: &ViewData<'_>, out: &mut LayoutOut,
+) {
+    let p = d.palette;
+    let bg = if primary { p.accent } else if d.hover == Some(&hit) { p.hover_strong } else { p.surface };
+    gpu.fill_rounded_rect(r, 7.0, bg.with_alpha(d.anim));
+    let ink = if primary { p.accent_ink } else { p.ink };
+    gpu.draw_text(label, r, FontFamily::Sans, 11.0, 600, TextAlign::Center, true, false,
+        ink.with_alpha(d.anim));
+    out.hits.push((r, hit));
+}
+
+fn paint_quick_editor(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut LayoutOut) {
+    let p = d.palette;
+    let a = d.anim;
+    draw_sub_header(gpu, card, "Редактор виджетов", d, out);
+    let hidden = QuickWidget::ALL.into_iter().filter(|w| !d.quick_widgets.contains(w));
+    for (i, widget) in d.quick_widgets.iter().copied().chain(hidden).enumerate() {
+        let y = card.y + 50.0 + i as f32 * 35.0;
+        let (label, icon) = quick_widget_info(widget);
+        let shown = i < d.quick_widgets.len();
+        let fg = if shown { p.ink } else { p.muted };
+        draw_icon(gpu, icon, Rect::new(card.x + 18.0, y + 7.0, 16.0, 16.0), 1.6, fg.with_alpha(a));
+        gpu.draw_text(label, Rect::new(card.x + 43.0, y, 143.0, 30.0), FontFamily::Sans, 12.0,
+            500, TextAlign::Left, true, true, fg.with_alpha(a));
+        let toggle = Rect::new(card.x + card.w - 90.0, y + 2.0, 76.0, 26.0);
+        draw_quick_button(gpu, toggle, if shown { "Скрыть" } else { "Добавить" },
+            Hit::QuickEditToggle(widget), false, d, out);
+        if shown {
+            for (offset, adjacent, icon) in [
+                (62.0, i.checked_sub(1), Icon::ChevronUp),
+                (32.0, (i + 1 < d.quick_widgets.len()).then_some(i + 1), Icon::ChevronDown),
+            ] {
+                let r = Rect::new(toggle.x - offset, y + 2.0, 26.0, 26.0);
+                if let Some(j) = adjacent {
+                    let hit = Hit::QuickEditMove(i, j);
+                    if d.hover == Some(&hit) {
+                        gpu.fill_rounded_rect(r, 6.0, p.hover_strong.with_alpha(a));
+                    }
+                    draw_icon(gpu, icon, Rect::new(r.x + 5.0, r.y + 5.0, 16.0, 16.0), 1.6,
+                        p.ink.with_alpha(a));
+                    out.hits.push((r, hit));
+                }
+            }
+        }
+        gpu.fill_rect(Rect::new(card.x + 14.0, y + 32.0, card.w - 28.0, 1.0), p.sep.with_alpha(a));
+    }
+
+    let fy = card.y + card.h - 42.0;
+    draw_quick_status(gpu, card, fy - 20.0, d);
+    gpu.fill_rect(Rect::new(card.x + 1.0, fy, card.w - 2.0, 1.0), p.sep.with_alpha(a));
+    draw_quick_button(gpu, Rect::new(card.x + 14.0, fy + 7.0, 122.0, 28.0),
+        "По умолчанию", Hit::QuickEditReset, false, d, out);
+    draw_quick_button(gpu, Rect::new(card.x + card.w - 108.0, fy + 7.0, 94.0, 28.0),
+        "Сохранить", Hit::QuickEditSave, true, d, out);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1374,6 +1507,10 @@ fn draw_sub_header(gpu: &GpuContext, card: Rect, title: &str, d: &ViewData<'_>, 
 
     gpu.draw_text(title, Rect::new(card.x + 44.0, card.y + 10.0, card.w - 94.0, 28.0), FontFamily::Sans, 13.0, 600, TextAlign::Left, true, true, p.ink.with_alpha(a));
 
+    gpu.fill_rect(Rect::new(card.x + 1.0, card.y + 44.0, card.w - 2.0, 1.0), p.sep.with_alpha(a));
+    if d.quick_sub == QuickSub::Edit {
+        return;
+    }
     let ref_r = Rect::new(card.x + card.w - 38.0, card.y + 10.0, 28.0, 28.0);
     if d.hover == Some(&Hit::QuickRefresh) {
         gpu.fill_rounded_rect(ref_r, 7.0, p.hover.with_alpha(a));
@@ -1386,7 +1523,6 @@ fn draw_sub_header(gpu: &GpuContext, card: Rect, title: &str, d: &ViewData<'_>, 
         p.muted.with_alpha(a),
     );
     out.hits.push((ref_r, Hit::QuickRefresh));
-    gpu.fill_rect(Rect::new(card.x + 1.0, card.y + 44.0, card.w - 2.0, 1.0), p.sep.with_alpha(a));
 }
 
 fn paint_quick_wifi(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut LayoutOut) {
@@ -1395,7 +1531,8 @@ fn paint_quick_wifi(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut La
     draw_sub_header(gpu, card, "Сети Wi-Fi", d, out);
 
     let pw_h = if d.wifi_pw_ssid.is_some() { 82.0 } else { 0.0 };
-    let list_r = Rect::new(card.x + 8.0, card.y + 50.0, card.w - 16.0, card.h - 94.0 - pw_h);
+    let error_h = if pw_h == 0.0 && d.wifi_error.is_some() { 20.0 } else { 0.0 };
+    let list_r = Rect::new(card.x + 8.0, card.y + 50.0, card.w - 16.0, card.h - 94.0 - pw_h - error_h);
     if d.wifi_list.is_empty() {
         gpu.draw_text(
             if d.quick_loading { "Поиск сетей…" } else { "Сети не найдены" },
@@ -1449,12 +1586,21 @@ fn paint_quick_wifi(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut La
         let inp = Rect::new(card.x + 14.0, box_y + 26.0, card.w - 108.0, 28.0);
         gpu.fill_rounded_rect(inp, 7.0, p.surface.with_alpha(a));
         gpu.stroke_rounded_rect(inp, 7.0, 1.2, p.accent.with_alpha(a));
-        let masked: String = if d.wifi_pw_text.is_empty() {
-            "Введите пароль…".into()
-        } else {
-            "•".repeat(d.wifi_pw_text.chars().count())
-        };
-        gpu.draw_text(&masked, Rect::new(inp.x + 8.0, inp.y, inp.w - 16.0, inp.h), FontFamily::Sans, 11.5, 400, TextAlign::Left, true, true, (if d.wifi_pw_text.is_empty() { p.faint } else { p.ink }).with_alpha(a));
+        paint_single_line(
+            gpu,
+            Rect::new(inp.x + 8.0, inp.y, inp.w - 16.0, inp.h),
+            d.wifi_pw_text,
+            "Введите пароль…",
+            true,
+            true,
+            FontFamily::Sans,
+            11.5,
+            400,
+            p.ink.with_alpha(a),
+            p.faint.with_alpha(a),
+            p.accent.with_alpha(0.32 * a),
+            p.ink.with_alpha(0.85 * a),
+        );
         out.hits.push((inp, Hit::WifiPasswordInput));
 
         let ok_btn = Rect::new(inp.x + inp.w + 8.0, box_y + 26.0, 72.0, 28.0);
@@ -1467,6 +1613,10 @@ fn paint_quick_wifi(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut La
         }
     }
 
+    if let Some(error) = d.wifi_error.filter(|_| pw_h == 0.0) {
+        gpu.draw_text(error, Rect::new(card.x + 14.0, card.y + card.h - 61.0, card.w - 28.0, 19.0),
+            FontFamily::Sans, 10.5, 500, TextAlign::Left, true, true, p.danger.with_alpha(a));
+    }
     draw_footer_link(gpu, card, "Дополнительные параметры Wi-Fi", Hit::OpenSettings("ms-settings:network-wifi"), d, out);
 }
 
@@ -1475,7 +1625,8 @@ fn paint_quick_bt(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut Layo
     let p = d.palette;
     draw_sub_header(gpu, card, "Bluetooth", d, out);
 
-    let list_r = Rect::new(card.x + 8.0, card.y + 50.0, card.w - 16.0, card.h - 94.0);
+    let error_h = if d.quick_error.is_some() { 20.0 } else { 0.0 };
+    let list_r = Rect::new(card.x + 8.0, card.y + 50.0, card.w - 16.0, card.h - 94.0 - error_h);
     if d.bt_list.is_empty() {
         gpu.draw_text(
             if d.quick_loading { "Поиск устройств…" } else { "Нет сопряжённых устройств" },
@@ -1513,6 +1664,7 @@ fn paint_quick_bt(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut Layo
         }
         gpu.pop_clip();
     }
+    draw_quick_status(gpu, card, card.y + card.h - 61.0, d);
     draw_footer_link(gpu, card, "Дополнительные параметры Bluetooth", Hit::OpenSettings("ms-settings:bluetooth"), d, out);
 }
 
@@ -1521,7 +1673,8 @@ fn paint_quick_audio(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut L
     let p = d.palette;
     draw_sub_header(gpu, card, "Устройство вывода", d, out);
 
-    let list_r = Rect::new(card.x + 8.0, card.y + 50.0, card.w - 16.0, card.h - 94.0);
+    let error_h = if d.quick_error.is_some() { 20.0 } else { 0.0 };
+    let list_r = Rect::new(card.x + 8.0, card.y + 50.0, card.w - 16.0, card.h - 94.0 - error_h);
     if d.outputs.is_empty() {
         gpu.draw_text("Устройства не найдены", list_r, FontFamily::Sans, 12.0, 400, TextAlign::Center, true, false, p.muted.with_alpha(a));
     } else {
@@ -1545,6 +1698,7 @@ fn paint_quick_audio(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut L
         }
         gpu.pop_clip();
     }
+    draw_quick_status(gpu, card, card.y + card.h - 61.0, d);
     draw_footer_link(gpu, card, "Дополнительные параметры звука", Hit::OpenSettings("ms-settings:sound"), d, out);
 }
 
@@ -1591,35 +1745,30 @@ fn paint_sensors(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut Layou
     let a = d.anim;
     let p = d.palette;
 
-    // Вкладки.
     let tab_y = card.y + 10.0;
     let tab_w = (card.w - 24.0 - 5.0 * 4.0) / 6.0;
-    for (i, tab) in SensorTab::ALL.iter().copied().enumerate() {
-        let r = Rect::new(card.x + 12.0 + i as f32 * (tab_w + 4.0), tab_y, tab_w, 24.0);
+    let tab_x = |tab: SensorTab| card.x + 12.0 + tab as usize as f32 * (tab_w + 4.0);
+    for tab in SensorTab::ALL {
+        let r = Rect::new(tab_x(tab), tab_y, tab_w, 24.0);
         let hit = Hit::SensorTabSelect(tab);
-        let active = d.sensor_tab == tab;
-        if active {
-            gpu.fill_rounded_rect(r, 6.0, p.accent.with_alpha(0.22 * a));
-        } else if d.hover == Some(&hit) {
+        if d.sensor_tab != tab && d.hover == Some(&hit) {
             gpu.fill_rounded_rect(r, 6.0, p.hover.with_alpha(a));
         }
-        gpu.draw_text(
-            tab.label(),
-            r,
-            FontFamily::Sans,
-            10.5,
-            if active { 700 } else { 500 },
-            TextAlign::Center,
-            true,
-            false,
-            (if active { p.accent } else { p.muted }).with_alpha(a),
-        );
         out.hits.push((r, hit));
     }
+    let indicator_x = card.x + 12.0 + d.sensor_frame.indicator * (tab_w + 4.0);
+    gpu.fill_rounded_rect(Rect::new(indicator_x, tab_y, tab_w, 24.0),
+        6.0, p.accent.with_alpha(0.22 * a));
+    for tab in SensorTab::ALL {
+        let active = d.sensor_tab == tab;
+        gpu.draw_text(tab.label(), Rect::new(tab_x(tab), tab_y, tab_w, 24.0),
+            FontFamily::Sans, 10.5, if active { 700 } else { 500 },
+            TextAlign::Center, true, false, (if active { p.accent } else { p.muted }).with_alpha(a));
+    }
 
+    draw_footer_link(gpu, card, "Открыть мониторинг датчиков", Hit::OpenMainTab("sensors"), d, out);
     let Some(st) = d.stats else {
         gpu.draw_text("Сбор данных…", card, FontFamily::Sans, 12.0, 400, TextAlign::Center, true, false, p.muted.with_alpha(a));
-        draw_footer_link(gpu, card, "Открыть мониторинг датчиков", Hit::OpenMainTab("sensors"), d, out);
         return;
     };
 
@@ -1630,8 +1779,84 @@ fn paint_sensors(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut Layou
     };
     let gpu_pct = st.gpu_load.unwrap_or(0.0);
 
+    // График истории (15 минут).
+    let chart = Rect::new(card.x + 14.0, card.y + 100.0, card.w - 28.0, 54.0);
+    gpu.fill_rounded_rect(chart, 8.0, p.surface.with_alpha(a));
+    gpu.stroke_rounded_rect(chart, 8.0, 1.0, p.border.with_alpha(a));
+    gpu.fill_rect(
+        Rect::new(chart.x + 6.0, chart.y + chart.h * 0.5, chart.w - 12.0, 1.0),
+        p.sep.with_alpha(0.45 * a),
+    );
+    let window_label = fmt_history_window(d.sensor_hist.span_secs);
+    gpu.draw_text(
+        &window_label,
+        Rect::new(chart.x + chart.w - 86.0, chart.y + 3.0, 80.0, 12.0),
+        FontFamily::Mono,
+        8.8,
+        500,
+        TextAlign::Right,
+        true,
+        false,
+        p.faint.with_alpha(0.85 * a),
+    );
+
+    // Мини-плитки 4 метрик.
+    let tiles_y = chart.y + chart.h + 10.0;
+    let tw = (card.w - 28.0 - 18.0) / 4.0;
+    let summary = [
+        (SensorTab::Cpu, format!("{}%", st.cpu.round() as i32)),
+        (SensorTab::Ram, format!("{}%", ram_pct.round() as i32)),
+        (SensorTab::Gpu, format!("{}%", gpu_pct.round() as i32)),
+        (SensorTab::Net, fmt_rate(st.net_rx_bps + st.net_tx_bps)),
+    ];
+    for (i, (tab, value)) in summary.iter().enumerate() {
+        let r = Rect::new(card.x + 14.0 + i as f32 * (tw + 6.0), tiles_y, tw, 38.0);
+        let hit = Hit::SensorTabSelect(*tab);
+        let active = *tab == d.sensor_tab;
+        let fill = if active { p.hover_strong } else if d.hover == Some(&hit) { p.hover } else { p.surface };
+        gpu.fill_rounded_rect(r, 7.0, fill.with_alpha(a));
+        gpu.draw_text(tab.label(), Rect::new(r.x + 4.0, r.y + 4.0, r.w - 8.0, 13.0), FontFamily::Sans, 9.5, 600, TextAlign::Center, true, false, p.muted.with_alpha(a));
+        gpu.draw_text(value, Rect::new(r.x + 4.0, r.y + 18.0, r.w - 8.0, 16.0), FontFamily::Mono, 10.5, 700, TextAlign::Center, true, true, p.ink.with_alpha(a));
+        out.hits.push((r, hit));
+    }
+
+    for (tab, weight) in SensorTab::ALL.into_iter().zip(d.sensor_frame.weights) {
+        if weight <= 0.001 {
+            continue;
+        }
+        let current = tab == d.sensor_tab && weight >= 0.8;
+        let page = ViewData {
+            sensor_tab: tab,
+            anim: a * weight,
+            hover: if current { d.hover } else { None },
+            ..*d
+        };
+        paint_sensor_page(gpu, &page, card, chart, st, current.then_some(&mut *out));
+    }
+}
+
+fn paint_sensor_page(
+    gpu: &GpuContext,
+    page: &ViewData<'_>,
+    card: Rect,
+    chart: Rect,
+    st: &MachineStats,
+    mut out: Option<&mut LayoutOut>,
+) {
+    let a = page.anim;
+    if a <= 0.001 {
+        return;
+    }
+    let p = page.palette;
+    let ram_pct = if st.mem_total > 0 {
+        (st.mem_used as f32 / st.mem_total as f32 * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let gpu_pct = st.gpu_load.unwrap_or(0.0);
+
     // Заголовок + спарклайн.
-    let (title, main_val, sub_val, hist, fixed_max, color) = match d.sensor_tab {
+    let (title, main_val, sub_val, hist, fixed_max, color) = match page.sensor_tab {
         SensorTab::All | SensorTab::Cpu => (
             if st.cpu_name.is_empty() { "Процессор" } else { &st.cpu_name },
             format!("{}%", st.cpu.round() as i32),
@@ -1640,17 +1865,17 @@ fn paint_sensors(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut Layou
                 st.cpu_temp.map(|t| format!("{}°C", t.round() as i32)).unwrap_or_default(),
                 st.cpu_watts.map(|w| format!(" · {} Вт", w.round() as i32)).unwrap_or_default(),
             ),
-            d.sensor_hist.cpu.as_slice(),
+            page.sensor_hist.cpu.as_slice(),
             Some(100.0),
-            Color::hex(0x60a5fa),
+            CPU_ACCENT,
         ),
         SensorTab::Ram => (
             "Оперативная память",
             format!("{}%", ram_pct.round() as i32),
             format!("{} / {}", fmt_bytes(st.mem_used), fmt_bytes(st.mem_total)),
-            d.sensor_hist.ram.as_slice(),
+            page.sensor_hist.ram.as_slice(),
             Some(100.0),
-            Color::hex(0xa78bfa),
+            RAM_ACCENT,
         ),
         SensorTab::Gpu => (
             if st.gpu_name.is_empty() { "Видеокарта" } else { &st.gpu_name },
@@ -1664,9 +1889,9 @@ fn paint_sensors(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut Layou
                     String::new()
                 },
             ),
-            d.sensor_hist.gpu.as_slice(),
+            page.sensor_hist.gpu.as_slice(),
             Some(100.0),
-            Color::hex(0x34d399),
+            GPU_ACCENT,
         ),
         SensorTab::Disk => {
             let max_load = st.disks.iter().map(|dk| dk.load).fold(0.0f32, f32::max);
@@ -1675,18 +1900,18 @@ fn paint_sensors(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut Layou
                 "Накопители",
                 format!("{}%", max_load.round() as i32),
                 fmt_rate(rw),
-                d.sensor_hist.disk.as_slice(),
+                page.sensor_hist.disk.as_slice(),
                 Some(100.0),
-                Color::hex(0xfbbf24),
+                DISK_ACCENT,
             )
         }
         SensorTab::Net => (
             if st.net_name.is_empty() { "Сеть" } else { &st.net_name },
             fmt_rate(st.net_rx_bps + st.net_tx_bps),
             format!("↓ {} · ↑ {}", fmt_rate(st.net_rx_bps), fmt_rate(st.net_tx_bps)),
-            d.sensor_hist.net_bps.as_slice(),
+            page.sensor_hist.net_bps.as_slice(),
             None,
-            Color::hex(0x38bdf8),
+            NET_ACCENT,
         ),
     };
 
@@ -1694,14 +1919,6 @@ fn paint_sensors(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut Layou
     gpu.draw_text(&main_val, Rect::new(card.x + 14.0, card.y + 62.0, 130.0, 32.0), FontFamily::Mono, 24.0, 700, TextAlign::Left, true, false, p.ink.with_alpha(a));
     gpu.draw_text(&sub_val, Rect::new(card.x + 136.0, card.y + 68.0, card.w - 150.0, 22.0), FontFamily::Mono, 11.0, 500, TextAlign::Right, true, true, p.muted.with_alpha(a));
 
-    // График истории (15 минут).
-    let chart = Rect::new(card.x + 14.0, card.y + 100.0, card.w - 28.0, 54.0);
-    gpu.fill_rounded_rect(chart, 8.0, p.surface.with_alpha(a));
-    gpu.stroke_rounded_rect(chart, 8.0, 1.0, p.border.with_alpha(a));
-    gpu.fill_rect(
-        Rect::new(chart.x + 6.0, chart.y + chart.h * 0.5, chart.w - 12.0, 1.0),
-        p.sep.with_alpha(0.45 * a),
-    );
     if !hist.is_empty() {
         let peak = fixed_max.unwrap_or_else(|| {
             hist.iter()
@@ -1740,38 +1957,9 @@ fn paint_sensors(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut Layou
             gpu.fill_circle(last.X, last.Y, 2.4, color.with_alpha(a));
         }
     }
-    let window_label = fmt_history_window(d.sensor_hist.span_secs);
-    gpu.draw_text(
-        &window_label,
-        Rect::new(chart.x + chart.w - 86.0, chart.y + 3.0, 80.0, 12.0),
-        FontFamily::Mono,
-        8.8,
-        500,
-        TextAlign::Right,
-        true,
-        false,
-        p.faint.with_alpha(0.85 * a),
-    );
-
-    // Мини-плитки 4 метрик.
-    let tiles_y = chart.y + chart.h + 10.0;
-    let tw = (card.w - 28.0 - 18.0) / 4.0;
-    let summary = [
-        ("CPU", format!("{}%", st.cpu.round() as i32)),
-        ("ОЗУ", format!("{}%", ram_pct.round() as i32)),
-        ("GPU", format!("{}%", gpu_pct.round() as i32)),
-        ("Сеть", fmt_rate(st.net_rx_bps + st.net_tx_bps)),
-    ];
-    for (i, (k, v)) in summary.iter().enumerate() {
-        let r = Rect::new(card.x + 14.0 + i as f32 * (tw + 6.0), tiles_y, tw, 38.0);
-        gpu.fill_rounded_rect(r, 7.0, p.surface.with_alpha(a));
-        gpu.draw_text(k, Rect::new(r.x + 4.0, r.y + 4.0, r.w - 8.0, 13.0), FontFamily::Sans, 9.5, 600, TextAlign::Center, true, false, p.muted.with_alpha(a));
-        gpu.draw_text(v, Rect::new(r.x + 4.0, r.y + 18.0, r.w - 8.0, 16.0), FontFamily::Mono, 10.5, 700, TextAlign::Center, true, true, p.ink.with_alpha(a));
-    }
-
     // Топ приложений.
-    let top_y = tiles_y + 48.0;
-    let (top_title, rows): (&str, Vec<(String, String, f32)>) = match d.sensor_tab {
+    let top_y = card.y + 212.0;
+    let (top_title, rows): (&str, Vec<(String, String, f32)>) = match page.sensor_tab {
         SensorTab::Ram => (
             "Топ по ОЗУ",
             st.ram_top
@@ -1818,6 +2006,10 @@ fn paint_sensors(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut Layou
     };
 
     gpu.draw_text(top_title, Rect::new(card.x + 14.0, top_y, card.w - 28.0, 16.0), FontFamily::Sans, 10.5, 600, TextAlign::Left, true, false, p.muted.with_alpha(a));
+    if rows.is_empty() {
+        gpu.draw_text("Нет активных процессов", Rect::new(card.x + 14.0, top_y + 20.0, card.w - 28.0, 24.0),
+            FontFamily::Sans, 11.5, 400, TextAlign::Left, true, false, p.muted.with_alpha(a));
+    }
     let mut y = top_y + 20.0;
     for (name, val, pct) in rows {
         let r = Rect::new(card.x + 12.0, y, card.w - 24.0, 26.0);
@@ -1829,16 +2021,17 @@ fn paint_sensors(gpu: &GpuContext, d: &ViewData<'_>, card: Rect, out: &mut Layou
         if name != "Lumen" && name != "Рабочий стол" {
             let kill_r = Rect::new(r.x + r.w - 24.0, r.y + 3.0, 20.0, 20.0);
             let hit = Hit::KillProgram(name);
-            if d.hover == Some(&hit) {
+            if page.hover == Some(&hit) {
                 gpu.fill_rounded_rect(kill_r, 5.0, p.danger.with_alpha(0.22 * a));
             }
             gpu.draw_text("×", kill_r, FontFamily::Sans, 12.0, 600, TextAlign::Center, true, false, p.muted.with_alpha(a));
-            out.hits.push((kill_r, hit));
+            if let Some(out) = out.as_deref_mut() {
+                out.hits.push((kill_r, hit));
+            }
         }
         y += 30.0;
     }
 
-    draw_footer_link(gpu, card, "Открыть мониторинг датчиков", Hit::OpenMainTab("sensors"), d, out);
 }
 
 fn draw_small_glyph(gpu: &GpuContext, r: Rect, kind: &str, color: Color) {

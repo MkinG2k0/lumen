@@ -2,6 +2,7 @@
 //! Заменяет постоянные WebView2-окна панели задач из `tauri.conf.json`.
 
 mod paint;
+pub(super) use paint::{measure_bar_width, paint_bar, BarRenderState, BarRole, DockHit, ToolbarConfig};
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -47,12 +48,11 @@ use crate::features::prayer::{self, PrayerStatus};
 use crate::features::ups::{UpsState, UpsStatus};
 use crate::features::weather::{self, WeatherStatus};
 use crate::shell::native_ui::gpu::{with_gpu, Surface};
+use crate::shell::native_ui::motion::{self, Motion};
 use crate::shell::native_ui::runtime;
 use crate::shell::native_ui::theme::{DockPalette, Rect};
 
-use paint::{
-    measure_bar_width, paint_bar, BarPaintOut, BarRenderState, BarRole, DockHit, ToolbarConfig,
-};
+use paint::BarPaintOut;
 
 const CLASS_NAME: PCWSTR = w!("Lumen.NativeDock");
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -82,6 +82,8 @@ struct IslandWin {
     scale: f32,
     hits: Vec<(Rect, DockHit)>,
     hover: Option<DockHit>,
+    previous_hover: Option<DockHit>,
+    hover_motion: Option<Motion>,
     tracking_leave: bool,
     tray_down: Option<(String, String, f32, f32)>,
     last_shown_rect: Option<(i32, i32, i32, i32)>,
@@ -109,6 +111,7 @@ struct DockSystem {
     reveal_target: f32,
     reveal_dur: f32,
     last_tick: Instant,
+    motion_enabled: bool,
     // windows
     islands: HashMap<BarRole, IslandWin>,
     hwnd_to_role: HashMap<isize, BarRole>,
@@ -284,7 +287,7 @@ fn ensure_poller(app: AppHandle) {
         .ok();
 }
 
-fn now_clock(cfg: &ToolbarConfig) -> (String, String) {
+pub(super) fn now_clock(cfg: &ToolbarConfig) -> (String, String) {
     let st = unsafe { GetLocalTime() };
     let time = if cfg.clock_hour24 {
         if cfg.clock_seconds {
@@ -363,6 +366,7 @@ fn sync_on_ui(
                 },
                 reveal_dur: 0.16,
                 last_tick: Instant::now(),
+                motion_enabled: motion::enabled(),
                 islands: HashMap::new(),
                 hwnd_to_role: HashMap::new(),
             });
@@ -374,6 +378,9 @@ fn sync_on_ui(
         sys.prefs = prefs;
         sys.cfg = cfg;
         sys.palette = palette;
+        if show && !sys.shown {
+            sys.motion_enabled = motion::enabled();
+        }
         sys.shown = show;
         sys.show_sensors = show_sensors;
         sys.weather_enabled = weather_enabled;
@@ -433,7 +440,7 @@ fn apply_snapshot_on_ui(
     apply_win32_positions(actions);
 }
 
-fn tick_on_ui(_now: Instant) -> bool {
+fn tick_on_ui(now: Instant) -> bool {
     let mut actions = Vec::new();
     let keep = BARS.with(|slot| {
         let Ok(mut guard) = slot.try_borrow_mut() else {
@@ -442,19 +449,29 @@ fn tick_on_ui(_now: Instant) -> bool {
         let Some(sys) = guard.as_mut() else {
             return false;
         };
-        if !sys.shown || (sys.reveal_t - sys.reveal_target).abs() <= 0.001 {
+        if !sys.shown {
             return false;
         }
-        let dt = sys.last_tick.elapsed().as_secs_f32().clamp(0.001, 0.05);
-        sys.last_tick = Instant::now();
-        let step = dt / sys.reveal_dur.max(0.05);
-        if sys.reveal_t < sys.reveal_target {
-            sys.reveal_t = (sys.reveal_t + step).min(sys.reveal_target);
-        } else {
-            sys.reveal_t = (sys.reveal_t - step).max(sys.reveal_target);
+        if (sys.reveal_t - sys.reveal_target).abs() > 0.001 {
+            let dt = now.saturating_duration_since(sys.last_tick).as_secs_f32().clamp(0.001, 0.05);
+            sys.last_tick = now;
+            let step = dt / sys.reveal_dur.max(0.05);
+            if sys.reveal_t < sys.reveal_target {
+                sys.reveal_t = (sys.reveal_t + step).min(sys.reveal_target);
+            } else {
+                sys.reveal_t = (sys.reveal_t - step).max(sys.reveal_target);
+            }
+            actions = sys.compute_slide_positions();
         }
-        actions = sys.compute_slide_positions();
+        let dirty = [BarRole::Apps, BarRole::Tools, BarRole::Sensors].into_iter()
+            .filter(|role| sys.islands.get_mut(role)
+                .is_some_and(|island| Motion::advance(&mut island.hover_motion, now)))
+            .collect::<Vec<_>>();
+        if !dirty.is_empty() {
+            sys.render_roles(dirty);
+        }
         (sys.reveal_t - sys.reveal_target).abs() > 0.001
+            || sys.islands.values().any(|island| island.hover_motion.is_some())
     });
     apply_win32_positions(actions);
     keep
@@ -541,6 +558,8 @@ impl DockSystem {
                 scale,
                 hits: Vec::new(),
                 hover: None,
+                previous_hover: None,
+                hover_motion: None,
                 tracking_leave: false,
                 tray_down: None,
                 last_shown_rect: None,
@@ -799,9 +818,14 @@ impl DockSystem {
     }
 
     fn render_all(&mut self) {
+        self.render_roles([BarRole::Apps, BarRole::Tools, BarRole::Sensors]);
+    }
+
+    fn render_roles(&mut self, roles: impl IntoIterator<Item = BarRole>) {
         let start_open = super::start_menu::is_open();
         let active_flyout = super::flyout::open_kind();
-        for role in [BarRole::Apps, BarRole::Tools, BarRole::Sensors] {
+        let now = Instant::now();
+        for role in roles {
             let Some(isl) = self.islands.get_mut(&role) else {
                 continue;
             };
@@ -826,6 +850,8 @@ impl DockSystem {
                 start_open,
                 active_flyout: active_flyout.as_deref(),
                 hover: isl.hover.as_ref(),
+                previous_hover: isl.previous_hover.as_ref(),
+                hover_progress: isl.hover_motion.as_ref().map_or(1.0, |motion| motion.value(now)),
                 time_str: &self.time_str,
                 date_str: &self.date_str,
             };
@@ -839,6 +865,19 @@ impl DockSystem {
                 isl.hits = o.hits;
             }
         }
+    }
+
+    fn set_hover(&mut self, role: BarRole, next: Option<DockHit>) {
+        let Some(island) = self.islands.get_mut(&role) else { return };
+        if island.hover == next {
+            return;
+        }
+        island.previous_hover = std::mem::replace(&mut island.hover, next);
+        island.hover_motion = self.motion_enabled.then(|| Motion::new(0.0, 1.0, 100));
+        if island.hover_motion.is_some() {
+            runtime::request_animation();
+        }
+        self.render_roles([role]);
     }
 
     fn hit_in(&self, role: BarRole, x_dip: f32, y_dip: f32) -> Option<(Rect, DockHit)> {
@@ -951,10 +990,7 @@ unsafe extern "system" fn window_proc(
                 let next_hit = found.as_ref().map(|(_, h)| h.clone());
                 let changed = sys.islands.get(&role).is_some_and(|i| i.hover != next_hit);
                 if changed {
-                    if let Some(isl) = sys.islands.get_mut(&role) {
-                        isl.hover = next_hit.clone();
-                    }
-                    sys.render_all();
+                    sys.set_hover(role, next_hit);
 
                     if role == BarRole::Apps {
                         if let Some((rect, DockHit::App(idx))) = found {
@@ -1024,14 +1060,11 @@ unsafe extern "system" fn window_proc(
                         if let Some(&role) = sys.hwnd_to_role.get(&(hwnd.0 as isize)) {
                             if let Some(isl) = sys.islands.get_mut(&role) {
                                 isl.tracking_leave = false;
-                                if isl.hover.is_some() {
-                                    isl.hover = None;
-                                }
                             }
                             if role == BarRole::Apps {
                                 preview_win::schedule_hide(140);
                             }
-                            sys.render_all();
+                            sys.set_hover(role, None);
                         }
                     }
                 }
@@ -1233,7 +1266,7 @@ unsafe extern "system" fn window_proc(
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
-fn toggle_flyout_job(
+pub(super) fn toggle_flyout_job(
     app: AppHandle,
     kind: &'static str,
     anchor_label: &'static str,

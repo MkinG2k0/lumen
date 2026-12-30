@@ -1,41 +1,26 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 
-import { clampStartMenu, defaultStartMenu, StartMenuCard } from "@features/start-menu";
-import { mockCatalogSnapshot } from "@features/start-menu/pins";
+import { clampStartMenu, defaultStartMenu } from "@features/start-menu";
 import { api, desktop } from "@shared/api";
 import {
   isScreenAnchor,
   type DockPrefs,
-  type DockSnapshot,
+  type EditorPreviewHit,
+  type EditorPreviewItemResult,
   type FeatureId,
-  type HwMonSnapshot,
-  type PrayerStatus,
   type ShellAnchor,
   type ShellBlock,
   type ShellInlineContainer,
   type ShellLayout,
   type ShellToolsPanel,
-  type StartMenuCatalogSnapshot,
   type StartMenuPrefs,
-  type UpsStatus,
-  type WeatherStatus,
 } from "@shared/model/types";
-import { DockBar } from "../bar";
-import { clampDock, defaultDock, edgeIsSide, SAMPLE_DOCK } from "../model";
-import {
-  appendDockLoadHistory,
-  extractDockLoadSummary,
-  SAMPLE_DOCK_LOAD_HISTORY,
-  SAMPLE_DOCK_LOAD_METRICS,
-  type DockLoadHistory,
-  type DockLoadMetric,
-} from "../sensors-summary";
+import { clampDock, defaultDock, edgeIsSide } from "../model";
 import {
   blockDisplayLabel,
   buildLegacyShellLayout,
   clampShellLayout,
-  computeExplicitNotchJoins,
   computeSnapAnchor,
   defaultToolsPanel,
   describeAnchor,
@@ -51,11 +36,17 @@ import {
   type ShellRect,
   type SnapGuide,
 } from "../shell-layout";
-import { StandaloneBlockView } from "../standalone-block";
 import { EditorCatalogPanel } from "./editor-catalog";
 import { EditorInspectorPanel, type EditorSelection } from "./editor-inspector";
-import "../dock.css";
-import "@features/start-menu/start-menu.css";
+import {
+  buildEditorNativePreviewRequest,
+  nativeBarRadius,
+  nativePreviewRequestKey,
+  nativePreviewSpecForBlock,
+  nativeSidebarRadius,
+  nativeStartMenuRadius,
+  resolveInlineBlockIdForHit,
+} from "./native-preview";
 
 type PreviewMode = "all" | "toolbar" | "start-menu";
 
@@ -112,27 +103,19 @@ export function DockEditorScreen() {
     w: window.innerWidth || 1920,
     h: window.innerHeight || 1080,
   }));
+  const [monitorScale, setMonitorScale] = useState(() => window.devicePixelRatio || 1);
   const [selection, setSelection] = useState<EditorSelection>({ kind: "dock", container: "apps" });
   const [previewMode, setPreviewMode] = useState<PreviewMode>("all");
   const [saving, setSaving] = useState(false);
   const [enablingFeatureId, setEnablingFeatureId] = useState<FeatureId | null>(null);
+  const [nativePreviews, setNativePreviews] = useState<Record<string, EditorPreviewItemResult>>({});
+  const [sourcesVersion, setSourcesVersion] = useState(0);
+  const previewSeqRef = useRef(0);
+  const hasNativePreviewRef = useRef(false);
+  const lastSourcesVersionRef = useRef(0);
+  const prevResizingRef = useRef(false);
 
-  // Live preview data
-  const [snap, setSnap] = useState<DockSnapshot>(SAMPLE_DOCK);
-  const [catalog, setCatalog] = useState<StartMenuCatalogSnapshot | null>(() =>
-    mockCatalogSnapshot(),
-  );
-  const [ups, setUps] = useState<UpsStatus | null>(null);
-  const [prayer, setPrayer] = useState<PrayerStatus | null>(null);
-  const [weather, setWeather] = useState<WeatherStatus | null>(null);
-  const [loadState, setLoadState] = useState<{
-    metrics: DockLoadMetric[];
-    history: DockLoadHistory;
-  }>({ metrics: SAMPLE_DOCK_LOAD_METRICS, history: SAMPLE_DOCK_LOAD_HISTORY });
-
-  // Measured sizes of dock bars & autoSize standalone blocks
-  const appsBarRef = useRef<HTMLDivElement>(null);
-  const toolsBarRef = useRef<HTMLDivElement>(null);
+  // Native bar sizes returned by Direct2D renderer
   const [measured, setMeasured] = useState<Record<string, { w: number; h: number }>>({});
 
   // Live drag / resize state
@@ -155,23 +138,10 @@ export function DockEditorScreen() {
         if (data.monitorWidth > 200 && data.monitorHeight > 200) {
           setScreenSize({ w: data.monitorWidth, h: data.monitorHeight });
         }
-      })
-      .catch(() => undefined);
-
-    if (!desktop()) return;
-    void api.dockSnapshot().then(setSnap).catch(() => undefined);
-    void api.startMenuCatalog(false).then(setCatalog).catch(() => undefined);
-    void api.upsStatus().then(setUps).catch(() => undefined);
-    void api.prayerStatus().then(setPrayer).catch(() => undefined);
-    void api.weatherStatus().then(setWeather).catch(() => undefined);
-    void api
-      .hwmonSnapshot()
-      .then((hw: HwMonSnapshot) => {
-        const metrics = extractDockLoadSummary(hw);
-        setLoadState((prev) => ({
-          metrics,
-          history: appendDockLoadHistory(prev.history, metrics),
-        }));
+        if (Number.isFinite(data.monitorScale) && data.monitorScale >= 0.5) {
+          setMonitorScale(data.monitorScale);
+        }
+        setSourcesVersion((prev) => prev + 1);
       })
       .catch(() => undefined);
   }, []);
@@ -185,9 +155,13 @@ export function DockEditorScreen() {
     };
     window.addEventListener("resize", onResize);
     const subOpened = desktop() ? listen("dock-editor-opened", () => boot()) : null;
+    const subSources = desktop()
+      ? listen("dock-editor-preview-sources", () => setSourcesVersion((prev) => prev + 1))
+      : null;
     return () => {
       window.removeEventListener("resize", onResize);
       if (subOpened) void subOpened.then((drop) => drop());
+      if (subSources) void subSources.then((drop) => drop());
     };
   }, [boot]);
 
@@ -202,37 +176,6 @@ export function DockEditorScreen() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-
-  // Observe measured sizes of apps and tools bars
-  useLayoutEffect(() => {
-    const update = () => {
-      const next: Record<string, { w: number; h: number }> = {};
-      if (appsBarRef.current) {
-        const r = appsBarRef.current.getBoundingClientRect();
-        if (r.width > 10 && r.height > 10) next.apps = { w: Math.ceil(r.width), h: Math.ceil(r.height) };
-      }
-      if (toolsBarRef.current) {
-        const r = toolsBarRef.current.getBoundingClientRect();
-        if (r.width > 10 && r.height > 10) next.tools = { w: Math.ceil(r.width), h: Math.ceil(r.height) };
-      }
-      setMeasured((prev) => {
-        if (
-          prev.apps?.w === next.apps?.w &&
-          prev.apps?.h === next.apps?.h &&
-          prev.tools?.w === next.tools?.w &&
-          prev.tools?.h === next.tools?.h
-        ) {
-          return prev;
-        }
-        return { ...prev, ...next };
-      });
-    };
-    update();
-    const obs = new ResizeObserver(update);
-    if (appsBarRef.current) obs.observe(appsBarRef.current);
-    if (toolsBarRef.current) obs.observe(toolsBarRef.current);
-    return () => obs.disconnect();
-  }, [dock, layout]);
 
   const effectiveStartMenu = useMemo(
     () =>
@@ -280,6 +223,115 @@ export function DockEditorScreen() {
   );
 
   const showStartMenu = previewMode !== "toolbar";
+  const side = edgeIsSide(dock.appsEdge);
+
+  const nativePreviewRequest = useMemo(
+    () =>
+      buildEditorNativePreviewRequest({
+        dock,
+        startMenu: effectiveStartMenu,
+        layout: effectiveLayoutForStage,
+        features,
+        scale: monitorScale,
+        showStartMenu,
+        visibleStandalone,
+        rects,
+        resize: resize
+          ? { target: resize.target, curW: resize.curW, curH: resize.curH }
+          : null,
+      }),
+    [
+      dock,
+      effectiveStartMenu,
+      effectiveLayoutForStage,
+      features,
+      monitorScale,
+      showStartMenu,
+      visibleStandalone,
+      rects,
+      resize,
+    ],
+  );
+
+  const nativePreviewKey = useMemo(
+    () => nativePreviewRequestKey(nativePreviewRequest, sourcesVersion),
+    [nativePreviewRequest, sourcesVersion],
+  );
+
+  const nativePreviewRequestRef = useRef(nativePreviewRequest);
+  nativePreviewRequestRef.current = nativePreviewRequest;
+
+  useEffect(() => {
+    if (!desktop()) return;
+    const req = nativePreviewRequestRef.current;
+    if (req.items.length === 0) return;
+
+    const resizeJustFinished = prevResizingRef.current && !resize;
+    prevResizingRef.current = Boolean(resize);
+    const sourcesChanged = sourcesVersion !== lastSourcesVersionRef.current;
+    lastSourcesVersionRef.current = sourcesVersion;
+    const immediate = !hasNativePreviewRef.current || sourcesChanged || resizeJustFinished;
+
+    let cancelled = false;
+    const run = () => {
+      const seq = ++previewSeqRef.current;
+      void api
+        .dockEditorNativePreview(nativePreviewRequestRef.current)
+        .then((res) => {
+          if (cancelled || seq !== previewSeqRef.current) return;
+          if (!res.items.length) return;
+          hasNativePreviewRef.current = true;
+          setNativePreviews((prev) => {
+            const next = { ...prev };
+            for (const item of res.items) {
+              next[item.id] = item;
+            }
+            return next;
+          });
+          const appsItem = res.items.find((i) => i.id === "apps");
+          const toolsItem = res.items.find((i) => i.id === "tools");
+          if (appsItem || toolsItem) {
+            setMeasured((prev) => {
+              const nextApps = appsItem
+                ? { w: Math.ceil(appsItem.width), h: Math.ceil(appsItem.height) }
+                : prev.apps;
+              const nextTools = toolsItem
+                ? { w: Math.ceil(toolsItem.width), h: Math.ceil(toolsItem.height) }
+                : prev.tools;
+              if (
+                prev.apps?.w === nextApps?.w &&
+                prev.apps?.h === nextApps?.h &&
+                prev.tools?.w === nextTools?.w &&
+                prev.tools?.h === nextTools?.h
+              ) {
+                return prev;
+              }
+              return {
+                ...prev,
+                ...(nextApps ? { apps: nextApps } : {}),
+                ...(nextTools ? { tools: nextTools } : {}),
+              };
+            });
+          }
+        })
+        .catch((err) => {
+          console.error("dockEditorNativePreview failed:", err);
+        });
+    };
+
+    if (immediate) {
+      run();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const timer = window.setTimeout(run, 55);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [nativePreviewKey, resize, sourcesVersion]);
 
   const updateBlock = useCallback(
     (blockId: string, updater: (block: ShellBlock) => ShellBlock) => {
@@ -607,11 +659,48 @@ export function DockEditorScreen() {
   };
 
   const selectedBlockId = selection.kind === "block" ? selection.blockId : null;
-  const side = edgeIsSide(dock.appsEdge);
-  const notchJoins = computeExplicitNotchJoins(layout, dock);
   const effectiveToolsPanel = layout.toolsPanel ?? defaultToolsPanel(dock);
   const isToolsSelected = selection.kind === "dock" && selection.container === "tools";
   const isDraggingTools = drag?.kind === "tools";
+  const nativeStartPreview = nativePreviews["start-menu"] ?? null;
+  const nativeAppsPreview = nativePreviews.apps ?? null;
+  const nativeToolsPreview = nativePreviews.tools ?? null;
+  const startMenuBorderRadius = nativeStartMenuRadius(effectiveStartMenu);
+  const dockBarBorderRadius = nativeBarRadius(dock);
+
+  const renderNativeBarHits = (
+    container: ShellInlineContainer,
+    hits: EditorPreviewHit[] | undefined,
+    suppressClick?: () => boolean,
+  ) =>
+    hits?.map((hit, index) => {
+      const blockId = resolveInlineBlockIdForHit(effectiveLayoutForStage, container, hit.kind);
+      if (!blockId) return null;
+      const isSelected = selectedBlockId === blockId;
+      return (
+        <div
+          key={`${container}-${hit.kind}-${index}`}
+          data-shell-block={blockId}
+          style={{
+            position: "absolute",
+            left: `${hit.x}px`,
+            top: `${hit.y}px`,
+            width: `${hit.w}px`,
+            height: `${hit.h}px`,
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (suppressClick?.()) return;
+            setSelection({ kind: "block", blockId });
+          }}
+          className={`rounded-md transition-shadow ${
+            isSelected
+              ? "bg-[#eabb39]/14 ring-2 ring-[#eabb39]"
+              : "hover:ring-1 hover:ring-white/45"
+          }`}
+        />
+      );
+    });
   const handleMergeBlockWithNearest = (blockId: string) => {
     updateBlock(blockId, (b) =>
       mergeBlockWithNearestContainer(b, layout, rects, side),
@@ -712,35 +801,34 @@ export function DockEditorScreen() {
             top: `${rects["start-menu"].y}px`,
             width: `${rects["start-menu"].w}px`,
             height: `${rects["start-menu"].h}px`,
+            borderRadius: `${startMenuBorderRadius}px`,
           }}
           onClick={(e) => {
             e.stopPropagation();
             setSelection({ kind: "start-menu" });
           }}
-          className={`z-10 rounded-[28px] transition-shadow ${
+          className={`z-10 transition-shadow ${
             selection.kind === "start-menu"
               ? "ring-2 ring-[#eabb39] shadow-[0_0_0_4px_rgba(234,187,57,0.18)]"
               : "hover:ring-1 hover:ring-white/45"
           }`}
         >
-          <div className="pointer-events-none">
-            <StartMenuCard
-              prefs={effectiveStartMenu}
-              dockPrefs={dock}
-              catalog={catalog}
-              userName={catalog?.userName || "Пользователь"}
-              userAvatar={catalog?.userAvatar || ""}
-              userAvatarColor={catalog?.userAvatarColor || "#0078D4"}
-              interactive={false}
-              focusSearchNonce={0}
-              onClose={() => undefined}
-              onLaunch={() => Promise.resolve()}
-              onOpenLocation={() => Promise.resolve()}
-              onQuickAction={() => Promise.resolve()}
-              onChangePins={(pins) => Promise.resolve(pins)}
-              onChangeAllView={() => undefined}
-              onChangeIconSize={() => undefined}
-            />
+          <div
+            className="pointer-events-none h-full w-full overflow-hidden"
+            style={{ borderRadius: `${startMenuBorderRadius}px` }}
+          >
+            {nativeStartPreview ? (
+              <img
+                src={nativeStartPreview.dataUrl}
+                alt="Меню «Пуск»"
+                draggable={false}
+                className="block h-full w-full select-none drop-shadow-[0_14px_34px_rgba(0,0,0,0.45)]"
+              />
+            ) : (
+              <div className="flex h-full w-full items-center justify-center border border-white/10 bg-[#12141a]/80 text-[12px] text-white/45">
+                Меню «Пуск»
+              </div>
+            )}
           </div>
           <span className="pointer-events-none absolute -top-6 left-3 rounded-md bg-black/75 px-2 py-0.5 text-[10.5px] font-medium text-white/85">
             Меню «Пуск» ({effectiveStartMenu.width} × {effectiveStartMenu.height})
@@ -780,12 +868,13 @@ export function DockEditorScreen() {
           position: "fixed",
           left: `${rects.apps.x}px`,
           top: `${rects.apps.y}px`,
+          borderRadius: `${dockBarBorderRadius}px`,
         }}
         onClick={(e) => {
           e.stopPropagation();
           setSelection({ kind: "dock", container: "apps" });
         }}
-        className={`z-20 rounded-2xl transition-shadow ${
+        className={`z-20 transition-shadow ${
           drag?.dropContainer === "apps"
             ? "ring-2 ring-emerald-400 shadow-[0_0_24px_rgba(52,211,153,0.45)]"
             : selection.kind === "dock" && selection.container === "apps"
@@ -793,25 +882,31 @@ export function DockEditorScreen() {
               : "hover:ring-1 hover:ring-white/45"
         }`}
       >
-        <DockBar
-          barRef={appsBarRef}
-          prefs={dock}
-          snapshot={snap}
-          interactive={false}
-          showHidden={false}
-          role="apps"
-          side={side}
-          shellLayout={effectiveLayoutForStage}
-          startMenuOpen={previewMode !== "toolbar"}
-          showAllBlocks={previewMode === "all"}
-          ups={ups}
-          prayer={prayer}
-          weather={weather}
-          loadMetrics={loadState.metrics}
-          selectedBlockId={selectedBlockId}
-          onSelectBlock={(id) => setSelection({ kind: "block", blockId: id })}
-          notchJoin={notchJoins.apps}
-        />
+        <div
+          className="relative"
+          style={{
+            width: `${nativeAppsPreview?.width ?? rects.apps.w}px`,
+            height: `${nativeAppsPreview?.height ?? rects.apps.h}px`,
+            borderRadius: `${dockBarBorderRadius}px`,
+          }}
+        >
+          {nativeAppsPreview ? (
+            <>
+              <img
+                src={nativeAppsPreview.dataUrl}
+                alt="Тулбар приложений"
+                draggable={false}
+                className="pointer-events-none block h-full w-full select-none"
+              />
+              {renderNativeBarHits("apps", nativeAppsPreview.hits)}
+            </>
+          ) : (
+            <div
+              className="h-full w-full border border-white/10 bg-[#12141a]/80"
+              style={{ borderRadius: `${dockBarBorderRadius}px` }}
+            />
+          )}
+        </div>
         <span className="pointer-events-none absolute -top-6 left-2 rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] text-white/80">
           Тулбар приложений
         </span>
@@ -823,6 +918,7 @@ export function DockEditorScreen() {
           position: "fixed",
           left: `${isDraggingTools ? drag.curX : rects.tools.x}px`,
           top: `${isDraggingTools ? drag.curY : rects.tools.y}px`,
+          borderRadius: `${dockBarBorderRadius}px`,
         }}
         onClick={(e) => {
           e.stopPropagation();
@@ -842,7 +938,7 @@ export function DockEditorScreen() {
             anchor: effectiveToolsPanel.anchor,
           };
         }}
-        className={`z-20 cursor-grab rounded-2xl transition-shadow active:cursor-grabbing ${
+        className={`z-20 cursor-grab transition-shadow active:cursor-grabbing ${
           drag?.dropContainer === "tools"
             ? "ring-2 ring-emerald-400 shadow-[0_0_24px_rgba(52,211,153,0.45)]"
             : isToolsSelected
@@ -850,28 +946,35 @@ export function DockEditorScreen() {
               : "hover:ring-1 hover:ring-white/45"
         }`}
       >
-        <DockBar
-          barRef={toolsBarRef}
-          prefs={dock}
-          snapshot={snap}
-          interactive={false}
-          showHidden={false}
-          role="tools"
-          side={side}
-          shellLayout={effectiveLayoutForStage}
-          startMenuOpen={previewMode !== "toolbar"}
-          showAllBlocks={previewMode === "all"}
-          ups={ups}
-          prayer={prayer}
-          weather={weather}
-          loadMetrics={loadState.metrics}
-          selectedBlockId={selectedBlockId}
-          onSelectBlock={(id) => {
-            if (Date.now() < suppressToolsClickUntilRef.current) return;
-            setSelection({ kind: "block", blockId: id });
+        <div
+          className="relative"
+          style={{
+            width: `${nativeToolsPreview?.width ?? rects.tools.w}px`,
+            height: `${nativeToolsPreview?.height ?? rects.tools.h}px`,
+            borderRadius: `${dockBarBorderRadius}px`,
           }}
-          notchJoin={notchJoins.tools}
-        />
+        >
+          {nativeToolsPreview ? (
+            <>
+              <img
+                src={nativeToolsPreview.dataUrl}
+                alt="Правая панель"
+                draggable={false}
+                className="pointer-events-none block h-full w-full select-none"
+              />
+              {renderNativeBarHits(
+                "tools",
+                nativeToolsPreview.hits,
+                () => Date.now() < suppressToolsClickUntilRef.current,
+              )}
+            </>
+          ) : (
+            <div
+              className="h-full w-full border border-white/10 bg-[#12141a]/80"
+              style={{ borderRadius: `${dockBarBorderRadius}px` }}
+            />
+          )}
+        </div>
         <div className="pointer-events-none absolute -top-6 right-1 flex items-center gap-1.5 whitespace-nowrap">
           <span className="rounded-md bg-black/80 px-1.5 py-0.5 text-[10px] font-medium text-white">
             Правая панель
@@ -916,6 +1019,13 @@ export function DockEditorScreen() {
         const h = isResizing ? resize.curH : baseRect.h;
         const isSelected = selectedBlockId === block.id;
         const meta = SHELL_BLOCK_CATALOG[block.kind];
+        const nativeSpec = nativePreviewSpecForBlock(block, w, h);
+        const nativeBlockPreview = nativeSpec ? (nativePreviews[block.id] ?? null) : null;
+        const blockRadius = nativeSpec
+          ? nativeSpec.kind === "bar-sensors"
+            ? nativeBarRadius(dock, h)
+            : nativeSidebarRadius(effectiveStartMenu)
+          : 16;
 
         return (
           <div
@@ -926,6 +1036,7 @@ export function DockEditorScreen() {
               top: `${y}px`,
               width: `${w}px`,
               height: `${h}px`,
+              borderRadius: `${blockRadius}px`,
             }}
             onClick={(e) => {
               e.stopPropagation();
@@ -953,29 +1064,38 @@ export function DockEditorScreen() {
                 dropContainer: null,
               });
             }}
-            className={`z-30 cursor-grab rounded-2xl active:cursor-grabbing ${
+            className={`z-30 cursor-grab active:cursor-grabbing ${
               isSelected
                 ? "ring-2 ring-[#eabb39] shadow-[0_0_0_4px_rgba(234,187,57,0.2)]"
                 : "ring-1 ring-white/25 hover:ring-white/60"
             }`}
           >
-            <div className="pointer-events-none h-full w-full">
-              <StandaloneBlockView
-                block={block}
-                dockPrefs={dock}
-                startMenuPrefs={effectiveStartMenu}
-                snapshot={snap}
-                interactive={false}
-                open
-                ups={ups}
-                prayer={prayer}
-                weather={weather}
-                loadMetrics={loadState.metrics}
-                loadHistory={loadState.history}
-                width={w}
-                height={h}
-                notchJoin={notchJoins[block.id]}
-              />
+            <div
+              className="pointer-events-none h-full w-full overflow-hidden"
+              style={{ borderRadius: `${blockRadius}px` }}
+            >
+              {nativeBlockPreview ? (
+                <img
+                  src={nativeBlockPreview.dataUrl}
+                  alt={blockDisplayLabel(block, layout.blocks, true)}
+                  draggable={false}
+                  className="block h-full w-full select-none"
+                />
+              ) : (
+                <div
+                  className="flex h-full w-full flex-col items-center justify-center gap-1 border border-white/10 bg-[#12141a]/82 px-3 text-center"
+                  style={{ borderRadius: `${blockRadius}px` }}
+                >
+                  <span className="text-[11.5px] font-medium text-white/75">
+                    {blockDisplayLabel(block, layout.blocks, true)}
+                  </span>
+                  {!nativeSpec ? (
+                    <span className="text-[10px] text-white/40">
+                      {Math.round(w)} × {Math.round(h)}
+                    </span>
+                  ) : null}
+                </div>
+              )}
             </div>
 
             {/* Block badge & anchor hint */}

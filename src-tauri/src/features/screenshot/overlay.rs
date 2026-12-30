@@ -1,7 +1,7 @@
 //! Нативный GPU-оверлей скриншота (DirectComposition + Direct2D + DirectWrite).
 //!
 //! Одно полноэкранное окно `Lumen.NativeScreenshotOverlay` рисует сразу замороженный кадр,
-//! затемнение, smart-выделение (блоки/окна/экран), аннотации (ручка, квадрат, стрелка, блюр)
+//! затемнение, smart-выделение (окна/блоки/экран), аннотации (ручка, прямоугольник, эллипс, стрелка, блюр)
 //! и плавающий тулбар — без WebView2, без GDI-бэкдропа и без base64 PNG IPC.
 
 mod paint;
@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use tauri::AppHandle;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
@@ -22,8 +22,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, CreateWindowExW, DefWindowProcW,
-    GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible, LoadCursorW, RegisterClassW,
-    SetCursor, SetForegroundWindow, SetWindowPos, ShowWindow, ASFW_ANY, HWND_TOPMOST, IDC_ARROW,
+    GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible, LoadCursorW,
+    RegisterClassW, SetCursor, SetForegroundWindow, SetWindowPos, ShowWindow, ASFW_ANY, HWND_TOPMOST, IDC_ARROW,
     IDC_CROSS, IDC_HAND, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WM_CAPTURECHANGED,
     WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
     WM_SETCURSOR, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -145,16 +145,21 @@ pub fn update_targets(seq: u64, targets: Vec<DetectTarget>) {
                 return;
             }
             st.targets = targets;
-            if st.tool == ToolKind::Select && st.selection.is_none() {
+            if st.tool == ToolKind::Select && st.selection.is_none() && st.hover_hit.is_none() {
                 if let Some((px, py)) = st.pointer_px {
-                    st.hovered_target = Some(find_target_at(
+                    let stack = target_stack_at(
                         &st.targets,
                         px,
                         py,
                         st.width_px as f32,
                         st.height_px as f32,
-                        st.depth_offset,
-                    ));
+                    );
+                    st.depth_offset = st
+                        .hovered_target
+                        .as_ref()
+                        .and_then(|current| stack.iter().position(|target| target == current))
+                        .unwrap_or(0);
+                    st.hovered_target = Some(stack[st.depth_offset].clone());
                 }
             }
             st.render();
@@ -268,6 +273,19 @@ fn open_on_ui(session: OpenSession) {
             st.drag = None;
             st.hover_hit = None;
             st.toolbar = build_toolbar_layout(w_px as f32 / scale, ToolKind::Select);
+            let mut cursor = POINT::default();
+            if unsafe { GetCursorPos(&mut cursor) }.is_ok() {
+                let x = (cursor.x - session.origin_x) as f32;
+                let y = (cursor.y - session.origin_y) as f32;
+                if x >= 0.0 && x < w_px as f32 && y >= 0.0 && y < h_px as f32 {
+                    st.pointer_px = Some((x, y));
+                    st.hover_hit = st.toolbar.hit_test(x / scale, y / scale);
+                    if st.hover_hit.is_none() {
+                        st.hovered_target =
+                            Some(find_target_at(&st.targets, x, y, w_px as f32, h_px as f32, 0));
+                    }
+                }
+            }
             let _ = st.surface.resize(gpu, w_px, h_px, scale);
             st.visible = true;
             st.render_with(gpu);
@@ -446,6 +464,16 @@ impl OverlayState {
                     h: 1.0,
                 },
             },
+            ToolKind::Ellipse => Annotation::Ellipse {
+                color,
+                width: stroke,
+                rect: PxRect {
+                    x: x_px,
+                    y: y_px,
+                    w: 0.0,
+                    h: 0.0,
+                },
+            },
             ToolKind::Arrow => Annotation::Arrow {
                 color,
                 width: stroke,
@@ -556,8 +584,10 @@ impl OverlayState {
                     }
                 }
             }
-            ToolKind::Rect => {
-                if let Some(Annotation::Rect { rect, .. }) = self.draft.as_mut() {
+            ToolKind::Rect | ToolKind::Ellipse => {
+                if let Some(Annotation::Rect { rect, .. } | Annotation::Ellipse { rect, .. }) =
+                    self.draft.as_mut()
+                {
                     *rect = if shift {
                         constrain_square(sx, sy, x_px, y_px)
                     } else {
@@ -648,13 +678,22 @@ impl OverlayState {
                 self.render();
                 PointerOutcome::Release
             }
-            DragMode::Draw { .. } => {
-                if let Some(draft) = self.draft.take() {
+            DragMode::Draw {
+                start_x, start_y, ..
+            } => {
+                if let Some(mut draft) = self.draft.take() {
+                    if let Annotation::Ellipse { rect, .. } = &mut draft {
+                        *rect = if shift {
+                            constrain_square(start_x, start_y, x_px, y_px)
+                        } else {
+                            normalize_rect(start_x, start_y, x_px, y_px)
+                        };
+                    }
                     let keep = match &draft {
                         Annotation::Pen { points, .. } => !points.is_empty(),
-                        Annotation::Rect { rect, .. } | Annotation::Blur { rect, .. } => {
-                            rect.w >= 4.0 && rect.h >= 4.0
-                        }
+                        Annotation::Rect { rect, .. }
+                        | Annotation::Ellipse { rect, .. }
+                        | Annotation::Blur { rect, .. } => rect.w >= 4.0 && rect.h >= 4.0,
                         Annotation::Arrow { from, to, .. } => {
                             (to.0 - from.0).hypot(to.1 - from.1) >= 6.0
                         }
@@ -671,7 +710,11 @@ impl OverlayState {
     }
 
     fn on_wheel(&mut self, delta: i16) {
-        if self.tool != ToolKind::Select || self.selection.is_some() {
+        if self.tool != ToolKind::Select
+            || self.selection.is_some()
+            || self.hover_hit.is_some()
+            || self.drag.is_some()
+        {
             return;
         }
         let Some((px, py)) = self.pointer_px else {
@@ -743,6 +786,7 @@ impl OverlayState {
                 0x33 => self.switch_tool(ToolKind::Rect),
                 0x34 => self.switch_tool(ToolKind::Arrow),
                 0x35 => self.switch_tool(ToolKind::Blur),
+                0x36 => self.switch_tool(ToolKind::Ellipse),
                 _ => {}
             }
         }
@@ -859,44 +903,31 @@ fn target_stack_at(
         z_index: 9999,
     };
 
-    let mut front_z: Option<u32> = None;
-    for item in targets {
-        if item.kind != "window" || !target_contains(item, x, y) {
-            continue;
-        }
-        if front_z.map_or(true, |z| item.z_index < z) {
-            front_z = Some(item.z_index);
-        }
-    }
-    let Some(fz) = front_z else {
+    let Some(front) = targets
+        .iter()
+        .filter(|item| item.kind == "window" && target_contains(item, x, y))
+        .min_by_key(|item| item.z_index)
+    else {
         return vec![full];
     };
 
-    let mut same: Vec<DetectTarget> = targets
+    let mut blocks: Vec<_> = targets
         .iter()
-        .filter(|item| item.z_index == fz && target_contains(item, x, y))
+        .filter(|item| {
+            item.kind == "block" && item.z_index == front.z_index && target_contains(item, x, y)
+        })
         .cloned()
         .collect();
-    same.sort_by(|a, b| {
-        let area_a = i64::from(a.width) * i64::from(a.height);
-        let area_b = i64::from(b.width) * i64::from(b.height);
-        area_a.cmp(&area_b).then_with(|| match (a.kind.as_str(), b.kind.as_str()) {
-            ("block", "block") => std::cmp::Ordering::Equal,
-            ("block", _) => std::cmp::Ordering::Less,
-            (_, "block") => std::cmp::Ordering::Greater,
-            _ => std::cmp::Ordering::Equal,
-        })
-    });
-    if same.is_empty() {
-        return vec![full];
-    }
-    let covers_screen = same.last().is_some_and(|l| {
-        l.x == 0 && l.y == 0 && l.width >= full.width && l.height >= full.height
-    });
+    blocks.sort_by_key(|item| i64::from(item.width) * i64::from(item.height));
+    let mut stack = Vec::with_capacity(blocks.len() + 2);
+    stack.push(front.clone());
+    stack.extend(blocks);
+    let covers_screen =
+        front.x == 0 && front.y == 0 && front.width == full.width && front.height == full.height;
     if !covers_screen {
-        same.push(full);
+        stack.push(full);
     }
-    same
+    stack
 }
 
 fn find_target_at(
@@ -910,6 +941,53 @@ fn find_target_at(
     let stack = target_stack_at(targets, x, y, screen_w, screen_h);
     let idx = depth_offset.min(stack.len().saturating_sub(1));
     stack[idx].clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{target_stack_at, DetectTarget};
+
+    #[test]
+    fn selects_front_window_before_its_blocks() {
+        let front = DetectTarget {
+            x: 20,
+            y: 20,
+            width: 100,
+            height: 100,
+            kind: "window".into(),
+            z_index: 0,
+        };
+        let front_block = DetectTarget {
+            x: 40,
+            y: 40,
+            width: 25,
+            height: 25,
+            kind: "block".into(),
+            z_index: 0,
+        };
+        let back = DetectTarget {
+            x: 0,
+            y: 0,
+            width: 200,
+            height: 200,
+            z_index: 1,
+            ..front.clone()
+        };
+        let back_block = DetectTarget {
+            z_index: 1,
+            ..front_block.clone()
+        };
+        let targets = [back.clone(), back_block, front.clone(), front_block.clone()];
+
+        let overlap = target_stack_at(&targets, 50.0, 50.0, 250.0, 250.0);
+        assert_eq!(&overlap[..2], &[front, front_block]);
+        assert_eq!(overlap.len(), 3);
+        assert_eq!(overlap[2].kind, "screen");
+        assert_eq!(
+            target_stack_at(&targets, 120.0, 50.0, 250.0, 250.0)[0],
+            back
+        );
+    }
 }
 
 fn create_window(x: i32, y: i32, w: i32, h: i32) -> Option<HWND> {

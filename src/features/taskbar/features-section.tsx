@@ -12,7 +12,6 @@ import {
   type FeatureId,
   type PrayerPrefs,
   type PrayerStatus,
-  type StartMenuPrefs,
   type WeatherPrefs,
   type WeatherStatus,
 } from "@shared/model/types";
@@ -22,7 +21,6 @@ import { dockCardClass } from "./controls";
 type FeatureRowItem = {
   id: FeatureId;
   label: string;
-  place: "Тулбар" | "Пуск";
   hint: string;
   on: boolean;
   featureOn: boolean;
@@ -31,14 +29,10 @@ type FeatureRowItem = {
 
 export function DockFeaturesSection({
   dock,
-  startMenu,
   onDockPatch,
-  onStartMenuPatch,
 }: {
   dock: DockPrefs;
-  startMenu: StartMenuPrefs;
   onDockPatch: (patch: Partial<DockPrefs>) => void;
-  onStartMenuPatch: (patch: Partial<StartMenuPrefs>) => void;
 }) {
   const mainState = useMainState();
   const [prayerPrefs, setPrayerPrefs] = useState<PrayerPrefs>(() => ({ ...DEFAULT_PRAYER_PREFS }));
@@ -118,7 +112,6 @@ export function DockFeaturesSection({
     {
       id: "sensors",
       label: "Датчики (Нагрузка ПК)",
-      place: "Тулбар",
       hint: "CPU, память, диск, сеть и GPU слева от тулбара приложений.",
       on: dock.sensors,
       featureOn: Boolean(mainState.features.sensors),
@@ -127,7 +120,6 @@ export function DockFeaturesSection({
     {
       id: "prayer",
       label: "Время намаза",
-      place: "Тулбар",
       hint: "Следующий намаз рядом с часами и расписание по клику.",
       on: prayerPrefs.showInToolbar,
       featureOn: Boolean(mainState.features.prayer),
@@ -136,8 +128,7 @@ export function DockFeaturesSection({
     {
       id: "weather",
       label: "Погода",
-      place: "Тулбар",
-      hint: "Температура в тулбаре с флайаутом и карточка погоды в меню «Пуск».",
+      hint: "Температура в тулбаре и прогноз по нажатию.",
       on: weatherPrefs.showInToolbar,
       featureOn: Boolean(mainState.features.weather),
       onToggle: toggleWeatherToolbar,
@@ -145,37 +136,18 @@ export function DockFeaturesSection({
     {
       id: "ups",
       label: "ИБП",
-      place: "Тулбар",
       hint: "Заряд батареи и питание от сети рядом с часами.",
       on: dock.ups,
       featureOn: Boolean(mainState.features.ups),
       onToggle: () => onDockPatch({ ups: !dock.ups }),
     },
-    {
-      id: "phone",
-      label: "Телефон",
-      place: "Пуск",
-      hint: "Карточка смартфона справа от меню «Пуск» с действиями и медиа.",
-      on: startMenu.showPhone,
-      featureOn: Boolean(mainState.features.phone),
-      onToggle: () => onStartMenuPatch({ showPhone: !startMenu.showPhone }),
-    },
-    {
-      id: "media",
-      label: "Медиа",
-      place: "Пуск",
-      hint: "Мини-плеер слева от меню «Пуск» с перемоткой и громкостью.",
-      on: startMenu.showMedia,
-      featureOn: Boolean(mainState.features.media),
-      onToggle: () => onStartMenuPatch({ showMedia: !startMenu.showMedia }),
-    },
   ];
 
   return (
     <section className={dockCardClass}>
-      <p className="px-2.5 pt-1.5 pb-0.5 text-[11px] tracking-[0.01em] text-muted">
-        отображать фичи
-      </p>
+      <h2 className="m-0 px-2.5 pt-1.5 pb-1 text-[12px] font-semibold text-ink">
+        Расширения
+      </h2>
       {error ? <p className="m-0 px-2.5 pb-1 text-[11px] text-warn-soft">{error}</p> : null}
       <div className="flex flex-col">
         {rows.map((item) => (
@@ -191,12 +163,7 @@ export function DockFeaturesSection({
                 <FeatureIcon id={item.id} />
               </span>
               <span className="min-w-0 flex-1">
-                <span className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[12px] text-ink">{item.label}</span>
-                  <span className="rounded-md border border-line bg-panel px-1.5 py-0.5 text-[9.5px] tracking-[0.02em] text-faint">
-                    {item.place}
-                  </span>
-                </span>
+                <span className="text-[12px] text-ink">{item.label}</span>
                 <span className="mt-0.5 block text-[11px] leading-snug text-faint">
                   {item.featureOn
                     ? item.hint

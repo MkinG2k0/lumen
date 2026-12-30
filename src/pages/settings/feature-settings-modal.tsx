@@ -21,6 +21,7 @@ import {
 } from "@entities/app";
 import { featureEntry, isHideableNavMode } from "@entities/feature";
 import { CaptureSettingsFields } from "@features/capture";
+import { DictationSettingsFields } from "@features/dictation/settings-fields";
 import { HubSettingsFields } from "@features/hub";
 import { MediaSettingsFields } from "@features/media";
 import { PhoneSettingsFields } from "@features/phone";
@@ -742,6 +743,12 @@ export function FeatureSettingsHost({
           {featureId === "capture" ? (
             <div className="border-t border-line pt-3">
               <CaptureSettingsFields onError={setLocalError} />
+            </div>
+          ) : null}
+
+          {featureId === "dictation" ? (
+            <div className="border-t border-line pt-3">
+              <DictationSettingsFields onError={setLocalError} />
             </div>
           ) : null}
 

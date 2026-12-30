@@ -10,6 +10,7 @@ use windows::Win32::Graphics::Direct2D::{
 
 use crate::core::models::{now_ms, ClipDisk};
 use crate::shell::native_ui::gpu::{FontFamily, GpuContext, TextAlign};
+use crate::shell::native_ui::text_input::{paint_single_line, TextInputView};
 use crate::shell::native_ui::theme::{pt, Color, Rect, Theme};
 
 pub(super) const SHADOW_PAD: f32 = 12.0;
@@ -338,7 +339,7 @@ pub(super) struct RenderContext<'a> {
     pub total_items_count: usize,
     pub clear_disabled: bool,
     pub is_grid: bool,
-    pub query: &'a str,
+    pub query: TextInputView<'a>,
     pub search_focused: bool,
     pub active_id: Option<&'a str>,
     pub hover: Option<&'a HitTarget>,
@@ -440,38 +441,21 @@ pub(super) fn render(ctx: &GpuContext, r: &RenderContext<'_>) {
         sr.right() - 10.0
     };
     let text_rect = Rect::new(sr.x + 10.0, sr.y, (text_right - (sr.x + 10.0)).max(20.0), sr.h);
-    if r.query.is_empty() {
-        ctx.draw_text(
-            "Поиск",
-            text_rect,
-            FontFamily::Sans,
-            12.0,
-            400,
-            TextAlign::Left,
-            true,
-            true,
-            theme.faint.with_alpha(t),
-        );
-    } else {
-        ctx.draw_text(
-            r.query,
-            text_rect,
-            FontFamily::Sans,
-            12.0,
-            400,
-            TextAlign::Left,
-            true,
-            true,
-            theme.ink.with_alpha(t),
-        );
-    }
-    if r.search_focused {
-        let qw = ctx
-            .measure_text_width(r.query, FontFamily::Sans, 12.0, 400)
-            .min(text_rect.w - 2.0);
-        let cx = text_rect.x + qw + 1.0;
-        ctx.draw_line(cx, sr.y + 7.0, cx, sr.bottom() - 7.0, 1.2, theme.ink.with_alpha(0.9 * t));
-    }
+    paint_single_line(
+        ctx,
+        text_rect,
+        r.query,
+        "Поиск",
+        false,
+        r.search_focused,
+        FontFamily::Sans,
+        12.0,
+        400,
+        theme.ink.with_alpha(t),
+        theme.faint.with_alpha(t),
+        theme.signal.with_alpha(0.32 * t),
+        theme.ink.with_alpha(0.9 * t),
+    );
     if let Some(clr) = lay.search_clear_btn {
         let cr = shift(clr);
         let ch = matches!(r.hover, Some(HitTarget::SearchClear));

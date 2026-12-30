@@ -1,4 +1,7 @@
 mod native;
+pub(super) use native::{
+    editor_preview_view, now_date_clock, paint_editor_preview, PhoneWidgetData, SidebarCard,
+};
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -559,6 +562,9 @@ pub async fn start_menu_catalog(
 ) -> Result<StartMenuCatalogSnapshot, String> {
     let root = state.root.clone();
     let snapshot = crate::shell::off_ui(move || start_menu_catalog::get_snapshot(&root, refresh)).await?;
+    if refresh {
+        super::editor::native_preview::clear_sources();
+    }
     native::push_catalog(snapshot.clone());
     for label in [START_LABEL, "main"] {
         if let Some(win) = app.get_webview_window(label) {
@@ -576,6 +582,7 @@ pub async fn start_menu_set_pins(
 ) -> Result<Vec<StartMenuPin>, String> {
     let root = state.root.clone();
     let saved = crate::shell::off_ui(move || start_menu_catalog::set_pins(&root, pins)).await??;
+    super::editor::native_preview::clear_sources();
     native::push_pins(saved.clone());
     for label in [START_LABEL, "main"] {
         if let Some(win) = app.get_webview_window(label) {
@@ -592,6 +599,7 @@ pub async fn start_menu_reset_pins(
 ) -> Result<Vec<StartMenuPin>, String> {
     let root = state.root.clone();
     let saved = crate::shell::off_ui(move || start_menu_catalog::reset_pins(&root)).await??;
+    super::editor::native_preview::clear_sources();
     native::push_pins(saved.clone());
     for label in [START_LABEL, "main"] {
         if let Some(win) = app.get_webview_window(label) {

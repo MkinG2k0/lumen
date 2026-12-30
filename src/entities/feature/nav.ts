@@ -27,6 +27,7 @@ export const NAV: { id: Mode; label: string }[] = [
   { id: "media", label: "Медиа" },
   { id: "dispatcher", label: "Диспетчер" },
   { id: "translate", label: "Перевод" },
+  { id: "dictation", label: "Диктовка" },
   { id: "capture", label: "Снимок" },
   { id: "notes", label: "Заметки" },
   { id: "obsidian", label: "Obsidian" },

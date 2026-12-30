@@ -3,6 +3,7 @@ pub mod ambilight;
 pub mod audio;
 pub mod clipboard;
 pub mod devices;
+pub mod dictation;
 pub mod media;
 pub mod notes;
 pub mod panel;

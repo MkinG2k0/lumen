@@ -97,6 +97,7 @@ pub fn load_prefs(root: &Path) -> WindowPrefs {
             .is_some_and(|item| item.get("installedFeatures").is_none());
     let migrated_installed = adopt_installed_features(&mut prefs, legacy_installed);
     let synced_invariant = prefs.sync_installed_invariant();
+    let synced_clock_format = prefs.sync_toolbar_clock_format();
     let (width, height) = prefs_size(&prefs);
     let theme = normalize_theme(&prefs.theme);
     let clipboard_layout = normalize_clipboard_layout(&prefs.clipboard_layout);
@@ -106,10 +107,12 @@ pub fn load_prefs(root: &Path) -> WindowPrefs {
     let window_monitor = normalize_window_monitor(&prefs.window_monitor);
     let window_margin = clamp_window_margin(prefs.window_margin);
     let notifications = prefs.notifications.clone().clamped();
+    let dictation = prefs.dictation.clone().clamped();
     let mutated = migrated
         || migrated_zones
         || migrated_installed
         || synced_invariant
+        || synced_clock_format
         || prefs.w != Some(width)
         || prefs.h != Some(height)
         || prefs.theme != theme
@@ -119,7 +122,8 @@ pub fn load_prefs(root: &Path) -> WindowPrefs {
         || prefs.window_position != window_position
         || prefs.window_monitor != window_monitor
         || prefs.window_margin != window_margin
-        || prefs.notifications != notifications;
+        || prefs.notifications != notifications
+        || prefs.dictation != dictation;
     prefs.w = Some(width);
     prefs.h = Some(height);
     prefs.theme = theme;
@@ -130,6 +134,7 @@ pub fn load_prefs(root: &Path) -> WindowPrefs {
     prefs.window_monitor = window_monitor;
     prefs.window_margin = window_margin;
     prefs.notifications = notifications;
+    prefs.dictation = dictation;
     if mutated && !broken {
         let _ = write_prefs(root, &prefs);
     }
@@ -185,6 +190,48 @@ mod tests {
         let loaded = load_prefs(&dir);
         assert_eq!(loaded.w, Some(520.0));
         assert_eq!(loaded.h, Some(890.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_prefs_repairs_saved_toolbar_clock_format() {
+        let dir = std::env::temp_dir().join(format!("lumen-prefs-{}-clock", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut prefs = WindowPrefs::default();
+        prefs.dock.hour24 = true;
+        prefs.shell_layout = Some(serde_json::json!({
+            "version": 1,
+            "blocks": [
+                {
+                    "id": "clock",
+                    "kind": "clock",
+                    "enabled": true,
+                    "whenVisible": "toolbar",
+                    "placement": { "mode": "inline", "container": "tools", "order": 4 },
+                    "settings": { "hour24": false, "seconds": true, "date": false }
+                },
+                {
+                    "id": "calendar",
+                    "kind": "calendar",
+                    "settings": { "hour24": false }
+                }
+            ]
+        }));
+        write_prefs(&dir, &prefs).unwrap();
+
+        let mut expected = prefs.shell_layout.unwrap();
+        expected["blocks"][0]["settings"]["hour24"] = true.into();
+        let mut loaded = load_prefs(&dir);
+        assert_eq!(loaded.shell_layout.as_ref(), Some(&expected));
+        let saved: WindowPrefs =
+            serde_json::from_slice(&std::fs::read(dir.join("window.json")).unwrap()).unwrap();
+        assert_eq!(saved.shell_layout.as_ref(), Some(&expected));
+
+        loaded.dock.hour24 = false;
+        assert!(loaded.sync_toolbar_clock_format());
+        expected["blocks"][0]["settings"]["hour24"] = false.into();
+        assert_eq!(loaded.shell_layout.as_ref(), Some(&expected));
+        assert!(!loaded.sync_toolbar_clock_format());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

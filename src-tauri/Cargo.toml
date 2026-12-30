@@ -1,6 +1,6 @@
 [package]
 name = "lumen"
-version = "0.21.0"
+version = "0.22.0"
 description = "Lumen work overlay"
 edition = "2021"
 rust-version = "1.77"
@@ -88,6 +88,8 @@ native-tls = "0.2"
 webview2-com = "0.39"
 windows-core = "0.62"
 windows-numerics = "0.2"
+tinyasr = "=0.1.0"
+flate2 = "1"
 
 # debug по умолчанию копит target: инкрементальные сессии rustc не удаляет,
 # staticlib пишет сотни .o, а windows-* с полной отладкой весит сотни мегабайт.
@@ -98,6 +100,11 @@ debug = "line-tables-only"
 split-debuginfo = "off"
 
 [profile.dev.package."*"]
+debug = false
+incremental = false
+
+[profile.dev.package.tinyasr]
+opt-level = 3
 debug = false
 incremental = false
 

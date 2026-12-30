@@ -788,5 +788,42 @@
       "unit",
       "showInToolbar"
     ]
+  },
+  {
+    "id": "dictation",
+    "label": "Диктовка",
+    "summary": "Локальный голосовой ввод по удержанию Alt+Space (TinyASR): стриминг текста в оверлей и вставка в активное поле.",
+    "category": "productivity",
+    "tier": "default",
+    "runtime": "builtin",
+    "default": true,
+    "mode": "dictation",
+    "background": "none",
+    "hotkeys": [
+      {
+        "id": "dictation.hold",
+        "kind": "action"
+      },
+      {
+        "id": "dictation.open",
+        "kind": "mode"
+      }
+    ],
+    "requires": [],
+    "optionalRequires": [
+      "clipboard",
+      "audio"
+    ],
+    "provides": [],
+    "contributes": [],
+    "requirements": [
+      "Микрофон · модели TinyASR (~35 МБ) скачиваются автоматически"
+    ],
+    "publicSettings": [
+      "hudPosition",
+      "language",
+      "doubleTapLock",
+      "stopWord"
+    ]
   }
 ]

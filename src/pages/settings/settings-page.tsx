@@ -5,6 +5,7 @@ import { FeaturesSection } from "./features-section";
 import { KeysSection } from "./keys-section";
 import { NavOrderSection } from "./nav-order-section";
 import { NotificationsSection } from "./notifications-section";
+import { QuitSection } from "./quit-section";
 import { ThemeSection } from "./theme-section";
 import { UpdatesSection } from "./updates-section";
 import { WindowSection } from "./window-section";
@@ -35,6 +36,7 @@ export function SettingsPage() {
       <KeysSection run={run} />
       <UpdatesSection />
       <DataSection run={run} />
+      <QuitSection run={run} />
     </div>
   );
 }

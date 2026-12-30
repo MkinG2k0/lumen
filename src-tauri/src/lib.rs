@@ -12,7 +12,7 @@ use core::state::{
     guard, AppState, CaptureState, ChatState, ClipboardState, NotesState,
     PanelState, StatsState,
 };
-use features::{ambilight, audio, clipboard, devices, media, phone_companion, prayer, rgb, screenshot, ups, weather, zones};
+use features::{ambilight, audio, clipboard, devices, dictation, media, phone_companion, prayer, rgb, screenshot, ups, weather, zones};
 use features::ai::{chat, config as ai};
 use features::notes::{obsidian, vault};
 use features::panel::{bambu, layout as panel_layout, profiles as panel_profiles, serial as panel, stream as panel_stream};
@@ -118,6 +118,7 @@ pub fn run() {
             session: Mutex::new(None),
         })
         .manage(screenshot::ScreenshotState::default())
+        .manage(dictation::DictationState::default())
         .manage(StatsState {
             stats: Mutex::new(MachineStats::empty()),
         })
@@ -339,6 +340,7 @@ pub fn run() {
             weather::set_weather_prefs,
             weather::weather_search_city,
             weather::weather_detect_geo,
+            dictation::dictation_status,
             phone_companion::phone_companion_info,
             phone_companion::phone_companion_pair,
             phone_companion::phone_companion_regenerate_code,
@@ -391,6 +393,7 @@ pub fn run() {
             panel_stream::panel_wifi_set,
             shell::window::commands::hold_dismiss,
             shell::window::commands::hide_window,
+            shell::window::commands::quit_app,
             shell::window::commands::popup_ready,
             shell::window::commands::reload_window,
             shell::window::commands::show_window,
@@ -463,6 +466,7 @@ pub fn run() {
             shell::dock::commands::dock_reveal_zone_preview,
             shell::dock::commands::set_dock,
             shell::dock::editor::dock_editor_boot,
+            shell::dock::editor::native_preview::dock_editor_native_preview,
             shell::dock::editor::dock_editor_open,
             shell::dock::editor::dock_editor_close,
             shell::dock::editor::set_shell_layout,

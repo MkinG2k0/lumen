@@ -187,6 +187,7 @@ pub async fn set_dock(app: AppHandle, value: DockPrefs) -> Result<WindowPrefs, S
                 REVEALED.store(false, Ordering::SeqCst);
             }
             prefs.dock = next;
+            prefs.sync_toolbar_clock_format();
             prefs.clone()
         };
         window::write_prefs(&state.root, &snapshot)?;

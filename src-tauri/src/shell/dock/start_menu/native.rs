@@ -16,19 +16,22 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP,
+    GetFocus, SendInput, SetActiveWindow, SetFocus, TrackMouseEvent, INPUT, INPUT_0,
+    INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, TME_LEAVE,
+    TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE, VK_MENU, VK_RETURN, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, CreateWindowExW, DefWindowProcW, GetForegroundWindow,
-    GetWindowThreadProcessId, LoadCursorW, RegisterClassW, SetCursor, SetForegroundWindow,
-    SetWindowPos, ShowWindow, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, SWP_SHOWWINDOW,
-    SW_HIDE, SW_SHOW, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_RBUTTONDOWN, WM_SETCURSOR, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    AllowSetForegroundWindow, BringWindowToTop, CreateWindowExW, DefWindowProcW,
+    GetForegroundWindow, GetWindowThreadProcessId, LoadCursorW, RegisterClassW, SetCursor,
+    SetForegroundWindow, SetWindowPos, ShowWindow, SwitchToThisWindow, ASFW_ANY, HTCLIENT,
+    HWND_TOPMOST, IDC_ARROW, IDC_HAND, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_CHAR, WM_IME_CHAR,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SETCURSOR,
+    WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::super::layout::{dock_visible, edge_from, DockEdge};
 use super::super::modules::{parse_layout, resolve_standalone_rects, LogicalRect};
+use super::super::native_bar::toggle_flyout_job;
 use super::super::sensors_model::{self, SensorsBundle};
 use super::super::start_menu_catalog::{self, StartMenuCatalogSnapshot, StartMenuPin};
 use super::super::{placed_get, APPS_LABEL};
@@ -40,18 +43,32 @@ use crate::features::phone_companion::{
 };
 use crate::features::weather::{self, WeatherStatus};
 use crate::shell::native_ui::gpu::{with_gpu, Surface};
+use crate::shell::native_ui::motion::{self, Motion};
 use crate::shell::native_ui::runtime;
+use crate::shell::native_ui::text_input::{TextInput, TextInputView, TextKeyOutcome};
 use crate::shell::native_ui::theme::{DockPalette, Rect};
 
 use paint::{
-    filtered_apps, paint_start, CtxMenu, FooterPopup, PhoneWidgetData, SidebarCard, StartHit,
-    StartView,
+    filtered_apps, paint_start, AllViewAnimView, BodyAnimView, BodyKind, CtxMenu, FooterPopup,
+    ModalKind, ModalView, PopupView, StartHit, StartView,
 };
+pub(in crate::shell::dock) use paint::{paint_editor_preview, PhoneWidgetData, SidebarCard};
 
 const CLASS_NAME: PCWSTR = w!("Lumen.NativeStartMenu");
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const ANIM_OPEN_SECS: f32 = 0.14;
 const ANIM_CLOSE_SECS: f32 = 0.12;
+const MODAL_OPEN_MS: u64 = 185;
+const MODAL_CLOSE_MS: u64 = 145;
+const BODY_SLIDE_MS: u64 = 190;
+const BODY_SEARCH_MS: u64 = 140;
+const ALL_VIEW_MS: u64 = 180;
+const VIEW_MENU_OPEN_MS: u64 = 140;
+const VIEW_MENU_CLOSE_MS: u64 = 110;
+const FOOTER_POPUP_OPEN_MS: u64 = 150;
+const FOOTER_POPUP_CLOSE_MS: u64 = 115;
+const CTX_MENU_OPEN_MS: u64 = 135;
+const CTX_MENU_CLOSE_MS: u64 = 100;
 
 static CLASS_REGISTERED: OnceLock<bool> = OnceLock::new();
 static TICKER_REGISTERED: OnceLock<bool> = OnceLock::new();
@@ -79,6 +96,161 @@ struct CompositeLayout {
     sidebars: Vec<SidebarCard>,
 }
 
+struct AnimatedPopup<T> {
+    value: T,
+    closing: bool,
+    motion: Option<Motion>,
+    progress: f32,
+}
+
+impl<T> AnimatedPopup<T> {
+    fn is_open(&self) -> bool {
+        !self.closing
+    }
+
+    fn popup_view(&self) -> PopupView {
+        PopupView {
+            progress: self.progress,
+            closing: self.closing,
+        }
+    }
+
+    fn open(slot: &mut Option<Self>, value: T, millis: u64, motion_enabled: bool) {
+        if motion_enabled {
+            *slot = Some(Self {
+                value,
+                closing: false,
+                motion: Some(Motion::new(0.0, 1.0, millis)),
+                progress: 0.0,
+            });
+            runtime::request_animation();
+        } else {
+            *slot = Some(Self {
+                value,
+                closing: false,
+                motion: None,
+                progress: 1.0,
+            });
+        }
+    }
+
+    fn reopen(slot: &mut Option<Self>, value: T, millis: u64, motion_enabled: bool) {
+        let from = slot
+            .as_ref()
+            .map(|p| p.progress.clamp(0.0, 1.0))
+            .unwrap_or(0.0);
+        if motion_enabled {
+            *slot = Some(Self {
+                value,
+                closing: false,
+                motion: Some(Motion::new(from, 1.0, millis)),
+                progress: from,
+            });
+            runtime::request_animation();
+        } else {
+            *slot = Some(Self {
+                value,
+                closing: false,
+                motion: None,
+                progress: 1.0,
+            });
+        }
+    }
+
+    fn close(slot: &mut Option<Self>, millis: u64, motion_enabled: bool) -> bool {
+        let Some(p) = slot.as_mut() else {
+            return false;
+        };
+        if p.closing {
+            return false;
+        }
+        if motion_enabled {
+            let from = p.progress.clamp(0.0, 1.0);
+            p.closing = true;
+            p.motion = Some(Motion::new(from, 0.0, millis));
+            runtime::request_animation();
+        } else {
+            *slot = None;
+        }
+        true
+    }
+
+    fn advance(slot: &mut Option<Self>, now: Instant) -> bool {
+        let Some(p) = slot.as_mut() else {
+            return false;
+        };
+        if !Motion::advance(&mut p.motion, now) {
+            return false;
+        }
+        p.progress = p
+            .motion
+            .as_ref()
+            .map_or(if p.closing { 0.0 } else { 1.0 }, |m| m.value(now));
+        if p.motion.is_none() && p.closing {
+            *slot = None;
+        }
+        true
+    }
+
+    fn is_animating(slot: &Option<Self>) -> bool {
+        slot.as_ref().is_some_and(|p| p.motion.is_some())
+    }
+}
+
+struct ModalData {
+    kind: ModalKind,
+    scroll_y: f32,
+    max_scroll: f32,
+}
+
+struct BodyTransition {
+    from: BodyKind,
+    prev_scroll_y: f32,
+    prev_search: String,
+    dir_x: f32,
+    motion: Option<Motion>,
+    progress: f32,
+}
+
+impl BodyTransition {
+    fn advance(slot: &mut Option<Self>, now: Instant) -> bool {
+        let Some(tr) = slot.as_mut() else {
+            return false;
+        };
+        if !Motion::advance(&mut tr.motion, now) {
+            return false;
+        }
+        tr.progress = tr.motion.as_ref().map_or(1.0, |m| m.value(now));
+        if tr.motion.is_none() {
+            *slot = None;
+        }
+        true
+    }
+}
+
+struct AllViewTransition {
+    from: String,
+    prev_scroll_y: f32,
+    motion: Option<Motion>,
+    progress: f32,
+}
+
+impl AllViewTransition {
+    fn advance(slot: &mut Option<Self>, now: Instant) -> bool {
+        let Some(tr) = slot.as_mut() else {
+            return false;
+        };
+        if !Motion::advance(&mut tr.motion, now) {
+            return false;
+        }
+        tr.progress = tr.motion.as_ref().map_or(1.0, |m| m.value(now));
+        if tr.motion.is_none() {
+            *slot = None;
+        }
+        true
+    }
+}
+
 struct StartWindow {
     hwnd: HWND,
     surface: Surface,
@@ -94,17 +266,19 @@ struct StartWindow {
     opening: bool,
     closing: bool,
     anim: f32,
+    motion_enabled: bool,
     last_tick: Instant,
     catalog: StartMenuCatalogSnapshot,
-    search: String,
+    search: TextInput,
     sub_recommended: bool,
     all_view: String,
-    view_menu_open: bool,
-    open_folder: Option<String>,
-    open_category: Option<String>,
-    footer_popup: FooterPopup,
+    view_menu: Option<AnimatedPopup<()>>,
+    modal: Option<AnimatedPopup<ModalData>>,
+    footer_popup: Option<AnimatedPopup<FooterPopup>>,
     confirm_power: Option<&'static str>,
-    ctx_menu: Option<CtxMenu>,
+    ctx_menu: Option<AnimatedPopup<CtxMenu>>,
+    body_anim: Option<BodyTransition>,
+    all_view_anim: Option<AllViewTransition>,
     selected_idx: usize,
     scroll_y: f32,
     max_scroll: f32,
@@ -148,19 +322,37 @@ pub(crate) fn refocus() {
 pub(crate) fn close_animated() {
     LIVE_GEN.fetch_add(1, Ordering::SeqCst);
     runtime::post(|| {
-        STATE.with(|slot| {
+        let hide_hwnd = STATE.with(|slot| {
             let Ok(mut guard) = slot.try_borrow_mut() else {
-                return;
+                return None;
             };
-            if let Some(st) = guard.as_mut() {
-                if st.visible && !st.closing {
-                    st.opening = false;
+            let st = guard.as_mut()?;
+            if st.visible && !st.closing {
+                st.motion_enabled = motion::enabled();
+                st.opening = false;
+                st.last_tick = Instant::now();
+                if st.motion_enabled {
                     st.closing = true;
-                    st.last_tick = Instant::now();
                     runtime::request_animation();
+                } else {
+                    st.closing = false;
+                    st.visible = false;
+                    st.anim = 0.0;
+                    st.clear_transient_overlays();
+                    let _ = with_gpu(|gpu| {
+                        gpu.trim_gpu();
+                        Ok(())
+                    });
+                    return Some(st.hwnd);
                 }
             }
+            None
         });
+        if let Some(hwnd) = hide_hwnd {
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
     });
 }
 
@@ -176,6 +368,7 @@ pub(crate) fn hide_now() {
             st.opening = false;
             st.closing = false;
             st.anim = 0.0;
+            st.clear_transient_overlays();
             let _ = with_gpu(|gpu| {
                 gpu.trim_gpu();
                 Ok(())
@@ -196,6 +389,7 @@ pub(crate) fn push_catalog(snapshot: StartMenuCatalogSnapshot) {
             if let Ok(mut guard) = slot.try_borrow_mut() {
                 if let Some(st) = guard.as_mut() {
                     st.catalog = snapshot;
+                    st.ensure_modal_target_exists();
                     if st.visible {
                         st.render();
                     }
@@ -211,6 +405,7 @@ pub(crate) fn push_pins(pins: Vec<StartMenuPin>) {
             if let Ok(mut guard) = slot.try_borrow_mut() {
                 if let Some(st) = guard.as_mut() {
                     st.catalog.pins = pins;
+                    st.ensure_modal_target_exists();
                     if st.visible {
                         st.render();
                     }
@@ -434,7 +629,7 @@ fn ensure_ticker() {
     });
 }
 
-fn tick_on_ui(_now: Instant) -> bool {
+fn tick_on_ui(now: Instant) -> bool {
     let mut hide_hwnd: Option<HWND> = None;
     let keep = STATE.with(|slot| {
         let Ok(mut guard) = slot.try_borrow_mut() else {
@@ -446,9 +641,20 @@ fn tick_on_ui(_now: Instant) -> bool {
         if !st.visible {
             return false;
         }
-        let dt = st.last_tick.elapsed().as_secs_f32().clamp(0.001, 0.05);
-        st.last_tick = Instant::now();
-        let mut dirty = false;
+        let dt = if st.motion_enabled {
+            now.saturating_duration_since(st.last_tick)
+                .as_secs_f32()
+                .clamp(0.001, 0.05)
+        } else {
+            1.0
+        };
+        st.last_tick = now;
+        let mut dirty = AnimatedPopup::advance(&mut st.modal, now)
+            | AnimatedPopup::advance(&mut st.view_menu, now)
+            | AnimatedPopup::advance(&mut st.footer_popup, now)
+            | AnimatedPopup::advance(&mut st.ctx_menu, now)
+            | BodyTransition::advance(&mut st.body_anim, now)
+            | AllViewTransition::advance(&mut st.all_view_anim, now);
 
         if st.opening {
             st.anim = (st.anim + dt / ANIM_OPEN_SECS).min(1.0);
@@ -462,6 +668,7 @@ fn tick_on_ui(_now: Instant) -> bool {
             if st.anim <= 0.0 {
                 st.closing = false;
                 st.visible = false;
+                st.clear_transient_overlays();
                 let _ = with_gpu(|gpu| {
                     gpu.trim_gpu();
                     Ok(())
@@ -472,7 +679,7 @@ fn tick_on_ui(_now: Instant) -> bool {
         if dirty && hide_hwnd.is_none() {
             st.render();
         }
-        st.opening || st.closing
+        st.is_any_animating()
     });
 
     if let Some(hwnd) = hide_hwnd {
@@ -624,7 +831,48 @@ fn compute_composite_layout(full: &WindowPrefs) -> CompositeLayout {
     }
 }
 
-fn now_date_clock() -> ((i32, u32, u32), String) {
+pub(in crate::shell::dock) fn editor_preview_view<'a>(
+    prefs: &'a StartMenuPrefs,
+    dock: &DockPrefs,
+    catalog: &'a StartMenuCatalogSnapshot,
+    sensors: &'a SensorsBundle,
+    weather: Option<&'a WeatherStatus>,
+    phone: &'a PhoneWidgetData,
+    today: (i32, u32, u32),
+    clock_hhmm: &'a str,
+) -> StartView<'a> {
+    StartView {
+        main_card: Rect::default(),
+        sidebars: &[],
+        prefs,
+        palette: resolve_palette(prefs, dock),
+        anim: 1.0,
+        slide_dy: 0.0,
+        catalog,
+        search: TextInputView::plain(""),
+        sub_recommended: false,
+        all_view: &prefs.all_view,
+        view_menu: None,
+        modal: None,
+        footer_popup: None,
+        confirm_power: None,
+        ctx_menu: None,
+        body_anim: None,
+        all_view_anim: None,
+        selected_idx: 0,
+        scroll_y: 0.0,
+        hover: None,
+        cal_year: today.0,
+        cal_month: today.1,
+        cal_today: today,
+        clock_hhmm,
+        sensors,
+        weather,
+        phone,
+    }
+}
+
+pub(in crate::shell::dock) fn now_date_clock() -> ((i32, u32, u32), String) {
     let st = unsafe { GetLocalTime() };
     (
         (i32::from(st.wYear), u32::from(st.wMonth), u32::from(st.wDay)),
@@ -686,17 +934,19 @@ fn open_on_ui(app: AppHandle, focus_search: bool) {
                     opening: false,
                     closing: false,
                     anim: 0.0,
+                    motion_enabled: motion::enabled(),
                     last_tick: Instant::now(),
                     catalog: empty_cat,
-                    search: String::new(),
+                    search: TextInput::new(64),
                     sub_recommended: false,
                     all_view: full.start_menu.all_view.clone(),
-                    view_menu_open: false,
-                    open_folder: None,
-                    open_category: None,
-                    footer_popup: FooterPopup::None,
+                    view_menu: None,
+                    modal: None,
+                    footer_popup: None,
                     confirm_power: None,
                     ctx_menu: None,
+                    body_anim: None,
+                    all_view_anim: None,
                     selected_idx: 0,
                     scroll_y: 0.0,
                     max_scroll: 0.0,
@@ -723,12 +973,7 @@ fn open_on_ui(app: AppHandle, focus_search: bool) {
             st.search.clear();
             st.sub_recommended = false;
             st.all_view = st.prefs.all_view.clone();
-            st.view_menu_open = false;
-            st.open_folder = None;
-            st.open_category = None;
-            st.footer_popup = FooterPopup::None;
-            st.confirm_power = None;
-            st.ctx_menu = None;
+            st.clear_transient_overlays();
             st.selected_idx = 0;
             st.scroll_y = 0.0;
             st.hover = None;
@@ -750,20 +995,26 @@ fn open_on_ui(app: AppHandle, focus_search: bool) {
                 layout.win_h as u32,
                 layout.scale,
             );
+            st.motion_enabled = motion::enabled();
             st.visible = true;
-            st.opening = true;
             st.closing = false;
-            st.anim = 0.25;
+            if st.motion_enabled {
+                st.opening = true;
+                st.anim = 0.25;
+            } else {
+                st.opening = false;
+                st.anim = 1.0;
+            }
             st.last_tick = Instant::now();
             st.render_with(gpu);
-            Some(st.hwnd)
+            Some((st.hwnd, st.opening))
         });
         Ok(hwnd)
     })
     .ok()
     .flatten();
 
-    if let Some(hwnd) = hwnd_opt {
+    if let Some((hwnd, animate)) = hwnd_opt {
         unsafe {
             let _ = SetWindowPos(
                 hwnd,
@@ -776,11 +1027,190 @@ fn open_on_ui(app: AppHandle, focus_search: bool) {
             );
         }
         force_focus(hwnd);
-        runtime::request_animation();
+        schedule_focus_nudge(hwnd.0 as isize);
+        if animate {
+            runtime::request_animation();
+        }
     }
 }
 
 impl StartWindow {
+    fn refresh_motion(&mut self) -> bool {
+        self.motion_enabled = motion::enabled();
+        self.motion_enabled
+    }
+
+    fn clear_transient_overlays(&mut self) {
+        self.view_menu = None;
+        self.modal = None;
+        self.footer_popup = None;
+        self.confirm_power = None;
+        self.ctx_menu = None;
+        self.body_anim = None;
+        self.all_view_anim = None;
+    }
+
+    fn is_any_animating(&self) -> bool {
+        self.opening
+            || self.closing
+            || AnimatedPopup::is_animating(&self.modal)
+            || AnimatedPopup::is_animating(&self.view_menu)
+            || AnimatedPopup::is_animating(&self.footer_popup)
+            || AnimatedPopup::is_animating(&self.ctx_menu)
+            || self
+                .body_anim
+                .as_ref()
+                .is_some_and(|b| b.motion.is_some())
+            || self
+                .all_view_anim
+                .as_ref()
+                .is_some_and(|a| a.motion.is_some())
+    }
+
+    fn current_body_kind(&self) -> BodyKind {
+        if !self.search.as_str().trim().is_empty() {
+            BodyKind::Search
+        } else if self.sub_recommended {
+            BodyKind::Recommended
+        } else {
+            BodyKind::Home
+        }
+    }
+
+    fn modal_is_open(&self) -> bool {
+        self.modal.as_ref().is_some_and(|m| m.is_open())
+    }
+
+    fn modal_is_closing(&self) -> bool {
+        self.modal.as_ref().is_some_and(|m| m.closing)
+    }
+
+    fn open_modal(&mut self, kind: ModalKind) {
+        let on = self.refresh_motion();
+        let same = self.modal.as_ref().is_some_and(|m| m.value.kind == kind);
+        if same && self.modal_is_open() {
+            return;
+        }
+        self.close_view_menu();
+        self.close_footer_popup();
+        self.close_ctx_menu();
+        self.hover = None;
+
+        if same {
+            if let Some(m) = self.modal.as_mut() {
+                m.closing = false;
+                if on {
+                    let from = m.progress.clamp(0.0, 1.0);
+                    m.motion = Some(Motion::new(from, 1.0, MODAL_OPEN_MS));
+                    runtime::request_animation();
+                } else {
+                    m.motion = None;
+                    m.progress = 1.0;
+                }
+            }
+        } else {
+            AnimatedPopup::open(
+                &mut self.modal,
+                ModalData {
+                    kind,
+                    scroll_y: 0.0,
+                    max_scroll: 0.0,
+                },
+                MODAL_OPEN_MS,
+                on,
+            );
+        }
+    }
+
+    fn close_modal(&mut self) -> bool {
+        let on = self.refresh_motion();
+        self.close_ctx_menu();
+        let changed = AnimatedPopup::close(&mut self.modal, MODAL_CLOSE_MS, on);
+        if changed {
+            self.hover = None;
+        }
+        changed
+    }
+
+    fn close_view_menu(&mut self) -> bool {
+        let on = self.refresh_motion();
+        AnimatedPopup::close(&mut self.view_menu, VIEW_MENU_CLOSE_MS, on)
+    }
+
+    fn close_footer_popup(&mut self) -> bool {
+        let on = self.refresh_motion();
+        self.confirm_power = None;
+        AnimatedPopup::close(&mut self.footer_popup, FOOTER_POPUP_CLOSE_MS, on)
+    }
+
+    fn close_ctx_menu(&mut self) -> bool {
+        let on = self.refresh_motion();
+        AnimatedPopup::close(&mut self.ctx_menu, CTX_MENU_CLOSE_MS, on)
+    }
+
+    fn start_body_transition(
+        &mut self,
+        from: BodyKind,
+        prev_scroll_y: f32,
+        prev_search: String,
+        dir_x: f32,
+        millis: u64,
+    ) {
+        if !self.refresh_motion() {
+            self.body_anim = None;
+            return;
+        }
+        self.all_view_anim = None;
+        self.body_anim = Some(BodyTransition {
+            from,
+            prev_scroll_y,
+            prev_search,
+            dir_x,
+            motion: Some(Motion::new(0.0, 1.0, millis)),
+            progress: 0.0,
+        });
+        runtime::request_animation();
+    }
+
+    fn start_all_view_transition(&mut self, from: String, prev_scroll_y: f32) {
+        if !self.refresh_motion() {
+            self.all_view_anim = None;
+            return;
+        }
+        self.all_view_anim = Some(AllViewTransition {
+            from,
+            prev_scroll_y,
+            motion: Some(Motion::new(0.0, 1.0, ALL_VIEW_MS)),
+            progress: 0.0,
+        });
+        runtime::request_animation();
+    }
+
+    fn ensure_modal_target_exists(&mut self) {
+        let Some(m) = self.modal.as_ref() else {
+            return;
+        };
+        let exists = match &m.value.kind {
+            ModalKind::Folder(fid) => self.catalog.pins.iter().any(|pin| match pin {
+                StartMenuPin::Folder { id, app_ids, .. } if id == fid => app_ids
+                    .iter()
+                    .any(|aid| self.catalog.apps.iter().any(|a| &a.id == aid)),
+                _ => false,
+            }),
+            ModalKind::Category(cid) => self.catalog.apps.iter().any(|a| {
+                let key = if a.category_id.is_empty() {
+                    "other"
+                } else {
+                    a.category_id.as_str()
+                };
+                key == cid.as_str()
+            }),
+        };
+        if !exists {
+            self.modal = None;
+        }
+    }
+
     fn render(&mut self) {
         let _ = with_gpu(|gpu| {
             self.render_with(gpu);
@@ -794,6 +1224,33 @@ impl StartWindow {
             DockEdge::Top => -(1.0 - eased) * 14.0,
             _ => (1.0 - eased) * 14.0,
         };
+        let modal_view = self.modal.as_ref().map(|m| ModalView {
+            kind: &m.value.kind,
+            scroll_y: m.value.scroll_y,
+            progress: m.progress,
+            closing: m.closing,
+        });
+        let view_menu = self.view_menu.as_ref().map(|p| p.popup_view());
+        let footer_popup = self
+            .footer_popup
+            .as_ref()
+            .map(|p| (p.value, p.popup_view()));
+        let ctx_menu = self
+            .ctx_menu
+            .as_ref()
+            .map(|p| (&p.value, p.popup_view()));
+        let body_anim = self.body_anim.as_ref().map(|b| BodyAnimView {
+            from: b.from,
+            prev_scroll_y: b.prev_scroll_y,
+            prev_search: &b.prev_search,
+            progress: b.progress,
+            dir_x: b.dir_x,
+        });
+        let all_view_anim = self.all_view_anim.as_ref().map(|a| AllViewAnimView {
+            from: &a.from,
+            prev_scroll_y: a.prev_scroll_y,
+            progress: a.progress,
+        });
         let view = StartView {
             main_card: self.main_card,
             sidebars: &self.sidebars,
@@ -802,15 +1259,16 @@ impl StartWindow {
             anim: eased,
             slide_dy,
             catalog: &self.catalog,
-            search: &self.search,
+            search: self.search.view(),
             sub_recommended: self.sub_recommended,
             all_view: &self.all_view,
-            view_menu_open: self.view_menu_open,
-            open_folder: self.open_folder.as_deref(),
-            open_category: self.open_category.as_deref(),
-            footer_popup: self.footer_popup,
+            view_menu,
+            modal: modal_view,
+            footer_popup,
             confirm_power: self.confirm_power,
-            ctx_menu: self.ctx_menu.as_ref(),
+            ctx_menu,
+            body_anim,
+            all_view_anim,
             selected_idx: self.selected_idx,
             scroll_y: self.scroll_y,
             hover: self.hover.as_ref(),
@@ -832,6 +1290,14 @@ impl StartWindow {
             self.card_rects = o.card_rects;
             if self.scroll_y > self.max_scroll {
                 self.scroll_y = self.max_scroll;
+            }
+            if let Some(m) = self.modal.as_mut() {
+                if !m.closing {
+                    m.value.max_scroll = o.modal_max_scroll;
+                    if m.value.scroll_y > m.value.max_scroll {
+                        m.value.scroll_y = m.value.max_scroll;
+                    }
+                }
             }
         }
     }
@@ -855,56 +1321,125 @@ impl StartWindow {
         }
 
         let Some(hit) = self.hit_at(x, y) else {
-            let changed = self.ctx_menu.take().is_some()
-                || self.footer_popup != FooterPopup::None
-                || self.view_menu_open;
-            self.footer_popup = FooterPopup::None;
-            self.confirm_power = None;
-            self.view_menu_open = false;
+            let changed = self.close_ctx_menu()
+                | self.close_footer_popup()
+                | self.close_view_menu();
             if changed {
                 self.render();
             }
             return WinAction::None;
         };
 
+        // Пока модалка закрывается, поглощаем любые клики по ней/подложке (без click-through).
+        if self.modal_is_closing()
+            && matches!(hit, StartHit::ModalBackdrop | StartHit::ModalSurface)
+        {
+            return WinAction::None;
+        }
+
         if !matches!(hit, StartHit::PowerAction(_)) {
             self.confirm_power = None;
         }
         if !matches!(hit, StartHit::SetAllView(_) | StartHit::ToggleViewMenu) {
-            self.view_menu_open = false;
+            self.close_view_menu();
+        }
+        if !matches!(
+            hit,
+            StartHit::AccountToggle | StartHit::PowerToggle | StartHit::PowerAction(_)
+        ) {
+            self.close_footer_popup();
         }
 
         match hit {
             StartHit::SearchBox => WinAction::None,
+            StartHit::ModalBackdrop => {
+                if self.ctx_menu.as_ref().is_some_and(|p| p.is_open()) {
+                    self.close_ctx_menu();
+                } else {
+                    self.close_modal();
+                }
+                self.render();
+                WinAction::None
+            }
+            StartHit::ModalSurface => {
+                if self.ctx_menu.as_ref().is_some_and(|p| p.is_open()) {
+                    self.close_ctx_menu();
+                    self.render();
+                }
+                WinAction::None
+            }
             StartHit::ClearSearch => {
-                self.search.clear();
+                let prev_search = self.search.take();
+                let prev_scroll = self.scroll_y;
                 self.selected_idx = 0;
                 self.scroll_y = 0.0;
+                if !prev_search.trim().is_empty() {
+                    self.start_body_transition(
+                        BodyKind::Search,
+                        prev_scroll,
+                        prev_search,
+                        0.0,
+                        BODY_SEARCH_MS,
+                    );
+                }
                 self.render();
                 WinAction::None
             }
             StartHit::OpenRecommended => {
-                self.sub_recommended = true;
-                self.scroll_y = 0.0;
-                self.ctx_menu = None;
-                self.render();
+                if !self.sub_recommended {
+                    let prev_scroll = self.scroll_y;
+                    self.sub_recommended = true;
+                    self.scroll_y = 0.0;
+                    self.close_ctx_menu();
+                    self.close_view_menu();
+                    self.start_body_transition(
+                        BodyKind::Home,
+                        prev_scroll,
+                        String::new(),
+                        1.0,
+                        BODY_SLIDE_MS,
+                    );
+                    self.render();
+                }
                 WinAction::None
             }
             StartHit::BackToMain => {
-                self.sub_recommended = false;
-                self.scroll_y = 0.0;
-                self.render();
+                if self.sub_recommended {
+                    let prev_scroll = self.scroll_y;
+                    self.sub_recommended = false;
+                    self.scroll_y = 0.0;
+                    self.start_body_transition(
+                        BodyKind::Recommended,
+                        prev_scroll,
+                        String::new(),
+                        -1.0,
+                        BODY_SLIDE_MS,
+                    );
+                    self.render();
+                }
                 WinAction::None
             }
             StartHit::ToggleViewMenu => {
-                self.view_menu_open = !self.view_menu_open;
+                let on = self.refresh_motion();
+                if self.view_menu.as_ref().is_some_and(|p| p.is_open()) {
+                    AnimatedPopup::close(&mut self.view_menu, VIEW_MENU_CLOSE_MS, on);
+                } else {
+                    self.close_footer_popup();
+                    self.close_ctx_menu();
+                    AnimatedPopup::reopen(&mut self.view_menu, (), VIEW_MENU_OPEN_MS, on);
+                }
                 self.render();
                 WinAction::None
             }
             StartHit::SetAllView(mode) => {
+                let prev_mode = self.all_view.clone();
+                let prev_scroll = self.scroll_y;
                 self.all_view = mode.to_string();
-                self.view_menu_open = false;
+                self.close_view_menu();
                 self.scroll_y = 0.0;
+                if prev_mode != mode {
+                    self.start_all_view_transition(prev_mode, prev_scroll);
+                }
                 self.render();
                 let app = self.app.clone();
                 let mode_s = mode.to_string();
@@ -923,26 +1458,17 @@ impl StartWindow {
                 }))
             }
             StartHit::OpenFolder(fid) => {
-                self.open_folder = Some(fid);
-                self.open_category = None;
-                self.ctx_menu = None;
+                self.open_modal(ModalKind::Folder(fid));
                 self.render();
                 WinAction::None
             }
-            StartHit::CloseFolder => {
-                self.open_folder = None;
+            StartHit::CloseFolder | StartHit::CloseCategory => {
+                self.close_modal();
                 self.render();
                 WinAction::None
             }
             StartHit::OpenCategory(cid) => {
-                self.open_category = Some(cid);
-                self.open_folder = None;
-                self.ctx_menu = None;
-                self.render();
-                WinAction::None
-            }
-            StartHit::CloseCategory => {
-                self.open_category = None;
+                self.open_modal(ModalKind::Category(cid));
                 self.render();
                 WinAction::None
             }
@@ -970,22 +1496,44 @@ impl StartWindow {
                 }))
             }
             StartHit::AccountToggle => {
-                self.footer_popup = if self.footer_popup == FooterPopup::Account {
-                    FooterPopup::None
+                let on = self.refresh_motion();
+                if self
+                    .footer_popup
+                    .as_ref()
+                    .is_some_and(|p| p.is_open() && p.value == FooterPopup::Account)
+                {
+                    AnimatedPopup::close(&mut self.footer_popup, FOOTER_POPUP_CLOSE_MS, on);
                 } else {
-                    FooterPopup::Account
-                };
-                self.ctx_menu = None;
+                    self.close_ctx_menu();
+                    self.confirm_power = None;
+                    AnimatedPopup::open(
+                        &mut self.footer_popup,
+                        FooterPopup::Account,
+                        FOOTER_POPUP_OPEN_MS,
+                        on,
+                    );
+                }
                 self.render();
                 WinAction::None
             }
             StartHit::PowerToggle => {
-                self.footer_popup = if self.footer_popup == FooterPopup::Power {
-                    FooterPopup::None
+                let on = self.refresh_motion();
+                if self
+                    .footer_popup
+                    .as_ref()
+                    .is_some_and(|p| p.is_open() && p.value == FooterPopup::Power)
+                {
+                    AnimatedPopup::close(&mut self.footer_popup, FOOTER_POPUP_CLOSE_MS, on);
                 } else {
-                    FooterPopup::Power
-                };
-                self.ctx_menu = None;
+                    self.close_ctx_menu();
+                    self.confirm_power = None;
+                    AnimatedPopup::open(
+                        &mut self.footer_popup,
+                        FooterPopup::Power,
+                        FOOTER_POPUP_OPEN_MS,
+                        on,
+                    );
+                }
                 self.render();
                 WinAction::None
             }
@@ -996,8 +1544,7 @@ impl StartWindow {
                     self.render();
                     return WinAction::None;
                 }
-                self.footer_popup = FooterPopup::None;
-                self.confirm_power = None;
+                self.close_footer_popup();
                 let app = self.app.clone();
                 WinAction::RunJob(Box::new(move || {
                     let a2 = app.clone();
@@ -1008,7 +1555,7 @@ impl StartWindow {
                 }))
             }
             StartHit::CtxLaunchAdmin(id) => {
-                self.ctx_menu = None;
+                self.close_ctx_menu();
                 let app = self.app.clone();
                 WinAction::RunJob(Box::new(move || {
                     let a2 = app.clone();
@@ -1020,7 +1567,7 @@ impl StartWindow {
                 }))
             }
             StartHit::CtxOpenLocation(id) => {
-                self.ctx_menu = None;
+                self.close_ctx_menu();
                 let app = self.app.clone();
                 WinAction::RunJob(Box::new(move || {
                     let a2 = app.clone();
@@ -1031,7 +1578,7 @@ impl StartWindow {
                 }))
             }
             StartHit::CtxTogglePin(id) => {
-                self.ctx_menu = None;
+                self.close_ctx_menu();
                 let mut next_pins = self.catalog.pins.clone();
                 let was_pinned = is_pinned(&next_pins, &id);
                 if was_pinned {
@@ -1040,6 +1587,7 @@ impl StartWindow {
                     next_pins.push(StartMenuPin::App { app_id: id });
                 }
                 self.catalog.pins = next_pins.clone();
+                self.ensure_modal_target_exists();
                 self.render();
                 let app = self.app.clone();
                 WinAction::RunJob(Box::new(move || {
@@ -1077,7 +1625,14 @@ impl StartWindow {
                 self.render();
                 WinAction::None
             }
-            StartHit::SensorRow(_) => open_main_mode_action(&self.app, "sensors"),
+            StartHit::SensorRow(id) => WinAction::RunJob(toggle_flyout_job(
+                self.app.clone(),
+                sensors_model::metric_flyout_kind(id),
+                APPS_LABEL,
+                340.0,
+                436.0,
+                "center",
+            )),
             StartHit::PhoneHeader => open_main_mode_action(&self.app, "phone"),
             StartHit::WeatherCard => open_main_mode_action(&self.app, "weather"),
             StartHit::PhoneFilter(f) => {
@@ -1109,67 +1664,153 @@ impl StartWindow {
     fn on_right_click(&mut self, x_px: f32, y_px: f32) {
         let x = x_px / self.scale;
         let y = y_px / self.scale;
+        if self.modal_is_closing() && self.main_card.contains(x, y) {
+            return;
+        }
         if let Some(StartHit::LaunchApp(id)) = self.hit_at(x, y) {
-            if let Some(app) = self.catalog.apps.iter().find(|a| a.id == id) {
-                self.ctx_menu = Some(CtxMenu {
-                    x,
-                    y,
-                    app_id: id.clone(),
-                    pinned: is_pinned(&self.catalog.pins, &id),
-                    can_admin: app.can_run_as_admin,
-                    can_location: app.can_open_location,
-                });
-                self.footer_popup = FooterPopup::None;
-                self.view_menu_open = false;
+            let meta = self
+                .catalog
+                .apps
+                .iter()
+                .find(|a| a.id == id)
+                .map(|app| (app.can_run_as_admin, app.can_open_location));
+            if let Some((can_admin, can_location)) = meta {
+                let on = self.refresh_motion();
+                let pinned = is_pinned(&self.catalog.pins, &id);
+                AnimatedPopup::open(
+                    &mut self.ctx_menu,
+                    CtxMenu {
+                        x,
+                        y,
+                        app_id: id,
+                        pinned,
+                        can_admin,
+                        can_location,
+                    },
+                    CTX_MENU_OPEN_MS,
+                    on,
+                );
+                self.close_footer_popup();
+                self.close_view_menu();
                 self.render();
                 return;
             }
         }
-        if self.ctx_menu.take().is_some() {
+        if self.close_ctx_menu() {
             self.render();
         }
     }
 
+    fn on_search_edited(&mut self, prev_body: BodyKind, prev_scroll: f32, prev_search: String) {
+        let now_searching = !self.search.as_str().trim().is_empty();
+        let was_searching = prev_body == BodyKind::Search;
+        self.selected_idx = 0;
+        self.scroll_y = 0.0;
+        if now_searching {
+            self.sub_recommended = false;
+            if !was_searching {
+                self.start_body_transition(
+                    prev_body,
+                    prev_scroll,
+                    String::new(),
+                    0.0,
+                    BODY_SEARCH_MS,
+                );
+            }
+            self.close_modal();
+            self.close_ctx_menu();
+            self.close_footer_popup();
+            self.close_view_menu();
+        } else if was_searching {
+            self.start_body_transition(
+                BodyKind::Search,
+                prev_scroll,
+                prev_search,
+                0.0,
+                BODY_SEARCH_MS,
+            );
+        }
+        self.render();
+    }
+
+    fn on_char(&mut self, ch: char) {
+        if !self.visible || self.closing || ch.is_control() {
+            return;
+        }
+        if self.search.is_empty() && ch.is_whitespace() {
+            return;
+        }
+        let prev_body = self.current_body_kind();
+        let prev_scroll = self.scroll_y;
+        let prev_search = self.search.as_str().to_string();
+        if self.search.insert_char(ch) {
+            self.on_search_edited(prev_body, prev_scroll, prev_search);
+        }
+    }
+
     fn on_key_down(&mut self, vk: u32) -> WinAction {
+        if !self.visible || self.closing {
+            return WinAction::None;
+        }
         if vk == VK_ESCAPE.0 as u32 {
-            if self.ctx_menu.take().is_some()
-                || self.open_folder.take().is_some()
-                || self.open_category.take().is_some()
-                || self.footer_popup != FooterPopup::None
-                || self.view_menu_open
-            {
-                self.footer_popup = FooterPopup::None;
-                self.confirm_power = None;
-                self.view_menu_open = false;
+            if self.ctx_menu.as_ref().is_some_and(|p| p.is_open()) {
+                self.close_ctx_menu();
                 self.render();
                 return WinAction::None;
             }
+            if self.view_menu.as_ref().is_some_and(|p| p.is_open()) {
+                self.close_view_menu();
+                self.render();
+                return WinAction::None;
+            }
+            if self.footer_popup.as_ref().is_some_and(|p| p.is_open()) {
+                self.close_footer_popup();
+                self.render();
+                return WinAction::None;
+            }
+            if self.modal_is_open() {
+                self.close_modal();
+                self.render();
+                return WinAction::None;
+            }
+            if self.modal_is_closing() {
+                return WinAction::None;
+            }
             if self.sub_recommended {
+                let prev_scroll = self.scroll_y;
                 self.sub_recommended = false;
                 self.scroll_y = 0.0;
+                self.start_body_transition(
+                    BodyKind::Recommended,
+                    prev_scroll,
+                    String::new(),
+                    -1.0,
+                    BODY_SLIDE_MS,
+                );
                 self.render();
                 return WinAction::None;
             }
             if !self.search.is_empty() {
-                self.search.clear();
+                let prev_search = self.search.take();
+                let prev_scroll = self.scroll_y;
                 self.selected_idx = 0;
                 self.scroll_y = 0.0;
+                if !prev_search.trim().is_empty() {
+                    self.start_body_transition(
+                        BodyKind::Search,
+                        prev_scroll,
+                        prev_search,
+                        0.0,
+                        BODY_SEARCH_MS,
+                    );
+                }
                 self.render();
                 return WinAction::None;
             }
             return WinAction::CloseMenu(self.app.clone());
         }
-        if vk == VK_BACK.0 as u32 {
-            if !self.search.is_empty() {
-                self.search.pop();
-                self.selected_idx = 0;
-                self.scroll_y = 0.0;
-                self.render();
-            }
-            return WinAction::None;
-        }
-        if !self.search.trim().is_empty() {
-            let list = filtered_apps(&self.catalog.apps, &self.search);
+        if !self.search.as_str().trim().is_empty() && !self.modal_is_open() {
+            let list = filtered_apps(&self.catalog.apps, self.search.as_str());
             if !list.is_empty() {
                 if vk == VK_DOWN.0 as u32 {
                     self.selected_idx = (self.selected_idx + 1).min(list.len() - 1);
@@ -1196,6 +1837,18 @@ impl StartWindow {
                     }));
                 }
             }
+        }
+        let prev_body = self.current_body_kind();
+        let prev_scroll = self.scroll_y;
+        let prev_search = self.search.as_str().to_string();
+        match self.search.handle_key_down(vk) {
+            TextKeyOutcome::TextChanged => {
+                self.on_search_edited(prev_body, prev_scroll, prev_search);
+            }
+            TextKeyOutcome::SelectionChanged => {
+                self.render();
+            }
+            TextKeyOutcome::Ignored => {}
         }
         WinAction::None
     }
@@ -1240,10 +1893,16 @@ fn run_action(action: WinAction) {
     }
 }
 
-fn force_focus(hwnd: HWND) {
+fn try_focus_attached(hwnd: HWND) -> bool {
     unsafe {
-        let current_thread = GetCurrentThreadId();
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
         let fg = GetForegroundWindow();
+        if fg == hwnd {
+            let _ = SetActiveWindow(hwnd);
+            let _ = SetFocus(Some(hwnd));
+            return true;
+        }
+        let current_thread = GetCurrentThreadId();
         let fg_thread = if !fg.0.is_null() {
             GetWindowThreadProcessId(fg, None)
         } else {
@@ -1255,10 +1914,69 @@ fn force_focus(hwnd: HWND) {
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = BringWindowToTop(hwnd);
         let _ = SetForegroundWindow(hwnd);
+        let _ = SetActiveWindow(hwnd);
+        let _ = SetFocus(Some(hwnd));
         if attached {
             let _ = AttachThreadInput(current_thread, fg_thread, false);
         }
+        GetForegroundWindow() == hwnd
     }
+}
+
+fn send_alt_keyup_unlock() {
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_MENU,
+                wScan: 0,
+                dwFlags: KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP,
+                time: 0,
+                dwExtraInfo: crate::shell::winkey::SELF_TAG,
+            },
+        },
+    };
+    unsafe {
+        let _ = SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+fn force_focus(hwnd: HWND) {
+    if try_focus_attached(hwnd) {
+        return;
+    }
+    // При SPI_GETFOREGROUNDLOCKTIMEOUT > 0 (или 0x7FFFFFFF) Windows блокирует SetForegroundWindow
+    // для фонового процесса, открытого из WH_KEYBOARD_LL или по клику на WS_EX_NOACTIVATE док.
+    // Безобидный KEYEVENTF_KEYUP для VK_MENU (без keydown, не открывает меню-бары) снимает lock.
+    send_alt_keyup_unlock();
+    if try_focus_attached(hwnd) {
+        return;
+    }
+    unsafe {
+        SwitchToThisWindow(hwnd, true);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = SetActiveWindow(hwnd);
+        let _ = SetFocus(Some(hwnd));
+        if GetForegroundWindow() != hwnd {
+            crate::core::debug::note("debug", "start-menu force_focus: foreground not acquired");
+        }
+    }
+}
+
+fn schedule_focus_nudge(hwnd_raw: isize) {
+    std::thread::spawn(move || {
+        for delay in [30u64, 80] {
+            std::thread::sleep(Duration::from_millis(delay));
+            if !super::is_open() {
+                return;
+            }
+            let target = HWND(hwnd_raw as *mut std::ffi::c_void);
+            if unsafe { GetForegroundWindow() } == target {
+                return;
+            }
+            refocus();
+        }
+    });
 }
 
 fn create_window(x: i32, y: i32, w: i32, h: i32) -> Option<HWND> {
@@ -1298,6 +2016,10 @@ fn lparam_xy(lparam: LPARAM) -> (f32, f32) {
     (x, y)
 }
 
+fn is_pointer_hit(hit: &StartHit) -> bool {
+    !matches!(hit, StartHit::ModalBackdrop | StartHit::ModalSurface)
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     msg: u32,
@@ -1310,7 +2032,11 @@ unsafe extern "system" fn window_proc(
                 let hand = STATE.with(|slot| {
                     slot.try_borrow()
                         .ok()
-                        .and_then(|g| g.as_ref().map(|st| st.hover.is_some()))
+                        .and_then(|g| {
+                            g.as_ref().map(|st| {
+                                st.hover.as_ref().is_some_and(is_pointer_hit)
+                            })
+                        })
                         .unwrap_or(false)
                 });
                 let id = if hand { IDC_HAND } else { IDC_ARROW };
@@ -1371,6 +2097,9 @@ unsafe extern "system" fn window_proc(
                 };
                 guard.as_mut().map_or(WinAction::None, |st| st.on_click(x_px, y_px))
             });
+            if !matches!(act, WinAction::CloseMenu(_)) && GetFocus() != hwnd {
+                let _ = SetFocus(Some(hwnd));
+            }
             run_action(act);
             return LRESULT(0);
         }
@@ -1390,10 +2119,35 @@ unsafe extern "system" fn window_proc(
             STATE.with(|slot| {
                 if let Ok(mut guard) = slot.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
+                        let modal_scrolled = if let Some(m) = st.modal.as_mut() {
+                            let scrolled = if !m.closing && m.value.max_scroll > 0.0 {
+                                let next = (m.value.scroll_y - delta * 0.45)
+                                    .clamp(0.0, m.value.max_scroll);
+                                if (next - m.value.scroll_y).abs() >= 0.5 {
+                                    m.value.scroll_y = next;
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            };
+                            Some(scrolled)
+                        } else {
+                            None
+                        };
+                        if let Some(scrolled) = modal_scrolled {
+                            if scrolled {
+                                st.close_ctx_menu();
+                                st.render();
+                            }
+                            return;
+                        }
                         if st.max_scroll > 0.0 {
                             let next = (st.scroll_y - delta * 0.45).clamp(0.0, st.max_scroll);
                             if (next - st.scroll_y).abs() >= 0.5 {
                                 st.scroll_y = next;
+                                st.close_ctx_menu();
                                 st.render();
                             }
                         }
@@ -1414,27 +2168,15 @@ unsafe extern "system" fn window_proc(
             run_action(act);
             return LRESULT(0);
         }
-        WM_CHAR => {
+        WM_CHAR | WM_IME_CHAR => {
             if let Some(ch) = char::from_u32(wparam.0 as u32) {
-                if !ch.is_control() {
-                    STATE.with(|slot| {
-                        if let Ok(mut guard) = slot.try_borrow_mut() {
-                            if let Some(st) = guard.as_mut() {
-                                if st.search.len() < 64 {
-                                    st.search.push(ch);
-                                    st.selected_idx = 0;
-                                    st.scroll_y = 0.0;
-                                    st.open_folder = None;
-                                    st.open_category = None;
-                                    st.ctx_menu = None;
-                                    st.footer_popup = FooterPopup::None;
-                                    st.view_menu_open = false;
-                                    st.render();
-                                }
-                            }
+                STATE.with(|slot| {
+                    if let Ok(mut guard) = slot.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            st.on_char(ch);
                         }
-                    });
-                }
+                    }
+                });
             }
             return LRESULT(0);
         }

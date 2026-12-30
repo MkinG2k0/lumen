@@ -14,8 +14,9 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTreeWalker,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetClassNameW, GetWindowLongPtrW, GetWindowRect, IsIconic,
-    IsWindowVisible, GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    EnumChildWindows, EnumWindows, GetClassNameW, GetLayeredWindowAttributes, GetWindowLongPtrW,
+    GetWindowRect, IsIconic, IsWindowVisible, GWL_EXSTYLE, LAYERED_WINDOW_ATTRIBUTES_FLAGS,
+    LWA_ALPHA, LWA_COLORKEY, WS_EX_LAYERED, WS_EX_TRANSPARENT,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,7 +60,6 @@ pub struct FastDetectResult {
     pub windows: Vec<WindowSnapshot>,
 }
 
-const MAX_WINDOWS: usize = 24;
 const MAX_CHILDREN_PER_WIN: usize = 32;
 const CHILD_WINDOW_LIMIT: usize = 10;
 const UIA_BUDGET_MS: u64 = 75;
@@ -104,20 +104,20 @@ fn near_same(a: &DetectTarget, b: &DetectTarget, tol: i32) -> bool {
 }
 
 pub fn dedup_targets(mut targets: Vec<DetectTarget>) -> Vec<DetectTarget> {
-    // Keep windows ahead of blocks so deduplication always preserves "window" over "block".
-    targets.sort_by(|a, b| {
-        a.z_index
-            .cmp(&b.z_index)
-            .then_with(|| {
-                let a_rank = if a.kind == "window" { 0 } else { 1 };
-                let b_rank = if b.kind == "window" { 0 } else { 1 };
-                a_rank.cmp(&b_rank)
-            })
-            .then_with(|| (a.width * a.height).cmp(&(b.width * b.height)))
+    // Reserve room for every window before adding optional blocks.
+    targets.sort_by_key(|target| {
+        (
+            target.kind != "window",
+            target.z_index,
+            i64::from(target.width) * i64::from(target.height),
+        )
     });
 
     let mut out: Vec<DetectTarget> = Vec::with_capacity(targets.len().min(MAX_TOTAL_TARGETS));
     for item in targets {
+        if out.len() >= MAX_TOTAL_TARGETS && item.kind != "window" {
+            break;
+        }
         if out
             .iter()
             .any(|existing| existing.z_index == item.z_index && near_same(existing, &item, 4))
@@ -125,9 +125,6 @@ pub fn dedup_targets(mut targets: Vec<DetectTarget>) -> Vec<DetectTarget> {
             continue;
         }
         out.push(item);
-        if out.len() >= MAX_TOTAL_TARGETS {
-            break;
-        }
     }
     out
 }
@@ -152,7 +149,10 @@ fn window_visual_rect(hwnd: HWND) -> Option<RectI> {
         )
     }
     .is_ok();
-    if !dwm_ok && unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+    if dwm_ok && rect.right > rect.left && rect.bottom > rect.top {
+        return Some(rect_to_i(rect));
+    }
+    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
         return None;
     }
     let out = rect_to_i(rect);
@@ -198,9 +198,6 @@ struct EnumWindowsCtx<'a> {
 
 unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let ctx = &mut *(lparam.0 as *mut EnumWindowsCtx<'_>);
-    if ctx.windows.len() >= MAX_WINDOWS {
-        return BOOL(0);
-    }
     let raw = hwnd.0 as isize;
     if ctx.skip_hwnds.contains(&raw) {
         return BOOL(1);
@@ -212,9 +209,22 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
         return BOOL(1);
     }
     let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-    if (ex & WS_EX_LAYERED.0) != 0 && (ex & WS_EX_TRANSPARENT.0) != 0 {
-        return BOOL(1);
-    }
+    let opaque = if (ex & WS_EX_LAYERED.0) != 0 {
+        if (ex & WS_EX_TRANSPARENT.0) != 0 {
+            return BOOL(1);
+        }
+        let mut alpha = 255;
+        let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS::default();
+        let known =
+            GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)).is_ok();
+        let uses_alpha = (flags.0 & LWA_ALPHA.0) != 0;
+        if known && uses_alpha && alpha == 0 {
+            return BOOL(1);
+        }
+        known && (!uses_alpha || alpha == 255) && (flags.0 & LWA_COLORKEY.0) == 0
+    } else {
+        true
+    };
     let class = window_class(hwnd);
     if should_skip_class(&class) {
         return BOOL(1);
@@ -232,7 +242,9 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
         return BOOL(1);
     }
     let z_index = ctx.windows.len() as u32;
-    ctx.occluders.push(local_rect);
+    if opaque {
+        ctx.occluders.push(local_rect);
+    }
     ctx.windows.push(WindowInfo {
         hwnd,
         z_index,
@@ -644,5 +656,30 @@ mod tests {
         assert_eq!(deduped[0].kind, "window");
         assert_eq!(deduped[0].z_index, 0);
         assert_eq!(deduped[1].z_index, 1);
+    }
+
+    #[test]
+    fn window_targets_survive_the_block_budget() {
+        let mut targets: Vec<_> = (0..super::MAX_TOTAL_TARGETS as i32)
+            .map(|x| DetectTarget {
+                x: x * 10,
+                y: 0,
+                width: 20,
+                height: 20,
+                kind: "block".into(),
+                z_index: 0,
+            })
+            .collect();
+        targets.push(DetectTarget {
+            x: 500,
+            y: 500,
+            width: 400,
+            height: 300,
+            kind: "window".into(),
+            z_index: 1,
+        });
+        let deduped = dedup_targets(targets);
+        assert_eq!(deduped.len(), super::MAX_TOTAL_TARGETS);
+        assert!(deduped.iter().any(|target| target.kind == "window"));
     }
 }

@@ -3,7 +3,10 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use crate::core::catalog;
-use crate::core::models::{normalize_clipboard_layout, normalize_zones_layout, WindowPrefs};
+use crate::core::models::{
+    normalize_clipboard_layout, normalize_dictation_hud_position, normalize_dictation_language,
+    normalize_dictation_stop_word, normalize_zones_layout, WindowPrefs,
+};
 
 fn install_recursive(
     prefs: &mut WindowPrefs,
@@ -83,6 +86,30 @@ pub fn read_setting(prefs: &WindowPrefs, ext_id: &str, key: &str) -> Option<Valu
         ("ups", "showTemperature") => Some(Value::Bool(prefs.ups_show_temperature)),
         ("zones", "enabled") => Some(Value::Bool(prefs.zones.enabled)),
         ("zones", "layout") => Some(Value::String(prefs.zones.layout.clone())),
+        ("dictation", "hudPosition") => prefs
+            .extension_settings
+            .get("dictation")
+            .and_then(|map| map.get("hudPosition"))
+            .cloned()
+            .or_else(|| Some(Value::String(prefs.dictation.hud_position.clone()))),
+        ("dictation", "language") => prefs
+            .extension_settings
+            .get("dictation")
+            .and_then(|map| map.get("language"))
+            .cloned()
+            .or_else(|| Some(Value::String(prefs.dictation.language.clone()))),
+        ("dictation", "doubleTapLock") => prefs
+            .extension_settings
+            .get("dictation")
+            .and_then(|map| map.get("doubleTapLock"))
+            .cloned()
+            .or_else(|| Some(Value::Bool(prefs.dictation.double_tap_lock))),
+        ("dictation", "stopWord") => prefs
+            .extension_settings
+            .get("dictation")
+            .and_then(|map| map.get("stopWord"))
+            .cloned()
+            .or_else(|| Some(Value::String(prefs.dictation.stop_word.clone()))),
         _ => prefs
             .extension_settings
             .get(ext_id)
@@ -177,6 +204,58 @@ pub fn write_setting(
                 .ok_or_else(|| "Ожидалась строка".to_string())?;
             prefs.zones.layout = normalize_zones_layout(v);
         }
+        ("dictation", key @ ("hudPosition" | "position")) => {
+            let v = value
+                .as_str()
+                .ok_or_else(|| "Ожидалась строка".to_string())?;
+            let mapped = if v == "aboveInput" {
+                "above-input"
+            } else {
+                v
+            };
+            let normalized = normalize_dictation_hud_position(mapped);
+            prefs.dictation.hud_position = normalized.clone();
+            prefs
+                .extension_settings
+                .entry("dictation".to_string())
+                .or_default()
+                .insert(key.to_string(), Value::String(normalized));
+        }
+        ("dictation", "language") => {
+            let v = value
+                .as_str()
+                .ok_or_else(|| "Ожидалась строка".to_string())?;
+            let normalized = normalize_dictation_language(v);
+            prefs.dictation.language = normalized.clone();
+            prefs
+                .extension_settings
+                .entry("dictation".to_string())
+                .or_default()
+                .insert("language".to_string(), Value::String(normalized));
+        }
+        ("dictation", "doubleTapLock") => {
+            let v = value
+                .as_bool()
+                .ok_or_else(|| "Ожидалось логическое значение".to_string())?;
+            prefs.dictation.double_tap_lock = v;
+            prefs
+                .extension_settings
+                .entry("dictation".to_string())
+                .or_default()
+                .insert("doubleTapLock".to_string(), Value::Bool(v));
+        }
+        ("dictation", "stopWord") => {
+            let v = value
+                .as_str()
+                .ok_or_else(|| "Ожидалась строка".to_string())?;
+            let normalized = normalize_dictation_stop_word(v);
+            prefs.dictation.stop_word = normalized.clone();
+            prefs
+                .extension_settings
+                .entry("dictation".to_string())
+                .or_default()
+                .insert("stopWord".to_string(), Value::String(normalized));
+        }
         _ => {
             prefs
                 .extension_settings
@@ -262,5 +341,54 @@ mod tests {
             read_setting(&prefs, "notes", "compactView"),
             Some(json!(true))
         );
+    }
+
+    #[test]
+    fn dictation_settings_sync_typed_prefs_and_extension_settings() {
+        let mut prefs = WindowPrefs::default();
+        write_setting(&mut prefs, "dictation", "hudPosition", json!("aboveInput")).unwrap();
+        assert_eq!(prefs.dictation.hud_position, "above-input");
+        assert_eq!(
+            read_setting(&prefs, "dictation", "hudPosition"),
+            Some(json!("above-input"))
+        );
+        assert_eq!(
+            read_public_setting(&prefs, "dictation", "hudPosition"),
+            Some(json!("above-input"))
+        );
+
+        write_setting(&mut prefs, "dictation", "language", json!("en")).unwrap();
+        assert_eq!(prefs.dictation.language, "en");
+        assert_eq!(
+            read_setting(&prefs, "dictation", "language"),
+            Some(json!("en"))
+        );
+
+        write_setting(&mut prefs, "dictation", "hudPosition", json!("invalid")).unwrap();
+        assert_eq!(prefs.dictation.hud_position, "center");
+
+        assert_eq!(
+            read_setting(&prefs, "dictation", "doubleTapLock"),
+            Some(json!(true))
+        );
+        write_setting(&mut prefs, "dictation", "doubleTapLock", json!(false)).unwrap();
+        assert!(!prefs.dictation.double_tap_lock);
+        assert_eq!(
+            read_public_setting(&prefs, "dictation", "doubleTapLock"),
+            Some(json!(false))
+        );
+
+        assert_eq!(
+            read_setting(&prefs, "dictation", "stopWord"),
+            Some(json!("стоп"))
+        );
+        write_setting(&mut prefs, "dictation", "stopWord", json!("  конец  ")).unwrap();
+        assert_eq!(prefs.dictation.stop_word, "конец");
+        assert_eq!(
+            read_public_setting(&prefs, "dictation", "stopWord"),
+            Some(json!("конец"))
+        );
+        write_setting(&mut prefs, "dictation", "stopWord", json!("")).unwrap();
+        assert_eq!(prefs.dictation.stop_word, "");
     }
 }

@@ -18,15 +18,15 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
-    VK_BACK, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON, VK_RETURN,
+    VK_ESCAPE, VK_LBUTTON, VK_RBUTTON, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowRect, IsWindowVisible,
     LoadCursorW, RegisterClassW, SetCursor, SetForegroundWindow, SetWindowPos, HTCLIENT,
     HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZENWSE, MA_NOACTIVATE,
     SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WM_CAPTURECHANGED, WM_CHAR,
-    WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCHITTEST, WM_SETCURSOR, WNDCLASSW, WS_EX_NOACTIVATE,
+    WM_CLOSE, WM_IME_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_SETCURSOR, WNDCLASSW, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -36,11 +36,12 @@ use crate::core::models::ClipDisk;
 use crate::core::state::{guard, AppState};
 use crate::shell::native_ui::gpu::{with_gpu, Surface};
 use crate::shell::native_ui::runtime::{self, monitor_at_cursor};
+use crate::shell::native_ui::text_input::{TextInput, TextKeyOutcome};
 use crate::shell::native_ui::{Rect, Theme};
 use crate::shell::window::clipboard_nav;
 use crate::shell::window::geometry::{
-    clamp_clipboard_size, clipboard_prefs_size, decide_clipboard_place, near_cursor, near_field,
-    ClipPlace,
+    clamp_clipboard_size, clipboard_prefs_size, clipboard_title_on_cursor, decide_clipboard_place,
+    near_field, ClipPlace,
 };
 use crate::shell::window::prefs::write_prefs;
 
@@ -109,7 +110,7 @@ struct Popup {
     is_grid: bool,
     show_save: bool,
     items: Vec<ClipDisk>,
-    query: String,
+    query: TextInput,
     search_focused: bool,
     open_id: Option<String>,
     active_id: Option<String>,
@@ -323,7 +324,7 @@ fn show_on_ui(
             let (cursor, mon) = monitor_at_cursor();
             let scale = mon.scale.max(0.5);
             let s = f64::from(scale);
-            let (x, y) = near_cursor(
+            let (x, y) = clipboard_title_on_cursor(
                 f64::from(mon.work.left) / s,
                 f64::from(mon.work.top) / s,
                 f64::from(mon.work.right - mon.work.left) / s,
@@ -360,7 +361,7 @@ fn show_on_ui(
         is_grid,
         show_save,
         items,
-        query: String::new(),
+        query: TextInput::new(80),
         search_focused: false,
         open_id: None,
         active_id: None,
@@ -619,7 +620,7 @@ unsafe extern "system" fn window_proc(
                 }
             });
         }
-        WM_CHAR => {
+        WM_CHAR | WM_IME_CHAR => {
             let code = wparam.0 as u32;
             POPUP.with(|slot| {
                 if let Ok(mut borrow) = slot.try_borrow_mut() {
@@ -627,17 +628,9 @@ unsafe extern "system" fn window_proc(
                         if !popup.search_focused {
                             return;
                         }
-                        if code == 8 {
-                            // Backspace
-                            if popup.query.pop().is_some() {
+                        if let Some(ch) = char::from_u32(code) {
+                            if popup.query.insert_char(ch) {
                                 popup.on_query_changed();
-                            }
-                        } else if code >= 32 {
-                            if let Some(ch) = char::from_u32(code) {
-                                if popup.query.chars().count() < 80 {
-                                    popup.query.push(ch);
-                                    popup.on_query_changed();
-                                }
                             }
                         }
                     }
@@ -660,10 +653,13 @@ unsafe extern "system" fn window_proc(
                             }
                         } else if vk == VK_RETURN.0 {
                             paste_req = popup.apply_nav("enter");
-                        } else if vk == VK_BACK.0 && GetAsyncKeyState(i32::from(VK_CONTROL.0)) < 0 {
-                            if !popup.query.is_empty() {
-                                popup.query.clear();
-                                popup.on_query_changed();
+                        } else if popup.search_focused {
+                            match popup.query.handle_key_down(u32::from(vk)) {
+                                TextKeyOutcome::TextChanged => popup.on_query_changed(),
+                                TextKeyOutcome::SelectionChanged => {
+                                    let _ = popup.draw();
+                                }
+                                TextKeyOutcome::Ignored => {}
                             }
                         }
                     }
@@ -799,7 +795,7 @@ fn save_clipboard_size(app: AppHandle, w: f64, h: f64) {
 
 impl Popup {
     fn filtered_items(&self) -> Vec<&ClipDisk> {
-        let q = self.query.trim().to_lowercase();
+        let q = self.query.as_str().trim().to_lowercase();
         if q.is_empty() {
             return self.items.iter().collect();
         }
@@ -877,7 +873,7 @@ impl Popup {
             total_items_count: self.items.len(),
             clear_disabled,
             is_grid: self.is_grid,
-            query: &self.query,
+            query: self.query.view(),
             search_focused: self.search_focused,
             active_id: self.active_id.as_deref(),
             hover: self.hover.as_ref(),

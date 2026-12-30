@@ -18,8 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::geometry::{
-    center_on_cursor, decide_clipboard_place, near_cursor, near_field, place_in_bounds,
-    prefs_size, window_fixed_size, ClipPlace,
+    center_on_cursor, clipboard_title_on_cursor, decide_clipboard_place, near_field,
+    place_in_bounds, prefs_size, window_fixed_size, ClipPlace,
 };
 use crate::core::models::WindowPrefs;
 use crate::core::state::{guard, AppState, CaptureState};
@@ -493,7 +493,7 @@ fn place_near_cursor(window: &WebviewWindow) {
         (mon_left + mon_width / 2.0, mon_top + mon_height / 2.0),
         |(x, y)| (x / scale, y / scale),
     );
-    let (x, y) = near_cursor(
+    let (x, y) = clipboard_title_on_cursor(
         mon_left, mon_top, mon_width, mon_height, cursor_x, cursor_y, width, height,
     );
     let _ = window.set_size(LogicalSize::new(width, height));

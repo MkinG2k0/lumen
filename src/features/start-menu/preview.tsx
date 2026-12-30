@@ -1,34 +1,93 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 
-import type { DockPrefs, StartMenuCatalogSnapshot, StartMenuPrefs } from "@shared/model/types";
-import { StartMenuCard } from "./start-menu-card";
+import { api, desktop } from "@shared/api";
+import type {
+  DockPrefs,
+  EditorPreviewItemResult,
+  StartMenuPrefs,
+} from "@shared/model/types";
 
 export function StartMenuPreview({
   prefs,
   dockPrefs,
-  section,
-  catalog = null,
-  userName,
-  userAvatar,
-  userAvatarColor,
+  refreshNonce = 0,
 }: {
   prefs: StartMenuPrefs;
   dockPrefs: DockPrefs;
-  section: "pinned" | "all";
-  catalog?: StartMenuCatalogSnapshot | null;
-  userName?: string;
-  userAvatar?: string;
-  userAvatarColor?: string;
+  refreshNonce?: number;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
-  const cardWrapRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(0.5);
+  const [preview, setPreview] = useState<EditorPreviewItemResult | null>(null);
+  const [sourcesVersion, setSourcesVersion] = useState(0);
+  const seqRef = useRef(0);
+  const loadedRef = useRef(false);
+
+  const requestKey = useMemo(
+    () => JSON.stringify({ prefs, dockPrefs, v: sourcesVersion, n: refreshNonce }),
+    [prefs, dockPrefs, sourcesVersion, refreshNonce],
+  );
+
+  useEffect(() => {
+    if (!desktop()) return;
+    const sub = listen("dock-editor-preview-sources", () => {
+      setSourcesVersion((prev) => prev + 1);
+    });
+    return () => {
+      void sub.then((drop) => drop());
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!desktop()) return;
+    let cancelled = false;
+
+    const run = () => {
+      const seq = ++seqRef.current;
+      void api
+        .dockEditorNativePreview({
+          dock: dockPrefs,
+          startMenu: prefs,
+          scale: Math.max(1, window.devicePixelRatio || 1),
+          startOpen: true,
+          items: [
+            {
+              id: "start-menu",
+              kind: "start-main",
+              width: prefs.width,
+              height: prefs.height,
+            },
+          ],
+        })
+        .then((res) => {
+          if (cancelled || seq !== seqRef.current) return;
+          const item = res.items.find((i) => i.id === "start-menu");
+          if (!item) return;
+          loadedRef.current = true;
+          setPreview(item);
+        })
+        .catch(() => undefined);
+    };
+
+    if (!loadedRef.current) {
+      run();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const timer = window.setTimeout(run, 60);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [requestKey, prefs, dockPrefs]);
 
   useLayoutEffect(() => {
     const recompute = () => {
       const box = boxRef.current;
-      const wrap = cardWrapRef.current;
-      if (!box || !wrap) return;
+      if (!box) return;
       const availW = Math.max(80, box.clientWidth - 28);
       const availH = Math.max(80, box.clientHeight - 24);
       const next = Math.min(1, availW / prefs.width, availH / prefs.height);
@@ -42,42 +101,34 @@ export function StartMenuPreview({
     return () => obs?.disconnect();
   }, [prefs.width, prefs.height]);
 
+  const radius = Math.max(10, Math.min(26, prefs.radius)) * scale;
+
   return (
     <div
       ref={boxRef}
-      className="relative flex h-[296px] w-full items-center justify-center overflow-hidden rounded-[12px] border border-[color-mix(in_srgb,var(--color-ink)_8%,transparent)]"
-      style={{
-        background:
-          "radial-gradient(120% 95% at 15% 15%, rgba(44, 92, 168, 0.42), transparent 58%), radial-gradient(95% 85% at 85% 22%, rgba(92, 58, 152, 0.34), transparent 55%), radial-gradient(110% 90% at 50% 100%, rgba(24, 98, 118, 0.28), transparent 60%), linear-gradient(180deg, #0b0e14 0%, #07080b 100%)",
-      }}
+      className="relative flex h-[232px] w-full items-center justify-center overflow-hidden rounded-lg border border-line bg-[linear-gradient(120deg,#223149,#18212e_55%,#111821)]"
+      inert
     >
       <div
-        ref={cardWrapRef}
         style={{
           width: prefs.width * scale,
           height: prefs.height * scale,
-          position: "relative",
+          borderRadius: `${radius}px`,
         }}
+        className="overflow-hidden shadow-[0_12px_30px_rgba(0,0,0,0.42)]"
       >
-        <div
-          style={{
-            transform: `scale(${scale})`,
-            transformOrigin: "top left",
-            width: prefs.width,
-            height: prefs.height,
-          }}
-        >
-          <StartMenuCard
-            prefs={prefs}
-            dockPrefs={dockPrefs}
-            catalog={catalog}
-            userName={userName}
-            userAvatar={userAvatar}
-            userAvatarColor={userAvatarColor}
-            interactive={false}
-            previewSection={section}
+        {preview ? (
+          <img
+            src={preview.dataUrl}
+            alt="Предпросмотр меню «Пуск»"
+            draggable={false}
+            className="block h-full w-full select-none"
           />
-        </div>
+        ) : (
+          <div className="flex h-full w-full items-center justify-center border border-white/10 bg-[#12141a]/80 text-[11px] text-white/45">
+            Меню «Пуск»
+          </div>
+        )}
       </div>
     </div>
   );

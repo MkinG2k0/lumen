@@ -21,6 +21,9 @@ const MediaScreen = lazy(() =>
 const CaptureView = lazy(() =>
   import("@features/capture").then((m) => ({ default: m.CaptureView })),
 );
+const DictationScreen = lazy(() =>
+  import("@features/dictation/settings-fields").then((m) => ({ default: m.DictationScreen })),
+);
 const ChatScreen = lazy(() =>
   import("@features/chat").then((m) => ({ default: m.ChatScreen })),
 );
@@ -117,6 +120,7 @@ const tabs: Record<Mode, ReactElement> = {
   phone: <PhoneTab />,
   dispatcher: <DispatcherTab />,
   translate: <TranslateTab />,
+  dictation: <DictationScreen />,
   capture: <CaptureTab />,
   notes: <NotesTab />,
   obsidian: <ObsidianTab />,
