@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -18,29 +18,86 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetCursorPos,
-    GetMessageW, GetWindowRect, IsWindow, IsWindowVisible, IsZoomed, KillTimer, PeekMessageW,
-    PostThreadMessageW, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
-    UpdateLayeredWindow, EVENT_OBJECT_SHOW, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART,
-    HWND_TOPMOST, MSG, OBJID_WINDOW, PM_NOREMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT,
-    WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetClassNameW,
+    GetCursorPos, GetMessageW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, IsZoomed, KillTimer, PeekMessageW, PostThreadMessageW, RegisterClassExW,
+    SetTimer, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow,
+    EVENT_OBJECT_DESTROY, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND,
+    EVENT_SYSTEM_MOVESIZESTART, HWND_TOPMOST, MSG, OBJID_WINDOW, PM_NOREMOVE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_QUIT, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use super::layout::{compute_zone_rects, zone_at_point, RectI};
+use super::{NewWindowCheck, PlaceNewResult, VerifyNewResult};
 use crate::core::state::{guard, AppState};
+
+const EVENT_OBJECT_UNCLOAKED: u32 = 0x8018;
+const DWM_CLOAKED_APP: u32 = 0x0000_0001;
 
 const TIMER_ID: usize = 1;
 const NEW_WIN_TIMER_ID: usize = 2;
 const TICK_MS: u32 = 16;
 const NEW_WIN_TICK_MS: u32 = 40;
-const NEW_WIN_SETTLE: Duration = Duration::from_millis(120);
+const NEW_WIN_INITIAL_DELAY: Duration = Duration::from_millis(80);
+const NEW_WIN_FAST_DELAY: Duration = Duration::from_millis(50);
+const NEW_WIN_RETRY_STEP: Duration = Duration::from_millis(80);
+const NEW_WIN_WAIT_LIMIT: Duration = Duration::from_millis(2000);
+const NEW_WIN_VERIFY_DELAY_1: Duration = Duration::from_millis(180);
+const NEW_WIN_VERIFY_DELAY_2: Duration = Duration::from_millis(320);
 const LBUTTON_TIMEOUT: Duration = Duration::from_millis(250);
 
 static STARTED: AtomicBool = AtomicBool::new(false);
 static DRAG_TID: AtomicU32 = AtomicU32::new(0);
 static LIFECYCLE: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+static CANCELLED_NEW: OnceLock<Mutex<HashSet<isize>>> = OnceLock::new();
+
+fn cancelled_new_set() -> &'static Mutex<HashSet<isize>> {
+    CANCELLED_NEW.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub(crate) fn cancel_pending_new(hwnd: HWND) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    cancelled_new_set()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(hwnd.0 as isize);
+}
+
+#[derive(Debug, Clone)]
+struct PendingNewWindow {
+    hwnd: isize,
+    pid: u32,
+    first_seen: Instant,
+    next_check: Instant,
+    placed: Option<(usize, RectI, Option<RectI>)>,
+    verify_left: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CandidateEvent {
+    Show,
+    Uncloaked,
+    Foreground,
+}
+
+fn is_seen_pid(seen: &HashMap<isize, u32>, raw: isize, pid: u32) -> bool {
+    pid != 0 && seen.get(&raw).copied() == Some(pid)
+}
+
+fn window_pid(hwnd: HWND) -> Option<u32> {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return None;
+    }
+    let mut pid = 0u32;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    (pid != 0).then_some(pid)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RenderKey {
@@ -120,8 +177,8 @@ struct DragEngine {
     overlay_hwnd: HWND,
     session: Option<DragSession>,
     pixels: Vec<u8>,
-    seen_hwnds: HashSet<isize>,
-    pending_new: Vec<(isize, Instant)>,
+    seen_hwnds: HashMap<isize, u32>,
+    pending_new: Vec<PendingNewWindow>,
     new_win_timer_on: bool,
 }
 
@@ -217,11 +274,41 @@ fn create_overlay_window() -> Option<HWND> {
     }
 }
 
-unsafe extern "system" fn seed_visible_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    let seen = unsafe { &mut *(lparam.0 as *mut HashSet<isize>) };
-    if unsafe { IsWindowVisible(hwnd).as_bool() } {
-        seen.insert(hwnd.0 as isize);
+fn window_class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 128];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len <= 0 {
+        return String::new();
     }
+    String::from_utf16_lossy(&buf[..len as usize])
+}
+
+unsafe extern "system" fn seed_existing_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let seen = unsafe { &mut *(lparam.0 as *mut HashMap<isize, u32>) };
+    if !unsafe { IsWindowVisible(hwnd).as_bool() } {
+        return BOOL(1);
+    }
+    let Some(pid) = window_pid(hwnd) else {
+        return BOOL(1);
+    };
+    let cloaked = super::dwm_cloaked_flags(hwnd);
+    if (cloaked & DWM_CLOAKED_APP) != 0 {
+        return BOOL(1);
+    }
+    if cloaked != 0 && window_class_name(hwnd) == "ApplicationFrameWindow" {
+        return BOOL(1);
+    }
+    if !unsafe { IsIconic(hwnd).as_bool() } {
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rect).is_ok() } {
+            let w = rect.right - rect.left;
+            let h = rect.bottom - rect.top;
+            if w < 260 || h < 180 {
+                return BOOL(1);
+            }
+        }
+    }
+    seen.insert(hwnd.0 as isize, pid);
     BOOL(1)
 }
 
@@ -236,6 +323,7 @@ fn pump(app: AppHandle, ready_tx: mpsc::Sender<u32>) {
         return;
     };
 
+    let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
     let hook_movesize = unsafe {
         SetWinEventHook(
             EVENT_SYSTEM_MOVESIZESTART,
@@ -244,26 +332,48 @@ fn pump(app: AppHandle, ready_tx: mpsc::Sender<u32>) {
             Some(win_event_proc),
             0,
             0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            flags,
         )
     };
-    let hook_show = unsafe {
+    let hook_fg = unsafe {
         SetWinEventHook(
-            EVENT_OBJECT_SHOW,
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(win_event_proc),
+            0,
+            0,
+            flags,
+        )
+    };
+    let hook_destroy_show = unsafe {
+        SetWinEventHook(
+            EVENT_OBJECT_DESTROY,
             EVENT_OBJECT_SHOW,
             None,
             Some(win_event_proc),
             0,
             0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            flags,
+        )
+    };
+    let hook_uncloaked = unsafe {
+        SetWinEventHook(
+            EVENT_OBJECT_UNCLOAKED,
+            EVENT_OBJECT_UNCLOAKED,
+            None,
+            Some(win_event_proc),
+            0,
+            0,
+            flags,
         )
     };
 
-    let mut seen_hwnds = HashSet::new();
+    let mut seen_hwnds = HashMap::new();
     unsafe {
         let _ = EnumWindows(
-            Some(seed_visible_window),
-            LPARAM(&mut seen_hwnds as *mut HashSet<isize> as isize),
+            Some(seed_existing_window),
+            LPARAM(&mut seen_hwnds as *mut HashMap<isize, u32> as isize),
         );
     }
 
@@ -299,11 +409,10 @@ fn pump(app: AppHandle, ready_tx: mpsc::Sender<u32>) {
         }
         let _ = KillTimer(Some(overlay_hwnd), TIMER_ID);
         let _ = KillTimer(Some(overlay_hwnd), NEW_WIN_TIMER_ID);
-        if !hook_movesize.0.is_null() {
-            let _ = UnhookWinEvent(hook_movesize);
-        }
-        if !hook_show.0.is_null() {
-            let _ = UnhookWinEvent(hook_show);
+        for hook in [hook_movesize, hook_fg, hook_destroy_show, hook_uncloaked] {
+            if !hook.0.is_null() {
+                let _ = UnhookWinEvent(hook);
+            }
         }
         let _ = DestroyWindow(overlay_hwnd);
     }
@@ -330,7 +439,10 @@ unsafe extern "system" fn win_event_proc(
     match event {
         EVENT_SYSTEM_MOVESIZESTART => on_movesize_start(hwnd),
         EVENT_SYSTEM_MOVESIZEEND => on_movesize_end(hwnd),
-        EVENT_OBJECT_SHOW => on_object_show(hwnd),
+        EVENT_OBJECT_DESTROY => on_object_destroy(hwnd),
+        EVENT_OBJECT_SHOW => on_window_candidate(hwnd, CandidateEvent::Show),
+        EVENT_OBJECT_UNCLOAKED => on_window_candidate(hwnd, CandidateEvent::Uncloaked),
+        EVENT_SYSTEM_FOREGROUND => on_window_candidate(hwnd, CandidateEvent::Foreground),
         _ => {}
     }
 }
@@ -343,23 +455,71 @@ fn new_windows_enabled(app: &AppHandle) -> bool {
     super::is_active(&prefs) && prefs.zones.snap_new_windows
 }
 
-fn on_object_show(hwnd: HWND) {
+fn on_object_destroy(hwnd: HWND) {
     let raw = hwnd.0 as isize;
     ENGINE.with(|cell| {
         let mut borrow = cell.borrow_mut();
         let Some(engine) = borrow.as_mut() else {
             return;
         };
-        if engine.session.is_some()
-            || engine.seen_hwnds.contains(&raw)
-            || engine.pending_new.iter().any(|(h, _)| *h == raw)
-            || !new_windows_enabled(&engine.app)
-        {
+        engine.seen_hwnds.remove(&raw);
+        engine.pending_new.retain(|entry| entry.hwnd != raw);
+        if engine.pending_new.is_empty() && engine.new_win_timer_on {
+            unsafe {
+                let _ = KillTimer(Some(engine.overlay_hwnd), NEW_WIN_TIMER_ID);
+            }
+            engine.new_win_timer_on = false;
+        }
+    });
+}
+
+fn on_window_candidate(hwnd: HWND, kind: CandidateEvent) {
+    let Some(pid) = window_pid(hwnd) else {
+        return;
+    };
+    if pid == std::process::id() || !super::is_candidate_new_window(hwnd) {
+        return;
+    }
+    let raw = hwnd.0 as isize;
+    ENGINE.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let Some(engine) = borrow.as_mut() else {
+            return;
+        };
+        if is_seen_pid(&engine.seen_hwnds, raw, pid) {
             return;
         }
-        engine
-            .pending_new
-            .push((raw, Instant::now() + NEW_WIN_SETTLE));
+        if !new_windows_enabled(&engine.app) {
+            if super::classify_new_window(hwnd) == NewWindowCheck::Eligible {
+                engine.seen_hwnds.insert(raw, pid);
+            }
+            return;
+        }
+        let now = Instant::now();
+        if let Some(existing) = engine.pending_new.iter_mut().find(|e| e.hwnd == raw) {
+            if existing.pid == pid
+                && existing.placed.is_none()
+                && matches!(kind, CandidateEvent::Uncloaked | CandidateEvent::Foreground)
+            {
+                let soon = now + NEW_WIN_FAST_DELAY;
+                if soon < existing.next_check {
+                    existing.next_check = soon;
+                }
+            }
+            return;
+        }
+        let delay = match kind {
+            CandidateEvent::Show => NEW_WIN_INITIAL_DELAY,
+            CandidateEvent::Uncloaked | CandidateEvent::Foreground => NEW_WIN_FAST_DELAY,
+        };
+        engine.pending_new.push(PendingNewWindow {
+            hwnd: raw,
+            pid,
+            first_seen: now,
+            next_check: now + delay,
+            placed: None,
+            verify_left: 0,
+        });
         if !engine.new_win_timer_on {
             unsafe {
                 let _ = SetTimer(Some(engine.overlay_hwnd), NEW_WIN_TIMER_ID, NEW_WIN_TICK_MS, None);
@@ -370,50 +530,170 @@ fn on_object_show(hwnd: HWND) {
 }
 
 fn on_new_window_tick() {
-    let (app, ready): (Option<AppHandle>, Vec<isize>) = ENGINE.with(|cell| {
+    let cancelled: HashSet<isize> = {
+        let mut set = cancelled_new_set()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *set)
+    };
+
+    let (app, is_dragging, due): (Option<AppHandle>, bool, Vec<PendingNewWindow>) =
+        ENGINE.with(|cell| {
+            let mut borrow = cell.borrow_mut();
+            let Some(engine) = borrow.as_mut() else {
+                return (None, false, Vec::new());
+            };
+            for &raw in &cancelled {
+                engine.pending_new.retain(|entry| entry.hwnd != raw);
+                if let Some(pid) = window_pid(HWND(raw as *mut _)) {
+                    engine.seen_hwnds.insert(raw, pid);
+                }
+            }
+
+            let now = Instant::now();
+            let mut due = Vec::new();
+            let mut keep = Vec::new();
+            for entry in engine.pending_new.drain(..) {
+                if entry.next_check <= now {
+                    due.push(entry);
+                } else {
+                    keep.push(entry);
+                }
+            }
+            engine.pending_new = keep;
+
+            if engine.seen_hwnds.len() > 256 {
+                engine
+                    .seen_hwnds
+                    .retain(|&raw, &mut pid| window_pid(HWND(raw as *mut _)) == Some(pid));
+            }
+
+            (
+                Some(engine.app.clone()),
+                engine.session.is_some(),
+                due,
+            )
+        });
+
+    let Some(app) = app else {
+        return;
+    };
+
+    let lbutton_down = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
+    let mut mark_seen: Vec<(isize, u32)> = Vec::new();
+    let mut requeue: Vec<PendingNewWindow> = Vec::new();
+    let now = Instant::now();
+
+    for mut entry in due {
+        let hwnd = HWND(entry.hwnd as *mut _);
+        if window_pid(hwnd) != Some(entry.pid) {
+            continue;
+        }
+        if let Some((target_idx, target_rect, prev_vis)) = entry.placed {
+            if is_dragging || lbutton_down {
+                mark_seen.push((entry.hwnd, entry.pid));
+                continue;
+            }
+            match super::verify_placed_new_window(&app, hwnd, target_idx, target_rect, prev_vis) {
+                VerifyNewResult::Aligned => {
+                    if entry.verify_left > 1 {
+                        entry.verify_left -= 1;
+                        entry.next_check = now + NEW_WIN_VERIFY_DELAY_2;
+                        requeue.push(entry);
+                    } else {
+                        mark_seen.push((entry.hwnd, entry.pid));
+                    }
+                }
+                VerifyNewResult::Reapplied(new_vis) => {
+                    if entry.verify_left > 1 {
+                        entry.placed = Some((target_idx, target_rect, new_vis));
+                        entry.verify_left -= 1;
+                        entry.next_check = now + NEW_WIN_VERIFY_DELAY_2;
+                        requeue.push(entry);
+                    } else {
+                        mark_seen.push((entry.hwnd, entry.pid));
+                    }
+                }
+                VerifyNewResult::Abort => {
+                    mark_seen.push((entry.hwnd, entry.pid));
+                }
+            }
+            continue;
+        }
+
+        if is_dragging || lbutton_down {
+            if now.saturating_duration_since(entry.first_seen) < NEW_WIN_WAIT_LIMIT {
+                entry.next_check = now + NEW_WIN_RETRY_STEP;
+                requeue.push(entry);
+            } else if unsafe { IsWindowVisible(hwnd).as_bool() }
+                && super::dwm_cloaked_flags(hwnd) == 0
+            {
+                mark_seen.push((entry.hwnd, entry.pid));
+            }
+            continue;
+        }
+
+        match super::classify_new_window(hwnd) {
+            NewWindowCheck::Reject => {
+                mark_seen.push((entry.hwnd, entry.pid));
+            }
+            NewWindowCheck::WaitRetry => {
+                if now.saturating_duration_since(entry.first_seen) < NEW_WIN_WAIT_LIMIT {
+                    entry.next_check = now + NEW_WIN_RETRY_STEP;
+                    requeue.push(entry);
+                } else if unsafe { IsWindowVisible(hwnd).as_bool() }
+                    && super::dwm_cloaked_flags(hwnd) == 0
+                    && !unsafe { IsIconic(hwnd).as_bool() }
+                {
+                    mark_seen.push((entry.hwnd, entry.pid));
+                }
+            }
+            NewWindowCheck::Eligible => match super::place_new_window_in_zone(&app, hwnd) {
+                PlaceNewResult::Placed {
+                    target_idx,
+                    target_rect,
+                    placed_vis,
+                } => {
+                    entry.placed = Some((target_idx, target_rect, placed_vis));
+                    entry.verify_left = 2;
+                    entry.next_check = now + NEW_WIN_VERIFY_DELAY_1;
+                    requeue.push(entry);
+                }
+                PlaceNewResult::AlreadyAligned | PlaceNewResult::Skip | PlaceNewResult::Failed => {
+                    mark_seen.push((entry.hwnd, entry.pid));
+                }
+            },
+        }
+    }
+
+    ENGINE.with(|cell| {
         let mut borrow = cell.borrow_mut();
         let Some(engine) = borrow.as_mut() else {
-            return (None, Vec::new());
+            return;
         };
-        let now = Instant::now();
-        let mut due = Vec::new();
-        let mut keep = Vec::new();
-        for (raw, ready_at) in engine.pending_new.drain(..) {
-            if ready_at <= now {
-                due.push(raw);
-            } else {
-                keep.push((raw, ready_at));
+        for (raw, pid) in mark_seen {
+            engine.seen_hwnds.insert(raw, pid);
+        }
+        for entry in requeue {
+            if is_seen_pid(&engine.seen_hwnds, entry.hwnd, entry.pid) {
+                continue;
+            }
+            if !engine.pending_new.iter().any(|e| e.hwnd == entry.hwnd) {
+                engine.pending_new.push(entry);
             }
         }
-        engine.pending_new = keep;
-
-        if engine.seen_hwnds.len() > 256 {
-            engine
-                .seen_hwnds
-                .retain(|&raw| unsafe { IsWindow(Some(HWND(raw as *mut _))).as_bool() });
-        }
-
         if engine.pending_new.is_empty() && engine.new_win_timer_on {
             unsafe {
                 let _ = KillTimer(Some(engine.overlay_hwnd), NEW_WIN_TIMER_ID);
             }
             engine.new_win_timer_on = false;
+        } else if !engine.pending_new.is_empty() && !engine.new_win_timer_on {
+            unsafe {
+                let _ = SetTimer(Some(engine.overlay_hwnd), NEW_WIN_TIMER_ID, NEW_WIN_TICK_MS, None);
+            }
+            engine.new_win_timer_on = true;
         }
-
-        if engine.session.is_some() {
-            return (None, Vec::new());
-        }
-        for &raw in &due {
-            engine.seen_hwnds.insert(raw);
-        }
-        (Some(engine.app.clone()), due)
     });
-
-    if let Some(app) = app {
-        for raw in ready {
-            let _ = super::place_new_window_in_zone(&app, HWND(raw as *mut _));
-        }
-    }
 }
 
 fn read_drag_prefs(app: &AppHandle) -> Option<(crate::core::models::ZonesPrefs, String)> {
@@ -439,10 +719,15 @@ fn on_movesize_start(hwnd: HWND) {
         let Some(engine) = borrow.as_mut() else {
             return false;
         };
+        let raw = hwnd.0 as isize;
+        engine.pending_new.retain(|entry| entry.hwnd != raw);
+        if let Some(pid) = window_pid(hwnd) {
+            engine.seen_hwnds.insert(raw, pid);
+        }
         if read_drag_prefs(&engine.app).is_none() || !super::is_eligible_window(hwnd) {
             return false;
         }
-        engine.session = Some(DragSession::new(hwnd.0 as isize, started_zoomed, w, h));
+        engine.session = Some(DragSession::new(raw, started_zoomed, w, h));
         unsafe {
             let _ = SetTimer(Some(engine.overlay_hwnd), TIMER_ID, TICK_MS, None);
         }
@@ -1026,10 +1311,20 @@ pub fn render_overlay(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::time::{Duration, Instant};
 
-    use super::{render_overlay, DragSession};
+    use super::{is_seen_pid, render_overlay, DragSession};
     use crate::features::zones::layout::{compute_zone_rects, RectI};
+
+    #[test]
+    fn seen_pid_detects_recycled_hwnd_for_different_process() {
+        let mut seen = HashMap::new();
+        seen.insert(0x1234, 500);
+        assert!(is_seen_pid(&seen, 0x1234, 500));
+        assert!(!is_seen_pid(&seen, 0x1234, 999));
+        assert!(!is_seen_pid(&seen, 0x1234, 0));
+    }
 
     #[test]
     fn drag_session_distinguishes_move_from_resize_and_restores_from_maximized() {

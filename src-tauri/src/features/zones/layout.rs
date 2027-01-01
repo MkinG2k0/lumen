@@ -186,6 +186,20 @@ pub fn matches_zone(current: RectI, zone: RectI) -> bool {
         && (current.bottom() - zone.bottom()).abs() <= TOL
 }
 
+pub fn is_aligned_to_zone(current: RectI, zone: RectI) -> bool {
+    const TOL: i32 = 10;
+    (current.x - zone.x).abs() <= TOL
+        && (current.y - zone.y).abs() <= TOL
+        && (current.right() - zone.right()).abs() <= TOL
+        && (current.bottom() - zone.bottom()).abs() <= TOL
+}
+
+pub fn find_aligned_zone(current: RectI, zones: &[RectI]) -> Option<usize> {
+    zones
+        .iter()
+        .position(|&zone| is_aligned_to_zone(current, zone))
+}
+
 fn intersection_area(a: RectI, b: RectI) -> i64 {
     let x0 = a.x.max(b.x);
     let y0 = a.y.max(b.y);
@@ -331,6 +345,30 @@ pub fn pick_new_window_zone(
         }
     }
     Some(largest.first().copied().unwrap_or(0))
+}
+
+/// Выбирает целевую зону для нового окна и признак, нужно ли его перемещать.
+/// Возвращает `Some((zone_idx, needs_move))`.
+/// Важно: проверка «уже в зоне» использует строгое совпадение (`is_aligned_to_zone`),
+/// а не `find_window_zone` (который срабатывает при 40% перекрытии и пропускал бы
+/// почти все плавающие окна на раскладках на весь экран).
+pub fn resolve_new_window_target(
+    current: RectI,
+    zones: &[RectI],
+    remembered: Option<usize>,
+    cursor: Option<(i32, i32)>,
+) -> Option<(usize, bool)> {
+    if zones.is_empty() {
+        return None;
+    }
+    if let Some(rem) = remembered.filter(|&i| i < zones.len()) {
+        let needs_move = !is_aligned_to_zone(current, zones[rem]);
+        return Some((rem, needs_move));
+    }
+    if let Some(existing) = find_aligned_zone(current, zones) {
+        return Some((existing, false));
+    }
+    pick_new_window_zone(zones, None, cursor).map(|idx| (idx, true))
 }
 
 pub fn pick_next_zone(
@@ -898,5 +936,84 @@ mod tests {
         assert_eq!(super::pick_new_window_zone(&cols, None, Some((1500, 300))), Some(1));
         assert_eq!(super::pick_new_window_zone(&cols, None, Some((200, 300))), Some(0));
         assert_eq!(super::pick_new_window_zone(&cols, None, None), Some(0));
+    }
+
+    #[test]
+    fn resolve_new_window_target_snaps_floating_cascaded_and_maximized_windows() {
+        let work = RectI {
+            x: 0,
+            y: 0,
+            w: 5120,
+            h: 1440,
+        };
+        let grid = compute_zone_rects(work, "grid-no-space", &[], -1, -1);
+
+        // Floating window fully inside center zone (find_window_zone would return Some(1),
+        // but resolve_new_window_target MUST still move it to fill the zone!).
+        let floating = RectI {
+            x: 1900,
+            y: 250,
+            w: 1200,
+            h: 800,
+        };
+        assert_eq!(find_window_zone(floating, &grid), Some(1));
+        assert_eq!(
+            super::resolve_new_window_target(floating, &grid, None, None),
+            Some((1, true))
+        );
+        assert_eq!(
+            super::resolve_new_window_target(floating, &grid, Some(0), None),
+            Some((0, true))
+        );
+
+        // Cascaded (+26, +26) window from zone 0 must still be snapped cleanly.
+        let cascaded = RectI {
+            x: grid[0].x + 26,
+            y: grid[0].y + 26,
+            w: grid[0].w,
+            h: grid[0].h,
+        };
+        assert_eq!(
+            super::resolve_new_window_target(cascaded, &grid, Some(0), None),
+            Some((0, true))
+        );
+        assert_eq!(
+            super::resolve_new_window_target(cascaded, &grid, None, None),
+            Some((1, true))
+        );
+
+        // Full-screen maximized window must be moved to target zone.
+        assert_eq!(
+            super::resolve_new_window_target(work, &grid, None, None),
+            Some((1, true))
+        );
+        assert_eq!(
+            super::resolve_new_window_target(work, &grid, Some(2), None),
+            Some((2, true))
+        );
+
+        // Window already tightly aligned to zone 2 with no remembered zone stays in zone 2.
+        assert_eq!(
+            super::resolve_new_window_target(grid[2], &grid, None, None),
+            Some((2, false))
+        );
+
+        // Window aligned to zone 1 when app is remembered in zone 0 moves to zone 0.
+        assert_eq!(
+            super::resolve_new_window_target(grid[1], &grid, Some(0), None),
+            Some((0, true))
+        );
+
+        // Window already tightly aligned to its remembered zone needs no move.
+        let nearly = RectI {
+            x: grid[0].x + 2,
+            y: grid[0].y + 1,
+            w: grid[0].w - 3,
+            h: grid[0].h - 2,
+        };
+        assert_eq!(
+            super::resolve_new_window_target(nearly, &grid, Some(0), None),
+            Some((0, false))
+        );
     }
 }

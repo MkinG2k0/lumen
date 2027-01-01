@@ -5,7 +5,8 @@ pub mod seamless;
 pub mod win_snap;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use tauri::{AppHandle, Manager};
@@ -22,23 +23,67 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId,
     IsIconic, IsWindow, IsWindowVisible, IsZoomed, SetForegroundWindow, SetWindowPos, GA_ROOT,
     GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_CHILD,
-    WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_THICKFRAME,
+    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 
 use self::ghost::{active_zone_for, animate, measure_window_bounds, place_target_once, MoveRequest};
 use self::layout::{
-    compute_zone_rects, cycle_plan, find_window_zone, matches_zone, pick_new_window_zone,
-    pick_next_zone, zone_overlap_match, RectI,
+    compute_zone_rects, cycle_plan, find_aligned_zone, find_window_zone, is_aligned_to_zone,
+    matches_zone, pick_next_zone, resolve_new_window_target, zone_overlap_match, RectI,
 };
 use crate::core::models::{WindowPrefs, ZonesPrefs};
 use crate::core::state::{guard, AppState};
+use crate::shell::dock::icons::{hosted_exe, is_frame_host};
 use crate::shell::dock::win32::process_path;
 use crate::shell::window::prefs::write_prefs;
 
+const APP_ZONES_FILE: &str = "zones-app-zones.json";
+
+static ZONES_ROOT: OnceLock<PathBuf> = OnceLock::new();
+static APP_ZONES_LOADED: AtomicBool = AtomicBool::new(false);
 static LAST_APP_ZONE: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
 
 fn app_zone_map() -> &'static Mutex<HashMap<String, usize>> {
     LAST_APP_ZONE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn app_zones_path(root: &Path) -> PathBuf {
+    root.join(APP_ZONES_FILE)
+}
+
+fn decode_app_zones(raw: &str) -> HashMap<String, usize> {
+    let Ok(parsed) = serde_json::from_str::<HashMap<String, usize>>(raw) else {
+        return HashMap::new();
+    };
+    parsed
+        .into_iter()
+        .filter(|(k, v)| !k.trim().is_empty() && *v < 16)
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v))
+        .collect()
+}
+
+fn persist_app_zones(root: &Path, map: &HashMap<String, usize>) {
+    if let Ok(json) = serde_json::to_string_pretty(map) {
+        let _ = std::fs::write(app_zones_path(root), json);
+    }
+}
+
+fn ensure_app_zones_loaded(root: &Path) {
+    let _ = ZONES_ROOT.set(root.to_path_buf());
+    if APP_ZONES_LOADED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let Ok(raw) = std::fs::read_to_string(app_zones_path(root)) else {
+        return;
+    };
+    let loaded = decode_app_zones(&raw);
+    if loaded.is_empty() {
+        return;
+    }
+    let mut map = app_zone_map().lock().unwrap_or_else(|e| e.into_inner());
+    for (k, v) in loaded {
+        map.entry(k).or_insert(v);
+    }
 }
 
 fn process_key(hwnd: HWND) -> Option<String> {
@@ -49,17 +94,25 @@ fn process_key(hwnd: HWND) -> Option<String> {
     if pid == 0 {
         return None;
     }
-    let path = process_path(pid)?;
+    let mut path = process_path(pid)?;
+    if is_frame_host(&path) {
+        path = hosted_exe(hwnd, pid)?;
+    }
     let name = Path::new(&path).file_name()?.to_string_lossy().to_ascii_lowercase();
     (!name.is_empty()).then_some(name)
 }
 
 pub(crate) fn remember_window_zone(hwnd: HWND, zone_idx: usize) {
-    if let Some(key) = process_key(hwnd) {
-        app_zone_map()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key, zone_idx);
+    let Some(key) = process_key(hwnd) else {
+        return;
+    };
+    let snapshot = {
+        let mut map = app_zone_map().lock().unwrap_or_else(|e| e.into_inner());
+        let prev = map.insert(key, zone_idx);
+        (prev != Some(zone_idx)).then(|| map.clone())
+    };
+    if let (Some(map), Some(root)) = (snapshot, ZONES_ROOT.get()) {
+        persist_app_zones(root, &map);
     }
 }
 
@@ -70,6 +123,67 @@ pub(crate) fn remembered_zone_for(hwnd: HWND) -> Option<usize> {
         .unwrap_or_else(|e| e.into_inner())
         .get(&key)
         .copied()
+}
+
+struct SeedZonesCtx<'a> {
+    prefs: &'a ZonesPrefs,
+    found: Vec<(String, usize)>,
+}
+
+unsafe extern "system" fn collect_aligned_app_zone(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = unsafe { &mut *(lparam.0 as *mut SeedZonesCtx<'_>) };
+    if !is_eligible_window(hwnd) || unsafe { IsZoomed(hwnd).as_bool() } {
+        return BOOL(1);
+    }
+    let Some(work) = monitor_work_area(hwnd) else {
+        return BOOL(1);
+    };
+    let Some((_, vis, _)) = measure_window_bounds(hwnd) else {
+        return BOOL(1);
+    };
+    let zones = compute_zone_rects(
+        work,
+        &ctx.prefs.layout,
+        &ctx.prefs.custom_zones,
+        ctx.prefs.gap,
+        ctx.prefs.outer_gap,
+    );
+    if let Some(idx) = find_aligned_zone(vis, &zones) {
+        if let Some(key) = process_key(hwnd) {
+            ctx.found.push((key, idx));
+        }
+    }
+    BOOL(1)
+}
+
+fn seed_app_zones_from_open_windows(root: &Path, prefs: &ZonesPrefs) {
+    let prefs = prefs.clone().clamped();
+    let mut ctx = SeedZonesCtx {
+        prefs: &prefs,
+        found: Vec::new(),
+    };
+    unsafe {
+        let _ = EnumWindows(
+            Some(collect_aligned_app_zone),
+            LPARAM(&mut ctx as *mut SeedZonesCtx<'_> as isize),
+        );
+    }
+    if ctx.found.is_empty() {
+        return;
+    }
+    let snapshot = {
+        let mut map = app_zone_map().lock().unwrap_or_else(|e| e.into_inner());
+        let mut changed = false;
+        for (key, idx) in ctx.found {
+            if map.insert(key, idx) != Some(idx) {
+                changed = true;
+            }
+        }
+        changed.then(|| map.clone())
+    };
+    if let Some(map) = snapshot {
+        persist_app_zones(root, &map);
+    }
 }
 
 fn is_ignored_class(class: &str) -> bool {
@@ -143,48 +257,145 @@ pub(crate) fn is_eligible_window(hwnd: HWND) -> bool {
     }
 }
 
-pub(crate) fn is_eligible_new_window(hwnd: HWND) -> bool {
-    if !is_eligible_window(hwnd) {
-        return false;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NewWindowCheck {
+    Eligible,
+    WaitRetry,
+    Reject,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlaceNewResult {
+    Skip,
+    AlreadyAligned,
+    Placed {
+        target_idx: usize,
+        target_rect: RectI,
+        placed_vis: Option<RectI>,
+    },
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VerifyNewResult {
+    Aligned,
+    Reapplied(Option<RectI>),
+    Abort,
+}
+
+fn is_owned_dialog(has_owner: bool, appwindow: bool, owner_visible: bool) -> bool {
+    has_owner && (!appwindow || owner_visible)
+}
+
+fn is_borderless_fullscreen(vis: RectI, mon: RectI, zoomed: bool) -> bool {
+    !zoomed
+        && vis.x <= mon.x + 2
+        && vis.y <= mon.y + 2
+        && vis.right() >= mon.right() - 2
+        && vis.bottom() >= mon.bottom() - 2
+}
+
+pub(crate) fn dwm_cloaked_flags(hwnd: HWND) -> u32 {
+    let mut cloaked = 0u32;
+    let ok = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut _,
+            std::mem::size_of::<u32>() as u32,
+        )
+        .is_ok()
+    };
+    if ok {
+        cloaked
+    } else {
+        0
     }
+}
+
+/// Быстрый отсев заведомо не-приложенческих HWND при получении WinEvent.
+pub(crate) fn is_candidate_new_window(hwnd: HWND) -> bool {
     unsafe {
-        if GetWindow(hwnd, GW_OWNER).is_ok_and(|owner| !owner.0.is_null()) {
+        if hwnd.0.is_null() || hwnd == GetDesktopWindow() || hwnd == GetShellWindow() {
+            return false;
+        }
+        if !IsWindow(Some(hwnd)).as_bool() {
             return false;
         }
         if GetAncestor(hwnd, GA_ROOT) != hwnd {
-            return false;
-        }
-        let class = class_name(hwnd);
-        if class == "#32770" {
             return false;
         }
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         if (style & WS_CHILD.0) != 0 {
             return false;
         }
-        if (style & WS_THICKFRAME.0) == 0 || (style & WS_MAXIMIZEBOX.0) == 0 {
+        let class = class_name(hwnd);
+        if class == "#32770" || is_ignored_class(&class) {
             return false;
+        }
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex & WS_EX_NOACTIVATE.0) != 0 {
+            return false;
+        }
+        let appwindow = (ex & WS_EX_APPWINDOW.0) != 0;
+        if (ex & WS_EX_TOOLWINDOW.0) != 0 && !appwindow {
+            return false;
+        }
+        true
+    }
+}
+
+pub(crate) fn classify_new_window(hwnd: HWND) -> NewWindowCheck {
+    unsafe {
+        if !is_candidate_new_window(hwnd) {
+            return NewWindowCheck::Reject;
+        }
+        let mut pid = 0u32;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == std::process::id() {
+            return NewWindowCheck::Reject;
+        }
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let appwindow = (ex & WS_EX_APPWINDOW.0) != 0;
+        let owner = GetWindow(hwnd, GW_OWNER).ok().filter(|o| !o.0.is_null());
+        let owner_visible = owner.is_some_and(|o| IsWindowVisible(o).as_bool());
+        if is_owned_dialog(owner.is_some(), appwindow, owner_visible) {
+            return NewWindowCheck::Reject;
+        }
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return NewWindowCheck::WaitRetry;
+        }
+        if dwm_cloaked_flags(hwnd) != 0 {
+            return NewWindowCheck::WaitRetry;
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        if (style & WS_THICKFRAME.0) == 0 || (style & WS_MAXIMIZEBOX.0) == 0 {
+            return NewWindowCheck::Reject;
         }
         let Some((_, vis, _)) = measure_window_bounds(hwnd) else {
-            return false;
+            return NewWindowCheck::WaitRetry;
         };
         if vis.w < 260 || vis.h < 180 {
-            return false;
+            return NewWindowCheck::WaitRetry;
         }
+        let zoomed = IsZoomed(hwnd).as_bool();
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
         if GetMonitorInfoW(monitor, &mut info).as_bool() {
-            let mon = info.rcMonitor;
-            let mon_w = mon.right - mon.left;
-            let mon_h = mon.bottom - mon.top;
-            if vis.w >= mon_w && vis.h >= mon_h {
-                return false;
+            let mon = RectI {
+                x: info.rcMonitor.left,
+                y: info.rcMonitor.top,
+                w: info.rcMonitor.right - info.rcMonitor.left,
+                h: info.rcMonitor.bottom - info.rcMonitor.top,
+            };
+            if is_borderless_fullscreen(vis, mon, zoomed) {
+                return NewWindowCheck::Reject;
             }
         }
-        true
+        NewWindowCheck::Eligible
     }
 }
 
@@ -363,6 +574,7 @@ pub fn move_active(app: &AppHandle, dir: i32) -> Result<(), String> {
         return Ok(());
     }
     let to_visible = zones[target_zone];
+    drag::cancel_pending_new(hwnd);
     remember_window_zone(hwnd, target_zone);
     seamless::sync_window(&state.root, hwnd, enabled && prefs.seamless);
 
@@ -491,6 +703,7 @@ pub(crate) fn snap_window_to_zone(
         return Ok(());
     };
     let was_zoomed = unsafe { IsZoomed(hwnd).as_bool() };
+    drag::cancel_pending_new(hwnd);
     remember_window_zone(hwnd, target_zone);
     seamless::sync_window(&state.root, hwnd, enabled && prefs.seamless);
 
@@ -505,9 +718,9 @@ pub(crate) fn snap_window_to_zone(
     })
 }
 
-pub(crate) fn place_new_window_in_zone(app: &AppHandle, hwnd: HWND) -> Result<(), String> {
+pub(crate) fn place_new_window_in_zone(app: &AppHandle, hwnd: HWND) -> PlaceNewResult {
     let Some(state) = app.try_state::<AppState>() else {
-        return Err("Состояние ещё не готово".into());
+        return PlaceNewResult::Skip;
     };
     let (enabled, prefs) = {
         let guard = guard(&state.prefs);
@@ -516,11 +729,11 @@ pub(crate) fn place_new_window_in_zone(app: &AppHandle, hwnd: HWND) -> Result<()
             guard.zones.clone().clamped(),
         )
     };
-    if !enabled || !is_eligible_new_window(hwnd) {
-        return Ok(());
+    if !enabled || classify_new_window(hwnd) != NewWindowCheck::Eligible {
+        return PlaceNewResult::Skip;
     }
     let Some(work) = monitor_work_area(hwnd) else {
-        return Ok(());
+        return PlaceNewResult::Skip;
     };
     let zones = compute_zone_rects(
         work,
@@ -530,30 +743,113 @@ pub(crate) fn place_new_window_in_zone(app: &AppHandle, hwnd: HWND) -> Result<()
         prefs.outer_gap,
     );
     if zones.is_empty() {
-        return Ok(());
+        return PlaceNewResult::Skip;
     }
     let Some((_, vis, insets)) = measure_window_bounds(hwnd) else {
-        return Ok(());
+        return PlaceNewResult::Skip;
     };
-    if let Some(existing_idx) = find_window_zone(vis, &zones) {
-        remember_window_zone(hwnd, existing_idx);
-        seamless::sync_window(&state.root, hwnd, prefs.seamless);
-        return Ok(());
-    }
-
+    let was_zoomed = unsafe { IsZoomed(hwnd).as_bool() };
     let mut pt = POINT::default();
     let cursor = unsafe { GetCursorPos(&mut pt).is_ok() }.then_some((pt.x, pt.y));
     let remembered = remembered_zone_for(hwnd);
-    let Some(target_idx) = pick_new_window_zone(&zones, remembered, cursor) else {
-        return Ok(());
+    let Some((target_idx, needs_move)) = resolve_new_window_target(vis, &zones, remembered, cursor)
+    else {
+        return PlaceNewResult::Skip;
     };
 
-    let was_zoomed = unsafe { IsZoomed(hwnd).as_bool() };
-    if place_target_once(hwnd, zones[target_idx], insets, was_zoomed) {
+    if !needs_move && !was_zoomed {
         remember_window_zone(hwnd, target_idx);
         seamless::sync_window(&state.root, hwnd, prefs.seamless);
+        return PlaceNewResult::AlreadyAligned;
     }
-    Ok(())
+
+    let target_rect = zones[target_idx];
+    let label = process_key(hwnd).unwrap_or_else(|| class_name(hwnd));
+    if place_target_once(hwnd, target_rect, insets, was_zoomed) {
+        remember_window_zone(hwnd, target_idx);
+        seamless::sync_window(&state.root, hwnd, prefs.seamless);
+        let placed_vis = measure_window_bounds(hwnd).map(|(_, v, _)| v);
+        crate::core::debug::note(
+            "info",
+            format!(
+                "zones: новое окно {label} -> зона {} ({}x{}{})",
+                target_idx + 1,
+                target_rect.w,
+                target_rect.h,
+                if was_zoomed { ", из развёрнутого" } else { "" }
+            ),
+        );
+        PlaceNewResult::Placed {
+            target_idx,
+            target_rect,
+            placed_vis,
+        }
+    } else {
+        crate::core::debug::note(
+            "debug",
+            format!("zones: не удалось разместить новое окно {label}"),
+        );
+        PlaceNewResult::Failed
+    }
+}
+
+pub(crate) fn verify_placed_new_window(
+    app: &AppHandle,
+    hwnd: HWND,
+    target_idx: usize,
+    target_rect: RectI,
+    prev_placed_vis: Option<RectI>,
+) -> VerifyNewResult {
+    let Some(state) = app.try_state::<AppState>() else {
+        return VerifyNewResult::Abort;
+    };
+    let (enabled, seamless_on) = {
+        let guard = guard(&state.prefs);
+        (
+            is_active(&guard) && guard.zones.snap_new_windows,
+            guard.zones.seamless,
+        )
+    };
+    if !enabled {
+        return VerifyNewResult::Abort;
+    }
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool()
+            || !IsWindowVisible(hwnd).as_bool()
+            || IsIconic(hwnd).as_bool()
+            || dwm_cloaked_flags(hwnd) != 0
+        {
+            return VerifyNewResult::Abort;
+        }
+    }
+    let Some((_, vis, insets)) = measure_window_bounds(hwnd) else {
+        return VerifyNewResult::Abort;
+    };
+    let zoomed = unsafe { IsZoomed(hwnd).as_bool() };
+    if !zoomed && is_aligned_to_zone(vis, target_rect) {
+        seamless::reapply_if_seamless(hwnd, seamless_on);
+        return VerifyNewResult::Aligned;
+    }
+    if !zoomed
+        && prev_placed_vis == Some(vis)
+        && (vis.x - target_rect.x).abs() <= 10
+        && (vis.y - target_rect.y).abs() <= 10
+    {
+        seamless::reapply_if_seamless(hwnd, seamless_on);
+        return VerifyNewResult::Aligned;
+    }
+    if place_target_once(hwnd, target_rect, insets, zoomed) {
+        seamless::sync_window(&state.root, hwnd, seamless_on);
+        let new_vis = measure_window_bounds(hwnd).map(|(_, v, _)| v);
+        let label = process_key(hwnd).unwrap_or_else(|| class_name(hwnd));
+        crate::core::debug::note(
+            "debug",
+            format!("zones: доводка нового окна {label} -> зона {}", target_idx + 1),
+        );
+        VerifyNewResult::Reapplied(new_vis)
+    } else {
+        VerifyNewResult::Abort
+    }
 }
 
 #[tauri::command]
@@ -610,15 +906,23 @@ fn current_zones_prefs(app: &AppHandle) -> ZonesPrefs {
 }
 
 pub fn boot(app: &AppHandle, root: &Path, active: bool) {
+    ensure_app_zones_loaded(root);
     win_snap::boot(root, active);
     let prefs = current_zones_prefs(app);
+    if active {
+        seed_app_zones_from_open_windows(root, &prefs);
+    }
     seamless::boot(root, active && prefs.seamless, &prefs);
     drag::sync(app.clone(), active);
 }
 
 pub fn sync(app: &AppHandle, root: &Path, active: bool) {
+    ensure_app_zones_loaded(root);
     win_snap::sync(root, active);
     let prefs = current_zones_prefs(app);
+    if active {
+        seed_app_zones_from_open_windows(root, &prefs);
+    }
     seamless::sync_all(root, active && prefs.seamless, &prefs);
     drag::sync(app.clone(), active);
     if !active {
@@ -631,4 +935,48 @@ pub fn shutdown() {
     ghost::shutdown();
     seamless::restore_on_exit();
     win_snap::restore_on_exit();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_app_zones, is_borderless_fullscreen, is_owned_dialog};
+    use crate::features::zones::layout::RectI;
+
+    #[test]
+    fn maximized_window_is_not_rejected_as_borderless_fullscreen() {
+        let mon = RectI {
+            x: 0,
+            y: 0,
+            w: 5120,
+            h: 1440,
+        };
+        assert!(!is_borderless_fullscreen(mon, mon, true));
+        assert!(is_borderless_fullscreen(mon, mon, false));
+        let smaller = RectI {
+            x: 100,
+            y: 100,
+            w: 1200,
+            h: 800,
+        };
+        assert!(!is_borderless_fullscreen(smaller, mon, false));
+    }
+
+    #[test]
+    fn owned_dialog_allows_appwindow_with_hidden_owner_but_rejects_visible_owner() {
+        assert!(!is_owned_dialog(false, false, false));
+        assert!(is_owned_dialog(true, false, false));
+        assert!(is_owned_dialog(true, false, true));
+        assert!(!is_owned_dialog(true, true, false));
+        assert!(is_owned_dialog(true, true, true));
+    }
+
+    #[test]
+    fn decode_app_zones_normalizes_keys_and_filters_invalid_indices() {
+        let raw = r#"{"Browser.exe": 1, "  antigravity.exe ": 2, "": 0, "bad.exe": 99}"#;
+        let map = decode_app_zones(raw);
+        assert_eq!(map.get("browser.exe"), Some(&1));
+        assert_eq!(map.get("antigravity.exe"), Some(&2));
+        assert!(!map.contains_key(""));
+        assert!(!map.contains_key("bad.exe"));
+    }
 }
