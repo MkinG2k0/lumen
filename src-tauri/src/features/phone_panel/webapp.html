@@ -1,0 +1,1873 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest">
+<title>Lumen Panel</title>
+<style>
+:root {
+  --bg: #000000;
+  --card: #0e0f14;
+  --ink: #f4f6fa;
+  --muted: #8c94a6;
+  --accent: #22d3ee;
+  --radius: 18px;
+  --gap: 10px;
+  --scale: 1;
+  --border: rgba(255, 255, 255, 0.08);
+  --ok: #34d399;
+  --warn: #fbbf24;
+  --bad: #fb7185;
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+html, body {
+  margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+  background: var(--bg); color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, Inter, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+#shell {
+  position: fixed; inset: 0;
+  display: flex; flex-direction: column;
+  padding: max(var(--gap), env(safe-area-inset-top)) max(var(--gap), env(safe-area-inset-right)) max(var(--gap), env(safe-area-inset-bottom)) max(var(--gap), env(safe-area-inset-left));
+  gap: calc(var(--gap) * 0.75);
+  transition: transform 0.8s ease;
+}
+#topbar {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 2px 6px; min-height: 24px; flex: 0 0 auto;
+  font-size: calc(12px * var(--scale)); color: var(--muted);
+}
+#topbar.hidden { display: none; }
+.tb-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tb-title { font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dot-live {
+  width: 7px; height: 7px; border-radius: 99px; background: var(--ok);
+  box-shadow: 0 0 8px var(--ok); flex: 0 0 auto;
+}
+.dot-live.off { background: var(--bad); box-shadow: 0 0 8px var(--bad); }
+.tb-right { display: flex; align-items: center; gap: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+#grid {
+  flex: 1 1 auto; min-height: 0;
+  display: grid;
+  gap: var(--gap);
+}
+.card {
+  position: relative; overflow: hidden;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  display: flex; flex-direction: column; justify-content: space-between;
+  min-width: 0; min-height: 0;
+  container-type: size;
+  background-image: linear-gradient(180deg, rgba(255,255,255,0.03), transparent 45%);
+}
+.c-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  font-size: clamp(10px, 11cqh, 13px); color: var(--muted);
+  text-transform: uppercase; letter-spacing: 0.06em; font-weight: 600;
+  flex: 0 0 auto;
+}
+.c-badge {
+  font-size: clamp(9px, 9cqh, 11px); padding: 2px 7px; border-radius: 99px;
+  background: rgba(255,255,255,0.06); color: var(--ink); text-transform: none; letter-spacing: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 65%;
+}
+.c-val {
+  font-size: clamp(22px, 34cqh, 72px); font-weight: 700; line-height: 1;
+  letter-spacing: -0.03em; color: var(--ink);
+}
+.c-val-xl {
+  font-size: clamp(32px, 44cqh, 96px); font-weight: 750; line-height: 0.95;
+  letter-spacing: -0.04em;
+}
+.c-unit { font-size: 0.42em; font-weight: 500; color: var(--muted); margin-left: 3px; }
+.c-sub {
+  font-size: clamp(10px, 11cqh, 14px); color: var(--muted);
+  display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.c-sub strong { color: var(--ink); font-weight: 600; }
+.bar-track {
+  width: 100%; height: 6px; border-radius: 99px; background: rgba(255,255,255,0.08);
+  overflow: hidden; margin-top: 4px; flex: 0 0 auto;
+}
+.bar-fill {
+  height: 100%; border-radius: 99px; background: var(--w-accent, var(--accent));
+  transition: width 0.25s ease;
+}
+.spark {
+  width: 100%; height: clamp(22px, 26cqh, 78px); min-height: 18px; display: block; flex: 0 1 auto;
+}
+.cores-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(6px, 1fr));
+  gap: 3px; align-items: end; height: clamp(18px, 22cqh, 44px); margin-top: 4px;
+}
+.cores-grid.compact {
+  height: clamp(10px, 11cqh, 18px); margin-top: 2px; gap: 2px;
+}
+.core-bar {
+  background: rgba(255,255,255,0.08); border-radius: 3px; height: 100%;
+  display: flex; align-items: flex-end; overflow: hidden;
+}
+.core-bar > i {
+  display: block; width: 100%; border-radius: 3px;
+  background: var(--w-accent, var(--accent)); transition: height 0.25s ease;
+}
+.list-rows {
+  display: flex; flex-direction: column; gap: 5px; overflow: hidden; flex: 1 1 auto; justify-content: center;
+}
+.list-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: clamp(10.5px, 11cqh, 13.5px);
+}
+.list-row .lr-name {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink);
+}
+.list-row .lr-val {
+  flex: 0 0 auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted);
+}
+.media-wrap {
+  display: flex; align-items: center; gap: 12px; height: 100%; min-height: 0; position: relative; z-index: 1;
+}
+.media-bg {
+  position: absolute; inset: -16px; background-size: cover; background-position: center;
+  filter: blur(26px) saturate(1.4); opacity: 0.22; z-index: 0; pointer-events: none;
+}
+.media-art {
+  height: 100%; max-height: 96px; aspect-ratio: 1; border-radius: calc(var(--radius) * 0.65);
+  background: rgba(255,255,255,0.07); object-fit: cover; flex: 0 0 auto;
+  display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 22px;
+}
+.media-info {
+  flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 4px;
+}
+.media-title {
+  font-size: clamp(13px, 16cqh, 20px); font-weight: 650; color: var(--ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.media-artist {
+  font-size: clamp(11px, 12cqh, 14px); color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.media-ctrls {
+  display: flex; align-items: center; gap: 8px; flex: 0 0 auto;
+}
+.icon-btn {
+  border: 1px solid var(--border); background: rgba(255,255,255,0.07); color: var(--ink);
+  width: clamp(36px, 34cqh, 52px); height: clamp(36px, 34cqh, 52px);
+  border-radius: 999px; display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; transition: transform 0.1s, background 0.15s;
+}
+.icon-btn:active { transform: scale(0.92); background: rgba(255,255,255,0.16); }
+.icon-btn.primary {
+  background: var(--w-accent, var(--accent)); color: #05070b; border-color: transparent;
+}
+.vol-wrap { display: flex; flex-direction: column; gap: 8px; justify-content: space-between; height: 100%; }
+.vol-row { display: flex; align-items: center; gap: 8px; }
+.vol-slider {
+  flex: 1 1 auto; width: 100%; accent-color: var(--w-accent, var(--accent));
+  height: 28px; cursor: pointer;
+}
+.pill-btn {
+  border: 1px solid var(--border); background: rgba(255,255,255,0.06); color: var(--ink);
+  border-radius: 10px; padding: 6px 10px; font-size: clamp(10.5px, 11cqh, 13px); font-weight: 600;
+  cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+}
+.pill-btn.active { background: rgba(251, 113, 133, 0.2); border-color: rgba(251, 113, 133, 0.5); color: #fda4af; }
+.pill-btn:active { transform: scale(0.95); }
+#dots {
+  display: flex; align-items: center; justify-content: center; gap: 7px;
+  flex: 0 0 auto; padding: 2px 0;
+}
+#dots.hidden { display: none; }
+.pdot {
+  width: 7px; height: 7px; border-radius: 99px; background: rgba(255,255,255,0.22);
+  border: 0; padding: 0; cursor: pointer; transition: all 0.2s;
+}
+.pdot.active { width: 22px; background: var(--accent); }
+
+/* Floating double-tap control sheet */
+#menuOverlay {
+  position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,0.65); backdrop-filter: blur(10px);
+  display: none; align-items: center; justify-content: center; padding: 20px;
+}
+#menuOverlay.open { display: flex; }
+.menu-box {
+  width: min(440px, 100%); background: #12151e; border: 1px solid rgba(255,255,255,0.12);
+  border-radius: 20px; padding: 18px; display: flex; flex-direction: column; gap: 14px;
+}
+.menu-title { display: flex; align-items: center; justify-content: space-between; font-weight: 650; font-size: 15px; }
+.menu-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.menu-btn {
+  border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.06); color: var(--ink);
+  border-radius: 12px; padding: 9px 14px; font-size: 13px; font-weight: 500; cursor: pointer;
+}
+.menu-btn.active { border-color: var(--accent); color: var(--accent); background: rgba(56,189,248,0.12); }
+
+/* Auth prompt */
+#authBox {
+  position: fixed; inset: 0; z-index: 60; background: #05070b;
+  display: none; align-items: center; justify-content: center; padding: 24px;
+}
+#authBox.open { display: flex; }
+.auth-card {
+  width: min(380px, 100%); background: #10131c; border: 1px solid rgba(255,255,255,0.1);
+  border-radius: 20px; padding: 22px; display: flex; flex-direction: column; gap: 12px;
+}
+.auth-card input {
+  width: 100%; border: 1px solid rgba(255,255,255,0.14); background: #090b10; color: #fff;
+  border-radius: 12px; padding: 10px 12px; font-size: 14px; font-family: monospace;
+}
+#dimmer {
+  position: fixed; inset: 0; z-index: 40; background: #000; opacity: 0; pointer-events: none;
+  transition: opacity 0.2s;
+}
+#toast {
+  position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
+  background: rgba(18,21,30,0.92); border: 1px solid rgba(255,255,255,0.14);
+  color: var(--ink); padding: 7px 14px; border-radius: 99px; font-size: 12px;
+  opacity: 0; pointer-events: none; transition: opacity 0.25s; z-index: 55;
+}
+#toast.show { opacity: 1; }
+
+/* 2nd Monitor full-screen video layer */
+#screenLayer {
+  position: fixed; inset: 0; z-index: 25; background: #000;
+  display: none; align-items: center; justify-content: center; overflow: hidden;
+}
+#screenLayer.active { display: flex; }
+#screenFeed, #screenVideo {
+  width: 100%; height: 100%; object-fit: contain; display: block; background: #000;
+  touch-action: none;
+}
+#screenVideo::-webkit-media-controls,
+#screenVideo::-webkit-media-controls-enclosure,
+#screenVideo::-webkit-media-controls-start-playback-button {
+  display: none !important;
+  opacity: 0 !important;
+  -webkit-appearance: none !important;
+}
+#screenFeed.hidden, #screenVideo.hidden { display: none; }
+#screenBadge {
+  position: fixed; top: max(12px, env(safe-area-inset-top)); left: max(12px, env(safe-area-inset-left));
+  z-index: 28; background: rgba(12, 15, 22, 0.78); backdrop-filter: blur(12px);
+  border: 1px solid rgba(255,255,255,0.12); border-radius: 999px;
+  padding: 5px 11px; font-size: 11px; color: var(--ink);
+  display: inline-flex; align-items: center; gap: 7px; max-width: 72vw;
+  opacity: 0; pointer-events: none; transition: opacity 0.3s ease;
+}
+#screenBadge.show { opacity: 1; }
+#screenBadge span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tap-ripple {
+  position: fixed; z-index: 29; width: 26px; height: 26px; border-radius: 99px;
+  border: 2px solid var(--accent); background: rgba(56,189,248,0.22);
+  transform: translate(-50%, -50%) scale(0.4); pointer-events: none;
+  animation: lumenRipple 0.42s ease-out forwards;
+}
+@keyframes lumenRipple {
+  0% { opacity: 0.95; transform: translate(-50%, -50%) scale(0.4); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.6); }
+}
+
+/* Right-edge hover/swipe trigger & slide-out mode switcher panel */
+#edgeZone {
+  position: fixed; top: 0; right: 0; bottom: 0; width: 26px; z-index: 44;
+  display: flex; align-items: center; justify-content: flex-end; padding-right: 4px;
+  cursor: pointer;
+}
+#edgePill {
+  width: 4px; height: 52px; border-radius: 99px;
+  background: rgba(255,255,255,0.28);
+  box-shadow: 0 0 10px rgba(0,0,0,0.45);
+  transition: all 0.2s ease;
+}
+#edgeZone:hover #edgePill, #edgeZone.hot #edgePill {
+  width: 5px; height: 68px; background: var(--accent);
+  box-shadow: 0 0 12px var(--accent);
+}
+#edgeDock {
+  position: fixed; top: 50%; right: max(10px, env(safe-area-inset-right)); z-index: 46;
+  width: 184px;
+  background: rgba(14, 17, 25, 0.9); backdrop-filter: blur(18px);
+  border: 1px solid rgba(255,255,255,0.14); border-radius: 20px;
+  padding: 12px; display: flex; flex-direction: column; gap: 8px;
+  box-shadow: 0 16px 40px rgba(0,0,0,0.58);
+  transform: translate(135%, -50%); opacity: 0; pointer-events: none;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+}
+#edgeDock.open {
+  transform: translate(0, -50%); opacity: 1; pointer-events: auto;
+}
+.dock-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 0 2px;
+}
+.dock-title { font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.dock-sub {
+  font-size: 10.5px; color: var(--muted); padding: 0 2px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dock-btn {
+  width: 100%; border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.05);
+  color: var(--ink); border-radius: 13px; padding: 9px 11px;
+  font-size: 12.5px; font-weight: 600; cursor: pointer;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  transition: background 0.15s, border-color 0.15s, transform 0.1s;
+}
+.dock-btn:active { transform: scale(0.97); }
+.dock-btn.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, rgba(255,255,255,0.04));
+  color: #fff;
+}
+.dock-btn .db-l { display: inline-flex; align-items: center; gap: 7px; }
+.dock-btn .db-tag { font-size: 10px; font-weight: 500; color: var(--muted); }
+.dock-btn.active .db-tag { color: var(--accent); }
+.dock-sep { height: 1px; background: rgba(255,255,255,0.08); margin: 2px 0; }
+.dock-mini-row { display: flex; gap: 6px; }
+.dock-mini {
+  flex: 1 1 0; border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.05);
+  color: var(--muted); border-radius: 10px; padding: 6px 6px;
+  font-size: 10.5px; font-weight: 600; cursor: pointer; text-align: center;
+}
+.dock-mini.on { color: var(--ink); border-color: rgba(56,189,248,0.45); background: rgba(56,189,248,0.12); }
+.dock-btn.pc-hover, .dock-mini.pc-hover {
+  border-color: #fff; background: rgba(255,255,255,0.2); color: #fff;
+  box-shadow: 0 0 0 1px rgba(255,255,255,0.35);
+}
+#pcCursor {
+  position: fixed; left: 0; top: 0; z-index: 65; pointer-events: none;
+  width: 22px; height: 22px; display: none;
+  filter: drop-shadow(0 2px 4px rgba(0,0,0,0.75));
+  will-change: transform;
+}
+#pcCursor.show { display: block; }
+</style>
+</head>
+<body>
+<div id="shell">
+  <div id="topbar">
+    <div class="tb-left">
+      <i id="liveDot" class="dot-live off"></i>
+      <span id="tbTitle" class="tb-title">Lumen Panel</span>
+    </div>
+    <div class="tb-right">
+      <span id="tbPc"></span>
+      <span id="tbClock"></span>
+    </div>
+  </div>
+  <div id="grid"></div>
+  <div id="dots"></div>
+</div>
+
+<div id="screenLayer">
+  <video id="screenVideo" class="hidden" autoplay muted playsinline disablepictureinpicture poster="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="></video>
+  <canvas id="screenFeed" class="hidden"></canvas>
+  <div id="screenBadge"><i class="dot-live"></i><span id="screenBadgeText">Экран ПК</span></div>
+</div>
+
+<div id="edgeZone" title="Режим: Экран / Виджеты">
+  <div id="edgePill"></div>
+</div>
+
+<aside id="edgeDock" aria-label="Переключатель режима экрана">
+  <div class="dock-head">
+    <span class="dock-title">Режим</span>
+    <i id="dockLiveDot" class="dot-live off"></i>
+  </div>
+  <div id="dockSub" class="dock-sub">Панель виджетов</div>
+  <button class="dock-btn" data-mode="widgets">
+    <span class="db-l">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+      Виджеты
+    </span>
+  </button>
+  <button class="dock-btn" data-mode="screen">
+    <span class="db-l">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
+      Экран ПК
+    </span>
+    <span id="dockScreenTag" class="db-tag"></span>
+  </button>
+  <button class="dock-btn" data-mode="auto">
+    <span class="db-l">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.4L12 15l-1.8-4.6L5.5 9l4.7-1.4z"/></svg>
+      Авто
+    </span>
+    <span class="db-tag">по окну</span>
+  </button>
+  <div class="dock-sep"></div>
+  <div class="dock-mini-row">
+    <button class="dock-mini on" id="btnDockTouch" title="Нажатие по экрану кликает мышкой на 2-м мониторе">Тач: вкл</button>
+    <button class="dock-mini" id="btnDockFps" title="Частота кадров видеопотока">30 fps</button>
+  </div>
+  <div class="dock-mini-row">
+    <button class="dock-mini" id="btnDockQual" title="Пресет качества и разрешения видеопотока">Баланс</button>
+    <button class="dock-mini" id="btnDockScale" title="Увеличить масштаб интерфейса Windows на 2-м мониторе">UI 100%</button>
+  </div>
+  <button class="dock-mini" id="btnDockMenu" style="width:100%">⚙ Профили и яркость</button>
+</aside>
+
+<div id="dimmer"></div>
+<div id="toast"></div>
+<div id="pcCursor" aria-hidden="true">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+    <path d="M4 2.5L4 19.5L8.7 15.2L12.1 21.4L14.6 20L11.2 13.8L17.4 13.2L4 2.5Z" fill="#ffffff" stroke="#090b10" stroke-width="1.8" stroke-linejoin="round"/>
+  </svg>
+</div>
+
+<div id="menuOverlay">
+  <div class="menu-box">
+    <div class="menu-title">
+      <span>Панель Lumen</span>
+      <button class="menu-btn" id="btnCloseMenu" style="padding:5px 10px">✕</button>
+    </div>
+    <div style="font-size:12px;color:var(--muted)">Профили экрана</div>
+    <div id="menuProfiles" class="menu-row"></div>
+    <div style="font-size:12px;color:var(--muted)">Яркость экрана</div>
+    <input id="dimRange" type="range" min="0" max="80" value="0" style="width:100%;accent-color:var(--accent)">
+    <div class="menu-row">
+      <button class="menu-btn" id="btnFullscreen">На весь экран</button>
+      <button class="menu-btn" id="btnReconnect">Переподключить</button>
+    </div>
+    <div style="font-size:11px;color:var(--muted)">Подсказка: двойной тап в любое место открывает это меню · свайп влево/вправо листает страницы.</div>
+  </div>
+</div>
+
+<div id="authBox">
+  <div class="auth-card">
+    <div style="font-size:16px;font-weight:650">Доступ к Lumen Panel</div>
+    <div style="font-size:12.5px;color:#8c94a6">Отсканируй QR-код в разделе «Экран телефона» на ПК или вставь токен доступа:</div>
+    <input id="tokenInput" type="text" placeholder="Токен из Lumen">
+    <button class="menu-btn active" id="btnTokenSave">Подключиться</button>
+    <div id="authErr" style="font-size:12px;color:#fb7185"></div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const WEBAPP_VER = 5;
+  const QS = new URLSearchParams(location.search);
+  const TOKEN_KEY = "lumen.phonepanel.token";
+  const MODE_KEY = "lumen.phonepanel.viewMode";
+  const TOUCH_KEY = "lumen.phonepanel.screenTouch";
+  const FPS_KEY = "lumen.phonepanel.screenFps";
+  const QUAL_KEY = "lumen.phonepanel.screenQual";
+  let token = QS.get("t") || localStorage.getItem(TOKEN_KEY) || "";
+  if (QS.get("t")) {
+    try { localStorage.setItem(TOKEN_KEY, token); } catch {}
+  }
+
+  const QUAL_PRESETS = [
+    { id: "smooth", label: "480p", mw: 854, q: 54 },
+    { id: "balanced", label: "540p", mw: 960, q: 62 },
+    { id: "sharp", label: "720p", mw: 1280, q: 74 },
+    { id: "fhd", label: "1080p", mw: 1920, q: 80 },
+  ];
+  let viewMode = localStorage.getItem(MODE_KEY) || "auto";
+  if (!["auto", "widgets", "screen"].includes(viewMode)) viewMode = "auto";
+  let touchInputEnabled = localStorage.getItem(TOUCH_KEY) !== "0";
+  let customScreenFps = Number(localStorage.getItem(FPS_KEY)) || 0;
+  let customQualId = localStorage.getItem(QUAL_KEY) || "";
+  let activeDisplayMode = "widgets";
+  let lastScreenCfgSig = "";
+  let screenRetryTid = null;
+  let screenAbort = null;
+  let screenMediaSource = null;
+  let screenObjectUrl = null;
+  let screenStreamSeq = 0;
+  let screenFrameW = 0;
+  let screenFrameH = 0;
+  let dockHideTid = null;
+  let dockHovering = false;
+  let lastScreenTap = 0;
+  let lastScreenTapX = 0;
+  let lastScreenTapY = 0;
+  let pcEdgeOpened = false;
+
+  let config = null;
+  let telemetry = null;
+  let pcName = "";
+  let deviceId = QS.get("d") || "";
+  let assignedProfileId = "";
+  let pageIndex = 0;
+  let clientId = null;
+  let es = null;
+  let wakeLock = null;
+  let lastTap = 0;
+  let touchStartX = null;
+  let touchStartY = null;
+  let volDragging = false;
+  let shiftIdx = 0;
+
+  const $ = (id) => document.getElementById(id);
+  const gridEl = $("grid");
+  const dotsEl = $("dots");
+  const topbarEl = $("topbar");
+  const liveDotEl = $("liveDot");
+  const dockLiveDotEl = $("dockLiveDot");
+  const screenLayerEl = $("screenLayer");
+  const screenVideoEl = $("screenVideo");
+  const screenFeedEl = $("screenFeed");
+  const screenBadgeEl = $("screenBadge");
+  const screenBadgeTextEl = $("screenBadgeText");
+  const edgeZoneEl = $("edgeZone");
+  const edgeDockEl = $("edgeDock");
+  const pcCursorEl = $("pcCursor");
+  let pcCursorDownPrev = false;
+  let pcHoveredBtn = null;
+
+  function showToast(msg) {
+    const t = $("toast");
+    t.textContent = msg;
+    t.classList.add("show");
+    clearTimeout(showToast._tid);
+    showToast._tid = setTimeout(() => t.classList.remove("show"), 1800);
+  }
+
+  function esc(s) {
+    return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+  }
+
+  function fmtBytesRate(bps) {
+    const v = Number(bps) || 0;
+    if (v >= 1024 * 1024 * 1024) return (v / (1024 * 1024 * 1024)).toFixed(2) + " ГБ/с";
+    if (v >= 1024 * 1024) return (v / (1024 * 1024)).toFixed(1) + " МБ/с";
+    if (v >= 1024) return Math.round(v / 1024) + " КБ/с";
+    return Math.round(v) + " Б/с";
+  }
+
+  function fmtUptime(secs) {
+    const s = Math.max(0, Math.floor(secs || 0));
+    const d = Math.floor(s / 86400);
+    const h = Math.floor((s % 86400) / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    return d > 0 ? `${d}д ${h}ч` : `${h}ч ${String(m).padStart(2,"0")}м`;
+  }
+
+  function fmtTimeMs(ms) {
+    const total = Math.max(0, Math.floor((ms || 0) / 1000));
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return `${m}:${String(s).padStart(2, "0")}`;
+  }
+
+  function sparkSvg(points, color, fixedMax, minPeak) {
+    const raw = Array.isArray(points) ? points.filter((n) => Number.isFinite(Number(n))).map(Number) : [];
+    const arr = raw.length >= 2 ? raw : raw.length === 1 ? [raw[0], raw[0]] : [0, 0];
+    const w = 240, h = 60, pad = 4;
+    const peak = Math.max(0, ...arr);
+    let maxVal;
+    if (fixedMax && minPeak) {
+      maxVal = Math.min(fixedMax, Math.max(minPeak, peak * 1.25));
+    } else if (fixedMax) {
+      maxVal = fixedMax;
+    } else {
+      maxVal = Math.max(minPeak || 1, peak * 1.15);
+    }
+    const minVal = 0;
+    const span = Math.max(0.001, maxVal - minVal);
+    const coords = arr.map((v, i) => {
+      const x = (i / (arr.length - 1)) * w;
+      const y = h - pad - ((Math.max(minVal, Math.min(maxVal, v)) - minVal) / span) * (h - pad * 2);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+    const line = coords.join(" ");
+    const area = `0,${h} ${line} ${w},${h}`;
+    return `<svg class="spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+      <line x1="0" y1="${h - 1}" x2="${w}" y2="${h - 1}" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
+      <polygon points="${area}" fill="${color}" fill-opacity="0.16"/>
+      <polyline points="${line}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>`;
+  }
+
+  function activeProfile() {
+    if (!config || !Array.isArray(config.profiles) || !config.profiles.length) return null;
+    const targetId = assignedProfileId || (deviceId && config.deviceProfiles && config.deviceProfiles[deviceId]) || config.activeProfileId;
+    return config.profiles.find((p) => p.id === targetId) || config.profiles[0];
+  }
+
+  function applyTheme(profile) {
+    const th = profile.theme || {};
+    const r = document.documentElement.style;
+    r.setProperty("--bg", th.bg || "#000000");
+    r.setProperty("--card", th.card || "#0e0f14");
+    r.setProperty("--ink", th.ink || "#f4f6fa");
+    r.setProperty("--muted", th.muted || "#8c94a6");
+    r.setProperty("--accent", th.accent || "#22d3ee");
+    r.setProperty("--radius", (th.radius ?? 18) + "px");
+    r.setProperty("--gap", (th.gap ?? 10) + "px");
+    r.setProperty("--scale", String(th.fontScale ?? 1));
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", th.bg || "#000000");
+  }
+
+  async function sendControl(payload) {
+    try {
+      const res = await fetch("/api/control" + (token ? "?t=" + encodeURIComponent(token) : ""), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(token ? { "X-Lumen-Token": token } : {}) },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        showToast(j.error || "Ошибка команды");
+      }
+    } catch {
+      showToast("Нет связи с ПК");
+    }
+  }
+
+  function renderWidgetBody(w, t) {
+    const opts = w.opts || {};
+    const accent = w.accent || (activeProfile()?.theme?.accent) || "#22d3ee";
+    const sys = t?.system || {};
+    const fps = t?.fps || {};
+    const med = t?.media || {};
+    const aud = t?.audio || {};
+    const label = opts.showLabel ? `<div class="c-head"><span>${esc(w.title || w.kind.toUpperCase())}</span>${badgeFor(w, t)}</div>` : "";
+
+    switch (w.kind) {
+      case "fps": {
+        const val = Math.round(fps.fps || 0);
+        const fpsColor = val >= 60 ? accent : val >= 30 ? "#fbbf24" : val > 0 ? "#fb7185" : "var(--muted)";
+        const sub = opts.showLows
+          ? `<div class="c-sub"><span>AVG <strong>${Math.round(fps.avgFps || 0)}</strong></span><span>1% <strong>${Math.round(fps.low1Fps || 0)}</strong></span><span>0.1% <strong>${Math.round(fps.low01Fps || 0)}</strong></span><span><strong>${(fps.frametimeMs || 0).toFixed(1)}</strong> ms</span></div>`
+          : `<div class="c-sub"><span><strong>${(fps.frametimeMs || 0).toFixed(1)}</strong> ms</span><span>AVG <strong>${Math.round(fps.avgFps || 0)}</strong></span></div>`;
+        const hint = val === 0 && fps.status !== "running"
+          ? `<div class="c-sub" style="color:var(--warn)">${fps.elevated ? "Ожидание 3D-приложения…" : "Запусти Lumen от админа для ETW FPS"}</div>`
+          : sub;
+        const graph = opts.showGraph ? sparkSvg(fps.frametimeHistory?.length > 2 ? fps.frametimeHistory : fps.fpsHistory, fpsColor, null) : "";
+        return `${label}<div class="c-val-xl" style="color:${fpsColor}">${val > 0 ? val : "—"}<span class="c-unit">FPS</span></div>${graph}${hint}`;
+      }
+      case "cpu": {
+        const pct = Math.round(sys.cpu || 0);
+        const parts = [];
+        if (opts.showTemp && sys.cpuTemp != null) parts.push(`<strong>${Math.round(sys.cpuTemp)}°C</strong>`);
+        if (opts.showWatts && sys.cpuWatts != null) parts.push(`<strong>${Math.round(sys.cpuWatts)}W</strong>`);
+        if (sys.cpuMhz) parts.push(`${(sys.cpuMhz / 1000).toFixed(2)} ГГц`);
+        const graphHtml = opts.showGraph ? sparkSvg(sys.cpuHistory, accent, 100, 25) : "";
+        const coresHtml = opts.showCores && Array.isArray(sys.cores) && sys.cores.length
+          ? `<div class="cores-grid${opts.showGraph ? " compact" : ""}">${sys.cores.slice(0, 24).map(c => `<div class="core-bar"><i style="height:${Math.max(6, Math.min(100, Math.round(c)))}%"></i></div>`).join("")}</div>`
+          : "";
+        const fallbackBar = (!graphHtml && !coresHtml)
+          ? `<div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>`
+          : "";
+        return `${label}<div class="c-val">${pct}<span class="c-unit">%</span></div>${graphHtml}${coresHtml}${fallbackBar}${opts.showSub && parts.length ? `<div class="c-sub">${parts.join(" · ")}</div>` : ""}`;
+      }
+      case "gpu": {
+        const pct = sys.gpuLoad != null ? Math.round(sys.gpuLoad) : null;
+        const parts = [];
+        if (opts.showTemp && sys.gpuTemp != null) parts.push(`<strong>${Math.round(sys.gpuTemp)}°C</strong>`);
+        if (opts.showWatts && sys.gpuWatts != null) parts.push(`<strong>${Math.round(sys.gpuWatts)}W</strong>`);
+        if (sys.vramTotalGb > 0) parts.push(`${sys.vramUsedGb.toFixed(1)}/${sys.vramTotalGb.toFixed(0)} ГБ`);
+        const graph = opts.showGraph ? sparkSvg(sys.gpuHistory, accent, 100, 25) : `<div class="bar-track"><div class="bar-fill" style="width:${pct ?? 0}%"></div></div>`;
+        return `${label}<div class="c-val">${pct != null ? pct : "—"}<span class="c-unit">%</span></div>${graph}${opts.showSub && parts.length ? `<div class="c-sub">${parts.join(" · ")}</div>` : ""}`;
+      }
+      case "ram": {
+        const pct = Math.round(sys.memPct || 0);
+        const graph = opts.showGraph ? sparkSvg(sys.ramHistory, accent, 100, 25) : `<div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>`;
+        return `${label}<div class="c-val">${pct}<span class="c-unit">%</span></div>${graph}${opts.showSub ? `<div class="c-sub"><strong>${(sys.memUsedGb || 0).toFixed(1)}</strong> / ${(sys.memTotalGb || 0).toFixed(0)} ГБ</div>` : ""}`;
+      }
+      case "vram": {
+        const pct = Math.round(sys.vramPct || 0);
+        return `${label}<div class="c-val">${pct}<span class="c-unit">%</span></div><div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>${opts.showSub ? `<div class="c-sub"><strong>${(sys.vramUsedGb || 0).toFixed(1)}</strong> / ${(sys.vramTotalGb || 0).toFixed(1)} ГБ</div>` : ""}`;
+      }
+      case "network": {
+        const graph = opts.showGraph ? sparkSvg(sys.netHistory, accent, null) : "";
+        return `${label}
+          <div style="display:flex;gap:14px;align-items:baseline;flex-wrap:wrap">
+            <div><span style="color:var(--muted);font-size:11px">↓</span> <strong style="font-size:clamp(15px,20cqh,26px)">${fmtBytesRate(sys.netRxBps)}</strong></div>
+            <div><span style="color:var(--muted);font-size:11px">↑</span> <strong style="font-size:clamp(15px,20cqh,26px)">${fmtBytesRate(sys.netTxBps)}</strong></div>
+          </div>
+          ${graph}
+          ${opts.showSub && sys.netIp ? `<div class="c-sub">${esc(sys.netName || "LAN")} · ${esc(sys.netIp)}</div>` : ""}`;
+      }
+      case "disks": {
+        const list = (sys.disks || []).slice(0, 4);
+        const rows = list.length ? list.map((d) => `
+          <div>
+            <div class="list-row"><span class="lr-name">${esc(d.mount)} ${esc(d.name)}</span><span class="lr-val">${Math.round(d.pct)}% · ${d.usedGb.toFixed(0)}/${d.totalGb.toFixed(0)} ГБ</span></div>
+            <div class="bar-track" style="height:4px"><div class="bar-fill" style="width:${Math.round(d.pct)}%"></div></div>
+          </div>`).join("") : `<div class="c-sub">Нет данных по дискам</div>`;
+        return `${label}<div class="list-rows">${rows}</div>`;
+      }
+      case "media": {
+        const playing = med.status === "playing";
+        const pct = med.durationMs > 0 ? Math.min(100, Math.max(0, (med.positionMs / med.durationMs) * 100)) : 0;
+        const bg = opts.showArt && med.thumbnail ? `<div class="media-bg" style="background-image:url('${med.thumbnail}')"></div>` : "";
+        const art = opts.showArt
+          ? (med.thumbnail ? `<img class="media-art" src="${med.thumbnail}" alt="">` : `<div class="media-art">♪</div>`)
+          : "";
+        const controls = opts.showControls ? `
+          <div class="media-ctrls">
+            <button class="icon-btn" data-media="prev" aria-label="Назад"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg></button>
+            <button class="icon-btn primary" data-media="toggle" aria-label="Пауза/Старт">${playing
+              ? `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>`
+              : `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>`}</button>
+            <button class="icon-btn" data-media="next" aria-label="Вперёд"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg></button>
+          </div>` : "";
+        return `${bg}<div class="media-wrap">
+          ${art}
+          <div class="media-info">
+            <div class="c-head" style="margin-bottom:2px"><span>${esc(med.appName || w.title || "Медиа")}</span>${med.durationMs > 0 ? `<span style="font-family:monospace">${fmtTimeMs(med.positionMs)} / ${fmtTimeMs(med.durationMs)}</span>` : ""}</div>
+            <div class="media-title">${esc(med.active ? (med.title || "Без названия") : "Ничего не играет")}</div>
+            <div class="media-artist">${esc(med.active ? (med.artist || med.album || "—") : "Запусти музыку или видео на ПК")}</div>
+            ${med.durationMs > 0 ? `<div class="bar-track" style="height:4px;margin-top:4px"><div class="bar-fill" style="width:${pct.toFixed(1)}%"></div></div>` : ""}
+          </div>
+          ${controls}
+        </div>`;
+      }
+      case "volume": {
+        const vol = aud.masterVolume ?? 0;
+        return `${label}
+          <div class="vol-wrap">
+            <div class="vol-row">
+              <div class="c-val" style="font-size:clamp(20px,28cqh,42px)">${aud.masterMuted ? "MUTE" : vol + "%"}</div>
+              <div style="flex:1"></div>
+              <button class="pill-btn ${aud.masterMuted ? "active" : ""}" data-vol="mute">${aud.masterMuted ? "🔇" : "🔊"}</button>
+              ${aud.micAvailable ? `<button class="pill-btn ${aud.micMuted ? "active" : ""}" data-mic="toggle">${aud.micMuted ? "🎙✕" : "🎙"}</button>` : ""}
+            </div>
+            <input class="vol-slider" type="range" min="0" max="100" value="${vol}" data-vol-slider="1">
+          </div>`;
+      }
+      case "clock": {
+        const now = new Date();
+        const hh = String(now.getHours()).padStart(2, "0");
+        const mm = String(now.getMinutes()).padStart(2, "0");
+        const ss = String(now.getSeconds()).padStart(2, "0");
+        const dateStr = now.toLocaleDateString("ru-RU", { weekday: "short", day: "numeric", month: "short" });
+        return `${label}
+          <div class="c-val-xl">${hh}:${mm}${opts.showSeconds ? `<span class="c-unit">:${ss}</span>` : ""}</div>
+          ${opts.showDate ? `<div class="c-sub"><span>${esc(dateStr)}</span>${sys.uptimeSecs ? `<span>Аптайм <strong>${fmtUptime(sys.uptimeSecs)}</strong></span>` : ""}</div>` : ""}`;
+      }
+      case "weather": {
+        const wt = t?.weather || {};
+        if (!wt.available) return `${label}<div class="c-val">—</div><div class="c-sub">Включи «Погоду» в Lumen</div>`;
+        return `${label}
+          <div class="c-val">${wt.temp != null ? Math.round(wt.temp) + "°" : "—"}<span class="c-unit">${esc(wt.condition)}</span></div>
+          <div class="c-sub"><span>${esc(wt.city)}</span>${wt.feels != null ? `<span>Ощущ. <strong>${Math.round(wt.feels)}°</strong></span>` : ""}${wt.wind != null ? `<span>${Math.round(wt.wind)} км/ч</span>` : ""}</div>`;
+      }
+      case "devices": {
+        const devs = (t?.devices || []).slice(0, 4);
+        const rows = devs.length ? devs.map((d) => `
+          <div>
+            <div class="list-row"><span class="lr-name">${esc(d.name)}</span><span class="lr-val">${d.charging ? "⚡ " : ""}${d.level}%</span></div>
+            <div class="bar-track" style="height:4px"><div class="bar-fill" style="width:${d.level}%;background:${d.level <= 20 ? "var(--bad)" : accent}"></div></div>
+          </div>`).join("") : `<div class="c-sub">Нет подключённых устройств</div>`;
+        return `${label}<div class="list-rows">${rows}</div>`;
+      }
+      case "prayer": {
+        const pr = t?.prayer || {};
+        if (!pr.available) return `${label}<div class="c-val">—</div><div class="c-sub">Включи «Время намаза» в Lumen</div>`;
+        return `${label}<div class="c-val">${esc(pr.nextTime)}<span class="c-unit">${esc(pr.nextName)}</span></div><div class="c-sub">Через <strong>${esc(pr.remaining)}</strong> · ${esc(pr.city)}</div>`;
+      }
+      case "ups": {
+        const u = t?.ups || {};
+        if (!u.available) return `${label}<div class="c-val">—</div><div class="c-sub">ИБП не подключён</div>`;
+        return `${label}<div class="c-val">${Math.round(u.battery || 0)}<span class="c-unit">%</span></div><div class="c-sub"><strong>${esc(u.status)}</strong>${u.load != null ? `<span>Нагрузка ${Math.round(u.load)}%</span>` : ""}${u.runtimeMin != null ? `<span>~${u.runtimeMin} мин</span>` : ""}</div>`;
+      }
+      case "top_procs": {
+        const list = (sys.topProcs || []).slice(0, 5);
+        const rows = list.length ? list.map((p) => `
+          <div class="list-row"><span class="lr-name">${esc(p.name)}</span><span class="lr-val">${p.cpu.toFixed(0)}% · ${p.memMb} МБ</span></div>
+        `).join("") : `<div class="c-sub">Нет данных</div>`;
+        return `${label}<div class="list-rows">${rows}</div>`;
+      }
+      case "text": {
+        return `${label}<div class="c-val" style="font-size:clamp(16px,26cqh,40px)">${esc(opts.customText || w.title || "Lumen")}</div>`;
+      }
+      default:
+        return `${label}<div class="c-sub">${esc(w.kind)}</div>`;
+    }
+  }
+
+  function badgeFor(w, t) {
+    if (w.kind === "fps") {
+      const p = t?.fps?.process;
+      const api = t?.fps?.api;
+      if (p) return `<span class="c-badge">${esc(p)}${api ? " · " + esc(api) : ""}</span>`;
+    }
+    if (w.kind === "gpu" && t?.system?.gpuName) {
+      return `<span class="c-badge">${esc(t.system.gpuName.replace(/NVIDIA GeForce /i, ""))}</span>`;
+    }
+    return "";
+  }
+
+  function buildGridSkeleton() {
+    const profile = activeProfile();
+    if (!profile) return;
+    applyTheme(profile);
+    const pages = profile.pages || [];
+    if (pageIndex >= pages.length) pageIndex = 0;
+    const page = pages[pageIndex] || { title: "", widgets: [] };
+
+    topbarEl.classList.toggle("hidden", !profile.showHeader);
+    $("tbTitle").textContent = page.title || profile.name;
+    $("tbPc").textContent = pcName;
+
+    dotsEl.classList.toggle("hidden", !profile.showPageDots || pages.length <= 1);
+    dotsEl.innerHTML = pages.map((p, i) =>
+      `<button class="pdot ${i === pageIndex ? "active" : ""}" data-page="${i}" aria-label="${esc(p.title)}"></button>`
+    ).join("");
+
+    gridEl.style.gridTemplateColumns = `repeat(${profile.cols || 12}, minmax(0, 1fr))`;
+    gridEl.style.gridTemplateRows = `repeat(${profile.rows || 6}, minmax(0, 1fr))`;
+    gridEl.innerHTML = (page.widgets || []).map((w) => {
+      const style = [
+        `grid-column: ${(w.col || 0) + 1} / span ${w.w || 2}`,
+        `grid-row: ${(w.row || 0) + 1} / span ${w.h || 2}`,
+        w.accent ? `--w-accent: ${w.accent}` : "",
+      ].filter(Boolean).join(";");
+      return `<article class="card" data-wid="${esc(w.id)}" style="${style}"></article>`;
+    }).join("");
+
+    renderMenuProfiles();
+    updateWidgets();
+  }
+
+  function updateWidgets() {
+    const profile = activeProfile();
+    if (!profile) return;
+    const page = (profile.pages || [])[pageIndex];
+    if (!page) return;
+    const now = new Date();
+    $("tbClock").textContent = `${String(now.getHours()).padStart(2,"0")}:${String(now.getMinutes()).padStart(2,"0")}`;
+
+    for (const w of page.widgets || []) {
+      if (w.kind === "volume" && volDragging) continue;
+      const el = gridEl.querySelector(`[data-wid="${CSS.escape(w.id)}"]`);
+      if (!el) continue;
+      el.innerHTML = renderWidgetBody(w, telemetry);
+    }
+  }
+
+  function renderMenuProfiles() {
+    const box = $("menuProfiles");
+    if (!config) return;
+    const curId = activeProfile()?.id || config.activeProfileId;
+    box.innerHTML = (config.profiles || []).map((p) =>
+      `<button class="menu-btn ${p.id === curId ? "active" : ""}" data-prof="${esc(p.id)}">${esc(p.name)}</button>`
+    ).join("");
+  }
+
+  gridEl.addEventListener("click", (e) => {
+    const mBtn = e.target.closest("[data-media]");
+    if (mBtn) {
+      e.stopPropagation();
+      const action = mBtn.getAttribute("data-media");
+      sendControl({ type: "media", action, sessionId: telemetry?.media?.sessionId || "global" });
+      return;
+    }
+    const vBtn = e.target.closest("[data-vol]");
+    if (vBtn) {
+      e.stopPropagation();
+      sendControl({ type: "volume", action: "mute" });
+      return;
+    }
+    const micBtn = e.target.closest("[data-mic]");
+    if (micBtn) {
+      e.stopPropagation();
+      sendControl({ type: "mic", action: "toggle" });
+      return;
+    }
+  });
+
+  gridEl.addEventListener("pointerdown", (e) => {
+    if (e.target.matches("[data-vol-slider]")) volDragging = true;
+  });
+  gridEl.addEventListener("pointerup", () => { volDragging = false; });
+  gridEl.addEventListener("pointercancel", () => { volDragging = false; });
+  gridEl.addEventListener("change", (e) => {
+    if (e.target.matches("[data-vol-slider]")) {
+      volDragging = false;
+      sendControl({ type: "volume", action: "set", level: Number(e.target.value) });
+    }
+  });
+
+  dotsEl.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-page]");
+    if (!btn) return;
+    pageIndex = Number(btn.getAttribute("data-page")) || 0;
+    buildGridSkeleton();
+  });
+
+  // Swipe pages, right-edge swipe to open mode dock, & double-tap menu
+  document.addEventListener("touchstart", (e) => {
+    if (e.target.closest("input,button,#menuOverlay,#authBox,#edgeDock")) return;
+    const t = e.touches[0];
+    touchStartX = t.clientX;
+    touchStartY = t.clientY;
+  }, { passive: true });
+
+  document.addEventListener("touchend", (e) => {
+    if (touchStartX == null) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - touchStartX;
+    const dy = t.clientY - touchStartY;
+    const startX = touchStartX;
+    touchStartX = null;
+    touchStartY = null;
+
+    // Свайп влево от правого края открывает панельку переключения режимов
+    if (startX >= window.innerWidth - 44 && dx < -22 && Math.abs(dx) > Math.abs(dy)) {
+      openEdgeDock(false);
+      return;
+    }
+
+    // Если открыт режим 2-го экрана, тапы обрабатываются поверх видео
+    if (activeDisplayMode === "screen") {
+      if (edgeDockEl.classList.contains("open") && !e.target.closest("#edgeDock,#edgeZone")) {
+        closeEdgeDock();
+        return;
+      }
+      return;
+    }
+
+    const pages = activeProfile()?.pages || [];
+    if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4 && pages.length > 1) {
+      pageIndex = (pageIndex + (dx < 0 ? 1 : -1) + pages.length) % pages.length;
+      buildGridSkeleton();
+      return;
+    }
+    if (Math.abs(dx) < 12 && Math.abs(dy) < 12) {
+      if (edgeDockEl.classList.contains("open") && !e.target.closest("#edgeDock,#edgeZone")) {
+        closeEdgeDock();
+        return;
+      }
+      const now = Date.now();
+      if (now - lastTap < 320) {
+        $("menuOverlay").classList.add("open");
+        lastTap = 0;
+      } else {
+        lastTap = now;
+      }
+    }
+  }, { passive: true });
+
+  // Right-edge switcher dock controls & screen streaming
+  function currentScreenFps() {
+    return customScreenFps || config?.screenFps || telemetry?.screen?.defaultFps || 60;
+  }
+
+  function currentQualPreset() {
+    const found = QUAL_PRESETS.find((p) => p.id === customQualId);
+    if (found) return found;
+    const mw = config?.screenMaxWidth || telemetry?.screen?.defaultMaxWidth || 1280;
+    if (mw <= 860) return QUAL_PRESETS[0];
+    if (mw <= 1040) return QUAL_PRESETS[1];
+    if (mw <= 1400) return QUAL_PRESETS[2];
+    return QUAL_PRESETS[3];
+  }
+
+  function screenConfigSignature(cfg) {
+    if (!cfg) return "";
+    return `${cfg.screenMonitorId || ""}|${cfg.screenFps || ""}|${cfg.screenQuality || ""}|${cfg.screenMaxWidth || ""}`;
+  }
+
+  function renderEdgeDockUi() {
+    edgeDockEl.querySelectorAll("[data-mode]").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-mode") === viewMode);
+    });
+    const sc = telemetry?.screen;
+    const sub = $("dockSub");
+    const tag = $("dockScreenTag");
+    if (sc && sc.available) {
+      const label = sc.hasWindow && sc.windowTitle
+        ? sc.windowTitle
+        : `${sc.monitorName || "Монитор"} · ${sc.width}×${sc.height}`;
+      sub.textContent = label;
+      tag.textContent = sc.hasSecondary ? "2-й" : "1-й";
+    } else {
+      sub.textContent = "Панель виджетов";
+      tag.textContent = "";
+    }
+    const touchBtn = $("btnDockTouch");
+    touchBtn.textContent = touchInputEnabled ? "Тач: вкл" : "Тач: выкл";
+    touchBtn.classList.toggle("on", touchInputEnabled);
+    $("btnDockFps").textContent = `${currentScreenFps()} fps`;
+    $("btnDockQual").textContent = currentQualPreset().label;
+    const curScale = sc?.scalePercent || 100;
+    $("btnDockScale").textContent = `UI ${curScale}%`;
+  }
+
+  function scheduleDockAutoHide(ms = 4200) {
+    clearTimeout(dockHideTid);
+    dockHideTid = setTimeout(() => {
+      if (!dockHovering && !pcEdgeOpened) {
+        edgeDockEl.classList.remove("open");
+        edgeZoneEl.classList.remove("hot");
+      }
+    }, ms);
+  }
+
+  function openEdgeDock(fromPcCursor = false) {
+    renderEdgeDockUi();
+    edgeDockEl.classList.add("open");
+    edgeZoneEl.classList.add("hot");
+    if (!fromPcCursor) {
+      scheduleDockAutoHide(4500);
+    }
+  }
+
+  function closeEdgeDock() {
+    clearTimeout(dockHideTid);
+    pcEdgeOpened = false;
+    edgeDockEl.classList.remove("open");
+    edgeZoneEl.classList.remove("hot");
+  }
+
+  function effectiveDisplayMode() {
+    if (viewMode === "widgets") return "widgets";
+    if (viewMode === "screen") return "screen";
+    const sc = telemetry?.screen;
+    const autoAllowed = config?.screenAutoSwitch !== false && sc?.autoSwitch !== false;
+    if (autoAllowed && sc?.available && sc?.hasSecondary && sc?.hasWindow) {
+      return "screen";
+    }
+    return "widgets";
+  }
+
+  let h264FailedCount = 0;
+
+  function pickH264Mime() {
+    if (telemetry?.screen?.h264Available === false) return null;
+    if (typeof window.MediaSource !== "function") return null;
+    const candidates = [
+      'video/mp4; codecs="avc1.42C02A"',
+      'video/mp4; codecs="avc1.42C020"',
+      'video/mp4; codecs="avc1.42E028"',
+      'video/mp4; codecs="avc1.42E01F"',
+    ];
+    for (const m of candidates) {
+      if (MediaSource.isTypeSupported(m)) return m;
+    }
+    return null;
+  }
+
+  function canUseH264Mse() {
+    return h264FailedCount < 2 && Boolean(pickH264Mime());
+  }
+
+  function startH264Stream(mySeq, ac, qs) {
+    const mime = pickH264Mime();
+    if (!mime) {
+      startJpegStream(mySeq, ac, qs);
+      return;
+    }
+    screenFeedEl.classList.add("hidden");
+    screenVideoEl.classList.remove("hidden");
+
+    const ms = new MediaSource();
+    screenMediaSource = ms;
+    const objUrl = URL.createObjectURL(ms);
+    screenObjectUrl = objUrl;
+    screenVideoEl.src = objUrl;
+    screenVideoEl.playbackRate = 1.0;
+
+    let fellBack = false;
+    let receivedFrames = false;
+    const fallbackToJpeg = () => {
+      if (fellBack || mySeq !== screenStreamSeq) return;
+      fellBack = true;
+      h264FailedCount++;
+      try { ac.abort(); } catch {}
+      const jpegAc = new AbortController();
+      screenAbort = jpegAc;
+      startJpegStream(mySeq, jpegAc, qs);
+    };
+
+    screenVideoEl.onerror = () => {
+      if (mySeq !== screenStreamSeq) return;
+      fallbackToJpeg();
+    };
+
+    ms.addEventListener("sourceopen", () => {
+      if (mySeq !== screenStreamSeq) return;
+      let sb;
+      try {
+        sb = ms.addSourceBuffer(mime);
+        try { sb.mode = "segments"; } catch {}
+      } catch {
+        fallbackToJpeg();
+        return;
+      }
+
+      const queue = [];
+      let appending = false;
+      let lastTrimAt = Date.now();
+      let startedPlay = false;
+
+      const concatChunks = (list) => {
+        if (list.length === 1) return list[0];
+        let total = 0;
+        for (const c of list) total += c.byteLength;
+        const out = new Uint8Array(total);
+        let off = 0;
+        for (const c of list) {
+          out.set(c, off);
+          off += c.byteLength;
+        }
+        return out;
+      };
+
+      const pump = () => {
+        if (appending || !queue.length || mySeq !== screenStreamSeq || ms.readyState !== "open") return;
+        if (sb.updating) return;
+        const now = Date.now();
+        // Аккуратно чистим буфер только когда накопилось > 12 сек, оставляя последние 4 сек
+        if (now - lastTrimAt > 5000 && sb.buffered.length > 0) {
+          const start = sb.buffered.start(0);
+          const end = sb.buffered.end(sb.buffered.length - 1);
+          if (end - start > 12 && screenVideoEl.currentTime > start + 5) {
+            lastTrimAt = now;
+            appending = true;
+            try {
+              sb.remove(start, Math.max(start + 1, screenVideoEl.currentTime - 4));
+              return;
+            } catch {
+              appending = false;
+            }
+          }
+        }
+        appending = true;
+        // Склеиваем все накопившиеся чанки в один appendBuffer, НЕ выбрасывая байты MP4!
+        const batch = concatChunks(queue.splice(0, queue.length));
+        try {
+          sb.appendBuffer(batch);
+        } catch (err) {
+          appending = false;
+          if (err && err.name === "QuotaExceededError" && sb.buffered.length > 0) {
+            try {
+              const s = sb.buffered.start(0);
+              const e = sb.buffered.end(sb.buffered.length - 1);
+              if (e - s > 2) {
+                appending = true;
+                sb.remove(s, e - 1);
+                return;
+              }
+            } catch {}
+          }
+          fallbackToJpeg();
+        }
+      };
+
+      sb.addEventListener("updateend", () => {
+        appending = false;
+        if (mySeq !== screenStreamSeq) return;
+        if (screenVideoEl.buffered.length > 0) {
+          const end = screenVideoEl.buffered.end(screenVideoEl.buffered.length - 1);
+          if (!startedPlay && end >= 0.14) {
+            startedPlay = true;
+            try { screenVideoEl.currentTime = Math.max(0, end - 0.12); } catch {}
+            screenVideoEl.play().catch(() => {});
+          } else if (startedPlay && screenVideoEl.paused && !screenVideoEl.error) {
+            screenVideoEl.play().catch(() => {});
+          }
+          if (startedPlay) {
+            const lag = end - screenVideoEl.currentTime;
+            // Плавная стабилизация задержки без голодания буфера и жёстких сбросов
+            if (lag > 2.2) {
+              try { screenVideoEl.currentTime = Math.max(0, end - 0.16); } catch {}
+              screenVideoEl.playbackRate = 1.0;
+            } else if (lag > 0.55) {
+              screenVideoEl.playbackRate = 1.08;
+            } else if (lag > 0.30) {
+              screenVideoEl.playbackRate = 1.03;
+            } else if (lag < 0.08) {
+              screenVideoEl.playbackRate = 0.96;
+            } else {
+              screenVideoEl.playbackRate = 1.0;
+            }
+          }
+        }
+        if (screenVideoEl.videoWidth > 0) {
+          receivedFrames = true;
+          h264FailedCount = 0;
+          screenFrameW = screenVideoEl.videoWidth;
+          screenFrameH = screenVideoEl.videoHeight;
+        }
+        pump();
+      });
+
+      (async () => {
+        try {
+          const res = await fetch("/api/screen.mp4?" + qs.toString(), {
+            signal: ac.signal,
+            cache: "no-store",
+          });
+          if (!res.ok || !res.body) {
+            fallbackToJpeg();
+            return;
+          }
+          const reader = res.body.getReader();
+          while (mySeq === screenStreamSeq) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || !value.length) continue;
+            queue.push(value);
+            pump();
+          }
+        } catch {
+          if (ac.signal.aborted || mySeq !== screenStreamSeq) return;
+        }
+        if (!fellBack && mySeq === screenStreamSeq && activeDisplayMode === "screen") {
+          if (!receivedFrames) {
+            fallbackToJpeg();
+            return;
+          }
+          clearTimeout(screenRetryTid);
+          screenRetryTid = setTimeout(() => {
+            if (mySeq === screenStreamSeq && activeDisplayMode === "screen") {
+              startScreenStream();
+            }
+          }, 1000);
+        }
+      })();
+    }, { once: true });
+  }
+
+  function startJpegStream(mySeq, ac, qs) {
+    screenVideoEl.classList.add("hidden");
+    screenFeedEl.classList.remove("hidden");
+
+    const ctx = screenFeedEl.getContext("2d", { alpha: false, desynchronized: true });
+    let pendingBlob = null;
+    let decoding = false;
+    let readyBmp = null;
+    let rafPending = false;
+
+    const flushCanvas = () => {
+      rafPending = false;
+      const bmp = readyBmp;
+      readyBmp = null;
+      if (!bmp) return;
+      if (mySeq === screenStreamSeq && ctx) {
+        if (screenFeedEl.width !== bmp.width || screenFeedEl.height !== bmp.height) {
+          screenFeedEl.width = bmp.width;
+          screenFeedEl.height = bmp.height;
+          screenFrameW = bmp.width;
+          screenFrameH = bmp.height;
+        }
+        ctx.drawImage(bmp, 0, 0);
+      }
+      if (typeof bmp.close === "function") bmp.close();
+    };
+
+    const schedulePaint = (bmp) => {
+      if (readyBmp && typeof readyBmp.close === "function") {
+        readyBmp.close();
+      }
+      readyBmp = bmp;
+      if (!rafPending) {
+        rafPending = true;
+        requestAnimationFrame(flushCanvas);
+      }
+    };
+
+    const decodeNext = () => {
+      if (decoding || !pendingBlob || mySeq !== screenStreamSeq) return;
+      const blob = pendingBlob;
+      pendingBlob = null;
+      decoding = true;
+      if (typeof createImageBitmap === "function") {
+        createImageBitmap(blob).then((bmp) => {
+          if (mySeq === screenStreamSeq) {
+            schedulePaint(bmp);
+          } else {
+            bmp.close();
+          }
+        }).catch(() => {}).finally(() => {
+          decoding = false;
+          if (pendingBlob && mySeq === screenStreamSeq) decodeNext();
+        });
+      } else {
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+          if (mySeq === screenStreamSeq && ctx) {
+            if (screenFeedEl.width !== img.naturalWidth || screenFeedEl.height !== img.naturalHeight) {
+              screenFeedEl.width = img.naturalWidth;
+              screenFeedEl.height = img.naturalHeight;
+              screenFrameW = img.naturalWidth;
+              screenFrameH = img.naturalHeight;
+            }
+            ctx.drawImage(img, 0, 0);
+          }
+          URL.revokeObjectURL(url);
+          decoding = false;
+          if (pendingBlob && mySeq === screenStreamSeq) decodeNext();
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(url);
+          decoding = false;
+          if (pendingBlob && mySeq === screenStreamSeq) decodeNext();
+        };
+        img.src = url;
+      }
+    };
+
+    (async () => {
+      try {
+        const res = await fetch("/api/screen.stream?" + qs.toString(), {
+          signal: ac.signal,
+          cache: "no-store",
+        });
+        if (!res.ok || !res.body) throw new Error("HTTP " + res.status);
+        const reader = res.body.getReader();
+
+        let ring = new Uint8Array(256 * 1024);
+        let rPos = 0;
+        let wPos = 0;
+
+        while (mySeq === screenStreamSeq) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || !value.length) continue;
+
+          const unread = wPos - rPos;
+          if (ring.length - wPos < value.length) {
+            if (ring.length - unread >= value.length) {
+              ring.copyWithin(0, rPos, wPos);
+              wPos = unread;
+              rPos = 0;
+            } else {
+              let nextCap = ring.length * 2;
+              while (nextCap < unread + value.length) nextCap *= 2;
+              const grown = new Uint8Array(nextCap);
+              grown.set(ring.subarray(rPos, wPos), 0);
+              ring = grown;
+              wPos = unread;
+              rPos = 0;
+            }
+          }
+          ring.set(value, wPos);
+          wPos += value.length;
+
+          while (wPos - rPos >= 4) {
+            const frameLen = (
+              (ring[rPos] << 24) |
+              (ring[rPos + 1] << 16) |
+              (ring[rPos + 2] << 8) |
+              ring[rPos + 3]
+            ) >>> 0;
+            if (frameLen === 0 || frameLen > 8 * 1024 * 1024) {
+              throw new Error("Invalid frame length");
+            }
+            if (wPos - rPos < 4 + frameLen) break;
+            const frameBytes = ring.slice(rPos + 4, rPos + 4 + frameLen);
+            rPos += 4 + frameLen;
+            if (rPos === wPos) {
+              rPos = 0;
+              wPos = 0;
+            }
+            pendingBlob = new Blob([frameBytes], { type: "image/jpeg" });
+            decodeNext();
+          }
+        }
+      } catch (err) {
+        if (ac.signal.aborted || mySeq !== screenStreamSeq) return;
+      } finally {
+        if (readyBmp && typeof readyBmp.close === "function") {
+          readyBmp.close();
+          readyBmp = null;
+        }
+      }
+      if (mySeq === screenStreamSeq && activeDisplayMode === "screen") {
+        clearTimeout(screenRetryTid);
+        screenRetryTid = setTimeout(() => {
+          if (mySeq === screenStreamSeq && activeDisplayMode === "screen") {
+            startScreenStream();
+          }
+        }, 1200);
+      }
+    })();
+  }
+
+  function startScreenStream() {
+    stopScreenStream();
+    const mySeq = ++screenStreamSeq;
+    const ac = new AbortController();
+    screenAbort = ac;
+
+    const qp = currentQualPreset();
+    const qs = new URLSearchParams();
+    if (token) qs.set("t", token);
+    qs.set("fps", String(currentScreenFps()));
+    qs.set("q", String(customQualId ? qp.q : (config?.screenQuality || qp.q)));
+    qs.set("mw", String(customQualId ? qp.mw : (config?.screenMaxWidth || qp.mw)));
+    qs.set("_", String(Date.now()));
+
+    if (canUseH264Mse()) {
+      startH264Stream(mySeq, ac, qs);
+    } else {
+      startJpegStream(mySeq, ac, qs);
+    }
+  }
+
+  function stopScreenStream() {
+    clearTimeout(screenRetryTid);
+    screenStreamSeq++;
+    if (screenAbort) {
+      try { screenAbort.abort(); } catch {}
+      screenAbort = null;
+    }
+    if (screenMediaSource) {
+      try {
+        if (screenMediaSource.readyState === "open") screenMediaSource.endOfStream();
+      } catch {}
+      screenMediaSource = null;
+    }
+    if (screenObjectUrl) {
+      try { URL.revokeObjectURL(screenObjectUrl); } catch {}
+      screenObjectUrl = null;
+    }
+    try {
+      screenVideoEl.pause();
+      screenVideoEl.removeAttribute("src");
+      screenVideoEl.load();
+    } catch {}
+  }
+
+  function flashScreenBadge() {
+    const sc = telemetry?.screen;
+    const label = sc?.hasWindow && sc?.windowTitle
+      ? `${sc.monitorName || "2-й экран"} · ${sc.windowTitle}`
+      : (sc?.monitorName ? `${sc.monitorName} (${sc.width}×${sc.height})` : "Экран ПК");
+    screenBadgeTextEl.textContent = label;
+    screenBadgeEl.classList.add("show");
+    clearTimeout(flashScreenBadge._tid);
+    flashScreenBadge._tid = setTimeout(() => screenBadgeEl.classList.remove("show"), 2600);
+  }
+
+  function syncDisplayMode(forceRestartStream = false) {
+    const next = effectiveDisplayMode();
+    if (next !== activeDisplayMode) {
+      activeDisplayMode = next;
+      if (next === "screen") {
+        screenLayerEl.classList.add("active");
+        startScreenStream();
+        flashScreenBadge();
+      } else {
+        screenLayerEl.classList.remove("active");
+        stopScreenStream();
+      }
+    } else if (next === "screen" && forceRestartStream) {
+      startScreenStream();
+    }
+    renderEdgeDockUi();
+  }
+
+  function setViewMode(nextMode) {
+    viewMode = nextMode;
+    try { localStorage.setItem(MODE_KEY, viewMode); } catch {}
+    syncDisplayMode();
+    const label = viewMode === "screen" ? "Режим: Экран ПК" : viewMode === "widgets" ? "Режим: Виджеты" : "Режим: Авто (экран при окне)";
+    showToast(label);
+    scheduleDockAutoHide(1800);
+  }
+
+  // Touch / click on video stream forwards click to 2nd monitor (e.g. Play/Pause YouTube)
+  function handleScreenSurfaceClick(e) {
+    if (edgeDockEl.classList.contains("open")) {
+      closeEdgeDock();
+      return;
+    }
+    if (!touchInputEnabled || activeDisplayMode !== "screen") return;
+    const el = e.currentTarget;
+    const rect = el.getBoundingClientRect();
+    const natW = screenFrameW || telemetry?.screen?.width || rect.width;
+    const natH = screenFrameH || telemetry?.screen?.height || rect.height;
+    if (!natW || !natH || !rect.width || !rect.height) return;
+    const scale = Math.min(rect.width / natW, rect.height / natH);
+    const drawW = natW * scale;
+    const drawH = natH * scale;
+    const offX = rect.left + (rect.width - drawW) / 2;
+    const offY = rect.top + (rect.height - drawH) / 2;
+    const nx = (e.clientX - offX) / drawW;
+    const ny = (e.clientY - offY) / drawH;
+    if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return;
+
+    const ripple = document.createElement("div");
+    ripple.className = "tap-ripple";
+    ripple.style.left = `${e.clientX}px`;
+    ripple.style.top = `${e.clientY}px`;
+    document.body.appendChild(ripple);
+    setTimeout(() => ripple.remove(), 450);
+
+    const now = Date.now();
+    const isDbl = (now - lastScreenTap < 330) &&
+      Math.hypot(e.clientX - lastScreenTapX, e.clientY - lastScreenTapY) < 36;
+    lastScreenTap = now;
+    lastScreenTapX = e.clientX;
+    lastScreenTapY = e.clientY;
+    sendControl({ type: "screen_input", action: isDbl ? "dblclick" : "click", nx, ny });
+  }
+  screenFeedEl.addEventListener("click", handleScreenSurfaceClick);
+  screenVideoEl.addEventListener("click", handleScreenSurfaceClick);
+
+  edgeZoneEl.addEventListener("mouseenter", () => { dockHovering = true; openEdgeDock(false); });
+  edgeZoneEl.addEventListener("mouseleave", () => { dockHovering = false; scheduleDockAutoHide(2200); });
+  edgeZoneEl.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (edgeDockEl.classList.contains("open")) closeEdgeDock();
+    else openEdgeDock(false);
+  });
+  edgeDockEl.addEventListener("mouseenter", () => { dockHovering = true; clearTimeout(dockHideTid); });
+  edgeDockEl.addEventListener("mouseleave", () => { dockHovering = false; scheduleDockAutoHide(1800); });
+  edgeDockEl.addEventListener("click", (e) => {
+    const modeBtn = e.target.closest("[data-mode]");
+    if (modeBtn) {
+      e.stopPropagation();
+      setViewMode(modeBtn.getAttribute("data-mode"));
+    }
+  });
+  $("btnDockTouch").onclick = (e) => {
+    e.stopPropagation();
+    touchInputEnabled = !touchInputEnabled;
+    try { localStorage.setItem(TOUCH_KEY, touchInputEnabled ? "1" : "0"); } catch {}
+    renderEdgeDockUi();
+    showToast(touchInputEnabled ? "Тач-клик по экрану включён" : "Тач-клик отключён");
+    scheduleDockAutoHide(2600);
+  };
+  $("btnDockFps").onclick = (e) => {
+    e.stopPropagation();
+    const steps = [24, 30, 60];
+    const cur = currentScreenFps();
+    const idx = steps.indexOf(cur);
+    customScreenFps = steps[(idx + 1) % steps.length];
+    try { localStorage.setItem(FPS_KEY, String(customScreenFps)); } catch {}
+    renderEdgeDockUi();
+    if (activeDisplayMode === "screen") startScreenStream();
+    showToast(`Видеопоток: ${customScreenFps} FPS`);
+    scheduleDockAutoHide(2600);
+  };
+  $("btnDockQual").onclick = (e) => {
+    e.stopPropagation();
+    const cur = currentQualPreset();
+    const idx = QUAL_PRESETS.findIndex((p) => p.id === cur.id);
+    const next = QUAL_PRESETS[(idx + 1) % QUAL_PRESETS.length];
+    customQualId = next.id;
+    try { localStorage.setItem(QUAL_KEY, customQualId); } catch {}
+    renderEdgeDockUi();
+    if (activeDisplayMode === "screen") startScreenStream();
+    showToast(`Качество: ${next.label} (${next.mw}p)`);
+    scheduleDockAutoHide(2600);
+  };
+  $("btnDockScale").onclick = (e) => {
+    e.stopPropagation();
+    const supported = (telemetry?.screen?.supportedScales && telemetry.screen.supportedScales.length)
+      ? telemetry.screen.supportedScales
+      : [100, 125, 150, 175, 200, 225, 250];
+    const cur = telemetry?.screen?.scalePercent || 100;
+    const idx = supported.indexOf(cur);
+    const next = supported[(idx + 1) % supported.length];
+    sendControl({ type: "screen_scale", scale: next });
+    showToast(`Масштаб 2-го экрана: ${next}%`);
+    scheduleDockAutoHide(2800);
+  };
+  $("btnDockMenu").onclick = (e) => {
+    e.stopPropagation();
+    closeEdgeDock();
+    $("menuOverlay").classList.add("open");
+  };
+  document.addEventListener("mousemove", (e) => {
+    if (e.clientX >= window.innerWidth - 18) {
+      openEdgeDock(false);
+    }
+  });
+  document.addEventListener("click", (e) => {
+    if (edgeDockEl.classList.contains("open") && !e.target.closest("#edgeDock,#edgeZone")) {
+      closeEdgeDock();
+    }
+  });
+
+  // Also double click for desktop browser preview
+  document.addEventListener("dblclick", (e) => {
+    if (activeDisplayMode === "screen") return;
+    if (e.target.closest("input,button,#menuOverlay,#authBox,#edgeDock,#edgeZone")) return;
+    $("menuOverlay").classList.add("open");
+  });
+
+  $("btnCloseMenu").onclick = () => $("menuOverlay").classList.remove("open");
+  $("menuOverlay").onclick = (e) => { if (e.target === $("menuOverlay")) $("menuOverlay").classList.remove("open"); };
+  $("menuProfiles").onclick = (e) => {
+    const btn = e.target.closest("[data-prof]");
+    if (!btn) return;
+    sendControl({ type: "profile", profileId: btn.getAttribute("data-prof"), deviceId: deviceId || undefined });
+    $("menuOverlay").classList.remove("open");
+  };
+  $("dimRange").oninput = (e) => {
+    $("dimmer").style.opacity = String(Number(e.target.value) / 100);
+  };
+  $("btnFullscreen").onclick = () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+    $("menuOverlay").classList.remove("open");
+  };
+  $("btnReconnect").onclick = () => {
+    $("menuOverlay").classList.remove("open");
+    connectStream();
+  };
+
+  $("btnTokenSave").onclick = () => {
+    token = $("tokenInput").value.trim();
+    try { localStorage.setItem(TOKEN_KEY, token); } catch {}
+    $("authErr").textContent = "";
+    bootstrap();
+  };
+
+  let wakeLockSuppressed = false;
+  async function requestWakeLock() {
+    if (wakeLockSuppressed) return;
+    try {
+      if ("wakeLock" in navigator && activeProfile()?.wakeLock !== false) {
+        wakeLock = await navigator.wakeLock.request("screen");
+      }
+    } catch {}
+  }
+  async function releaseWakeLock() {
+    try {
+      if (wakeLock) {
+        await wakeLock.release();
+        wakeLock = null;
+      }
+    } catch {}
+  }
+  window.__lumenSetWakeLock = (active) => {
+    wakeLockSuppressed = !active;
+    if (active) {
+      requestWakeLock();
+    } else {
+      releaseWakeLock();
+    }
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") requestWakeLock();
+  });
+
+  // Subtle OLED burn-in pixel shift every 45s
+  const SHIFTS = [[0,0],[1,0],[1,1],[0,1],[-1,1],[-1,0],[-1,-1],[0,-1],[1,-1]];
+  setInterval(() => {
+    if (activeProfile()?.pixelShift) {
+      shiftIdx = (shiftIdx + 1) % SHIFTS.length;
+      const [x, y] = SHIFTS[shiftIdx];
+      $("shell").style.transform = `translate(${x}px, ${y}px)`;
+    } else {
+      $("shell").style.transform = "";
+    }
+  }, 45000);
+
+  // Smooth clock tick every 1s
+  setInterval(() => {
+    if (config && telemetry) updateWidgets();
+  }, 1000);
+
+  function reportViewport() {
+    if (!clientId) return;
+    sendControl({
+      type: "hello",
+      clientId,
+      viewport: `${window.innerWidth}×${window.innerHeight}`,
+    });
+  }
+  window.addEventListener("resize", () => {
+    clearTimeout(reportViewport._tid);
+    reportViewport._tid = setTimeout(reportViewport, 300);
+  });
+
+  function clearPcHover() {
+    if (pcHoveredBtn) {
+      pcHoveredBtn.classList.remove("pc-hover");
+      pcHoveredBtn = null;
+    }
+  }
+
+  function handlePcCursorEvent(c) {
+    if (!c || !c.on) {
+      pcCursorEl.classList.remove("show");
+      clearPcHover();
+      pcCursorDownPrev = false;
+      if (pcEdgeOpened) {
+        pcEdgeOpened = false;
+        scheduleDockAutoHide(1200);
+      }
+      return;
+    }
+
+    // Точно переводим нормализованные координаты 2-го монитора в координаты экрана телефона
+    const natW = screenFrameW || telemetry?.screen?.width || window.innerWidth;
+    const natH = screenFrameH || telemetry?.screen?.height || window.innerHeight;
+    let px = c.x * window.innerWidth;
+    let py = c.y * window.innerHeight;
+    if (activeDisplayMode === "screen" && natW > 0 && natH > 0) {
+      const scale = Math.min(window.innerWidth / natW, window.innerHeight / natH);
+      const drawW = natW * scale;
+      const drawH = natH * scale;
+      const offX = (window.innerWidth - drawW) / 2;
+      const offY = (window.innerHeight - drawH) / 2;
+      px = offX + c.x * drawW;
+      py = offY + c.y * drawH;
+    }
+
+    if (c.edge) {
+      pcEdgeOpened = true;
+      openEdgeDock(true);
+    }
+
+    const dockOpen = edgeDockEl.classList.contains("open");
+    const dockRect = dockOpen ? edgeDockEl.getBoundingClientRect() : null;
+    const overDock = Boolean(
+      dockRect &&
+      px >= dockRect.left - 16 &&
+      px <= window.innerWidth &&
+      py >= dockRect.top - 16 &&
+      py <= dockRect.bottom + 16
+    );
+
+    if (dockOpen && pcEdgeOpened && !c.edge && !overDock) {
+      pcEdgeOpened = false;
+      scheduleDockAutoHide(900);
+    }
+
+    // Показываем виртуальный курсор поверх интерфейса, когда открыта док-панель (или в режиме виджетов),
+    // чтобы мышь НИКОГДА не пропадала под панелью и могла кликать по кнопкам!
+    if (dockOpen || activeDisplayMode === "widgets") {
+      pcCursorEl.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0)`;
+      pcCursorEl.classList.add("show");
+    } else {
+      pcCursorEl.classList.remove("show");
+    }
+
+    let hitBtn = null;
+    if (dockOpen) {
+      const hitEl = document.elementFromPoint(px, py);
+      hitBtn = hitEl ? hitEl.closest("#edgeDock button") : null;
+    }
+    if (hitBtn !== pcHoveredBtn) {
+      clearPcHover();
+      pcHoveredBtn = hitBtn;
+      if (pcHoveredBtn) pcHoveredBtn.classList.add("pc-hover");
+    }
+
+    if (c.down && !pcCursorDownPrev && pcHoveredBtn) {
+      pcHoveredBtn.click();
+    }
+    pcCursorDownPrev = Boolean(c.down);
+  }
+
+  function connectStream() {
+    if (es) { es.close(); es = null; }
+    const vp = encodeURIComponent(`${window.innerWidth}×${window.innerHeight}`);
+    const url = `/api/stream?vp=${vp}` + (token ? `&t=${encodeURIComponent(token)}` : "") + (deviceId ? `&d=${encodeURIComponent(deviceId)}` : "");
+    es = new EventSource(url);
+    es.addEventListener("hello", (ev) => {
+      liveDotEl.classList.remove("off");
+      dockLiveDotEl.classList.remove("off");
+      try {
+        const h = JSON.parse(ev.data);
+        clientId = h.clientId;
+        if (h.ver && h.ver !== WEBAPP_VER) {
+          location.reload();
+        }
+      } catch {}
+    });
+    es.addEventListener("config", (ev) => {
+      liveDotEl.classList.remove("off");
+      dockLiveDotEl.classList.remove("off");
+      try {
+        const d = JSON.parse(ev.data);
+        const nextSig = screenConfigSignature(d.config);
+        const screenChanged = Boolean(lastScreenCfgSig && nextSig && nextSig !== lastScreenCfgSig);
+        lastScreenCfgSig = nextSig;
+        config = d.config;
+        pcName = d.pcName || pcName;
+        if (d.deviceId) deviceId = d.deviceId;
+        if (d.profileId) assignedProfileId = d.profileId;
+        if (screenChanged) {
+          // Сразу применяем новые FPS / качество / монитор с ПК без ручного переключения экрана!
+          customScreenFps = 0;
+          customQualId = "";
+          try {
+            localStorage.removeItem(FPS_KEY);
+            localStorage.removeItem(QUAL_KEY);
+          } catch {}
+        }
+        buildGridSkeleton();
+        syncDisplayMode(screenChanged);
+        requestWakeLock();
+      } catch {}
+    });
+    es.addEventListener("cursor", (ev) => {
+      try {
+        handlePcCursorEvent(JSON.parse(ev.data));
+      } catch {}
+    });
+    es.addEventListener("telemetry", (ev) => {
+      liveDotEl.classList.remove("off");
+      dockLiveDotEl.classList.remove("off");
+      try {
+        telemetry = JSON.parse(ev.data);
+        if (activeDisplayMode === "widgets") {
+          updateWidgets();
+        }
+        syncDisplayMode();
+      } catch {}
+    });
+    es.addEventListener("notice", (ev) => {
+      try {
+        const n = JSON.parse(ev.data);
+        const text = [n.source ? `[${n.source}]` : "", n.title, n.body].filter(Boolean).join(" · ");
+        if (text) showToast(text);
+      } catch {}
+    });
+    es.onerror = () => {
+      liveDotEl.classList.add("off");
+      dockLiveDotEl.classList.add("off");
+    };
+  }
+
+  async function bootstrap() {
+    try {
+      const qs = new URLSearchParams();
+      if (token) qs.set("t", token);
+      if (deviceId) qs.set("d", deviceId);
+      const qStr = qs.toString();
+      const res = await fetch("/api/state" + (qStr ? "?" + qStr : ""));
+      if (res.status === 401) {
+        $("authBox").classList.add("open");
+        $("authErr").textContent = token ? "Токен не подошёл" : "";
+        return;
+      }
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const data = await res.json();
+      $("authBox").classList.remove("open");
+      config = data.config;
+      lastScreenCfgSig = screenConfigSignature(config);
+      telemetry = data.telemetry;
+      pcName = data.pcName || "";
+      if (data.deviceId) deviceId = data.deviceId;
+      if (data.profileId) assignedProfileId = data.profileId;
+      buildGridSkeleton();
+      syncDisplayMode();
+      requestWakeLock();
+      connectStream();
+    } catch {
+      liveDotEl.classList.add("off");
+      setTimeout(bootstrap, 2500);
+    }
+  }
+
+  bootstrap();
+})();
+</script>
+</body>
+</html>

@@ -46,6 +46,7 @@ const modes: Mode[] = [
   "prayer",
   "weather",
   "phone",
+  "phone_panel",
   "dispatcher",
   "translate",
   "capture",
@@ -177,7 +178,7 @@ describe("features", () => {
   });
 
   it("exposes integrations and publicSettings metadata", () => {
-    expect(CATALOG.length).toBe(29);
+    expect(CATALOG.length).toBe(30);
     expect(integratesWith("clipboard").map((item) => item.id)).toContain("obsidian");
     expect(integratesWith("rgb").map((item) => item.id)).toEqual(
       expect.arrayContaining(["load", "sensors"]),

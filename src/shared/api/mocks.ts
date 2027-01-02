@@ -1746,6 +1746,8 @@ export const sampleAmbilightLive: import("@shared/model/types").AmbilightLiveSna
   fps: 0,
   captureMs: 0,
   error: null,
+  portBusy: false,
+  conflictProcess: null,
   rambiboxDetected: true,
   ledCount: 92,
   zones: [],

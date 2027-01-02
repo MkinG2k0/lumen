@@ -1,5 +1,6 @@
 package app.lumen.companion
 
+import android.content.Context
 import android.os.Build
 import org.json.JSONObject
 import java.net.DatagramPacket
@@ -9,6 +10,7 @@ import java.net.InetAddress
 import java.net.NetworkInterface
 
 class LanBeacon(
+    private val context: Context,
     private val pairing: PairingStore,
     private val httpPort: Int,
 ) {
@@ -49,6 +51,7 @@ class LanBeacon(
                             put("androidVersion", Build.VERSION.RELEASE ?: "14")
                             put("port", httpPort)
                             put("paired", pairing.isPaired())
+                            put("usbToPc", UsbPowerDetector.isUsbConnectedToPc(context))
                             if (activeQrHash != null) {
                                 put("qrPairHash", activeQrHash)
                             }

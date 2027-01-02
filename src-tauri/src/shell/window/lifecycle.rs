@@ -225,6 +225,14 @@ pub fn hide_studio(app: &AppHandle) {
     }
 }
 
+pub fn hide_phone_panel_studio(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("phone-panel-studio") {
+        let _ = window.set_always_on_top(false);
+        let _ = window.hide();
+        let _ = window.destroy();
+    }
+}
+
 pub fn open(app: &AppHandle, mode: &str) {
     let mode = if clipboard_blocked(app, mode) {
         "home"
@@ -319,6 +327,7 @@ pub(crate) fn is_known_mode(mode: &str) -> bool {
             | "weather"
             | "dictation"
             | "phone"
+            | "phone_panel"
             | "dispatcher"
             | "translate"
             | "capture"

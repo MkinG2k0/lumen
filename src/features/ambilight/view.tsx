@@ -19,10 +19,12 @@ type Props = {
   frame: AmbilightFrameEvent | null;
   ports: AmbilightPortInfo[];
   importing: boolean;
+  stoppingConflict: boolean;
   onSaveConfig: (next: AmbilightConfig, immediate?: boolean) => void;
   onSetEnabled: (enabled: boolean) => void;
   onRefreshPorts: () => void;
   onImportRambibox: (json?: string) => void;
+  onStopConflict: () => void;
 };
 
 type TabId = "modes" | "layout" | "colors";
@@ -80,10 +82,12 @@ export function AmbilightView({
   frame,
   ports,
   importing,
+  stoppingConflict,
   onSaveConfig,
   onSetEnabled,
   onRefreshPorts,
   onImportRambibox,
+  onStopConflict,
 }: Props) {
   const [tab, setTab] = useState<TabId>("modes");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -203,6 +207,26 @@ export function AmbilightView({
             />
           </div>
         </div>
+
+        {cfg.enabled && !live.connected && live.portBusy && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px]">
+            <span className="text-ink">
+              {live.conflictProcess
+                ? `Порт ${cfg.device.port} занят программой ${live.conflictProcess}. Закрой её, чтобы передать ленту в Lumen.`
+                : `Порт ${cfg.device.port} занят другой программой. Закрой её, чтобы Lumen смог подключиться.`}
+            </span>
+            {live.conflictProcess && (
+              <button
+                type="button"
+                disabled={stoppingConflict}
+                onClick={onStopConflict}
+                className="shrink-0 rounded-lg border border-amber-400/50 bg-amber-500/20 px-2.5 py-1 text-[11px] font-medium text-ink transition-colors enabled:hover:bg-amber-500/30 disabled:opacity-50"
+              >
+                {stoppingConflict ? "Закрываю…" : `Закрыть ${live.conflictProcess}`}
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Переключатель вкладок */}
         <div className="grid grid-cols-3 gap-1 rounded-xl bg-raised/70 p-1">

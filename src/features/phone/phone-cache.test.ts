@@ -41,6 +41,18 @@ function makeInfo(overrides?: Partial<CompanionInfo>): CompanionInfo {
     host: "192.168.1.40",
     port: 18765,
     deviceName: "Pixel 8",
+    activeDeviceId: "dev-1",
+    devices: [
+      {
+        id: "dev-1",
+        host: "192.168.1.40",
+        port: 18765,
+        deviceName: "Pixel 8",
+        role: "phone",
+        active: true,
+        online: true,
+      },
+    ],
     discovered: [],
     apkPath: null,
     downloadDir: "C:\\Users\\User\\Downloads\\Lumen",

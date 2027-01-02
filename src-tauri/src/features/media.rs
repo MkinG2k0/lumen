@@ -724,6 +724,18 @@ pub fn spawn(app: AppHandle) {
     });
 }
 
+pub(crate) fn read_snapshot_direct() -> Result<MediaSnapshot, String> {
+    read_snapshot_inner()
+}
+
+pub(crate) fn perform_action_direct(session_id: &str, action: &str) -> Result<(), String> {
+    perform_action_inner(session_id, action)
+}
+
+pub(crate) fn seek_direct(session_id: &str, position_ms: i64) -> Result<(), String> {
+    seek_inner(session_id, position_ms)
+}
+
 #[tauri::command]
 pub async fn media_snapshot(app: AppHandle) -> Result<MediaSnapshot, String> {
     off_ui(move || {

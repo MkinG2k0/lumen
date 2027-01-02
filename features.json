@@ -349,6 +349,41 @@
     "publicSettings": []
   },
   {
+    "id": "phone_panel",
+    "label": "Экран телефона",
+    "summary": "Второй экран из смартфона по Wi-Fi: конструктор виджетов FPS, нагрузки ПК, медиа, звука и погоды.",
+    "category": "workspace",
+    "tier": "default",
+    "runtime": "builtin",
+    "default": true,
+    "mode": "phone_panel",
+    "background": "poll",
+    "hotkeys": [
+      {
+        "id": "phone_panel.open",
+        "kind": "mode"
+      }
+    ],
+    "requires": [],
+    "optionalRequires": [
+      "phone",
+      "load",
+      "hud",
+      "media",
+      "audio",
+      "weather",
+      "devices",
+      "prayer",
+      "ups"
+    ],
+    "provides": [],
+    "contributes": [],
+    "requirements": [
+      "Смартфон или планшет в одной Wi-Fi сети (браузер или Lumen Companion)"
+    ],
+    "publicSettings": []
+  },
+  {
     "id": "audio",
     "label": "Аудио",
     "summary": "Переключение устройства вывода и микшер громкости приложений по Alt+A.",

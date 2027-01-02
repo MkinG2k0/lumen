@@ -361,6 +361,8 @@ mod tests {
             compact: true,
             sound: true,
             replace_system: true,
+            target: "phone".into(),
+            phone_device_id: Some("  dev-1  ".into()),
         }
         .clamped();
         assert!(!clamped.enabled);
@@ -372,6 +374,8 @@ mod tests {
         assert!(clamped.compact);
         assert!(clamped.sound);
         assert!(clamped.replace_system);
+        assert_eq!(clamped.target, "phone");
+        assert_eq!(clamped.phone_device_id.as_deref(), Some("dev-1"));
     }
 
     #[test]

@@ -1,13 +1,15 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Reorder } from "motion/react";
 
 import { clampStartMenu } from "@features/start-menu";
 import { START_MENU_THEMES } from "@features/start-menu/themes";
+import { api } from "@shared/api";
 import { GripIcon } from "@shared/ui";
 import {
   isScreenAnchor,
   type DockEdge,
   type DockPrefs,
+  type PairedDeviceSummary,
   type ShellAnchor,
   type ShellBlock,
   type ShellBlockSettings,
@@ -902,18 +904,7 @@ function BlockSettingsBody({
       ) : null}
 
       {block.kind === "phone" ? (
-        <Section title="Отображение телефона">
-          <CheckRow
-            label="Быстрые действия"
-            checked={block.settings.showActions !== false}
-            onChange={(showActions) => setSettings({ showActions })}
-          />
-          <CheckRow
-            label="Галерея медиа"
-            checked={block.settings.showMedia !== false}
-            onChange={(showMedia) => setSettings({ showMedia })}
-          />
-        </Section>
+        <PhoneBlockInspectorSection block={block} setSettings={setSettings} />
       ) : null}
 
       {block.kind === "media" ? (
@@ -1514,5 +1505,60 @@ function InlineOrderList({
         );
       })}
     </Reorder.Group>
+  );
+}
+
+function PhoneBlockInspectorSection({
+  block,
+  setSettings,
+}: {
+  block: ShellBlock;
+  setSettings: (patch: Partial<ShellBlockSettings>) => void;
+}) {
+  const [devices, setDevices] = useState<PairedDeviceSummary[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    void api
+      .phoneCompanionInfo()
+      .then((info) => {
+        if (active) setDevices(info.devices ?? []);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const currentDeviceId = block.settings.deviceId ?? "";
+
+  return (
+    <Section title="Отображение телефона">
+      <label className="flex flex-col gap-1">
+        <span className="text-[11px] text-white/65">Устройство для статуса и медиа</span>
+        <select
+          value={currentDeviceId}
+          onChange={(e) => setSettings({ deviceId: e.target.value || null })}
+          className="w-full rounded-lg border border-white/15 bg-black/35 px-2.5 py-1.5 text-[11.5px] text-white outline-none focus:border-white/35"
+        >
+          <option value="">Активное устройство (по умолчанию)</option>
+          {devices.map((dev) => (
+            <option key={dev.id} value={dev.id}>
+              {dev.deviceName} ({dev.host})
+            </option>
+          ))}
+        </select>
+      </label>
+      <CheckRow
+        label="Быстрые действия"
+        checked={block.settings.showActions !== false}
+        onChange={(showActions) => setSettings({ showActions })}
+      />
+      <CheckRow
+        label="Галерея медиа"
+        checked={block.settings.showMedia !== false}
+        onChange={(showMedia) => setSettings({ showMedia })}
+      />
+    </Section>
   );
 }

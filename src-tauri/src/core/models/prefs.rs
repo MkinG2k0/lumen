@@ -947,6 +947,18 @@ pub fn normalize_notification_monitor(value: &str) -> String {
 }
 
 /// Настройки всплывающих уведомлений Lumen.
+fn default_notification_target() -> String {
+    "pc".into()
+}
+
+pub fn normalize_notification_target(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "phone" => "phone".into(),
+        "both" => "both".into(),
+        _ => "pc".into(),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NotificationPrefs {
@@ -968,6 +980,10 @@ pub struct NotificationPrefs {
     pub sound: bool,
     #[serde(default)]
     pub replace_system: bool,
+    #[serde(default = "default_notification_target")]
+    pub target: String,
+    #[serde(default)]
+    pub phone_device_id: Option<String>,
 }
 
 impl Default for NotificationPrefs {
@@ -982,6 +998,8 @@ impl Default for NotificationPrefs {
             compact: false,
             sound: false,
             replace_system: false,
+            target: default_notification_target(),
+            phone_device_id: None,
         }
     }
 }
@@ -992,6 +1010,13 @@ impl NotificationPrefs {
         self.monitor = normalize_notification_monitor(&self.monitor);
         self.margin = self.margin.clamp(0, 120);
         self.duration_ms = self.duration_ms.clamp(1000, 15000);
+        self.target = normalize_notification_target(&self.target);
+        self.phone_device_id = self
+            .phone_device_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         self
     }
 }

@@ -23,6 +23,7 @@ export const NAV: { id: Mode; label: string }[] = [
   { id: "prayer", label: "Намаз" },
   { id: "weather", label: "Погода" },
   { id: "phone", label: "Телефон" },
+  { id: "phone_panel", label: "Экран" },
   { id: "audio", label: "Аудио" },
   { id: "media", label: "Медиа" },
   { id: "dispatcher", label: "Диспетчер" },

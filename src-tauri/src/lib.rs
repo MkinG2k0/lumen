@@ -12,7 +12,7 @@ use core::state::{
     guard, AppState, CaptureState, ChatState, ClipboardState, NotesState,
     PanelState, StatsState,
 };
-use features::{ambilight, audio, clipboard, devices, dictation, media, phone_companion, prayer, rgb, screenshot, ups, weather, zones};
+use features::{ambilight, audio, clipboard, devices, dictation, media, phone_av, phone_companion, phone_panel, prayer, rgb, screenshot, ups, weather, zones};
 use features::ai::{chat, config as ai};
 use features::notes::{obsidian, vault};
 use features::panel::{bambu, layout as panel_layout, profiles as panel_profiles, serial as panel, stream as panel_stream};
@@ -44,6 +44,7 @@ fn spawn_remaining_features(app: &tauri::AppHandle) {
             panel_stream::start(handle);
         }),
         ("phone", phone_companion::spawn),
+        ("phone_panel", phone_panel::spawn),
     ];
     spawners.sort_by_key(|(id, _)| core::catalog::startup_priority(id));
     for (_, spawn_fn) in spawners {
@@ -131,6 +132,8 @@ pub fn run() {
         .manage(prayer::PrayerState::default())
         .manage(weather::WeatherState::default())
         .manage(phone_companion::new_state(&root))
+        .manage(phone_av::new_state())
+        .manage(phone_panel::new_state(&root))
         .manage(PanelState {
             layout: Mutex::new(panel),
             rev: Mutex::new(1),
@@ -307,6 +310,7 @@ pub fn run() {
             ambilight::ambilight_set_enabled,
             ambilight::ambilight_list_ports,
             ambilight::ambilight_import_rambibox,
+            ambilight::ambilight_stop_conflict,
             ambilight::ambilight_preview_heartbeat,
             ambilight::ambilight_blackout,
             hud::hud_config,
@@ -345,6 +349,23 @@ pub fn run() {
             phone_companion::phone_companion_pair,
             phone_companion::phone_companion_regenerate_code,
             phone_companion::phone_companion_unpair,
+            phone_companion::phone_companion_select,
+            phone_companion::phone_companion_set_role,
+            phone_companion::phone_companion_rename,
+            phone_companion::phone_companion_open_panel,
+            phone_companion::phone_companion_push_apk,
+            phone_av::phone_av_status,
+            phone_av::phone_av_start_speaker,
+            phone_av::phone_av_stop_speaker,
+            phone_av::phone_av_set_speaker_source,
+            phone_av::phone_av_start_mic,
+            phone_av::phone_av_stop_mic,
+            phone_av::phone_av_set_mic_gain,
+            phone_av::phone_av_set_mic_monitor,
+            phone_av::phone_av_set_windows_default_audio,
+            phone_av::phone_av_install_virtual_cable,
+            phone_av::phone_av_start_camera,
+            phone_av::phone_av_stop_camera,
             phone_companion::phone_companion_status,
             phone_companion::phone_companion_media,
             phone_companion::phone_companion_thumb,
@@ -359,6 +380,17 @@ pub fn run() {
             phone_companion::phone_companion_delete_pc_file,
             phone_companion::phone_companion_action,
             phone_companion::phone_companion_upload,
+            phone_panel::phone_panel_status,
+            phone_panel::phone_panel_get_config,
+            phone_panel::phone_panel_save_config,
+            phone_panel::phone_panel_regenerate_token,
+            phone_panel::phone_panel_reset_preset,
+            phone_panel::phone_panel_telemetry,
+            phone_panel::phone_panel_open_on_device,
+            phone_panel::phone_panel_monitors,
+            phone_panel::phone_panel_install_vdd,
+            phone_panel::phone_panel_open_display_settings,
+            phone_panel::phone_panel_set_monitor_scale,
             devices::devices_snapshot,
             devices::devices_remove,
             devices::peripherals_list,
@@ -418,6 +450,8 @@ pub fn run() {
             shell::window::commands::set_audio_volume_osd_side,
             shell::window::commands::open_panel_studio,
             shell::window::commands::close_panel_studio,
+            shell::window::commands::open_phone_panel_studio,
+            shell::window::commands::close_phone_panel_studio,
             shell::window::commands::window_prefs,
             shell::window::commands::set_close_outside,
             shell::window::commands::set_remember_last_mode,

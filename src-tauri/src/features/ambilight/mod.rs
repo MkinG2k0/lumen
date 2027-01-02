@@ -17,7 +17,9 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::core::debug;
 use crate::core::models::now_ms;
 use crate::core::state::{guard, AppState};
-use crate::features::ambilight::adalight::{list_serial_ports, AdalightConnection};
+use crate::features::ambilight::adalight::{
+    list_serial_ports, stop_conflict_processes, AdalightConnection,
+};
 use crate::features::ambilight::color::{sample_zones_from_rgba, ColorProcessor};
 use crate::features::ambilight::layout::resolve_zones;
 use crate::features::ambilight::model::{
@@ -37,15 +39,32 @@ struct AmbilightInner {
     fps: f32,
     capture_ms: f32,
     error: Option<String>,
+    port_busy: bool,
+    conflict_process: Option<String>,
     last_preview_heartbeat: Option<Instant>,
     blackout_requested: bool,
     reset_smoothing: bool,
+    reconnect_requested: bool,
 }
 
 pub struct AmbilightState {
     inner: Arc<(Mutex<AmbilightInner>, Condvar)>,
     stop: Arc<AtomicBool>,
     done: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl AmbilightState {
+    /// Возвращает COM-порт, настроенный для амбилайта (если задан), чтобы модуль панели не перехватывал его.
+    pub fn configured_port(&self) -> Option<String> {
+        let (lock, _) = &*self.inner;
+        let st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let trimmed = st.config.device.port.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    }
 }
 
 pub fn load_config_file(root: &Path) -> AmbilightConfig {
@@ -75,9 +94,12 @@ pub fn new_state(root: &Path) -> AmbilightState {
         fps: 0.0,
         capture_ms: 0.0,
         error: None,
+        port_busy: false,
+        conflict_process: None,
         last_preview_heartbeat: None,
         blackout_requested: false,
         reset_smoothing: false,
+        reconnect_requested: false,
     };
     AmbilightState {
         inner: Arc::new((Mutex::new(inner), Condvar::new())),
@@ -100,6 +122,8 @@ fn build_snapshot(inner: &AmbilightInner) -> AmbilightLiveSnapshot {
         fps: inner.fps,
         capture_ms: inner.capture_ms,
         error: inner.error.clone(),
+        port_busy: inner.port_busy,
+        conflict_process: inner.conflict_process.clone(),
         rambibox_detected: default_rambibox_settings_path().is_some(),
         led_count: zones.len(),
         zones,
@@ -146,7 +170,7 @@ pub fn spawn(app: AppHandle) {
             while !stop.load(Ordering::Relaxed) {
                 let feature_on = is_feature_enabled(&app);
 
-                let (cfg, last_hb, blackout_req, reset_smooth) = {
+                let (cfg, last_hb, blackout_req, reset_smooth, reconnect_req) = {
                     let (lock, cvar) = &*inner;
                     let mut st = match lock.lock() {
                         Ok(g) => g,
@@ -160,18 +184,27 @@ pub fn spawn(app: AppHandle) {
                             let zone_count = resolve_zones(&st.config.layout).len();
                             let color_order = st.config.device.color_order;
                             drop(st);
-                            conn.blackout(&port, baud_rate, zone_count, color_order);
+                            conn.blackout_if_connected(&port, baud_rate, zone_count, color_order);
                             conn.close();
                             st = match lock.lock() {
                                 Ok(g) => g,
                                 Err(e) => e.into_inner(),
                             };
                         }
-                        let changed = st.connected || st.fps > 0.0;
+                        conn.clear_error();
+                        conn.reset_backoff();
+                        let changed = st.connected
+                            || st.fps > 0.0
+                            || st.error.is_some()
+                            || st.port_busy
+                            || st.conflict_process.is_some();
                         st.connected = false;
                         st.port = None;
                         st.fps = 0.0;
                         st.capture_ms = 0.0;
+                        st.error = None;
+                        st.port_busy = false;
+                        st.conflict_process = None;
                         if changed {
                             let snap = build_snapshot(&st);
                             drop(st);
@@ -195,11 +228,14 @@ pub fn spawn(app: AppHandle) {
                     st.blackout_requested = false;
                     let reset = st.reset_smoothing;
                     st.reset_smoothing = false;
+                    let reconnect = st.reconnect_requested;
+                    st.reconnect_requested = false;
                     (
                         st.config.clone(),
                         st.last_preview_heartbeat,
                         blackout,
                         reset,
+                        reconnect,
                     )
                 };
                 let preview_wanted =
@@ -208,17 +244,29 @@ pub fn spawn(app: AppHandle) {
                 if reset_smooth {
                     processor.reset();
                 }
+                if reconnect_req {
+                    conn.reset_backoff();
+                }
 
                 let zones = resolve_zones(&cfg.layout);
                 if blackout_req || !cfg.enabled || !feature_on {
-                    conn.blackout(
-                        &cfg.device.port,
-                        cfg.device.baud_rate,
-                        zones.len(),
-                        cfg.device.color_order,
-                    );
                     if !cfg.enabled || !feature_on {
+                        conn.blackout_if_connected(
+                            &cfg.device.port,
+                            cfg.device.baud_rate,
+                            zones.len(),
+                            cfg.device.color_order,
+                        );
                         conn.close();
+                        conn.clear_error();
+                        conn.reset_backoff();
+                    } else {
+                        conn.blackout(
+                            &cfg.device.port,
+                            cfg.device.baud_rate,
+                            zones.len(),
+                            cfg.device.color_order,
+                        );
                     }
                     continue;
                 }
@@ -300,11 +348,15 @@ pub fn spawn(app: AppHandle) {
                         Ok(g) => g,
                         Err(e) => e.into_inner(),
                     };
-                    let conn_changed =
-                        st.connected != conn.is_connected() || st.error != conn.last_error();
+                    let conn_changed = st.connected != conn.is_connected()
+                        || st.error != conn.last_error()
+                        || st.port_busy != conn.port_busy()
+                        || st.conflict_process != conn.conflict_process();
                     st.connected = conn.is_connected();
                     st.port = conn.active_port();
                     st.error = conn.last_error();
+                    st.port_busy = conn.port_busy();
+                    st.conflict_process = conn.conflict_process();
                     st.fps = (smoothed_fps * 10.0).round() / 10.0;
                     st.capture_ms = (smoothed_cap_ms * 10.0).round() / 10.0;
                     if conn_changed || now.duration_since(last_state_emit) >= Duration::from_secs(1) {
@@ -432,9 +484,21 @@ pub async fn ambilight_save_config(
         let (lock, cvar) = &*state.inner;
         let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
         let prev_enabled = st.config.enabled;
+        let device_changed = !st
+            .config
+            .device
+            .port
+            .eq_ignore_ascii_case(&normalized.device.port)
+            || st.config.device.baud_rate != normalized.device.baud_rate;
         st.config = normalized;
         if prev_enabled && !st.config.enabled {
             st.blackout_requested = true;
+            st.error = None;
+            st.port_busy = false;
+            st.conflict_process = None;
+        }
+        if device_changed || (!prev_enabled && st.config.enabled) {
+            st.reconnect_requested = true;
         }
         cvar.notify_all();
         Ok::<_, String>(build_snapshot(&st))
@@ -458,6 +522,11 @@ pub async fn ambilight_set_enabled(
             st.config.enabled = enabled;
             if !enabled {
                 st.blackout_requested = true;
+                st.error = None;
+                st.port_busy = false;
+                st.conflict_process = None;
+            } else {
+                st.reconnect_requested = true;
             }
             cvar.notify_all();
             (st.root.clone(), st.config.clone(), build_snapshot(&st))
@@ -512,6 +581,36 @@ pub async fn ambilight_import_rambibox(
         let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
         st.config = imported;
         st.reset_smoothing = true;
+        st.reconnect_requested = true;
+        cvar.notify_all();
+        Ok::<_, String>(build_snapshot(&st))
+    })
+    .await??;
+    let _ = app.emit("ambilight-state", snap.clone());
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn ambilight_stop_conflict(app: AppHandle) -> Result<AmbilightLiveSnapshot, String> {
+    let handle = app.clone();
+    let snap = crate::shell::off_ui(move || {
+        let stopped = stop_conflict_processes()?;
+        if !stopped.is_empty() {
+            debug::note(
+                "info",
+                format!(
+                    "ambilight: остановлены конкурирующие программы: {}",
+                    stopped.join(", ")
+                ),
+            );
+        }
+        let state = handle.state::<AmbilightState>();
+        let (lock, cvar) = &*state.inner;
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        st.error = None;
+        st.port_busy = false;
+        st.conflict_process = None;
+        st.reconnect_requested = true;
         cvar.notify_all();
         Ok::<_, String>(build_snapshot(&st))
     })

@@ -20,6 +20,8 @@ class CompanionHttpServer(
     private val telemetry: TelemetryProvider,
     private val media: MediaProvider,
     private val actions: DeviceActions,
+    private val audioBridge: PhoneAudioBridge,
+    private val cameraStreamer: PhoneCameraStreamer,
     private val outbox: OutboxStore,
     private val onStateChanged: () -> Unit,
     private val onPairedFromPc: () -> Unit = {},
@@ -146,6 +148,13 @@ class CompanionHttpServer(
             if (!pairing.isAuthorized(headers["authorization"])) {
                 writeJson(output, 401, """{"error":"Требуется авторизация Lumen"}""")
                 return
+            }
+
+            sock.inetAddress?.hostAddress?.let { remoteIp ->
+                val cleanIp = remoteIp.removePrefix("::ffff:")
+                if (cleanIp.isNotBlank() && !cleanIp.contains(':')) {
+                    pairing.setLastPcHost(cleanIp)
+                }
             }
 
             try {
@@ -308,6 +317,59 @@ class CompanionHttpServer(
             return
         }
 
+        if (method == "POST" && path == "/api/notify") {
+            val body = readFixedBodyString(input, contentLength, 32 * 1024)
+            val req = JSONObject(body)
+            actions.showPcNotification(
+                title = req.optString("title", ""),
+                body = req.optString("body", ""),
+                source = req.optString("source", ""),
+                tone = req.optString("tone", "info"),
+                priority = req.optBoolean("priority", false),
+            )
+            writeJson(output, 200, """{"ok":true}""")
+            return
+        }
+
+        if (method == "GET" && path == "/api/av/mic") {
+            val rate = query["rate"]?.toIntOrNull() ?: 48000
+            audioBridge.streamMic(sock, output, rate)
+            return
+        }
+
+        if (method == "POST" && path == "/api/av/speaker") {
+            val rate = query["rate"]?.toIntOrNull() ?: 48000
+            val ch = query["ch"]?.toIntOrNull() ?: 2
+            audioBridge.playSpeakerStream(sock, input, output, rate, ch)
+            return
+        }
+
+        if (method == "GET" && path == "/api/av/camera.mjpeg") {
+            val lens = query["lens"] ?: "back"
+            val w = query["w"]?.toIntOrNull() ?: 640
+            val h = query["h"]?.toIntOrNull() ?: 480
+            val q = query["q"]?.toIntOrNull() ?: 70
+            val fps = query["fps"]?.toIntOrNull() ?: 15
+            val torch = query["torch"] == "1" || query["torch"] == "true"
+            cameraStreamer.streamMjpeg(sock, output, lens, w, h, q, fps, torch)
+            return
+        }
+
+        if (method == "POST" && path == "/api/av/stop") {
+            val target = query["target"] ?: "all"
+            when (target) {
+                "mic" -> audioBridge.stopMic()
+                "speaker" -> audioBridge.stopSpeaker()
+                "camera" -> cameraStreamer.stop()
+                else -> {
+                    audioBridge.stopAll()
+                    cameraStreamer.stop()
+                }
+            }
+            writeJson(output, 200, """{"ok":true}""")
+            return
+        }
+
         if (method == "POST" && path == "/api/action") {
             val body = readFixedBodyString(input, contentLength, 64 * 1024)
             val req = JSONObject(body)
@@ -320,6 +382,23 @@ class CompanionHttpServer(
                 "find_stop" -> actions.stopFindPhone()
                 "clipboard" -> actions.setClipboard(value)
                 "open_url" -> actions.openUrl(value)
+                "open_panel" -> {
+                    actions.openPanel(value, wakeScreen = true)
+                    CompanionService.activeInstance?.notePcPanelWoken()
+                }
+                "wake_panel" -> {
+                    val usbOnly = req.optBoolean("usbOnly", false) || value.startsWith("usb:")
+                    val cleanUrl = value.removePrefix("usb:")
+                    if (actions.wakePanelIfUsb(cleanUrl, usbOnly)) {
+                        CompanionService.activeInstance?.notePcPanelWoken()
+                    }
+                }
+                "panel_sleep" -> {
+                    val usbOnly = req.optBoolean("usbOnly", false) || value == "usb_only"
+                    if (actions.sleepPanel(usbOnly)) {
+                        CompanionService.activeInstance?.notePcPowerSleep()
+                    }
+                }
                 else -> {
                     writeJson(output, 400, """{"error":"Неизвестное действие"}""")
                     return

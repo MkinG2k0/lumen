@@ -113,15 +113,43 @@ export function PhoneSettingsFields() {
     }
   };
 
-  const handleCompanionUnpair = async () => {
-    setBusyAction("comp-unpair");
+  const handleCompanionUnpair = async (id?: string) => {
+    setBusyAction(`comp-unpair:${id ?? "active"}`);
     setError(null);
     setNote(null);
     try {
-      const next = await api.phoneCompanionUnpair();
+      const next = await api.phoneCompanionUnpair(id);
       setCompInfo(next);
-      setNote("Телефон отвязан");
+      setNote("Устройство отвязано");
       notifyPhoneChanged();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSetRole = async (id: string, role: string) => {
+    setBusyAction(`role:${id}`);
+    setError(null);
+    try {
+      const next = await api.phoneCompanionSetRole(id, role);
+      setCompInfo(next);
+      notifyPhoneChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось изменить роль");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSelectDevice = async (id: string) => {
+    setBusyAction(`sel:${id}`);
+    setError(null);
+    try {
+      const next = await api.phoneCompanionSelect(id);
+      setCompInfo(next);
+      notifyPhoneChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось выбрать устройство");
     } finally {
       setBusyAction(null);
     }
@@ -236,23 +264,72 @@ export function PhoneSettingsFields() {
 
         {compInfo?.paired ? (
           <>
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-panel px-2.5 py-2">
-              <div className="min-w-0">
-                <p className="m-0 truncate text-[12px] font-[500] text-ink">
-                  {compInfo.deviceName ?? "Телефон"}
-                </p>
-                <p className="m-0 font-mono text-[10.5px] text-muted">
-                  {compInfo.host}:{compInfo.port} · код {formatPairCode(compInfo.pairCode)}
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleCompanionUnpair()}
-                className="shrink-0 rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] text-warn-soft"
-              >
-                Отвязать
-              </button>
+            <div className="flex flex-col gap-1.5">
+              {(compInfo.devices ?? []).map((dev) => (
+                <div
+                  key={dev.id}
+                  className="flex flex-col gap-1.5 rounded-lg border border-line bg-panel px-2.5 py-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleSelectDevice(dev.id)}
+                      className="min-w-0 flex-1 border-0 bg-transparent p-0 text-left"
+                    >
+                      <p className="m-0 flex items-center gap-1.5 truncate text-[12px] font-[500] text-ink">
+                        <i
+                          className={`size-1.5 shrink-0 rounded-full ${dev.online ? "bg-signal" : "bg-faint"}`}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">{dev.deviceName}</span>
+                        {dev.active ? (
+                          <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--color-signal)_16%,transparent)] px-1.5 py-px text-[9.5px] text-signal">
+                            активный
+                          </span>
+                        ) : null}
+                      </p>
+                      <p className="m-0 font-mono text-[10.5px] text-muted">
+                        {dev.host}:{dev.port}
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleCompanionUnpair(dev.id)}
+                      className="shrink-0 rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] text-warn-soft"
+                    >
+                      Отвязать
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] text-muted">Назначение:</span>
+                    <div className="flex items-center gap-1">
+                      {(
+                        [
+                          ["phone", "Телефон"],
+                          ["panel", "Экран-панель"],
+                          ["both", "Оба"],
+                        ] as const
+                      ).map(([roleId, label]) => (
+                        <button
+                          key={roleId}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleSetRole(dev.id, roleId)}
+                          className={`rounded-md border px-2 py-0.5 text-[10px] ${
+                            dev.role === roleId
+                              ? "border-[color-mix(in_srgb,var(--color-signal)_50%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-signal)_15%,transparent)] text-ink"
+                              : "border-line bg-surface text-muted hover:text-ink"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ))}
             </div>
 
             <button
@@ -261,7 +338,7 @@ export function PhoneSettingsFields() {
               onClick={() => setQrExpanded((v) => !v)}
               className="flex w-full items-center justify-between border-0 bg-transparent p-0 text-left text-[11px] text-muted hover:text-ink"
             >
-              <span>QR-код и запомненный код сопряжения</span>
+              <span>Добавить ещё телефон (QR-код и код сопряжения)</span>
               <ExpandIcon open={qrExpanded} />
             </button>
             {qrExpanded ? (

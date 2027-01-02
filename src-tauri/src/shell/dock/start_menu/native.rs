@@ -466,15 +466,37 @@ pub(crate) fn sync_prefs_ui(app: AppHandle) {
     });
 }
 
+fn configured_phone_device_id(app: &AppHandle) -> Option<String> {
+    let full = load_window_prefs(app);
+    full.shell_layout
+        .as_ref()
+        .and_then(|v| v.get("blocks"))
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .find(|b| b.get("kind").and_then(|k| k.as_str()) == Some("phone"))
+        })
+        .and_then(|b| b.get("settings"))
+        .and_then(|s| s.get("deviceId"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 fn spawn_live_widgets(app: AppHandle) {
     let ticket = LIVE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
 
     // 1. Погода + Телефон (единоразово при открытии, затем превью подтягиваются по мере готовности).
     let app_async = app.clone();
     tauri::async_runtime::spawn(async move {
-        let (has_weather, has_phone) = {
+        let (has_weather, has_phone, phone_device_id) = {
             let full = load_window_prefs(&app_async);
-            (full.features.on("weather"), full.features.on("phone"))
+            (
+                full.features.on("weather"),
+                full.features.on("phone"),
+                configured_phone_device_id(&app_async),
+            )
         };
         if has_weather {
             let wt = weather::cached_status(&app_async)
@@ -489,10 +511,13 @@ fn spawn_live_widgets(app: AppHandle) {
         }
         if has_phone && LIVE_GEN.load(Ordering::SeqCst) == ticket {
             let info = phone_companion::phone_companion_info(app_async.clone()).await.ok();
-            let live = phone_companion::phone_companion_status(app_async.clone()).await.ok();
-            let media = phone_companion::phone_companion_media(app_async.clone(), Some(24))
+            let live = phone_companion::status_for_device(app_async.clone(), phone_device_id.clone())
                 .await
-                .unwrap_or_default();
+                .ok();
+            let media =
+                phone_companion::media_for_device(app_async.clone(), phone_device_id.clone(), Some(24))
+                    .await
+                    .unwrap_or_default();
             let ids: Vec<String> = media.iter().take(18).map(|m| m.id.clone()).collect();
             push_phone_snapshot(info, live, media);
 
@@ -501,9 +526,13 @@ fn spawn_live_widgets(app: AppHandle) {
                 if LIVE_GEN.load(Ordering::SeqCst) != ticket {
                     break;
                 }
-                if let Ok(url) =
-                    phone_companion::phone_companion_thumb(app_async.clone(), id.clone(), Some(240))
-                        .await
+                if let Ok(url) = phone_companion::thumb_for_device(
+                    app_async.clone(),
+                    phone_device_id.clone(),
+                    id.clone(),
+                    Some(240),
+                )
+                .await
                 {
                     if !url.is_empty() && LIVE_GEN.load(Ordering::SeqCst) == ticket {
                         push_phone_thumb(id, url);
@@ -1642,11 +1671,18 @@ impl StartWindow {
             }
             StartHit::PhoneMedia(id) => {
                 let app = self.app.clone();
+                let target_device_id = configured_phone_device_id(&app);
                 self.phone.feedback = Some("Копирую фото…".into());
                 self.render();
                 WinAction::RunJob(Box::new(move || {
                     tauri::async_runtime::spawn(async move {
-                        let msg = match phone_companion::phone_companion_copy_photo(app, id).await {
+                        let msg = match phone_companion::copy_photo_for_device(
+                            app,
+                            target_device_id,
+                            id,
+                        )
+                        .await
+                        {
                             Ok(()) => "Скопировано в буфер",
                             Err(_) => "Не удалось скопировать",
                         };

@@ -321,6 +321,39 @@ pub fn show(app: &AppHandle, request: NoticeRequest) {
         priority,
     };
 
+    let want_phone = prefs.target == "phone" || prefs.target == "both";
+    let mut sent_to_phone = false;
+    if want_phone {
+        let tone_str = match item.tone {
+            NoticeTone::Info => "info",
+            NoticeTone::Success => "success",
+            NoticeTone::Warning => "warning",
+            NoticeTone::Error => "error",
+        }
+        .to_string();
+        let companion_dispatched = crate::features::phone_companion::dispatch_notice_to_phones(
+            app,
+            prefs.phone_device_id.as_deref(),
+            item.title.clone(),
+            item.body.clone(),
+            item.source.clone(),
+            tone_str.clone(),
+            item.priority,
+        );
+        let panel_dispatched = crate::features::phone_panel::push_notice_to_panels(
+            app,
+            item.title.clone(),
+            item.body.clone(),
+            item.source.clone(),
+            tone_str,
+        );
+        sent_to_phone = companion_dispatched || panel_dispatched;
+    }
+
+    if prefs.target == "phone" && sent_to_phone {
+        return;
+    }
+
     let items = {
         let mut stack = stack_store()
             .lock()

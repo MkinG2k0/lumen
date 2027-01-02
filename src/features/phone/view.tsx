@@ -37,6 +37,7 @@ import {
 } from "./phone-cache";
 import { onPhoneChanged } from "./phone-prefs";
 import { formatPairCode, QrCodeSvg } from "./qr-code";
+import { PhoneAvBridgeCard } from "./av-bridge-card";
 
 const RINGER_LABELS: Record<RingerMode, string> = {
   sound: "Звук",
@@ -186,6 +187,7 @@ export function PhoneView() {
 
   const [pairCode, setPairCode] = useState("");
   const [showOfflineQr, setShowOfflineQr] = useState(false);
+  const [showAddDevice, setShowAddDevice] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const error = localError ?? snapshot.error;
@@ -487,6 +489,38 @@ export function PhoneView() {
     }
   };
 
+  const handleSelectDevice = async (id: string) => {
+    if (id === compInfo?.activeDeviceId) return;
+    setBusyAction(`sel:${id}`);
+    setLocalError(null);
+    try {
+      const next = await api.phoneCompanionSelect(id);
+      applyPhoneCompInfo(next);
+      await refreshPhoneCache({
+        forceInfo: true,
+        forceStatus: true,
+        forceMedia: true,
+      });
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : "Не удалось переключить устройство");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleOpenPanelOnActive = async () => {
+    setBusyAction("open-panel");
+    setLocalError(null);
+    try {
+      const name = await api.phonePanelOpenOnDevice(compInfo?.activeDeviceId ?? undefined);
+      setSyncNote(`Панель открыта на ${name}`);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : "Не удалось открыть панель на телефоне");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleUploadFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     setBusyAction("upload");
@@ -655,6 +689,76 @@ export function PhoneView() {
     </section>
   );
 
+  const pairedDevices = compInfo?.devices ?? [];
+  const renderDeviceStrip = () => {
+    if (pairedDevices.length === 0) return null;
+    return (
+      <section className="aw-widget flex flex-col gap-2 rounded-[16px] border border-line bg-surface px-2.5 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex flex-wrap items-center gap-1">
+            {pairedDevices.map((dev) => (
+              <button
+                key={dev.id}
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSelectDevice(dev.id)}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                  dev.active
+                    ? "border-[color-mix(in_srgb,var(--color-signal)_50%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-signal)_16%,transparent)] text-ink"
+                    : "border-line bg-panel text-muted hover:text-ink"
+                }`}
+              >
+                <i
+                  className={`size-1.5 rounded-full ${dev.online ? "bg-signal" : "bg-faint"}`}
+                  aria-hidden="true"
+                />
+                <span className="max-w-[120px] truncate">{dev.deviceName}</span>
+                {dev.role === "panel" ? (
+                  <span className="rounded bg-white/10 px-1 text-[9px] text-signal">экран</span>
+                ) : null}
+              </button>
+            ))}
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleOpenPanelOnActive()}
+              title="Открыть второй экран Lumen на выбранном телефоне"
+              className="rounded-full border border-line bg-panel px-2 py-1 text-[10.5px] text-ink hover:bg-[var(--color-hover)]"
+            >
+              {busyAction === "open-panel" ? "…" : "Как экран ↗"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAddDevice((v) => !v)}
+              className="rounded-full border border-dashed border-white/25 bg-transparent px-2 py-1 text-[10.5px] text-ink hover:bg-white/[0.06]"
+            >
+              {showAddDevice ? "Скрыть QR" : "+ Устройство"}
+            </button>
+          </div>
+        </div>
+
+        {showAddDevice && compInfo?.qrPayload ? (
+          <div className="flex items-center gap-3 rounded-xl border border-line bg-panel p-2.5">
+            <QrCodeSvg value={compInfo.qrPayload} size={112} />
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <p className="m-0 text-[12px] font-medium text-ink">
+                Добавить ещё один телефон
+              </p>
+              <p className="m-0 text-[10.5px] leading-snug text-muted">
+                Отсканируй QR-код в Lumen Companion на втором телефоне — оба устройства останутся подключены к ПК.
+              </p>
+              <p className="m-0 font-mono text-[12px] font-semibold tracking-[0.12em] text-ink">
+                Код: {formatPairCode(compInfo.pairCode)}
+              </p>
+            </div>
+          </div>
+        ) : null}
+      </section>
+    );
+  };
+
   // Режим без привязанного/доступного Companion — быстрый QR-вход и запомненный код
   if (!compInfo?.paired || !live) {
     const discovered = compInfo?.discovered ?? [];
@@ -663,6 +767,7 @@ export function PhoneView() {
 
     return (
       <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
+        {compInfo?.paired ? renderDeviceStrip() : null}
         <section className={cardSurface}>
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2.5">
@@ -807,6 +912,7 @@ export function PhoneView() {
 
   return (
     <div className="flex flex-col gap-2.5 px-0.5 pt-0.5 pb-1">
+      {renderDeviceStrip()}
       {/* 1. Главный виджет телефона: кольцо заряда, статус и 3 кнопки управления */}
       <section className={cardSurface}>
         <div className="flex items-center gap-3.5">
@@ -947,6 +1053,13 @@ export function PhoneView() {
 
         {error ? <p className="m-0 mt-2 text-[11.5px] text-warn-soft">{error}</p> : null}
       </section>
+
+      {/* 1.5 Камера, микрофон и динамики выбранного телефона */}
+      <PhoneAvBridgeCard
+        deviceId={compInfo.activeDeviceId}
+        deviceName={live.deviceName || compInfo.deviceName || "Телефон"}
+        pairedDevices={compInfo.devices}
+      />
 
       {/* 2. Сетка живой телеметрии 2x2 */}
       <div className="grid grid-cols-2 gap-2">

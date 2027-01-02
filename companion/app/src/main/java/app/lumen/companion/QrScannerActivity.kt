@@ -176,7 +176,23 @@ class QrScannerActivity : AppCompatActivity() {
                 if (handlingQr.get()) return@addOnSuccessListener
                 for (barcode in barcodes) {
                     val raw = barcode.rawValue ?: continue
-                    val payload = QrPairing.parsePayload(raw) ?: continue
+                    val trimmed = raw.trim()
+                    if ((trimmed.startsWith("http://") || trimmed.startsWith("https://")) && trimmed.contains(":18768")) {
+                        if (handlingQr.compareAndSet(false, true)) {
+                            PairingStore(this).setLastPanelUrl(trimmed)
+                            runOnUiThread {
+                                startActivity(
+                                    Intent(this, PanelWebActivity::class.java).putExtra(
+                                        PanelWebActivity.EXTRA_URL,
+                                        trimmed,
+                                    ),
+                                )
+                                finish()
+                            }
+                            break
+                        }
+                    }
+                    val payload = QrPairing.parsePayload(trimmed) ?: continue
                     if (handlingQr.compareAndSet(false, true)) {
                         handleQrPayload(payload)
                         break

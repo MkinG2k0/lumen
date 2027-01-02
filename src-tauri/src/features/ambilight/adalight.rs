@@ -1,13 +1,151 @@
 use std::io::Write;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serialport::{SerialPort, SerialPortType};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::features::ambilight::model::{AmbilightPortInfo, ColorOrder};
 
 const CH340_VID: u16 = 0x1A86;
 const CH340_PID: u16 = 0x7523;
 const RECONNECT_BACKOFF: Duration = Duration::from_secs(2);
+
+struct BacklightConflict {
+    label: &'static str,
+    processes: &'static [&'static str],
+}
+
+const BACKLIGHT_CONFLICTS: &[BacklightConflict] = &[
+    BacklightConflict {
+        label: "RambiBox",
+        processes: &["rambibox.exe"],
+    },
+    BacklightConflict {
+        label: "AmbiBox",
+        processes: &["ambibox.exe"],
+    },
+    BacklightConflict {
+        label: "Prismatik",
+        processes: &["prismatik.exe"],
+    },
+    BacklightConflict {
+        label: "Hyperion",
+        processes: &["hyperiond.exe", "hyperion-ng.exe"],
+    },
+    BacklightConflict {
+        label: "HyperHDR",
+        processes: &["hyperhdr.exe"],
+    },
+];
+
+pub fn detect_conflict_from_names<S: AsRef<str>>(names: &[S]) -> Option<String> {
+    let lower: Vec<String> = names
+        .iter()
+        .map(|s| s.as_ref().trim().to_ascii_lowercase())
+        .collect();
+    for group in BACKLIGHT_CONFLICTS {
+        if lower
+            .iter()
+            .any(|name| group.processes.contains(&name.as_str()))
+        {
+            return Some(group.label.to_string());
+        }
+    }
+    None
+}
+
+pub fn detect_conflict_process() -> Option<String> {
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    let names: Vec<String> = sys
+        .processes()
+        .values()
+        .map(|proc| proc.name().to_string_lossy().into_owned())
+        .collect();
+    detect_conflict_from_names(&names)
+}
+
+/// Завершает только известные конкурирующие программы подсветки (RambiBox, AmbiBox, Prismatik, Hyperion, HyperHDR),
+/// чтобы Windows освободила COM-порт для Lumen.
+pub fn stop_conflict_processes() -> Result<Vec<String>, String> {
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+
+    let mut stopped_labels: Vec<String> = Vec::new();
+    let mut killed_any = false;
+
+    for proc in sys.processes().values() {
+        let name = proc.name().to_string_lossy().to_ascii_lowercase();
+        if let Some(group) = BACKLIGHT_CONFLICTS
+            .iter()
+            .find(|g| g.processes.contains(&name.as_str()))
+        {
+            if proc.kill() {
+                killed_any = true;
+                if !stopped_labels.iter().any(|l| l == group.label) {
+                    stopped_labels.push(group.label.to_string());
+                }
+            }
+        }
+    }
+
+    if !killed_any {
+        return Ok(stopped_labels);
+    }
+
+    // Даём Windows немного времени закрыть дескриптор COM-порта.
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while Instant::now() < deadline {
+        if detect_conflict_process().is_none() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(120));
+
+    Ok(stopped_labels)
+}
+
+fn is_access_denied_description(desc: &str) -> bool {
+    let lower = desc.to_ascii_lowercase();
+    lower.contains("access is denied")
+        || lower.contains("permission denied")
+        || lower.contains("busy")
+        || desc.to_lowercase().contains("отказано в доступе")
+}
+
+fn port_exists(port_name: &str) -> bool {
+    serialport::available_ports().is_ok_and(|ports| {
+        ports
+            .iter()
+            .any(|p| p.port_name.eq_ignore_ascii_case(port_name))
+    })
+}
+
+/// В `serialport` на Windows `ERROR_ACCESS_DENIED` (порт занят другим процессом)
+/// преобразуется в `ErrorKind::NoDevice`, поэтому проверяем и `PermissionDenied`,
+/// и текст ошибки, и фактическое наличие порта в системе.
+fn is_access_denied(err: &serialport::Error, port_name: &str) -> bool {
+    if matches!(
+        err.kind(),
+        serialport::ErrorKind::Io(std::io::ErrorKind::PermissionDenied)
+    ) {
+        return true;
+    }
+    if is_access_denied_description(&err.description) {
+        return true;
+    }
+    matches!(err.kind(), serialport::ErrorKind::NoDevice) && port_exists(port_name)
+}
 
 /// Кодирует кадр в стандартный 6-байтовый формат Adalight:
 /// `'A', 'd', 'a', hi, lo, hi ^ lo ^ 0x55` + 3 байта на диод в нужном порядке каналов.
@@ -74,7 +212,10 @@ pub struct AdalightConnection {
     active_port_name: String,
     active_baud_rate: u32,
     last_attempt: Option<Instant>,
+    last_attempt_target: Option<(String, u32)>,
     last_error: Option<String>,
+    port_busy: bool,
+    conflict_process: Option<String>,
 }
 
 impl AdalightConnection {
@@ -84,7 +225,10 @@ impl AdalightConnection {
             active_port_name: String::new(),
             active_baud_rate: 0,
             last_attempt: None,
+            last_attempt_target: None,
             last_error: None,
+            port_busy: false,
+            conflict_process: None,
         }
     }
 
@@ -104,6 +248,25 @@ impl AdalightConnection {
         self.last_error.clone()
     }
 
+    pub fn port_busy(&self) -> bool {
+        self.port_busy
+    }
+
+    pub fn conflict_process(&self) -> Option<String> {
+        self.conflict_process.clone()
+    }
+
+    pub fn clear_error(&mut self) {
+        self.last_error = None;
+        self.port_busy = false;
+        self.conflict_process = None;
+    }
+
+    pub fn reset_backoff(&mut self) {
+        self.last_attempt = None;
+        self.last_attempt_target = None;
+    }
+
     pub fn close(&mut self) {
         self.port = None;
         self.active_port_name.clear();
@@ -114,6 +277,8 @@ impl AdalightConnection {
         let trimmed = port_name.trim();
         if trimmed.is_empty() {
             self.close();
+            self.port_busy = false;
+            self.conflict_process = None;
             self.last_error = Some("COM-порт не выбран".into());
             return false;
         }
@@ -126,13 +291,20 @@ impl AdalightConnection {
         }
 
         self.close();
+        let target_changed = self
+            .last_attempt_target
+            .as_ref()
+            .is_none_or(|(p, b)| !p.eq_ignore_ascii_case(trimmed) || *b != baud_rate);
         let now = Instant::now();
-        if let Some(prev) = self.last_attempt {
-            if now.duration_since(prev) < RECONNECT_BACKOFF {
-                return false;
+        if !target_changed {
+            if let Some(prev) = self.last_attempt {
+                if now.duration_since(prev) < RECONNECT_BACKOFF {
+                    return false;
+                }
             }
         }
         self.last_attempt = Some(now);
+        self.last_attempt_target = Some((trimmed.to_string(), baud_rate));
 
         match serialport::new(trimmed, baud_rate)
             .timeout(Duration::from_millis(200))
@@ -142,11 +314,23 @@ impl AdalightConnection {
                 self.port = Some(port);
                 self.active_port_name = trimmed.to_string();
                 self.active_baud_rate = baud_rate;
-                self.last_error = None;
+                self.clear_error();
                 true
             }
             Err(err) => {
-                self.last_error = Some(format!("Порт {trimmed}: {err}"));
+                if is_access_denied(&err, trimmed) {
+                    self.port_busy = true;
+                    let conflict = detect_conflict_process();
+                    self.conflict_process = conflict.clone();
+                    self.last_error = Some(match conflict {
+                        Some(app) => format!("Порт {trimmed} занят программой {app}"),
+                        None => format!("Порт {trimmed} занят другой программой"),
+                    });
+                } else {
+                    self.port_busy = false;
+                    self.conflict_process = None;
+                    self.last_error = Some(format!("Порт {trimmed}: {err}"));
+                }
                 false
             }
         }
@@ -170,6 +354,8 @@ impl AdalightConnection {
             return false;
         };
         if let Err(err) = port.write_all(&packet) {
+            self.port_busy = false;
+            self.conflict_process = None;
             self.last_error = Some(format!("Ошибка записи в {port_name}: {err}"));
             self.close();
             return false;
@@ -183,5 +369,49 @@ impl AdalightConnection {
         }
         let zeros = vec![[0u8; 3]; led_count];
         let _ = self.send_frame(port_name, baud_rate, &zeros, order);
+    }
+
+    /// Гасит ленту только если соединение уже открыто (не пытается заново открывать занятый порт при выключении).
+    pub fn blackout_if_connected(
+        &mut self,
+        port_name: &str,
+        baud_rate: u32,
+        led_count: usize,
+        order: ColorOrder,
+    ) {
+        if self.is_connected() {
+            self.blackout(port_name, baud_rate, led_count, order);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_rambibox_and_other_backlight_conflicts_case_insensitively() {
+        assert_eq!(
+            detect_conflict_from_names(&["explorer.exe", "RambiBox.exe", "lumen.exe"]),
+            Some("RambiBox".to_string())
+        );
+        assert_eq!(
+            detect_conflict_from_names(&["Prismatik.EXE"]),
+            Some("Prismatik".to_string())
+        );
+        assert_eq!(
+            detect_conflict_from_names(&["explorer.exe", "lumen.exe"]),
+            None
+        );
+    }
+
+    #[test]
+    fn recognizes_access_denied_descriptions_in_ru_and_en() {
+        assert!(is_access_denied_description("Отказано в доступе."));
+        assert!(is_access_denied_description("Access is denied."));
+        assert!(is_access_denied_description("Permission denied"));
+        assert!(!is_access_denied_description(
+            "Не удается найти указанный файл."
+        ));
     }
 }

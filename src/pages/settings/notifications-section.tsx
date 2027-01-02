@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { applyNotifications, useMainState } from "@entities/app";
+import { api } from "@shared/api";
 import {
   MAX_NOTIFICATION_DURATION_MS,
   MAX_NOTIFICATION_MARGIN,
@@ -9,6 +10,8 @@ import {
   NOTIFICATION_POSITIONS,
   WINDOW_MONITORS,
   type NotificationPosition,
+  type NotificationTarget,
+  type PairedDeviceSummary,
 } from "@shared/model/types";
 import { NoticeCard, notify, type NoticeTone } from "@shared/notifications";
 import { ExpandIcon } from "@shared/ui";
@@ -82,16 +85,29 @@ export function NotificationsSection({ run }: { run: (action: () => Promise<void
   const [open, setOpen] = useState(false);
   const [previewTone, setPreviewTone] = useState<NoticeTone>("success");
   const [marginDraft, setMarginDraft] = useState(String(prefs.margin));
+  const [pairedPhones, setPairedPhones] = useState<PairedDeviceSummary[]>([]);
   const marginFocus = useRef(false);
+
+  useEffect(() => {
+    if (!open) return;
+    void api
+      .phoneCompanionInfo()
+      .then((info) => setPairedPhones(info.devices ?? []))
+      .catch(() => undefined);
+  }, [open]);
 
   useEffect(() => {
     if (!marginFocus.current) setMarginDraft(String(prefs.margin));
   }, [prefs.margin]);
 
+  const target: NotificationTarget =
+    prefs.target === "phone" || prefs.target === "both" ? prefs.target : "pc";
+  const targetLabel =
+    target === "phone" ? "На телефон" : target === "both" ? "ПК + телефон" : "На ПК";
   const positionLabel =
     NOTIFICATION_POSITIONS.find((item) => item.id === prefs.position)?.label ?? "Снизу справа";
   const summary = prefs.enabled
-    ? `${positionLabel} · ${formatDuration(prefs.durationMs)}${prefs.replaceSystem ? " · Windows" : ""}`
+    ? `${targetLabel} · ${positionLabel} · ${formatDuration(prefs.durationMs)}${prefs.replaceSystem ? " · Windows" : ""}`
     : "Выкл";
 
   const applyMargin = (text: string, clamp: boolean) => {
@@ -163,6 +179,71 @@ export function NotificationsSection({ run }: { run: (action: () => Promise<void
                   run(() => applyNotifications(state, { replaceSystem: !prefs.replaceSystem }))
                 }
               />
+            </div>
+
+            {/* Куда отправлять уведомления: ПК / Телефон / Оба */}
+            <div className="border-b border-line pb-3">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-[13px] tracking-tight text-ink">
+                  Куда отправлять уведомления
+                </span>
+                <span className="text-[11px] text-faint">{targetLabel}</span>
+              </div>
+              <span className="mt-0.5 block text-[11.5px] leading-relaxed text-faint">
+                В режиме «На телефон» уведомления Lumen уходят на смартфон (и в веб-панель), не всплывая на экране ПК.
+              </span>
+              <div className="mt-2 grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    ["pc", "На ПК"],
+                    ["phone", "На телефон"],
+                    ["both", "ПК и телефон"],
+                  ] as const
+                ).map(([id, label]) => {
+                  const active = target === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => run(() => applyNotifications(state, { target: id }))}
+                      className={`rounded-xl border px-2 py-1.5 text-[11.5px] font-medium transition-colors ${
+                        active
+                          ? "border-[color-mix(in_srgb,var(--color-signal)_55%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-signal)_14%,transparent)] text-ink"
+                          : "border-line bg-surface text-muted hover:text-ink"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {target !== "pc" ? (
+                <div className="mt-2">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-muted">Получатель на телефоне</span>
+                    <select
+                      value={prefs.phoneDeviceId ?? ""}
+                      onChange={(e) =>
+                        run(() =>
+                          applyNotifications(state, {
+                            phoneDeviceId: e.target.value || null,
+                          }),
+                        )
+                      }
+                      className={settingsInputClass}
+                    >
+                      <option value="">Все подключённые телефоны ({pairedPhones.length})</option>
+                      {pairedPhones.map((dev) => (
+                        <option key={dev.id} value={dev.id}>
+                          {dev.deviceName} ({dev.host})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              ) : null}
             </div>
 
             {/* Живое превью */}

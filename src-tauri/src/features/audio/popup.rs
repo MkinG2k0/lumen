@@ -128,9 +128,11 @@ struct Popup {
     mic_hotkey_parts: Vec<String>,
     snapshot: AudioSnapshot,
     error: String,
-    mic_list_open: bool,
+    mic_list_collapsed: bool,
     scroll: f32,
     scroll_target: f32,
+    mic_scroll: f32,
+    mic_scroll_target: f32,
     open_start: Instant,
     open_progress: f32,
     last_tick: Instant,
@@ -326,9 +328,11 @@ fn show_on_ui(
         mic_hotkey_parts,
         snapshot,
         error: String::new(),
-        mic_list_open: false,
+        mic_list_collapsed: false,
         scroll: 0.0,
         scroll_target: 0.0,
+        mic_scroll: 0.0,
+        mic_scroll_target: 0.0,
         open_start: now,
         open_progress: 0.0,
         last_tick: now,
@@ -656,6 +660,7 @@ unsafe extern "system" fn window_proc(
                                             | HitTarget::Mute(_)
                                             | HitTarget::Slider(_)
                                             | HitTarget::MicListToggle
+                                            | HitTarget::MicSelectedToggle
                                             | HitTarget::MicMutePill
                                     )
                                 )
@@ -744,15 +749,19 @@ impl Popup {
                 &self.snapshot,
                 &self.hotkey_parts,
                 &self.mic_hotkey_parts,
-                self.mic_list_open,
+                self.mic_list_collapsed,
                 &self.error,
                 self.scroll,
+                self.mic_scroll,
             );
             Ok(())
         });
         let max_scroll = self.layout.max_scroll();
         self.scroll = self.scroll.clamp(0.0, max_scroll);
         self.scroll_target = self.scroll_target.clamp(0.0, max_scroll);
+        let max_mic_scroll = self.layout.max_mic_scroll();
+        self.mic_scroll = self.mic_scroll.clamp(0.0, max_mic_scroll);
+        self.mic_scroll_target = self.mic_scroll_target.clamp(0.0, max_mic_scroll);
     }
 
     fn merge_snapshot(&mut self, mut next: AudioSnapshot) {
@@ -771,6 +780,11 @@ impl Popup {
                 }
             }
         }
+        if next.input_devices.len() <= 1 {
+            self.mic_list_collapsed = false;
+            self.mic_scroll = 0.0;
+            self.mic_scroll_target = 0.0;
+        }
         self.snapshot = next;
         self.error.clear();
         self.rebuild_layout();
@@ -787,7 +801,7 @@ impl Popup {
             snapshot: &self.snapshot,
             hotkey_parts: &self.hotkey_parts,
             mic_hotkey_parts: &self.mic_hotkey_parts,
-            mic_list_open: self.mic_list_open,
+            mic_list_collapsed: self.mic_list_collapsed,
             error: &self.error,
             layout: &self.layout,
             hover: self.hover.as_ref(),
@@ -823,17 +837,35 @@ impl Popup {
             }
         }
 
+        let mut layout_dirty = false;
         let scroll_diff = self.scroll_target - self.scroll;
         if scroll_diff.abs() > 0.25 {
             let factor = 1.0 - (-22.0 * dt).exp();
             self.scroll += scroll_diff * factor;
-            self.rebuild_layout();
+            layout_dirty = true;
             changed = true;
             active = true;
         } else if (self.scroll - self.scroll_target).abs() > 0.001 {
             self.scroll = self.scroll_target;
-            self.rebuild_layout();
+            layout_dirty = true;
             changed = true;
+        }
+
+        let mic_scroll_diff = self.mic_scroll_target - self.mic_scroll;
+        if mic_scroll_diff.abs() > 0.25 {
+            let factor = 1.0 - (-22.0 * dt).exp();
+            self.mic_scroll += mic_scroll_diff * factor;
+            layout_dirty = true;
+            changed = true;
+            active = true;
+        } else if (self.mic_scroll - self.mic_scroll_target).abs() > 0.001 {
+            self.mic_scroll = self.mic_scroll_target;
+            layout_dirty = true;
+            changed = true;
+        }
+
+        if layout_dirty {
+            self.rebuild_layout();
         }
 
         if changed {
@@ -957,12 +989,23 @@ impl Popup {
             }
             WM_MOUSEWHEEL => {
                 let delta = (wparam.0 >> 16) as i16;
-                if delta != 0 && self.layout.mixer_viewport.contains(lx, ly) {
-                    let max_scroll = self.layout.max_scroll();
-                    if max_scroll > 0.0 {
-                        let step = -(f32::from(delta) / 120.0) * 44.0;
-                        self.scroll_target = (self.scroll_target + step).clamp(0.0, max_scroll);
-                        runtime::request_animation();
+                if delta != 0 {
+                    if self.layout.mic_viewport.is_some_and(|vp| vp.contains(lx, ly)) {
+                        let max_scroll = self.layout.max_mic_scroll();
+                        if max_scroll > 0.0 {
+                            let step = -(f32::from(delta) / 120.0) * 44.0;
+                            self.mic_scroll_target =
+                                (self.mic_scroll_target + step).clamp(0.0, max_scroll);
+                            runtime::request_animation();
+                        }
+                    } else if self.layout.mixer_viewport.contains(lx, ly) {
+                        let max_scroll = self.layout.max_scroll();
+                        if max_scroll > 0.0 {
+                            let step = -(f32::from(delta) / 120.0) * 44.0;
+                            self.scroll_target =
+                                (self.scroll_target + step).clamp(0.0, max_scroll);
+                            runtime::request_animation();
+                        }
                     }
                 }
             }
@@ -1048,8 +1091,12 @@ impl Popup {
                     muted,
                 });
             }
-            HitTarget::MicListToggle => {
-                self.mic_list_open = !self.mic_list_open;
+            HitTarget::MicListToggle | HitTarget::MicSelectedToggle => {
+                self.mic_list_collapsed = !self.mic_list_collapsed;
+                if self.mic_list_collapsed {
+                    self.mic_scroll = 0.0;
+                    self.mic_scroll_target = 0.0;
+                }
                 self.rebuild_layout();
                 let _ = self.draw();
             }

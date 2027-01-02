@@ -9,8 +9,8 @@ use tauri::{
 
 use super::geometry::{clamp_clipboard_size, clamp_size, prefs_size};
 use super::lifecycle::{
-    arm_dismiss, hide_audio, hide_clipboard, hide_main, hide_studio, is_known_mode, open,
-    open_audio, open_clipboard, reload_labeled,
+    arm_dismiss, hide_audio, hide_clipboard, hide_main, hide_phone_panel_studio, hide_studio,
+    is_known_mode, open, open_audio, open_clipboard, reload_labeled,
 };
 use super::prefs::{apply_geometry, read_geometry, write_prefs};
 use super::win32::{capture_open, clamp_on_screen, fit_shape, place, place_on_current_monitor};
@@ -245,6 +245,55 @@ pub async fn open_panel_studio(app: AppHandle) -> Result<(), String> {
 pub async fn close_panel_studio(app: AppHandle) -> Result<(), String> {
     let handle = app.clone();
     crate::shell::run_on_main(&app, move || hide_studio(&handle)).await
+}
+
+#[tauri::command]
+pub async fn open_phone_panel_studio(app: AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    crate::shell::run_on_main(&app, move || {
+        let window = if let Some(existing) = handle.get_webview_window("phone-panel-studio") {
+            existing
+        } else {
+            let built = WebviewWindowBuilder::new(
+                &handle,
+                "phone-panel-studio",
+                WebviewUrl::App("index.html".into()),
+            )
+            .title("Конструктор экрана телефона")
+            .inner_size(1440.0, 900.0)
+            .min_inner_size(1100.0, 720.0)
+            .resizable(true)
+            .maximizable(true)
+            .decorations(true)
+            .transparent(false)
+            .visible(false)
+            .center()
+            .background_color(Color(0x10, 0x10, 0x12, 0xFF))
+            .build()
+            .map_err(|err| format!("Окно конструктора не создалось: {err}"))?;
+            let close_handle = handle.clone();
+            built.on_window_event(move |event| {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    hide_phone_panel_studio(&close_handle);
+                }
+            });
+            built
+        };
+        let _ = window.unminimize();
+        let _ = window.set_always_on_top(false);
+        let _ = window.maximize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        Ok(())
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn close_phone_panel_studio(app: AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    crate::shell::run_on_main(&app, move || hide_phone_panel_studio(&handle)).await
 }
 
 #[tauri::command]

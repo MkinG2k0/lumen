@@ -52,6 +52,8 @@ pub fn shutdown_all(app: &tauri::AppHandle) {
     crate::features::ambilight::shutdown(app);
     crate::features::system::hwmon::shutdown(app);
     crate::features::phone_companion::shutdown(app);
+    crate::features::phone_av::shutdown(app);
+    crate::features::phone_panel::shutdown(app);
     crate::features::translate::overlay_win::hide();
     crate::features::screenshot::cancel_overlay(app);
     system_notify::shutdown();

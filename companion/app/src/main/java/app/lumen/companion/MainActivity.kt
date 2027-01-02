@@ -3,6 +3,7 @@ package app.lumen.companion
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.NotificationManager
+import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -36,6 +37,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var txtBackgroundHint: TextView
     private lateinit var txtPermStatus: TextView
     private lateinit var btnScanQr: MaterialButton
+    private lateinit var btnOpenPanel: MaterialButton
     private lateinit var btnNewCode: MaterialButton
     private lateinit var btnUnpair: MaterialButton
     private lateinit var btnMinimize: MaterialButton
@@ -43,8 +45,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnGrantPerms: MaterialButton
     private lateinit var btnDndAccess: MaterialButton
     private lateinit var btnBatteryOpt: MaterialButton
+    private lateinit var btnDeviceAdmin: MaterialButton
+    private lateinit var btnOverlayPerm: MaterialButton
     private lateinit var chkAutoOpenReceived: MaterialCheckBox
+    private lateinit var chkUsbPowerSync: MaterialCheckBox
+    private lateinit var txtUsbPowerStatus: TextView
     private var suppressAutoOpenListener = false
+    private var suppressUsbSyncListener = false
 
     private lateinit var fallbackPairing: PairingStore
     private var boundService: CompanionService? = null
@@ -122,6 +129,7 @@ class MainActivity : AppCompatActivity() {
         txtBackgroundHint = findViewById(R.id.txtBackgroundHint)
         txtPermStatus = findViewById(R.id.txtPermStatus)
         btnScanQr = findViewById(R.id.btnScanQr)
+        btnOpenPanel = findViewById(R.id.btnOpenPanel)
         btnNewCode = findViewById(R.id.btnNewCode)
         btnUnpair = findViewById(R.id.btnUnpair)
         btnMinimize = findViewById(R.id.btnMinimize)
@@ -129,11 +137,60 @@ class MainActivity : AppCompatActivity() {
         btnGrantPerms = findViewById(R.id.btnGrantPerms)
         btnDndAccess = findViewById(R.id.btnDndAccess)
         btnBatteryOpt = findViewById(R.id.btnBatteryOpt)
+        btnDeviceAdmin = findViewById(R.id.btnDeviceAdmin)
+        btnOverlayPerm = findViewById(R.id.btnOverlayPerm)
         chkAutoOpenReceived = findViewById(R.id.chkAutoOpenReceived)
+        chkUsbPowerSync = findViewById(R.id.chkUsbPowerSync)
+        txtUsbPowerStatus = findViewById(R.id.txtUsbPowerStatus)
 
         chkAutoOpenReceived.setOnCheckedChangeListener { _, isChecked ->
             if (!suppressAutoOpenListener) {
                 activePairing().setAutoOpenReceived(isChecked)
+            }
+        }
+
+        chkUsbPowerSync.setOnCheckedChangeListener { _, isChecked ->
+            if (!suppressUsbSyncListener) {
+                activePairing().setUsbPowerSyncEnabled(isChecked)
+                renderUi()
+            }
+        }
+
+        btnDeviceAdmin.setOnClickListener {
+            if (UsbPowerDetector.isDeviceAdminActive(this)) {
+                Toast.makeText(this, "Мгновенный сон экрана уже включён", Toast.LENGTH_SHORT).show()
+            } else {
+                val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                    putExtra(
+                        DevicePolicyManager.EXTRA_DEVICE_ADMIN,
+                        UsbPowerDetector.adminComponent(this@MainActivity),
+                    )
+                    putExtra(
+                        DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                        "Позволяет мгновенно гасить экран телефона, подключённого по USB, когда ПК выключается.",
+                    )
+                }
+                runCatching { startActivity(intent) }
+            }
+        }
+
+        btnOverlayPerm.setOnClickListener {
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName"),
+                    ),
+                )
+            }.onFailure {
+                runCatching {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:$packageName"),
+                        ),
+                    )
+                }
             }
         }
 
@@ -142,6 +199,26 @@ class MainActivity : AppCompatActivity() {
                 startCompanionService()
             }
             qrScannerLauncher.launch(Intent(this, QrScannerActivity::class.java))
+        }
+
+        btnOpenPanel.setOnClickListener {
+            val pairing = activePairing()
+            val url = pairing.lastPanelUrl()
+                ?: pairing.lastPcHost()?.let { "http://$it:18768/" }
+            if (url.isNullOrBlank()) {
+                Toast.makeText(
+                    this,
+                    "Сначала отсканируй QR-код или нажми «Открыть панель» в Lumen на ПК",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } else {
+                startActivity(
+                    Intent(this, PanelWebActivity::class.java).putExtra(
+                        PanelWebActivity.EXTRA_URL,
+                        url,
+                    ),
+                )
+            }
         }
 
         btnNewCode.setOnClickListener {
@@ -275,6 +352,7 @@ class MainActivity : AppCompatActivity() {
     private fun requestNeededPermissions() {
         val perms = mutableListOf(
             Manifest.permission.CAMERA,
+            Manifest.permission.RECORD_AUDIO,
             Manifest.permission.ACCESS_FINE_LOCATION,
             Manifest.permission.READ_PHONE_STATE,
         )
@@ -314,6 +392,26 @@ class MainActivity : AppCompatActivity() {
         suppressAutoOpenListener = true
         chkAutoOpenReceived.isChecked = pairing.autoOpenReceived()
         suppressAutoOpenListener = false
+        suppressUsbSyncListener = true
+        chkUsbPowerSync.isChecked = pairing.usbPowerSyncEnabled()
+        suppressUsbSyncListener = false
+
+        val usbNow = UsbPowerDetector.isUsbConnectedToPc(this)
+        val adminOk = UsbPowerDetector.isDeviceAdminActive(this)
+        val overlayOk = Settings.canDrawOverlays(this)
+        txtUsbPowerStatus.text = if (usbNow) {
+            "✓ Подключён к ПК по USB · при выключении ПК экран уснёт, при включении сразу откроется панель."
+        } else {
+            "Не по USB (Wi-Fi / батарея) · этот телефон в сон не уводится."
+        }
+        btnDeviceAdmin.text = if (adminOk) "✓ Мгновенный сон" else "Мгновенный сон"
+        btnDeviceAdmin.setTextColor(
+            ContextCompat.getColor(this, if (adminOk) R.color.lumen_ok else R.color.lumen_ink),
+        )
+        btnOverlayPerm.text = if (overlayOk) "✓ Поверх экрана" else "Поверх экрана"
+        btnOverlayPerm.setTextColor(
+            ContextCompat.getColor(this, if (overlayOk) R.color.lumen_ok else R.color.lumen_ink),
+        )
         txtPairCode.text = PairingStore.formatPairCode(pairing.pairCode())
         if (pairing.isPaired()) {
             val hostLabel = pairing.pairedHostLabel() ?: "Lumen PC"
@@ -327,6 +425,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val cameraOk = hasPerm(Manifest.permission.CAMERA)
+        val micOk = hasPerm(Manifest.permission.RECORD_AUDIO)
         val mediaOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             hasPerm(Manifest.permission.READ_MEDIA_IMAGES) && hasPerm(Manifest.permission.READ_MEDIA_VIDEO)
         } else {
@@ -351,7 +450,8 @@ class MainActivity : AppCompatActivity() {
         txtPermStatus.text = listOf(
             "${mark(batteryOk)} Работа в фоне (без оптимизации батареи)",
             "${mark(notifOk)} Уведомления службы",
-            "${mark(cameraOk)} Камера (сканер QR-кода)",
+            "${mark(cameraOk)} Камера (QR-код и веб-камера для ПК)",
+            "${mark(micOk)} Микрофон (передача голоса на ПК)",
             "${mark(mediaOk)} Фото и видео (галерея)",
             "${mark(wifiOk)} Wi-Fi SSID (геолокация)",
             "${mark(btOk)} Bluetooth устройства",

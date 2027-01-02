@@ -31,17 +31,116 @@ const DEFAULT_PAIR_PORT: u16 = 18767;
 const CONFIG_FILE: &str = "phone_companion.json";
 const PREFS_FILE: &str = "phone_companion_prefs.json";
 
+fn default_device_role() -> String {
+    "phone".to_string()
+}
+
+pub fn normalize_device_role(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "panel" => "panel".to_string(),
+        "both" => "both".to_string(),
+        _ => "phone".to_string(),
+    }
+}
+
+fn generate_device_id(device_name: &str, host: &str) -> String {
+    let mut h1 = RandomState::new().build_hasher();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    h1.write_u128(nanos);
+    h1.write(device_name.as_bytes());
+    h1.write(host.as_bytes());
+    format!("dev-{:012x}", h1.finish() & 0xFFFF_FFFF_FFFF)
+}
+
+fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhoneCompanionConfig {
+    #[serde(default)]
+    pub id: String,
     pub host: String,
     pub port: u16,
     pub token: String,
     pub device_name: String,
+    #[serde(default = "default_device_role")]
+    pub role: String,
     #[serde(default)]
     pub pair_code: Option<String>,
     #[serde(default)]
     pub download_dir: Option<String>,
+    #[serde(default)]
+    pub last_seen_ms: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneCompanionStore {
+    #[serde(default)]
+    pub devices: Vec<PhoneCompanionConfig>,
+    #[serde(default)]
+    pub active_id: Option<String>,
+}
+
+impl PhoneCompanionStore {
+    pub fn normalize(&mut self) {
+        let mut seen_ids = std::collections::HashSet::new();
+        for dev in &mut self.devices {
+            if dev.id.trim().is_empty() || !seen_ids.insert(dev.id.clone()) {
+                let mut candidate = generate_device_id(&dev.device_name, &dev.host);
+                while !seen_ids.insert(candidate.clone()) {
+                    candidate.push('x');
+                }
+                dev.id = candidate;
+            }
+            dev.role = normalize_device_role(&dev.role);
+            if dev.port == 0 {
+                dev.port = DEFAULT_COMPANION_PORT;
+            }
+        }
+        if let Some(ref aid) = self.active_id {
+            if !self.devices.iter().any(|d| d.id == *aid) {
+                self.active_id = self.devices.first().map(|d| d.id.clone());
+            }
+        } else if let Some(first) = self.devices.first() {
+            self.active_id = Some(first.id.clone());
+        }
+    }
+
+    pub fn active(&self) -> Option<&PhoneCompanionConfig> {
+        self.active_id
+            .as_deref()
+            .and_then(|aid| self.devices.iter().find(|d| d.id == aid))
+            .or_else(|| self.devices.first())
+    }
+
+    pub fn by_id(&self, id: Option<&str>) -> Option<&PhoneCompanionConfig> {
+        match id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(target) => self.devices.iter().find(|d| d.id == target),
+            None => self.active(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairedDeviceSummary {
+    pub id: String,
+    pub host: String,
+    pub port: u16,
+    pub device_name: String,
+    pub role: String,
+    pub active: bool,
+    pub online: bool,
+    pub usb_to_pc: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +160,8 @@ pub struct DiscoveredCompanion {
     pub device_name: String,
     pub android_version: String,
     pub paired: bool,
+    #[serde(default)]
+    pub usb_to_pc: bool,
 }
 
 #[derive(Clone)]
@@ -71,9 +172,10 @@ struct DiscoveredEntry {
 
 #[derive(Default)]
 pub struct PhoneCompanionState {
-    config: Mutex<Option<PhoneCompanionConfig>>,
+    store: Mutex<PhoneCompanionStore>,
     prefs: Mutex<PhoneCompanionPrefs>,
     discovered: Mutex<HashMap<String, DiscoveredEntry>>,
+    usb_by_device: Mutex<HashMap<String, bool>>,
     thumb_cache: Mutex<HashMap<String, String>>,
     media_proxy: Mutex<Option<(u16, String)>>,
     pair_port: Mutex<u16>,
@@ -87,6 +189,8 @@ pub struct CompanionInfo {
     pub host: Option<String>,
     pub port: Option<u16>,
     pub device_name: Option<String>,
+    pub active_device_id: Option<String>,
+    pub devices: Vec<PairedDeviceSummary>,
     pub discovered: Vec<DiscoveredCompanion>,
     pub apk_path: Option<String>,
     pub download_dir: String,
@@ -137,6 +241,10 @@ pub struct CompanionLiveStatus {
     pub dnd: bool,
     pub screen_on: bool,
     pub finding: bool,
+    #[serde(default)]
+    pub usb_to_pc: bool,
+    #[serde(default)]
+    pub plugged_type: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -163,6 +271,8 @@ struct LanBeaconPayload {
     port: u16,
     #[serde(default)]
     paired: bool,
+    #[serde(default)]
+    usb_to_pc: bool,
     #[serde(default)]
     qr_pair_hash: Option<String>,
 }
@@ -222,10 +332,36 @@ struct ErrorBody {
     error: String,
 }
 
-pub fn load(root: &Path) -> Option<PhoneCompanionConfig> {
+pub fn load_store_from_bytes(bytes: &[u8]) -> PhoneCompanionStore {
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return PhoneCompanionStore::default();
+    };
+    if val.get("devices").is_some() {
+        let mut store = serde_json::from_value::<PhoneCompanionStore>(val).unwrap_or_default();
+        store.normalize();
+        return store;
+    }
+    if let Ok(mut legacy) = serde_json::from_value::<PhoneCompanionConfig>(val) {
+        if legacy.id.trim().is_empty() {
+            legacy.id = generate_device_id(&legacy.device_name, &legacy.host);
+        }
+        let active_id = Some(legacy.id.clone());
+        let mut store = PhoneCompanionStore {
+            devices: vec![legacy],
+            active_id,
+        };
+        store.normalize();
+        return store;
+    }
+    PhoneCompanionStore::default()
+}
+
+pub fn load_store(root: &Path) -> PhoneCompanionStore {
     let path = root.join(CONFIG_FILE);
-    let bytes = fs::read(path).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    let Ok(bytes) = fs::read(path) else {
+        return PhoneCompanionStore::default();
+    };
+    load_store_from_bytes(&bytes)
 }
 
 fn load_prefs(root: &Path) -> PhoneCompanionPrefs {
@@ -241,20 +377,16 @@ fn save_prefs(root: &Path, prefs: &PhoneCompanionPrefs) -> Result<(), String> {
     fs::write(root.join(PREFS_FILE), bytes).map_err(|e| e.to_string())
 }
 
-fn save(root: &Path, cfg: Option<&PhoneCompanionConfig>) -> Result<(), String> {
+fn save_store(root: &Path, store: &PhoneCompanionStore) -> Result<(), String> {
     let path = root.join(CONFIG_FILE);
-    match cfg {
-        Some(c) => {
-            let bytes = serde_json::to_vec_pretty(c).map_err(|e| e.to_string())?;
-            fs::write(path, bytes).map_err(|e| e.to_string())
+    if store.devices.is_empty() {
+        if path.exists() {
+            fs::remove_file(path).map_err(|e| e.to_string())?;
         }
-        None => {
-            if path.exists() {
-                fs::remove_file(path).map_err(|e| e.to_string())?;
-            }
-            Ok(())
-        }
+        return Ok(());
     }
+    let bytes = serde_json::to_vec_pretty(store).map_err(|e| e.to_string())?;
+    fs::write(path, bytes).map_err(|e| e.to_string())
 }
 
 pub fn normalize_pair_code(raw: &str) -> Option<String> {
@@ -380,7 +512,7 @@ pub fn qr_pair_hash(code: &str) -> String {
     sha256_hex(format!("{clean}:lumen-qr").as_bytes())
 }
 
-fn current_pc_name() -> String {
+pub(crate) fn current_pc_name() -> String {
     std::env::var("COMPUTERNAME")
         .ok()
         .map(|s| s.trim().to_string())
@@ -390,6 +522,14 @@ fn current_pc_name() -> String {
 
 fn is_virtual_adapter_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
+    if lower == "tun"
+        || lower.starts_with("tun")
+        || lower.starts_with("utun")
+        || lower.starts_with("tap")
+        || lower.starts_with("wg")
+    {
+        return true;
+    }
     [
         "vethernet",
         "wsl",
@@ -402,6 +542,21 @@ fn is_virtual_adapter_name(name: &str) -> bool {
         "zerotier",
         "hamachi",
         "wireguard",
+        "wintun",
+        "sing-box",
+        "singbox",
+        "clash",
+        "mihomo",
+        "nekobox",
+        "hiddify",
+        "xray",
+        "v2ray",
+        "amnezia",
+        "outline",
+        "nordlynx",
+        "mullvad",
+        "proton",
+        "vpn",
         "radmin",
         "loopback",
         "bluetooth",
@@ -410,54 +565,78 @@ fn is_virtual_adapter_name(name: &str) -> bool {
     .any(|kw| lower.contains(kw))
 }
 
-fn detect_pc_lan_ipv4s() -> Vec<String> {
-    let mut ranked: Vec<(u8, String)> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+fn rank_lan_ipv4s(
+    adapters: &[(String, std::net::Ipv4Addr, u8)],
+    default_route: Option<std::net::Ipv4Addr>,
+) -> Vec<String> {
+    let mut best_prio: HashMap<String, u8> = HashMap::new();
 
-    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-        if sock.connect("1.1.1.1:80").is_ok() {
-            if let Ok(addr) = sock.local_addr() {
-                if let IpAddr::V4(v4) = addr.ip() {
-                    if !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified() {
-                        let s = v4.to_string();
-                        if seen.insert(s.clone()) {
-                            ranked.push((0, s));
-                        }
-                    }
+    for (name, v4, prefix) in adapters {
+        if v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() {
+            continue;
+        }
+        let octets = v4.octets();
+        let is_192_168 = octets[0] == 192 && octets[1] == 168;
+        let is_10 = octets[0] == 10;
+        let is_172_priv = octets[0] == 172 && (16..=31).contains(&octets[1]);
+        let is_private = is_192_168 || is_10 || is_172_priv;
+        // Point-to-point /30../32 (e.g. VPN tun0 172.19.0.1/30) is never a home Wi-Fi LAN
+        let is_virtual = is_virtual_adapter_name(name) || *prefix >= 30;
+        let is_default = default_route == Some(*v4);
+
+        let prio = match (is_virtual, is_192_168, is_private, is_default) {
+            (false, true, _, true) => 0,
+            (false, true, _, false) => 1,
+            (false, false, true, true) => 2,
+            (false, false, true, false) => 3,
+            (false, false, false, true) => 4,
+            (false, false, false, false) => 5,
+            (true, _, true, _) => 8,
+            (true, _, false, _) => 9,
+        };
+
+        let s = v4.to_string();
+        best_prio
+            .entry(s)
+            .and_modify(|cur| {
+                if prio < *cur {
+                    *cur = prio;
                 }
-            }
+            })
+            .or_insert(prio);
+    }
+
+    if let Some(v4) = default_route {
+        if !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified() {
+            best_prio.entry(v4.to_string()).or_insert(6);
         }
     }
 
-    let networks = sysinfo::Networks::new_with_refreshed_list();
-    for (name, data) in &networks {
-        let is_virtual = is_virtual_adapter_name(name);
-        for ip_net in data.ip_networks() {
-            if let IpAddr::V4(v4) = ip_net.addr {
-                if v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() {
-                    continue;
-                }
-                let s = v4.to_string();
-                if !seen.insert(s.clone()) {
-                    continue;
-                }
-                let octets = v4.octets();
-                let is_private = octets[0] == 192 && octets[1] == 168
-                    || octets[0] == 10
-                    || (octets[0] == 172 && (16..=31).contains(&octets[1]));
-                let prio = match (is_virtual, is_private) {
-                    (false, true) => 1,
-                    (false, false) => 2,
-                    (true, true) => 3,
-                    (true, false) => 4,
-                };
-                ranked.push((prio, s));
-            }
-        }
-    }
-
+    let mut ranked: Vec<(u8, String)> = best_prio.into_iter().map(|(ip, p)| (p, ip)).collect();
     ranked.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
     ranked.into_iter().take(4).map(|(_, ip)| ip).collect()
+}
+
+pub(crate) fn detect_pc_lan_ipv4s() -> Vec<String> {
+    let default_route = UdpSocket::bind("0.0.0.0:0").ok().and_then(|sock| {
+        sock.connect("1.1.1.1:80").ok()?;
+        match sock.local_addr().ok()?.ip() {
+            IpAddr::V4(v4) => Some(v4),
+            _ => None,
+        }
+    });
+
+    let networks = sysinfo::Networks::new_with_refreshed_list();
+    let mut adapters = Vec::new();
+    for (name, data) in &networks {
+        for ip_net in data.ip_networks() {
+            if let IpAddr::V4(v4) = ip_net.addr {
+                adapters.push((name.clone(), v4, ip_net.prefix));
+            }
+        }
+    }
+
+    rank_lan_ipv4s(&adapters, default_route)
 }
 
 pub fn build_qr_payload(hosts: &[String], pair_port: u16, code: &str, pc_name: &str) -> String {
@@ -481,10 +660,14 @@ fn ensure_pair_code_in_prefs(root: &Path, prefs: &mut PhoneCompanionPrefs) -> St
 }
 
 pub fn new_state(root: &Path) -> PhoneCompanionState {
-    let cfg = load(root);
+    let store = load_store(root);
     let mut prefs = load_prefs(root);
     if prefs.download_dir.is_none() {
-        if let Some(legacy) = cfg.as_ref().and_then(|c| c.download_dir.clone()) {
+        if let Some(legacy) = store
+            .devices
+            .iter()
+            .find_map(|c| c.download_dir.clone())
+        {
             let trimmed = legacy.trim().to_string();
             if !trimmed.is_empty() {
                 prefs.download_dir = Some(trimmed);
@@ -492,10 +675,10 @@ pub fn new_state(root: &Path) -> PhoneCompanionState {
         }
     }
     if prefs.pair_code.as_deref().and_then(normalize_pair_code).is_none() {
-        if let Some(from_cfg) = cfg
-            .as_ref()
-            .and_then(|c| c.pair_code.as_deref())
-            .and_then(normalize_pair_code)
+        if let Some(from_cfg) = store
+            .devices
+            .iter()
+            .find_map(|c| c.pair_code.as_deref().and_then(normalize_pair_code))
         {
             prefs.pair_code = Some(from_cfg);
             let _ = save_prefs(root, &prefs);
@@ -504,9 +687,10 @@ pub fn new_state(root: &Path) -> PhoneCompanionState {
         }
     }
     PhoneCompanionState {
-        config: Mutex::new(cfg),
+        store: Mutex::new(store),
         prefs: Mutex::new(prefs),
         discovered: Mutex::new(HashMap::new()),
+        usb_by_device: Mutex::new(HashMap::new()),
         thumb_cache: Mutex::new(HashMap::new()),
         media_proxy: Mutex::new(None),
         pair_port: Mutex::new(DEFAULT_PAIR_PORT),
@@ -537,6 +721,7 @@ fn parse_beacon_packet_full(
             device_name: payload.device_name,
             android_version: payload.android_version,
             paired: payload.paired,
+            usb_to_pc: payload.usb_to_pc,
         },
         payload.qr_pair_hash,
     ))
@@ -810,6 +995,8 @@ fn build_info(app: &AppHandle) -> CompanionInfo {
             host: None,
             port: None,
             device_name: None,
+            active_device_id: None,
+            devices: Vec::new(),
             discovered: Vec::new(),
             apk_path,
             download_dir,
@@ -822,8 +1009,35 @@ fn build_info(app: &AppHandle) -> CompanionInfo {
         };
     };
 
-    let cfg = guard(&state.config).clone();
+    let store = guard(&state.store).clone();
     let discovered = current_discovered(&state);
+    let active = store.active().cloned();
+    let active_id = active.as_ref().map(|d| d.id.clone());
+    let usb_map = guard(&state.usb_by_device).clone();
+    let devices: Vec<PairedDeviceSummary> = store
+        .devices
+        .iter()
+        .map(|d| {
+            let disc = discovered
+                .iter()
+                .find(|disc| disc.host == d.host && disc.port == d.port);
+            let online = disc.is_some();
+            let usb_to_pc = disc
+                .map(|item| item.usb_to_pc)
+                .unwrap_or_else(|| usb_map.get(&d.id).copied().unwrap_or(false));
+            PairedDeviceSummary {
+                id: d.id.clone(),
+                host: d.host.clone(),
+                port: d.port,
+                device_name: d.device_name.clone(),
+                role: normalize_device_role(&d.role),
+                active: active_id.as_deref() == Some(d.id.as_str()),
+                online,
+                usb_to_pc,
+            }
+        })
+        .collect();
+
     let pair_code = {
         let mut prefs = guard(&state.prefs);
         ensure_pair_code_in_prefs(&root, &mut prefs)
@@ -839,10 +1053,12 @@ fn build_info(app: &AppHandle) -> CompanionInfo {
     let qr_payload = build_qr_payload(&pc_hosts, pair_port, &pair_code, &pc_name);
 
     CompanionInfo {
-        paired: cfg.is_some(),
-        host: cfg.as_ref().map(|c| c.host.clone()),
-        port: cfg.as_ref().map(|c| c.port),
-        device_name: cfg.as_ref().map(|c| c.device_name.clone()),
+        paired: active.is_some(),
+        host: active.as_ref().map(|c| c.host.clone()),
+        port: active.as_ref().map(|c| c.port),
+        device_name: active.as_ref().map(|c| c.device_name.clone()),
+        active_device_id: active_id,
+        devices,
         discovered,
         apk_path,
         download_dir,
@@ -880,6 +1096,50 @@ pub fn shutdown(app: &AppHandle) {
     }
 }
 
+fn upsert_device_in_store(
+    store: &mut PhoneCompanionStore,
+    host: String,
+    port: u16,
+    token: String,
+    device_name: String,
+    code: String,
+) -> String {
+    let now = now_unix_ms();
+    if let Some(existing) = store.devices.iter_mut().find(|d| {
+        d.token == token || (d.host == host && d.port == port)
+    }) {
+        existing.host = host;
+        existing.port = port;
+        existing.token = token;
+        if !device_name.trim().is_empty() {
+            existing.device_name = device_name;
+        }
+        existing.pair_code = Some(code);
+        existing.last_seen_ms = now;
+        let id = existing.id.clone();
+        store.active_id = Some(id.clone());
+        store.normalize();
+        return id;
+    }
+
+    let id = generate_device_id(&device_name, &host);
+    let cfg = PhoneCompanionConfig {
+        id: id.clone(),
+        host,
+        port,
+        token,
+        device_name,
+        role: default_device_role(),
+        pair_code: Some(code),
+        download_dir: None,
+        last_seen_ms: now,
+    };
+    store.devices.push(cfg);
+    store.active_id = Some(id.clone());
+    store.normalize();
+    id
+}
+
 fn save_paired_device(
     app: &AppHandle,
     host: String,
@@ -889,18 +1149,11 @@ fn save_paired_device(
     code: String,
 ) -> Result<CompanionInfo, String> {
     let root = app_root(app);
-    let cfg = PhoneCompanionConfig {
-        host,
-        port,
-        token,
-        device_name: device_name.clone(),
-        pair_code: Some(code.clone()),
-        download_dir: None,
-    };
-    save(&root, Some(&cfg))?;
-
     if let Some(state) = app.try_state::<PhoneCompanionState>() {
-        *guard(&state.config) = Some(cfg);
+        let mut store = guard(&state.store);
+        upsert_device_in_store(&mut store, host, port, token, device_name, code.clone());
+        save_store(&root, &store)?;
+        drop(store);
         guard(&state.thumb_cache).clear();
         let mut prefs = guard(&state.prefs);
         if prefs.pair_code.as_deref() != Some(code.as_str()) {
@@ -1128,7 +1381,9 @@ fn beacon_loop(app: AppHandle) {
             break;
         }
 
-        if !crate::core::catalog::enabled(&app, "phone") {
+        if !crate::core::catalog::enabled(&app, "phone")
+            && !crate::core::catalog::enabled(&app, "phone_panel")
+        {
             thread::sleep(Duration::from_secs(2));
             continue;
         }
@@ -1147,16 +1402,50 @@ fn beacon_loop(app: AppHandle) {
                             },
                         );
                     }
-                    // Если телефон получил новый IP в локальной сети, тихо обновляем host
-                    let mut cfg_guard = guard(&state.config);
-                    if let Some(ref mut cfg) = *cfg_guard {
-                        if cfg.device_name == item.device_name
-                            && cfg.host != "127.0.0.1"
-                            && cfg.host != item.host
+                    // Если телефон с уникальным именем получил новый IP в локальной сети, тихо обновляем host
+                    let mut store = guard(&state.store);
+                    let same_name_count = store
+                        .devices
+                        .iter()
+                        .filter(|d| d.device_name == item.device_name)
+                        .count();
+                    let mut changed = false;
+                    let mut matched_dev_id: Option<String> = None;
+                    if let Some(exact) = store
+                        .devices
+                        .iter_mut()
+                        .find(|d| d.host == item.host && d.port == item.port)
+                    {
+                        exact.last_seen_ms = now_unix_ms();
+                        matched_dev_id = Some(exact.id.clone());
+                    } else if same_name_count == 1 {
+                        if let Some(dev) = store
+                            .devices
+                            .iter_mut()
+                            .find(|d| d.device_name == item.device_name && d.host != "127.0.0.1")
                         {
-                            cfg.host = item.host.clone();
-                            cfg.port = item.port;
-                            let _ = save(&app_root(&app), Some(cfg));
+                            if dev.host != item.host || dev.port != item.port {
+                                dev.host = item.host.clone();
+                                dev.port = item.port;
+                                dev.last_seen_ms = now_unix_ms();
+                                changed = true;
+                            }
+                            matched_dev_id = Some(dev.id.clone());
+                        }
+                    }
+                    if changed {
+                        let _ = save_store(&app_root(&app), &store);
+                    }
+                    drop(store);
+                    if let Some(dev_id) = matched_dev_id {
+                        let prev_usb = guard(&state.usb_by_device)
+                            .insert(dev_id.clone(), item.usb_to_pc);
+                        if prev_usb != Some(item.usb_to_pc) {
+                            let info = build_info(&app);
+                            let _ = app.emit("phone:companion-paired", info);
+                        }
+                        if item.usb_to_pc {
+                            crate::features::phone_panel::on_usb_device_seen(&app, &dev_id);
                         }
                     }
                 }
@@ -1246,12 +1535,249 @@ fn perform_outbound_pair(
     Ok(info)
 }
 
-fn require_config(app: &AppHandle) -> Result<PhoneCompanionConfig, String> {
+fn require_device(app: &AppHandle, id: Option<&str>) -> Result<PhoneCompanionConfig, String> {
     let state = app
         .try_state::<PhoneCompanionState>()
         .ok_or_else(|| "PhoneCompanionState не инициализирован".to_string())?;
-    let cfg = guard(&state.config).clone();
-    cfg.ok_or_else(|| "Телефон ещё не привязан к Lumen Companion".to_string())
+    let store = guard(&state.store);
+    store
+        .by_id(id)
+        .cloned()
+        .ok_or_else(|| "Телефон ещё не привязан к Lumen Companion".to_string())
+}
+
+fn require_config(app: &AppHandle) -> Result<PhoneCompanionConfig, String> {
+    require_device(app, None)
+}
+
+pub(crate) fn device_id_for_ip(app: &AppHandle, ip: &str) -> Option<String> {
+    let clean = ip.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let state = app.try_state::<PhoneCompanionState>()?;
+    let store = guard(&state.store);
+    let found = store
+        .devices
+        .iter()
+        .find(|d| d.host == clean)
+        .map(|d| d.id.clone());
+    found
+}
+
+pub(crate) fn device_by_id_or_active(
+    app: &AppHandle,
+    device_id: Option<&str>,
+) -> Result<PhoneCompanionConfig, String> {
+    require_device(app, device_id)
+}
+
+pub(crate) fn paired_devices(app: &AppHandle) -> Vec<PhoneCompanionConfig> {
+    app.try_state::<PhoneCompanionState>()
+        .map(|s| guard(&s.store).devices.clone())
+        .unwrap_or_default()
+}
+
+pub(crate) fn dispatch_notice_to_phones(
+    app: &AppHandle,
+    target_device_id: Option<&str>,
+    title: String,
+    body: String,
+    source: Option<String>,
+    tone: String,
+    priority: bool,
+) -> bool {
+    let Some(state) = app.try_state::<PhoneCompanionState>() else {
+        return false;
+    };
+    let targets: Vec<PhoneCompanionConfig> = {
+        let store = guard(&state.store);
+        match target_device_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(tid) => store
+                .devices
+                .iter()
+                .filter(|d| d.id == tid)
+                .cloned()
+                .collect(),
+            None => store.devices.clone(),
+        }
+    };
+    if targets.is_empty() {
+        return false;
+    }
+
+    thread::Builder::new()
+        .name("lumen-phone-notify".into())
+        .spawn(move || {
+            let Ok(client) = http_client(4) else {
+                return;
+            };
+            let payload = serde_json::json!({
+                "title": title,
+                "body": body,
+                "source": source.unwrap_or_default(),
+                "tone": tone,
+                "priority": priority,
+            });
+            for dev in targets {
+                let _ = client
+                    .post(companion_url(&dev.host, dev.port, "/api/notify"))
+                    .bearer_auth(&dev.token)
+                    .json(&payload)
+                    .send();
+            }
+        })
+        .ok();
+    true
+}
+
+pub(crate) fn usb_connected_device_ids(app: &AppHandle) -> Vec<String> {
+    let Some(state) = app.try_state::<PhoneCompanionState>() else {
+        return Vec::new();
+    };
+    let store = guard(&state.store).clone();
+    let discovered = current_discovered(&state);
+    let usb_map = guard(&state.usb_by_device).clone();
+    store
+        .devices
+        .into_iter()
+        .filter(|d| {
+            discovered
+                .iter()
+                .find(|disc| disc.host == d.host && disc.port == d.port)
+                .map(|disc| disc.usb_to_pc)
+                .unwrap_or_else(|| usb_map.get(&d.id).copied().unwrap_or(false))
+        })
+        .map(|d| d.id)
+        .collect()
+}
+
+pub(crate) fn wake_panel_on_usb_device_blocking(
+    app: &AppHandle,
+    device_id: &str,
+    url: &str,
+) -> Result<String, String> {
+    let cfg = require_device(app, Some(device_id))?;
+    let client = http_client(4)?;
+    let resp = client
+        .post(companion_url(&cfg.host, cfg.port, "/api/action"))
+        .bearer_auth(&cfg.token)
+        .json(&serde_json::json!({
+            "action": "wake_panel",
+            "value": url,
+            "usbOnly": true,
+        }))
+        .send()
+        .map_err(|e| format!("Телефон {} недоступен: {e}", cfg.device_name))?;
+    if !resp.status().is_success() {
+        return Err(parse_error_response(resp));
+    }
+    Ok(cfg.device_name)
+}
+
+pub(crate) fn sleep_usb_panels_blocking(app: &AppHandle, timeout_ms: u64) {
+    let Some(state) = app.try_state::<PhoneCompanionState>() else {
+        return;
+    };
+    let store = guard(&state.store).clone();
+    if store.devices.is_empty() {
+        return;
+    }
+    let discovered = current_discovered(&state);
+    let usb_map = guard(&state.usb_by_device).clone();
+
+    let mut targets: Vec<PhoneCompanionConfig> = store
+        .devices
+        .iter()
+        .filter(|d| {
+            discovered
+                .iter()
+                .find(|disc| disc.host == d.host && disc.port == d.port)
+                .map(|disc| disc.usb_to_pc)
+                .unwrap_or_else(|| usb_map.get(&d.id).copied().unwrap_or(false))
+        })
+        .cloned()
+        .collect();
+
+    // Если USB-флаг ещё не успел прийти по маякам, отправим usbOnly:true устройствам с ролью панели
+    // (Android сам проигнорирует команду, если телефон не подключён по USB к ПК).
+    if targets.is_empty() {
+        targets = store
+            .devices
+            .into_iter()
+            .filter(|d| {
+                let role = normalize_device_role(&d.role);
+                role == "panel" || role == "both"
+            })
+            .collect();
+    }
+    if targets.is_empty() {
+        return;
+    }
+
+    let timeout = Duration::from_millis(timeout_ms.clamp(400, 3000));
+    let mut handles = Vec::with_capacity(targets.len());
+    for dev in targets {
+        handles.push(thread::spawn(move || {
+            let Ok(client) = reqwest::blocking::Client::builder()
+                .timeout(timeout)
+                .user_agent("Lumen")
+                .build()
+            else {
+                return;
+            };
+            let _ = client
+                .post(companion_url(&dev.host, dev.port, "/api/action"))
+                .bearer_auth(&dev.token)
+                .json(&serde_json::json!({
+                    "action": "panel_sleep",
+                    "value": "usb_only",
+                    "usbOnly": true,
+                }))
+                .send();
+        }));
+    }
+    for h in handles {
+        let _ = h.join();
+    }
+}
+
+pub(crate) fn open_panel_on_device_blocking(
+    app: &AppHandle,
+    device_id: Option<&str>,
+    url: &str,
+) -> Result<String, String> {
+    let cfg = require_device(app, device_id)?;
+    let client = http_client(8)?;
+    let resp = client
+        .post(companion_url(&cfg.host, cfg.port, "/api/action"))
+        .bearer_auth(&cfg.token)
+        .json(&serde_json::json!({
+            "action": "open_panel",
+            "value": url,
+        }))
+        .send()
+        .map_err(|e| format!("Телефон {} недоступен: {e}", cfg.device_name))?;
+
+    if resp.status().is_success() {
+        return Ok(cfg.device_name);
+    }
+
+    // Fallback для более старой версии APK Companion: открыть ссылку в браузере телефона
+    let fallback = client
+        .post(companion_url(&cfg.host, cfg.port, "/api/action"))
+        .bearer_auth(&cfg.token)
+        .json(&serde_json::json!({
+            "action": "open_url",
+            "value": url,
+        }))
+        .send()
+        .map_err(|e| format!("Не удалось открыть панель на {}: {e}", cfg.device_name))?;
+
+    if !fallback.status().is_success() {
+        return Err(parse_error_response(fallback));
+    }
+    Ok(cfg.device_name)
 }
 
 fn http_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
@@ -1320,23 +1846,211 @@ pub async fn phone_companion_regenerate_code(app: AppHandle) -> Result<Companion
 }
 
 #[tauri::command]
-pub async fn phone_companion_unpair(app: AppHandle) -> Result<CompanionInfo, String> {
+pub async fn phone_companion_unpair(
+    app: AppHandle,
+    id: Option<String>,
+) -> Result<CompanionInfo, String> {
     off_ui(move || {
         let root = app_root(&app);
-        save(&root, None)?;
         if let Some(state) = app.try_state::<PhoneCompanionState>() {
-            *guard(&state.config) = None;
+            let mut store = guard(&state.store);
+            let target_id = id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| store.active_id.clone());
+            if let Some(tid) = target_id {
+                store.devices.retain(|d| d.id != tid);
+                if store.active_id.as_deref() == Some(tid.as_str()) {
+                    store.active_id = store.devices.first().map(|d| d.id.clone());
+                }
+            } else {
+                store.devices.clear();
+                store.active_id = None;
+            }
+            store.normalize();
+            save_store(&root, &store)?;
+            drop(store);
             guard(&state.thumb_cache).clear();
         }
-        Ok(build_info(&app))
+        let info = build_info(&app);
+        let _ = app.emit("phone:companion-paired", info.clone());
+        Ok(info)
     })
     .await?
 }
 
 #[tauri::command]
-pub async fn phone_companion_status(app: AppHandle) -> Result<CompanionLiveStatus, String> {
+pub async fn phone_companion_select(app: AppHandle, id: String) -> Result<CompanionInfo, String> {
     off_ui(move || {
-        let cfg = require_config(&app)?;
+        let root = app_root(&app);
+        let target = id.trim().to_string();
+        if target.is_empty() {
+            return Err("Не указан идентификатор устройства".into());
+        }
+        if let Some(state) = app.try_state::<PhoneCompanionState>() {
+            let mut store = guard(&state.store);
+            if !store.devices.iter().any(|d| d.id == target) {
+                return Err("Устройство не найдено".into());
+            }
+            store.active_id = Some(target);
+            save_store(&root, &store)?;
+            drop(store);
+            guard(&state.thumb_cache).clear();
+        }
+        let info = build_info(&app);
+        let _ = app.emit("phone:companion-paired", info.clone());
+        Ok(info)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn phone_companion_set_role(
+    app: AppHandle,
+    id: String,
+    role: String,
+) -> Result<CompanionInfo, String> {
+    off_ui(move || {
+        let root = app_root(&app);
+        let target = id.trim().to_string();
+        let norm_role = normalize_device_role(&role);
+        if let Some(state) = app.try_state::<PhoneCompanionState>() {
+            let mut store = guard(&state.store);
+            let Some(dev) = store.devices.iter_mut().find(|d| d.id == target) else {
+                return Err("Устройство не найдено".into());
+            };
+            dev.role = norm_role;
+            save_store(&root, &store)?;
+        }
+        let info = build_info(&app);
+        let _ = app.emit("phone:companion-paired", info.clone());
+        Ok(info)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn phone_companion_rename(
+    app: AppHandle,
+    id: String,
+    name: String,
+) -> Result<CompanionInfo, String> {
+    off_ui(move || {
+        let root = app_root(&app);
+        let target = id.trim().to_string();
+        let clean = name.trim().to_string();
+        if clean.is_empty() {
+            return Err("Имя устройства не может быть пустым".into());
+        }
+        if let Some(state) = app.try_state::<PhoneCompanionState>() {
+            let mut store = guard(&state.store);
+            let Some(dev) = store.devices.iter_mut().find(|d| d.id == target) else {
+                return Err("Устройство не найдено".into());
+            };
+            dev.device_name = clean;
+            save_store(&root, &store)?;
+        }
+        let info = build_info(&app);
+        let _ = app.emit("phone:companion-paired", info.clone());
+        Ok(info)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn phone_companion_open_panel(
+    app: AppHandle,
+    id: Option<String>,
+    url: String,
+) -> Result<String, String> {
+    off_ui(move || open_panel_on_device_blocking(&app, id.as_deref(), &url)).await?
+}
+
+#[tauri::command]
+pub async fn phone_companion_push_apk(
+    app: AppHandle,
+    id: Option<String>,
+) -> Result<Vec<String>, String> {
+    off_ui(move || {
+        let root = app_root(&app);
+        let apk_path = find_companion_apk(&root)
+            .ok_or_else(|| "Файл APK Lumen Companion не найден на ПК".to_string())?;
+        let bytes = fs::read(&apk_path)
+            .map_err(|e| format!("Не удалось прочитать APK: {e}"))?;
+        if bytes.is_empty() {
+            return Err("Файл APK пустой".into());
+        }
+
+        let targets: Vec<PhoneCompanionConfig> = if let Some(tid) = id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            vec![require_device(&app, Some(tid))?]
+        } else {
+            let state = app
+                .try_state::<PhoneCompanionState>()
+                .ok_or_else(|| "PhoneCompanionState не инициализирован".to_string())?;
+            let list = guard(&state.store).devices.clone();
+            if list.is_empty() {
+                return Err("Нет привязанных телефонов".into());
+            }
+            list
+        };
+
+        let client = http_client(180)?;
+        let path = format!(
+            "/api/upload?name={}&mime={}",
+            urlencoding::encode("lumen-companion.apk"),
+            urlencoding::encode("application/vnd.android.package-archive")
+        );
+
+        let mut sent = Vec::new();
+        let mut errors = Vec::new();
+        for dev in targets {
+            let resp = client
+                .post(companion_url(&dev.host, dev.port, &path))
+                .bearer_auth(&dev.token)
+                .body(bytes.clone())
+                .send();
+            match resp {
+                Ok(r) if r.status().is_success() => {
+                    sent.push(dev.device_name);
+                }
+                Ok(r) => {
+                    errors.push(format!("{}: {}", dev.device_name, parse_error_response(r)));
+                }
+                Err(e) => {
+                    errors.push(format!("{}: {e}", dev.device_name));
+                }
+            }
+        }
+
+        if sent.is_empty() {
+            return Err(format!("Не удалось отправить APK: {}", errors.join("; ")));
+        }
+
+        crate::shell::notify::show(
+            &app,
+            crate::shell::notify::NoticeRequest::success(
+                "APK отправлен по Wi-Fi",
+                format!("Открой уведомление на телефоне: {}", sent.join(", ")),
+            )
+            .with_source("Телефон"),
+        );
+        Ok(sent)
+    })
+    .await?
+}
+
+pub(crate) async fn status_for_device(
+    app: AppHandle,
+    device_id: Option<String>,
+) -> Result<CompanionLiveStatus, String> {
+    off_ui(move || {
+        let cfg = require_device(&app, device_id.as_deref())?;
         let client = http_client(5)?;
         let started = Instant::now();
         let resp = client
@@ -1359,12 +2073,17 @@ pub async fn phone_companion_status(app: AppHandle) -> Result<CompanionLiveStatu
 }
 
 #[tauri::command]
-pub async fn phone_companion_media(
+pub async fn phone_companion_status(app: AppHandle) -> Result<CompanionLiveStatus, String> {
+    status_for_device(app, None).await
+}
+
+pub(crate) async fn media_for_device(
     app: AppHandle,
+    device_id: Option<String>,
     limit: Option<u32>,
 ) -> Result<Vec<CompanionMediaItem>, String> {
     off_ui(move || {
-        let cfg = require_config(&app)?;
+        let cfg = require_device(&app, device_id.as_deref())?;
         let client = http_client(20)?;
         let limit_val = match limit {
             Some(0) | None => 0,
@@ -1390,21 +2109,29 @@ pub async fn phone_companion_media(
 }
 
 #[tauri::command]
-pub async fn phone_companion_thumb(
+pub async fn phone_companion_media(
     app: AppHandle,
+    limit: Option<u32>,
+) -> Result<Vec<CompanionMediaItem>, String> {
+    media_for_device(app, None, limit).await
+}
+
+pub(crate) async fn thumb_for_device(
+    app: AppHandle,
+    device_id: Option<String>,
     id: String,
     size: Option<u32>,
 ) -> Result<String, String> {
     off_ui(move || {
+        let cfg = require_device(&app, device_id.as_deref())?;
         let side = size.unwrap_or(360).clamp(96, 720);
-        let cache_key = format!("{id}:{side}");
+        let cache_key = format!("{}:{id}:{side}", cfg.id);
         if let Some(state) = app.try_state::<PhoneCompanionState>() {
             if let Some(hit) = guard(&state.thumb_cache).get(&cache_key) {
                 return Ok(hit.clone());
             }
         }
 
-        let cfg = require_config(&app)?;
         let client = http_client(10)?;
         let path = format!("/api/media/{id}/thumb?w={side}");
         let resp = client
@@ -1433,6 +2160,15 @@ pub async fn phone_companion_thumb(
         Ok(data_url)
     })
     .await?
+}
+
+#[tauri::command]
+pub async fn phone_companion_thumb(
+    app: AppHandle,
+    id: String,
+    size: Option<u32>,
+) -> Result<String, String> {
+    thumb_for_device(app, None, id, size).await
 }
 
 fn open_path_on_pc(path: &Path, reveal: bool) {
@@ -1583,12 +2319,15 @@ pub async fn phone_companion_download(
     .await?
 }
 
-#[tauri::command]
-pub async fn phone_companion_copy_photo(app: AppHandle, id: String) -> Result<(), String> {
+pub(crate) async fn copy_photo_for_device(
+    app: AppHandle,
+    device_id: Option<String>,
+    id: String,
+) -> Result<(), String> {
     let dib = off_ui({
         let app = app.clone();
         move || {
-            let cfg = require_config(&app)?;
+            let cfg = require_device(&app, device_id.as_deref())?;
             let client = http_client(60)?;
             let path = format!("/api/media/{id}/file");
             let resp = client
@@ -1631,6 +2370,11 @@ pub async fn phone_companion_copy_photo(app: AppHandle, id: String) -> Result<()
         .with_source("Телефон"),
     );
     Ok(())
+}
+
+#[tauri::command]
+pub async fn phone_companion_copy_photo(app: AppHandle, id: String) -> Result<(), String> {
+    copy_photo_for_device(app, None, id).await
 }
 
 #[tauri::command]
@@ -2379,6 +3123,61 @@ mod tests {
         );
         let (dev, parsed_hash) = parse_beacon_packet_full(payload.as_bytes(), "192.168.1.55").unwrap();
         assert_eq!(dev.host, "192.168.1.55");
+        assert!(!dev.usb_to_pc);
         assert_eq!(parsed_hash.as_deref(), Some(hash.as_str()));
+
+        let usb_payload = r#"{"app":"lumen-companion","version":1,"deviceName":"M2006C3LG","androidVersion":"10","port":18765,"paired":true,"usbToPc":true}"#;
+        let (usb_dev, _) = parse_beacon_packet_full(usb_payload.as_bytes(), "192.168.0.222").unwrap();
+        assert!(usb_dev.usb_to_pc);
+    }
+
+    #[test]
+    fn migrates_legacy_single_config_and_supports_multiple_devices() {
+        let legacy = br#"{"host":"192.168.1.50","port":18765,"token":"tok-1","deviceName":"Pixel 9"}"#;
+        let mut store = load_store_from_bytes(legacy);
+        assert_eq!(store.devices.len(), 1);
+        assert_eq!(store.active().unwrap().device_name, "Pixel 9");
+        assert_eq!(store.active().unwrap().role, "phone");
+
+        let id1 = store.devices[0].id.clone();
+        let id2 = upsert_device_in_store(
+            &mut store,
+            "192.168.1.51".into(),
+            18765,
+            "tok-2".into(),
+            "Galaxy S23".into(),
+            "123456".into(),
+        );
+        assert_ne!(id1, id2);
+        assert_eq!(store.devices.len(), 2);
+        assert_eq!(store.active_id.as_deref(), Some(id2.as_str()));
+
+        // Re-pairing an existing device on same host updates it instead of duplicating
+        let id2_again = upsert_device_in_store(
+            &mut store,
+            "192.168.1.51".into(),
+            18765,
+            "tok-2-new".into(),
+            "Galaxy S23 Panel".into(),
+            "123456".into(),
+        );
+        assert_eq!(id2, id2_again);
+        assert_eq!(store.devices.len(), 2);
+        assert_eq!(store.by_id(Some(&id2)).unwrap().token, "tok-2-new");
+        assert_eq!(store.by_id(Some(&id1)).unwrap().device_name, "Pixel 9");
+    }
+
+    #[test]
+    fn prefers_physical_wifi_lan_over_vpn_tun_default_route() {
+        let adapters = vec![
+            ("tun0".to_string(), std::net::Ipv4Addr::new(172, 19, 0, 1), 30),
+            (
+                "Беспроводная сеть".to_string(),
+                std::net::Ipv4Addr::new(192, 168, 0, 199),
+                24,
+            ),
+        ];
+        let ranked = rank_lan_ipv4s(&adapters, Some(std::net::Ipv4Addr::new(172, 19, 0, 1)));
+        assert_eq!(ranked.first().map(String::as_str), Some("192.168.0.199"));
     }
 }

@@ -94,8 +94,8 @@ pub(super) fn render_devices() -> Result<Vec<AudioDevice>, String> {
 
 pub(super) fn capture_devices() -> Result<Vec<AudioDevice>, String> {
     let enumerator = enumerator()?;
-    let default_id = unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications) }
-        .or_else(|_| unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) })
+    let default_id = unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) }
+        .or_else(|_| unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications) })
         .ok()
         .and_then(|device| device_id(&device));
     let collection = unsafe { enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) }
@@ -616,8 +616,8 @@ fn find_capture_endpoint(hint: Option<&str>) -> Result<(String, IMMDevice), Stri
         }
     }
 
-    let dev = unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications) }
-        .or_else(|_| unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) })
+    let dev = unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) }
+        .or_else(|_| unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications) })
         .map_err(|err| err.to_string())?;
     let name = device_name(&dev);
     Ok((name, dev))
@@ -625,8 +625,8 @@ fn find_capture_endpoint(hint: Option<&str>) -> Result<(String, IMMDevice), Stri
 
 pub(super) fn default_capture() -> Result<IMMDevice, String> {
     let enumerator = enumerator()?;
-    unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications) }
-        .or_else(|_| unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) })
+    unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) }
+        .or_else(|_| unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications) })
         .map_err(|err| err.to_string())
 }
 

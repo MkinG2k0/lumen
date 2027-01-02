@@ -85,6 +85,8 @@ class TelemetryProvider(
         json.put("fastCharging", fastCharging)
         json.put("powerSave", powerSave)
         json.put("batteryEstimate", estimate)
+        json.put("usbToPc", UsbPowerDetector.isUsbConnectedToPc(context))
+        json.put("pluggedType", UsbPowerDetector.pluggedType(context))
     }
 
     @Suppress("DEPRECATION")

@@ -41,9 +41,11 @@ export function AudioView({
   onMuted,
   onHide,
 }: Props) {
-  const [micListOpen, setMicListOpen] = useState(false);
+  const [micListCollapsed, setMicListCollapsed] = useState(false);
   const selected = devices.find((device) => device.selected);
   const selectedMic = inputDevices.find((device) => device.selected);
+  const hasMultipleMics = inputDevices.length > 1;
+  const showMicList = hasMultipleMics && (!popup || !micListCollapsed);
   const rows: AudioApp[] = [
     {
       id: "master",
@@ -148,13 +150,13 @@ export function AudioView({
           </div>
           {inputDevices.length > 0 ? (
             <div className="flex items-center gap-1.5">
-              {popup && inputDevices.length > 1 ? (
+              {popup && hasMultipleMics ? (
                 <button
                   type="button"
                   className="rounded border-0 bg-transparent px-1.5 py-0.5 text-[11px] text-muted hover:bg-[var(--color-hover)] hover:text-ink"
-                  onClick={() => setMicListOpen((open) => !open)}
+                  onClick={() => setMicListCollapsed((collapsed) => !collapsed)}
                 >
-                  {micListOpen ? "Скрыть" : "Сменить"}
+                  {micListCollapsed ? "Выбрать" : "Скрыть"}
                 </button>
               ) : null}
               <button
@@ -205,14 +207,26 @@ export function AudioView({
               </span>
             </div>
 
-            {popup && !micListOpen && selectedMic ? (
-              <p className="truncate px-1 text-[11px] text-muted" title={selectedMic.name}>
-                {selectedMic.name}
-              </p>
+            {!showMicList && selectedMic ? (
+              popup && hasMultipleMics ? (
+                <button
+                  type="button"
+                  className="flex w-full items-center justify-between gap-2 rounded-md border-0 bg-transparent px-1.5 py-1 text-left text-[11.5px] text-muted hover:bg-[var(--color-hover)] hover:text-ink"
+                  title={selectedMic.name}
+                  onClick={() => setMicListCollapsed(false)}
+                >
+                  <span className="min-w-0 flex-1 truncate">{selectedMic.name}</span>
+                  <span className="shrink-0 text-[10px]" aria-hidden="true">▾</span>
+                </button>
+              ) : (
+                <p className="truncate px-1 text-[11px] text-muted" title={selectedMic.name}>
+                  {selectedMic.name}
+                </p>
+              )
             ) : null}
 
-            {(!popup || micListOpen) ? (
-              <ul className="flex flex-col gap-0.5">
+            {showMicList ? (
+              <ul className={popup ? "flex max-h-[126px] flex-col gap-0.5 overflow-auto" : "flex flex-col gap-0.5"}>
                 {inputDevices.map((device) => (
                   <li key={device.id}>
                     <button

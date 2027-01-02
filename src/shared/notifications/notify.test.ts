@@ -39,6 +39,8 @@ describe("notifications", () => {
       compact: true,
       sound: true,
       replaceSystem: true,
+      target: "pc",
+      phoneDeviceId: null,
     });
   });
 

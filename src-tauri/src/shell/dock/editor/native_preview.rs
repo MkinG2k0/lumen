@@ -118,6 +118,7 @@ struct CachedPreviewSources {
     prayer: Option<PrayerStatus>,
     ups: Option<UpsStatus>,
     phone: PhoneWidgetData,
+    phone_device_id: Option<String>,
 }
 
 static SOURCES_GEN: AtomicU64 = AtomicU64::new(1);
@@ -134,11 +135,18 @@ pub(crate) fn clear_sources() {
     }
 }
 
-fn load_or_init_sources(app: &AppHandle, want_phone: bool) -> (CachedPreviewSources, bool) {
+fn load_or_init_sources(
+    app: &AppHandle,
+    want_phone: bool,
+    phone_device_id: Option<String>,
+) -> (CachedPreviewSources, bool) {
     let cur_gen = SOURCES_GEN.load(Ordering::SeqCst);
     if let Ok(slot) = sources_slot().lock() {
         if let Some(cached) = slot.as_ref() {
-            if cached.generation == cur_gen && cached.fetched_at.elapsed() < SOURCE_CACHE_TTL {
+            if cached.generation == cur_gen
+                && cached.fetched_at.elapsed() < SOURCE_CACHE_TTL
+                && cached.phone_device_id == phone_device_id
+            {
                 return (cached.clone(), false);
             }
         }
@@ -194,6 +202,7 @@ fn load_or_init_sources(app: &AppHandle, want_phone: bool) -> (CachedPreviewSour
         prayer,
         ups,
         phone,
+        phone_device_id,
     };
 
     if let Ok(mut slot) = sources_slot().lock() {
@@ -212,6 +221,7 @@ fn spawn_async_source_refresh(
     need_weather: bool,
     need_prayer: bool,
     need_phone: bool,
+    phone_device_id: Option<String>,
 ) {
     if !need_weather && !need_prayer && !need_phone {
         return;
@@ -244,14 +254,22 @@ fn spawn_async_source_refresh(
                 }
             }
             if paired && SOURCES_GEN.load(Ordering::SeqCst) == generation {
-                let live = phone_companion::phone_companion_status(app.clone()).await.ok();
-                let media = phone_companion::phone_companion_media(app.clone(), Some(12))
-                    .await
-                    .unwrap_or_default();
+                let live =
+                    phone_companion::status_for_device(app.clone(), phone_device_id.clone())
+                        .await
+                        .ok();
+                let media = phone_companion::media_for_device(
+                    app.clone(),
+                    phone_device_id.clone(),
+                    Some(12),
+                )
+                .await
+                .unwrap_or_default();
                 let thumb_ids: Vec<String> = media.iter().take(9).map(|m| m.id.clone()).collect();
                 if update_cached_sources(generation, |src| {
                     src.phone.live = live;
                     src.phone.media = media;
+                    src.phone.thumbs.clear();
                 }) {
                     updated = true;
                 }
@@ -263,9 +281,13 @@ fn spawn_async_source_refresh(
                     if SOURCES_GEN.load(Ordering::SeqCst) != generation {
                         return;
                     }
-                    if let Ok(url) =
-                        phone_companion::phone_companion_thumb(app.clone(), id.clone(), Some(240))
-                            .await
+                    if let Ok(url) = phone_companion::thumb_for_device(
+                        app.clone(),
+                        phone_device_id.clone(),
+                        id.clone(),
+                        Some(240),
+                    )
+                    .await
                     {
                         if update_cached_sources(generation, |src| {
                             src.phone.thumbs.insert(id, url);
@@ -643,10 +665,18 @@ pub async fn dock_editor_native_preview(
     };
     let start_open = request.start_open;
     let items = request.items;
-    let want_phone_item = items.iter().any(|item| {
+    let phone_item = items.iter().find(|item| {
         matches!(item.kind, EditorPreviewItemKind::StartSidebar)
             && item.sidebar_kind.as_deref() == Some("phone")
     });
+    let want_phone_item = phone_item.is_some();
+    let phone_device_id = phone_item
+        .and_then(|item| item.settings.as_ref())
+        .and_then(|s| s.get("deviceId"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     let (weather_enabled, prayer_enabled, ups_enabled, phone_enabled) = {
         let state = app.state::<AppState>();
@@ -667,9 +697,13 @@ pub async fn dock_editor_native_preview(
     };
 
     let app_for_sources = app.clone();
+    let phone_dev_for_load = phone_device_id.clone();
     let (sources, should_refresh_async, sensors) = crate::shell::off_ui(move || {
-        let (sources, should_refresh_async) =
-            load_or_init_sources(&app_for_sources, want_phone_item && phone_enabled);
+        let (sources, should_refresh_async) = load_or_init_sources(
+            &app_for_sources,
+            want_phone_item && phone_enabled,
+            phone_dev_for_load,
+        );
         let sensors = sensors_model::sample_bundle(&app_for_sources);
         (sources, should_refresh_async, sensors)
     })
@@ -682,6 +716,7 @@ pub async fn dock_editor_native_preview(
             weather_enabled && sources.weather.is_none(),
             prayer_enabled && sources.prayer.is_none(),
             phone_enabled && want_phone_item && sources.phone.info.is_none(),
+            phone_device_id,
         );
     }
 
@@ -817,6 +852,7 @@ mod tests {
                 filter: "all",
                 ..Default::default()
             },
+            phone_device_id: None,
         };
         let sensors = SensorsBundle::default();
         let items = vec![

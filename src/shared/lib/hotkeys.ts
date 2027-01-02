@@ -22,6 +22,7 @@ export type HotkeyActionId =
   | "prayer.open"
   | "weather.open"
   | "phone.open"
+  | "phone_panel.open"
   | "dispatcher.open"
   | "translate.open"
   | "translate.overlay"
@@ -71,6 +72,7 @@ export const DEFAULT_HOTKEYS: Record<HotkeyActionId, string> = {
   "prayer.open": "",
   "weather.open": "",
   "phone.open": "",
+  "phone_panel.open": "",
   "dispatcher.open": "",
   "translate.open": "",
   "translate.overlay": "ctrl+shift+t",
@@ -136,6 +138,7 @@ const ACTION_LABELS: Record<HotkeyActionId, string> = {
   "prayer.open": "Время намаза",
   "weather.open": "Погода",
   "phone.open": "Телефон",
+  "phone_panel.open": "Экран телефона",
   "dispatcher.open": "Диспетчер",
   "translate.open": "Перевод",
   "translate.overlay": "Перевод · область",

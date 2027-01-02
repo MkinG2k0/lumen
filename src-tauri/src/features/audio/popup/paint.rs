@@ -24,6 +24,7 @@ pub(super) enum HitTarget {
     Mute(String),
     Slider(String),
     MicListToggle,
+    MicSelectedToggle,
     MicMutePill,
     InputDevice(String),
 }
@@ -77,6 +78,10 @@ pub(super) struct Layout {
     pub mic_slider: Option<Rect>,
     pub mic_pct_rect: Option<Rect>,
     pub mic_selected_label: Option<Rect>,
+    pub mic_selected_expandable: bool,
+    pub mic_viewport: Option<Rect>,
+    pub mic_content_h: f32,
+    pub mic_scroll: f32,
     pub input_rows: Vec<DeviceRowLayout>,
 
     pub error_rect: Option<Rect>,
@@ -85,6 +90,13 @@ pub(super) struct Layout {
 impl Layout {
     pub(super) fn max_scroll(&self) -> f32 {
         (self.mixer_content_h - self.mixer_viewport.h).max(0.0)
+    }
+
+    pub(super) fn max_mic_scroll(&self) -> f32 {
+        let Some(vp) = self.mic_viewport else {
+            return 0.0;
+        };
+        (self.mic_content_h - vp.h).max(0.0)
     }
 
     pub(super) fn slider_track(&self, id: &str) -> Option<Rect> {
@@ -145,12 +157,92 @@ impl Layout {
                 return Some(HitTarget::Slider("mic".into()));
             }
         }
-        for row in &self.input_rows {
-            if row.rect.contains(x, y) {
-                return Some(HitTarget::InputDevice(row.id.clone()));
+        if self.mic_selected_expandable {
+            if let Some(r) = self.mic_selected_label {
+                if r.contains(x, y) {
+                    return Some(HitTarget::MicSelectedToggle);
+                }
+            }
+        }
+        if let Some(vp) = self.mic_viewport {
+            if vp.contains(x, y) {
+                for row in &self.input_rows {
+                    if row.rect.contains(x, y) {
+                        return Some(HitTarget::InputDevice(row.id.clone()));
+                    }
+                }
             }
         }
         None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MicFooterMetrics {
+    show_list: bool,
+    full_list_h: f32,
+    list_vp_h: f32,
+    footer_h: f32,
+    footer_top: f32,
+}
+
+fn compute_mic_footer_metrics(
+    input_count: usize,
+    has_selected: bool,
+    mic_list_collapsed: bool,
+    outputs_bottom: f32,
+    bottom: f32,
+) -> MicFooterMetrics {
+    let has_multiple = input_count > 1;
+    let show_list = has_multiple && !mic_list_collapsed;
+    // Оставляем микшеру минимум 2 строки + заголовок, чтобы он не схлопывался.
+    let min_footer_top = outputs_bottom + 98.0;
+
+    if input_count == 0 {
+        let footer_h = 8.0 + 20.0 + 6.0 + 24.0 + 8.0;
+        let footer_top = (bottom - footer_h).min(bottom - 66.0);
+        return MicFooterMetrics {
+            show_list: false,
+            full_list_h: 0.0,
+            list_vp_h: 0.0,
+            footer_h,
+            footer_top,
+        };
+    }
+
+    if show_list {
+        let full_list_h =
+            input_count as f32 * 30.0 + (input_count.saturating_sub(1)) as f32 * 2.0;
+        let chrome_h = 8.0 + 26.0 + 28.0 + 6.0 + 8.0;
+        let avail_for_list = (bottom - min_footer_top - chrome_h).max(62.0);
+        let list_vp_h = full_list_h.min(avail_for_list.min(126.0));
+        let footer_h = chrome_h + list_vp_h;
+        let footer_top = (bottom - footer_h).max(outputs_bottom + 64.0);
+        let clamped_list_vp_h = (bottom - footer_top - chrome_h).max(30.0).min(list_vp_h);
+        return MicFooterMetrics {
+            show_list: true,
+            full_list_h,
+            list_vp_h: clamped_list_vp_h,
+            footer_h: chrome_h + clamped_list_vp_h,
+            footer_top,
+        };
+    }
+
+    let label_h = if has_multiple && has_selected {
+        28.0
+    } else if has_selected {
+        20.0
+    } else {
+        0.0
+    };
+    let footer_h = 8.0 + 26.0 + 28.0 + label_h + 8.0;
+    let footer_top = (bottom - footer_h).max(outputs_bottom + 64.0);
+    MicFooterMetrics {
+        show_list: false,
+        full_list_h: 0.0,
+        list_vp_h: 0.0,
+        footer_h,
+        footer_top,
     }
 }
 
@@ -159,9 +251,10 @@ pub(super) fn compute_layout(
     snap: &AudioSnapshot,
     hotkey_parts: &[String],
     mic_hotkey_parts: &[String],
-    mic_list_open: bool,
+    mic_list_collapsed: bool,
     error: &str,
     scroll: f32,
+    mic_scroll: f32,
 ) -> Layout {
     let card = Rect::new(SHADOW_PAD, SHADOW_PAD, CARD_W, CARD_H);
     let mut lay = Layout {
@@ -207,26 +300,16 @@ pub(super) fn compute_layout(
         lay.error_rect = Some(Rect::new(card.x + 12.0, bottom, card.w - 24.0, 18.0));
     }
 
-    let input_visible_count = if mic_list_open {
-        snap.input_devices.len().min(4)
-    } else {
-        0
-    };
-    let mic_body_h = if snap.input_devices.is_empty() {
-        24.0
-    } else if mic_list_open {
-        let list_h = if input_visible_count > 0 {
-            input_visible_count as f32 * 30.0 + (input_visible_count.saturating_sub(1)) as f32 * 2.0
-        } else {
-            0.0
-        };
-        28.0 + 6.0 + list_h
-    } else {
-        let has_selected = snap.input_devices.iter().any(|d| d.selected);
-        28.0 + if has_selected { 20.0 } else { 0.0 }
-    };
-    let footer_h = 8.0 + 22.0 + 6.0 + mic_body_h + 8.0;
-    let footer_top = (bottom - footer_h).max(y + 84.0);
+    let has_multiple_mics = snap.input_devices.len() > 1;
+    let has_selected_mic = snap.input_devices.iter().any(|d| d.selected);
+    let metrics = compute_mic_footer_metrics(
+        snap.input_devices.len(),
+        has_selected_mic,
+        mic_list_collapsed,
+        y,
+        bottom,
+    );
+    let footer_top = metrics.footer_top;
     lay.footer_top = footer_top;
 
     // Mic header row
@@ -246,8 +329,12 @@ pub(super) fn compute_layout(
         let pill = Rect::new(card.right() - 14.0 - pill_w, mic_hdr_y, pill_w, 20.0);
         lay.mic_mute_pill = Some(pill);
 
-        if snap.input_devices.len() > 1 {
-            let toggle_label = if mic_list_open { "Скрыть" } else { "Сменить" };
+        if has_multiple_mics {
+            let toggle_label = if metrics.show_list {
+                "Скрыть"
+            } else {
+                "Выбрать"
+            };
             let toggle_w =
                 gpu.measure_text_width(toggle_label, FontFamily::Sans, 11.0, 400) + 12.0;
             lay.mic_list_btn = Some(Rect::new(
@@ -275,21 +362,39 @@ pub(super) fn compute_layout(
         lay.mic_mute_btn = Some(mute_btn);
         lay.mic_slider = Some(slider);
         lay.mic_pct_rect = Some(pct_rect);
-        my += 32.0;
+        my += 28.0;
 
-        if !mic_list_open {
-            if snap.input_devices.iter().any(|d| d.selected) {
-                lay.mic_selected_label = Some(Rect::new(card.x + 14.0, my, card.w - 28.0, 16.0));
+        if !metrics.show_list {
+            if has_selected_mic {
+                if has_multiple_mics {
+                    lay.mic_selected_expandable = true;
+                    lay.mic_selected_label =
+                        Some(Rect::new(card.x + 10.0, my + 4.0, card.w - 20.0, 24.0));
+                } else {
+                    lay.mic_selected_label =
+                        Some(Rect::new(card.x + 14.0, my + 4.0, card.w - 28.0, 16.0));
+                }
             }
         } else {
-            my += 2.0;
-            for (idx, dev) in snap.input_devices.iter().take(4).enumerate() {
-                let row = Rect::new(card.x + 10.0, my, card.w - 20.0, 30.0);
+            let vp = Rect::new(card.x + 10.0, my + 6.0, card.w - 20.0, metrics.list_vp_h);
+            lay.mic_viewport = Some(vp);
+            lay.mic_content_h = metrics.full_list_h;
+            let max_mic_scroll = (metrics.full_list_h - vp.h).max(0.0);
+            lay.mic_scroll = mic_scroll.clamp(0.0, max_mic_scroll);
+            let sb_pad = if max_mic_scroll > 0.5 { 8.0 } else { 0.0 };
+            let mut ry = vp.y - lay.mic_scroll;
+            for (idx, dev) in snap.input_devices.iter().enumerate() {
+                let row = Rect::new(vp.x, ry, (vp.w - sb_pad).max(40.0), 30.0);
                 lay.input_rows.push(DeviceRowLayout {
                     id: dev.id.clone(),
                     rect: row,
                 });
-                my = row.bottom() + if idx + 1 < input_visible_count { 2.0 } else { 0.0 };
+                ry = row.bottom()
+                    + if idx + 1 < snap.input_devices.len() {
+                        2.0
+                    } else {
+                        0.0
+                    };
             }
         }
     }
@@ -360,7 +465,7 @@ pub(super) struct RenderContext<'a> {
     pub snapshot: &'a AudioSnapshot,
     pub hotkey_parts: &'a [String],
     pub mic_hotkey_parts: &'a [String],
-    pub mic_list_open: bool,
+    pub mic_list_collapsed: bool,
     pub error: &'a str,
     pub layout: &'a Layout,
     pub hover: Option<&'a HitTarget>,
@@ -616,10 +721,10 @@ pub(super) fn render(ctx: &GpuContext, r: &RenderContext<'_>) {
             ctx.fill_rounded_rect(rect, 4.0, theme.hover.with_alpha(t));
         }
         ctx.draw_text(
-            if r.mic_list_open {
+            if !r.mic_list_collapsed {
                 "Скрыть"
             } else {
-                "Сменить"
+                "Выбрать"
             },
             rect,
             FontFamily::Sans,
@@ -732,46 +837,92 @@ pub(super) fn render(ctx: &GpuContext, r: &RenderContext<'_>) {
 
         if let Some(sel_rect) = lay.mic_selected_label {
             if let Some(sel) = r.snapshot.input_devices.iter().find(|d| d.selected) {
+                let rect = shift(sel_rect);
+                if lay.mic_selected_expandable {
+                    let hover = matches!(r.hover, Some(HitTarget::MicSelectedToggle));
+                    if hover {
+                        ctx.fill_rounded_rect(rect, 6.0, theme.hover.with_alpha(t));
+                    }
+                    let text_rect =
+                        Rect::new(rect.x + 6.0, rect.y, (rect.w - 28.0).max(10.0), rect.h);
+                    ctx.draw_text(
+                        &sel.name,
+                        text_rect,
+                        FontFamily::Sans,
+                        11.5,
+                        400,
+                        TextAlign::Left,
+                        true,
+                        true,
+                        (if hover { theme.ink } else { theme.muted }).with_alpha(t),
+                    );
+                    draw_chevron_down(
+                        ctx,
+                        (rect.right() - 12.0, rect.y + rect.h * 0.5),
+                        (if hover { theme.ink } else { theme.muted }).with_alpha(t),
+                    );
+                } else {
+                    ctx.draw_text(
+                        &sel.name,
+                        rect,
+                        FontFamily::Sans,
+                        11.0,
+                        400,
+                        TextAlign::Left,
+                        true,
+                        true,
+                        theme.muted.with_alpha(t),
+                    );
+                }
+            }
+        }
+
+        if let Some(mic_vp_raw) = lay.mic_viewport {
+            let mic_vp = shift(mic_vp_raw);
+            ctx.push_clip(mic_vp);
+            for (row_lay, dev) in lay.input_rows.iter().zip(&r.snapshot.input_devices) {
+                let rect = shift(row_lay.rect);
+                if rect.bottom() < mic_vp.y - 4.0 || rect.y > mic_vp.bottom() + 4.0 {
+                    continue;
+                }
+                let hover = matches!(r.hover, Some(HitTarget::InputDevice(id)) if id == &dev.id);
+                if dev.selected {
+                    ctx.fill_rounded_rect(rect, 8.0, theme.hover_strong.with_alpha(t));
+                } else if hover {
+                    ctx.fill_rounded_rect(rect, 8.0, theme.hover.with_alpha(t));
+                }
+                draw_mic_glyph(
+                    ctx,
+                    (rect.x + 16.0, rect.y + rect.h * 0.5),
+                    dev.selected && r.snapshot.mic_muted,
+                    theme.ink.with_alpha(t),
+                );
+                let text_rect =
+                    Rect::new(rect.x + 34.0, rect.y, (rect.w - 42.0).max(10.0), rect.h);
                 ctx.draw_text(
-                    &sel.name,
-                    shift(sel_rect),
+                    &dev.name,
+                    text_rect,
                     FontFamily::Sans,
-                    11.0,
+                    13.0,
                     400,
                     TextAlign::Left,
                     true,
                     true,
-                    theme.muted.with_alpha(t),
+                    theme.ink.with_alpha(t),
                 );
             }
-        }
-
-        for (row_lay, dev) in lay.input_rows.iter().zip(&r.snapshot.input_devices) {
-            let rect = shift(row_lay.rect);
-            let hover = matches!(r.hover, Some(HitTarget::InputDevice(id)) if id == &dev.id);
-            if dev.selected {
-                ctx.fill_rounded_rect(rect, 8.0, theme.hover_strong.with_alpha(t));
-            } else if hover {
-                ctx.fill_rounded_rect(rect, 8.0, theme.hover.with_alpha(t));
+            let max_mic_scroll = lay.max_mic_scroll();
+            if max_mic_scroll > 0.5 {
+                let thumb_h = ((mic_vp.h / lay.mic_content_h) * mic_vp.h).clamp(20.0, mic_vp.h);
+                let ratio = lay.mic_scroll / max_mic_scroll;
+                let thumb_y = mic_vp.y + (mic_vp.h - thumb_h) * ratio;
+                ctx.fill_rounded_rect(
+                    Rect::new(mic_vp.right() - 4.0, thumb_y, 3.5, thumb_h),
+                    1.75,
+                    theme.line.with_alpha(0.9 * t),
+                );
             }
-            draw_mic_glyph(
-                ctx,
-                (rect.x + 16.0, rect.y + rect.h * 0.5),
-                dev.selected && r.snapshot.mic_muted,
-                theme.ink.with_alpha(t),
-            );
-            let text_rect = Rect::new(rect.x + 34.0, rect.y, (rect.w - 42.0).max(10.0), rect.h);
-            ctx.draw_text(
-                &dev.name,
-                text_rect,
-                FontFamily::Sans,
-                13.0,
-                400,
-                TextAlign::Left,
-                true,
-                true,
-                theme.ink.with_alpha(t),
-            );
+            ctx.pop_clip();
         }
     }
 
@@ -989,6 +1140,19 @@ fn draw_form_glyph(ctx: &GpuContext, (cx, cy): (f32, f32), form: &str, color: Co
     }
 }
 
+fn draw_chevron_down(ctx: &GpuContext, (cx, cy): (f32, f32), color: Color) {
+    ctx.draw_polyline(
+        &[
+            pt(cx - 3.5, cy - 1.5),
+            pt(cx, cy + 2.0),
+            pt(cx + 3.5, cy - 1.5),
+        ],
+        1.4,
+        false,
+        color,
+    );
+}
+
 fn draw_mic_glyph(ctx: &GpuContext, (cx, cy): (f32, f32), muted: bool, color: Color) {
     let s = 16.0 / 24.0;
     let p = |x: f32, y: f32| pt(cx + (x - 12.0) * s, cy + (y - 12.0) * s);
@@ -1023,5 +1187,42 @@ fn draw_mic_glyph(ctx: &GpuContext, (cx, cy): (f32, f32), muted: bool, color: Co
         let m1 = p(4.0, 4.0);
         let m2 = p(20.0, 20.0);
         ctx.draw_line(m1.X, m1.Y, m2.X, m2.Y, sw + 0.15, color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_mic_footer_metrics;
+
+    #[test]
+    fn single_mic_stays_compact_without_list() {
+        let m = compute_mic_footer_metrics(1, true, false, 140.0, 492.0);
+        assert!(!m.show_list);
+        assert_eq!(m.list_vp_h, 0.0);
+        assert!((m.footer_top + m.footer_h - 492.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn multiple_mics_open_list_by_default_and_collapse_on_demand() {
+        let open = compute_mic_footer_metrics(2, true, false, 140.0, 492.0);
+        assert!(open.show_list);
+        assert_eq!(open.full_list_h, 62.0);
+        assert_eq!(open.list_vp_h, 62.0);
+        assert!((open.footer_top + open.footer_h - 492.0).abs() < 0.01);
+
+        let collapsed = compute_mic_footer_metrics(2, true, true, 140.0, 492.0);
+        assert!(!collapsed.show_list);
+        assert_eq!(collapsed.list_vp_h, 0.0);
+        assert!(collapsed.footer_h < open.footer_h);
+        assert!((collapsed.footer_top + collapsed.footer_h - 492.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn many_mics_stay_within_card_and_scroll() {
+        let m = compute_mic_footer_metrics(6, true, false, 140.0, 492.0);
+        assert!(m.show_list);
+        assert!(m.full_list_h > m.list_vp_h);
+        assert!(m.footer_top + m.footer_h <= 492.01);
+        assert!(m.footer_top >= 140.0 + 98.0);
     }
 }

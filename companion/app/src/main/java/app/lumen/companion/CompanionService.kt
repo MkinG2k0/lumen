@@ -1,5 +1,6 @@
 package app.lumen.companion
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlarmManager
 import android.app.Notification
@@ -7,7 +8,12 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.database.ContentObserver
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -17,6 +23,7 @@ import android.net.NetworkRequest
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Binder
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -24,6 +31,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import java.util.concurrent.atomic.AtomicInteger
 
 class CompanionService : Service() {
@@ -36,11 +44,22 @@ class CompanionService : Service() {
     lateinit var pairing: PairingStore
         private set
     private lateinit var actions: DeviceActions
+    private lateinit var audioBridge: PhoneAudioBridge
+    private lateinit var cameraStreamer: PhoneCameraStreamer
     private var server: CompanionHttpServer? = null
     private var beacon: LanBeacon? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var usbPowerReceiver: BroadcastReceiver? = null
+    private var powerSyncThread: Thread? = null
+    private val powerSyncLock = Object()
+    @Volatile
+    private var powerSyncRunning = false
+    @Volatile
+    private var pcSeenOnline = false
+    @Volatile
+    private var sleptForCurrentOffline = false
     private var mediaObserver: ContentObserver? = null
     private var mediaDebounceHandler: Handler? = null
     private var mediaBumpRunnable: Runnable? = null
@@ -61,12 +80,14 @@ class CompanionService : Service() {
         activeInstance = this
         pairing = PairingStore(this)
         actions = DeviceActions(this)
+        audioBridge = PhoneAudioBridge(this)
+        cameraStreamer = PhoneCameraStreamer(this)
         val telemetry = TelemetryProvider(this, actions)
         val media = MediaProvider(this)
         val outbox = OutboxStore.get(this)
 
         createNotificationChannels()
-        startForeground(NOTIF_ID, buildNotification())
+        startForegroundSafe()
         CompanionKeepAliveWorker.schedule(this)
 
         runCatching {
@@ -86,7 +107,7 @@ class CompanionService : Service() {
             wakeLock = lock
         }
 
-        val b = LanBeacon(pairing, HTTP_PORT)
+        val b = LanBeacon(this, pairing, HTTP_PORT)
         b.start()
         beacon = b
 
@@ -96,6 +117,8 @@ class CompanionService : Service() {
             telemetry = telemetry,
             media = media,
             actions = actions,
+            audioBridge = audioBridge,
+            cameraStreamer = cameraStreamer,
             outbox = outbox,
             onStateChanged = {
                 refreshNotification()
@@ -111,6 +134,8 @@ class CompanionService : Service() {
         server = srv
 
         registerWifiCallback()
+        registerUsbPowerReceiver()
+        startPowerSyncMonitor()
 
         val handler = Handler(Looper.getMainLooper())
         val bumpTask = Runnable { outbox.bumpMediaVersion() }
@@ -164,7 +189,196 @@ class CompanionService : Service() {
     fun notifyPairingChanged() {
         refreshNotification()
         beacon?.burstNow()
+        wakePowerSyncMonitor()
         onStateChange?.invoke()
+    }
+
+    fun notePcPowerSleep() {
+        sleptForCurrentOffline = true
+        pcSeenOnline = false
+        wakePowerSyncMonitor()
+    }
+
+    fun notePcPanelWoken() {
+        sleptForCurrentOffline = false
+        pcSeenOnline = true
+        if (UsbPowerDetector.isUsbConnectedToPc(this)) {
+            pairing.setUsbDockedToPc(true)
+        }
+        wakePowerSyncMonitor()
+    }
+
+    private fun registerUsbPowerReceiver() {
+        if (usbPowerReceiver != null) return
+        val rx = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val usbNow = UsbPowerDetector.isUsbConnectedToPc(this@CompanionService)
+                if (usbNow) {
+                    pairing.setUsbDockedToPc(true)
+                }
+                beacon?.burstNow()
+                wakePowerSyncMonitor()
+                onStateChange?.invoke()
+            }
+        }
+        usbPowerReceiver = rx
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction("android.hardware.usb.action.USB_STATE")
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(rx, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                registerReceiver(rx, filter)
+            }
+        }
+    }
+
+    private fun unregisterUsbPowerReceiver() {
+        val rx = usbPowerReceiver ?: return
+        usbPowerReceiver = null
+        runCatching { unregisterReceiver(rx) }
+    }
+
+    private fun wakePowerSyncMonitor() {
+        synchronized(powerSyncLock) {
+            powerSyncLock.notifyAll()
+        }
+    }
+
+    private fun startPowerSyncMonitor() {
+        if (powerSyncRunning) return
+        powerSyncRunning = true
+        powerSyncThread = Thread({
+            var initialized = false
+            var offlineStrikes = 0
+            var unpluggedOnlineStrikes = 0
+
+            while (powerSyncRunning) {
+                var waitMs = 4000L
+                try {
+                    if (!pairing.isPaired() || !pairing.usbPowerSyncEnabled()) {
+                        offlineStrikes = 0
+                        unpluggedOnlineStrikes = 0
+                        waitMs = 5000L
+                    } else {
+                        val usbNow = UsbPowerDetector.isUsbConnectedToPc(this)
+                        if (usbNow) {
+                            pairing.setUsbDockedToPc(true)
+                            unpluggedOnlineStrikes = 0
+                        }
+                        val docked = pairing.usbDockedToPc()
+                        if (!usbNow && !docked) {
+                            pcSeenOnline = false
+                            sleptForCurrentOffline = false
+                            offlineStrikes = 0
+                            unpluggedOnlineStrikes = 0
+                            initialized = false
+                            waitMs = 4500L
+                        } else {
+                            val pcHost = resolvePcHost()
+                            if (pcHost.isNullOrBlank()) {
+                                waitMs = 4000L
+                            } else {
+                                val online = probePcPanelOnline(pcHost)
+                                if (online) {
+                                    offlineStrikes = 0
+                                    if (!usbNow && docked) {
+                                        unpluggedOnlineStrikes++
+                                        if (unpluggedOnlineStrikes >= 2) {
+                                            pairing.setUsbDockedToPc(false)
+                                            sleptForCurrentOffline = false
+                                        }
+                                        waitMs = 2000L
+                                    } else {
+                                        unpluggedOnlineStrikes = 0
+                                        if (usbNow && (sleptForCurrentOffline || (initialized && !pcSeenOnline))) {
+                                            sleptForCurrentOffline = false
+                                            actions.wakePanelIfUsb("", usbOnly = true)
+                                        }
+                                        pcSeenOnline = true
+                                        initialized = true
+                                        waitMs = 4000L
+                                    }
+                                } else {
+                                    unpluggedOnlineStrikes = 0
+                                    offlineStrikes++
+                                    if ((pcSeenOnline || PanelWebActivity.isVisibleNow) &&
+                                        offlineStrikes >= 2 &&
+                                        !sleptForCurrentOffline
+                                    ) {
+                                        sleptForCurrentOffline = true
+                                        pcSeenOnline = false
+                                        initialized = true
+                                        actions.sleepPanel(usbOnly = true)
+                                        waitMs = 3500L
+                                    } else if (!initialized && offlineStrikes >= 2) {
+                                        pcSeenOnline = false
+                                        initialized = true
+                                        waitMs = 3500L
+                                    } else {
+                                        waitMs = if (offlineStrikes == 1) 1800L else 3500L
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                    waitMs = 4000L
+                }
+
+                synchronized(powerSyncLock) {
+                    if (!powerSyncRunning) return@Thread
+                    try {
+                        powerSyncLock.wait(waitMs)
+                    } catch (_: InterruptedException) {
+                        return@Thread
+                    }
+                }
+            }
+        }, "lumen-pc-power-sync").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun stopPowerSyncMonitor() {
+        powerSyncRunning = false
+        wakePowerSyncMonitor()
+        powerSyncThread?.interrupt()
+        powerSyncThread = null
+    }
+
+    private fun resolvePcHost(): String? {
+        pairing.lastPanelUrl()?.let { raw ->
+            val host = runCatching { Uri.parse(raw).host }.getOrNull()?.trim()
+            if (!host.isNullOrBlank() && host != "127.0.0.1") {
+                return host
+            }
+        }
+        return pairing.lastPcHost()?.trim()?.takeIf { it.isNotBlank() && it != "127.0.0.1" }
+    }
+
+    private fun probePcPanelOnline(host: String): Boolean {
+        val port = pairing.lastPanelUrl()?.let { raw ->
+            runCatching { Uri.parse(raw).port }.getOrNull()?.takeIf { it > 0 }
+        } ?: 18768
+        return runCatching {
+            val url = java.net.URL("http://$host:$port/api/ping")
+            val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 1500
+                readTimeout = 1500
+                useCaches = false
+            }
+            try {
+                conn.responseCode in 200..299
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(false)
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -181,6 +395,29 @@ class CompanionService : Service() {
         stopSelf()
     }
 
+    private fun startForegroundSafe() {
+        val notif = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+            runCatching { startForeground(NOTIF_ID, notif, types) }
+                .onFailure {
+                    startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                }
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
@@ -189,6 +426,10 @@ class CompanionService : Service() {
         if (activeInstance === this) {
             activeInstance = null
         }
+        runCatching { audioBridge.stopAll() }
+        runCatching { cameraStreamer.stop() }
+        stopPowerSyncMonitor()
+        unregisterUsbPowerReceiver()
         unregisterWifiCallback()
         runCatching {
             if (wakeLock?.isHeld == true) {
@@ -304,24 +545,35 @@ class CompanionService : Service() {
     }
 
     private fun handleFileReceivedFromPc(saved: MediaProvider.SavedUpload) {
+        val isApk = saved.mimeType.equals("application/vnd.android.package-archive", ignoreCase = true) ||
+            saved.savedName.endsWith(".apk", ignoreCase = true)
         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(saved.uri, saved.mimeType.ifBlank { "*/*" })
+            setDataAndType(
+                saved.uri,
+                if (isApk) "application/vnd.android.package-archive" else saved.mimeType.ifBlank { "*/*" },
+            )
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val launchIntent = if (isApk) {
+            viewIntent
+        } else {
+            Intent.createChooser(viewIntent, saved.savedName).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
         }
         val openPending = PendingIntent.getActivity(
             this,
             transferNotifSeq.incrementAndGet(),
-            Intent.createChooser(viewIntent, saved.savedName).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            },
+            launchIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
         val nm = getSystemService(NotificationManager::class.java)
         val notif = NotificationCompat.Builder(this, CHANNEL_TRANSFERS)
             .setSmallIcon(R.drawable.ic_stat_lumen)
-            .setContentTitle("Получено с ПК")
-            .setContentText(saved.savedName)
+            .setContentTitle(if (isApk) "Обновление Lumen Companion" else "Получено с ПК")
+            .setContentText(if (isApk) "Нажми, чтобы установить ${saved.savedName}" else saved.savedName)
+            .setPriority(if (isApk) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(openPending)
             .build()
@@ -329,7 +581,7 @@ class CompanionService : Service() {
             nm?.notify(transferNotifSeq.incrementAndGet(), notif)
         }
 
-        if (pairing.autoOpenReceived()) {
+        if (isApk || pairing.autoOpenReceived()) {
             runCatching { startActivity(viewIntent) }
         }
     }

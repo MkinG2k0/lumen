@@ -359,6 +359,8 @@ pub struct AmbilightLiveSnapshot {
     pub fps: f32,
     pub capture_ms: f32,
     pub error: Option<String>,
+    pub port_busy: bool,
+    pub conflict_process: Option<String>,
     pub rambibox_detected: bool,
     pub led_count: usize,
     pub zones: Vec<AmbilightZone>,

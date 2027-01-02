@@ -77,6 +77,17 @@
                 app:backgroundTint="@color/lumen_signal"
                 app:cornerRadius="12dp" />
 
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnOpenPanel"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="8dp"
+                android:text="Открыть экран ПК (Панель)"
+                android:textColor="@color/lumen_ink"
+                app:cornerRadius="12dp"
+                app:strokeColor="@color/lumen_line" />
+
             <TextView
                 android:id="@+id/txtPairHint"
                 android:layout_width="match_parent"
@@ -213,6 +224,63 @@
                 android:text="Автоматически открывать файлы, присланные с ПК (по умолчанию выкл)"
                 android:textColor="@color/lumen_muted"
                 android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- Сон и пробуждение панели по USB -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <com.google.android.material.checkbox.MaterialCheckBox
+                android:id="@+id/chkUsbPowerSync"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:buttonTint="@color/lumen_signal"
+                android:checked="true"
+                android:text="Сон и авто-панель с ПК (по USB)"
+                android:textColor="@color/lumen_ink"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/txtUsbPowerStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="32dp"
+                android:text="Если ПК выключен — уводить экран в сон; при включении ПК сразу показывать панель. Работает только при подключении по USB к ПК."
+                android:textColor="@color/lumen_muted"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDeviceAdmin"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Мгновенный сон"
+                    android:textColor="@color/lumen_ink"
+                    app:strokeColor="@color/lumen_line" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnOverlayPerm"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:text="Поверх экрана"
+                    android:textColor="@color/lumen_ink"
+                    app:strokeColor="@color/lumen_line" />
+            </LinearLayout>
         </LinearLayout>
 
         <!-- Права доступа -->

@@ -285,6 +285,7 @@ fn proc_kind() -> ProcessRefreshKind {
 fn stats_active(app: &AppHandle) -> bool {
     crate::core::catalog::enabled(app, "load")
         || crate::core::catalog::enabled(app, "sensors")
+        || crate::features::phone_panel::has_active_clients(app)
 }
 
 fn read_processors() -> Option<Vec<ProcessorTimes>> {

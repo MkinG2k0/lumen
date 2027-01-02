@@ -34,6 +34,7 @@ const ACTIONS: &[&str] = &[
     "prayer.open",
     "weather.open",
     "phone.open",
+    "phone_panel.open",
     "dispatcher.open",
     "translate.open",
     "translate.overlay",

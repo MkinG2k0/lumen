@@ -209,6 +209,7 @@ pub async fn audio_set_device(app: AppHandle, id: String) -> Result<(), String> 
         ensure(&app)?;
         with_audio(|| wasapi::set_default(&id))?;
         let _ = app.emit("audio-changed", ());
+        popup::refresh_if_open(&app);
         Ok(())
     })
     .await
@@ -255,6 +256,7 @@ pub async fn audio_set_input_device(app: AppHandle, id: String) -> Result<(), St
         ensure(&app)?;
         with_audio(|| wasapi::set_default(&id))?;
         let _ = app.emit("audio-changed", ());
+        popup::refresh_if_open(&app);
         Ok(())
     })
     .await
@@ -266,6 +268,7 @@ pub async fn audio_set_mic_level(app: AppHandle, level: u8) -> Result<(), String
         ensure(&app)?;
         with_audio(|| wasapi::write_mic_level(None, level.min(100)))?;
         let _ = app.emit("audio-changed", ());
+        popup::refresh_if_open(&app);
         Ok(())
     })
     .await
@@ -277,6 +280,7 @@ pub async fn audio_set_mic_muted(app: AppHandle, muted: bool) -> Result<(), Stri
         ensure(&app)?;
         with_audio(|| wasapi::write_mic_muted(None, muted))?;
         let _ = app.emit("audio-changed", ());
+        popup::refresh_if_open(&app);
         Ok(())
     })
     .await
@@ -288,6 +292,7 @@ pub async fn audio_toggle_mic_mute(app: AppHandle) -> Result<(u8, bool), String>
         ensure(&app)?;
         let (level, muted) = with_audio(wasapi::toggle_default_mic_mute)?;
         let _ = app.emit("audio-changed", ());
+        popup::refresh_if_open(&app);
         Ok((level, muted))
     })
     .await
@@ -320,6 +325,10 @@ pub(crate) fn dock_toggle_mic_mute(app: &AppHandle) -> Result<(u8, bool), String
 
 pub(crate) fn dock_audio_devices() -> Result<Vec<AudioDevice>, String> {
     with_audio(wasapi::render_devices)
+}
+
+pub(crate) fn dock_input_devices() -> Result<Vec<AudioDevice>, String> {
+    with_audio(wasapi::capture_devices)
 }
 
 pub(crate) fn dock_set_master_volume(level: u8) -> Result<(), String> {

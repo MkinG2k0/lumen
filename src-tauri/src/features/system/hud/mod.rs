@@ -259,6 +259,13 @@ pub(crate) fn hide_from_window_close(app: &AppHandle) {
     overlay::hide_immediate(app);
 }
 
+pub(crate) fn telemetry_snapshot(app: &AppHandle) -> HudTelemetrySnapshot {
+    let Some(state) = app.try_state::<HudState>() else {
+        return HudTelemetrySnapshot::default();
+    };
+    build_telemetry(&state)
+}
+
 pub fn spawn(app: AppHandle) {
     queue_overlay_sync(&app);
     thread::spawn(move || {
@@ -275,8 +282,9 @@ pub fn spawn(app: AppHandle) {
             }
 
             let feature_on = crate::core::catalog::enabled(&app, "hud");
+            let panel_wants_fps = crate::features::phone_panel::needs_fps(&app);
 
-            if !feature_on {
+            if !feature_on && !panel_wants_fps {
                 if etw_running {
                     stop_etw(&state);
                     etw_running = false;
@@ -285,7 +293,7 @@ pub fn spawn(app: AppHandle) {
                 continue;
             }
 
-            // Поднимаем ETW-коллектор при включённой фиче
+            // Поднимаем ETW-коллектор при включённой фиче или активной панели телефона с виджетом FPS
             if !etw_running {
                 let status_now = {
                     let lock = state.collector.lock().unwrap_or_else(|e| e.into_inner());
@@ -297,10 +305,12 @@ pub fn spawn(app: AppHandle) {
                 }
             }
 
-            let telemetry = build_telemetry(&state);
-            let _ = app.emit_to("main", "hud-telemetry", telemetry.clone());
-            if guard(&state.config).visible && overlay::is_active_for_events(&app) {
-                overlay::push_data(telemetry, hwmon::read_snapshot(&app));
+            if feature_on {
+                let telemetry = build_telemetry(&state);
+                let _ = app.emit_to("main", "hud-telemetry", telemetry.clone());
+                if guard(&state.config).visible && overlay::is_active_for_events(&app) {
+                    overlay::push_data(telemetry, hwmon::read_snapshot(&app));
+                }
             }
 
             thread::sleep(Duration::from_millis(250));

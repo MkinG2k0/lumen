@@ -312,6 +312,7 @@ export type ShellBlockSettings = {
   showPercent?: boolean;
   showLoad?: boolean;
   // phone
+  deviceId?: string | null;
   showActions?: boolean;
   showMedia?: boolean;
   // media
@@ -595,6 +596,7 @@ export const MODES = [
   "prayer",
   "weather",
   "phone",
+  "phone_panel",
   "dispatcher",
   "translate",
   "dictation",
@@ -1101,6 +1103,8 @@ export const NOTIFICATION_POSITIONS = [
 
 export type NotificationPosition = (typeof NOTIFICATION_POSITIONS)[number]["id"];
 
+export type NotificationTarget = "pc" | "phone" | "both";
+
 export type NotificationPrefs = {
   enabled: boolean;
   position: NotificationPosition;
@@ -1111,6 +1115,8 @@ export type NotificationPrefs = {
   compact: boolean;
   sound: boolean;
   replaceSystem: boolean;
+  target?: NotificationTarget;
+  phoneDeviceId?: string | null;
 };
 
 export const MIN_NOTIFICATION_MARGIN = 0;
@@ -1128,6 +1134,8 @@ export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   compact: false,
   sound: false,
   replaceSystem: false,
+  target: "pc",
+  phoneDeviceId: null,
 };
 
 export function isNotificationPosition(value: string): value is NotificationPosition {
@@ -1143,6 +1151,12 @@ export function clampNotificationPrefs(
       : DEFAULT_NOTIFICATION_PREFS.position;
   const monitor: WindowMonitor =
     value?.monitor === "primary" ? "primary" : DEFAULT_NOTIFICATION_PREFS.monitor;
+  const target: NotificationTarget =
+    value?.target === "phone" || value?.target === "both" ? value.target : "pc";
+  const phoneDeviceId =
+    typeof value?.phoneDeviceId === "string" && value.phoneDeviceId.trim().length > 0
+      ? value.phoneDeviceId.trim()
+      : null;
   const num = (raw: number | undefined, fallback: number, min: number, max: number) =>
     typeof raw === "number" && Number.isFinite(raw)
       ? Math.round(Math.min(max, Math.max(min, raw)))
@@ -1167,6 +1181,8 @@ export function clampNotificationPrefs(
     compact: value?.compact === true,
     sound: value?.sound === true,
     replaceSystem: value?.replaceSystem === true,
+    target,
+    phoneDeviceId,
   };
 }
 
@@ -1569,11 +1585,80 @@ export type DiscoveredCompanion = {
   paired: boolean;
 };
 
+export type PairedDeviceRole = "phone" | "panel" | "both";
+
+export type AvOutputOption = {
+  id: string;
+  name: string;
+  isVirtualCable: boolean;
+  isDefault: boolean;
+};
+
+export type AvActiveDevice = {
+  deviceId: string;
+  deviceName: string;
+  level: number;
+};
+
+export type AvCameraSession = {
+  deviceId: string;
+  deviceName: string;
+  lens: "back" | "front" | string;
+  torch: boolean;
+  url: string;
+};
+
+export type PhoneAvStatus = {
+  speakerActive: boolean;
+  speakerDeviceId: string | null;
+  speakerDeviceName: string | null;
+  speakerDevices: AvActiveDevice[];
+  speakerSourceId: string | null;
+  micActive: boolean;
+  micDeviceId: string | null;
+  micDeviceName: string | null;
+  micDevices: AvActiveDevice[];
+  micOutputId: string | null;
+  micMonitor: boolean;
+  micLevel: number;
+  micGain: number;
+  cameraActive: boolean;
+  cameraDeviceId: string | null;
+  cameraLens: "back" | "front" | string;
+  cameraTorch: boolean;
+  cameraUrl: string | null;
+  cameras: AvCameraSession[];
+  outputDevices: AvOutputOption[];
+  inputDevices: AvOutputOption[];
+  virtualCableId: string | null;
+  virtualMicCaptureId: string | null;
+  virtualMicCaptureName: string | null;
+  virtualMicIsDefault: boolean;
+  virtualSpeakerRenderId: string | null;
+  virtualSpeakerRenderName: string | null;
+  virtualSpeakerIsDefault: boolean;
+  virtualSpeakerDedicated: boolean;
+  error: string | null;
+};
+
+export type PairedDeviceSummary = {
+  id: string;
+  host: string;
+  port: number;
+  deviceName: string;
+  role: PairedDeviceRole | string;
+  active: boolean;
+  online: boolean;
+  usbToPc?: boolean;
+};
+
 export type CompanionInfo = {
   paired: boolean;
   host: string | null;
   port: number | null;
   deviceName: string | null;
+  activeDeviceId: string | null;
+  devices: PairedDeviceSummary[];
   discovered: DiscoveredCompanion[];
   apkPath: string | null;
   downloadDir: string;
@@ -1583,6 +1668,287 @@ export type CompanionInfo = {
   pcHosts: string[];
   pcName: string;
   qrPayload: string;
+};
+
+export type PhonePanelWidgetKind =
+  | "fps"
+  | "cpu"
+  | "gpu"
+  | "ram"
+  | "vram"
+  | "network"
+  | "disks"
+  | "media"
+  | "volume"
+  | "clock"
+  | "weather"
+  | "devices"
+  | "prayer"
+  | "ups"
+  | "top_procs"
+  | "text";
+
+export type PhonePanelTheme = {
+  preset: string;
+  bg: string;
+  card: string;
+  ink: string;
+  muted: string;
+  accent: string;
+  radius: number;
+  gap: number;
+  fontScale: number;
+};
+
+export type PhoneWidgetOpts = {
+  showLabel: boolean;
+  showGraph: boolean;
+  showSub: boolean;
+  showTemp: boolean;
+  showWatts: boolean;
+  showCores: boolean;
+  showLows: boolean;
+  showArt: boolean;
+  showControls: boolean;
+  showSeconds: boolean;
+  showDate: boolean;
+  customText: string;
+  variant: string;
+};
+
+export type PhonePanelWidget = {
+  id: string;
+  kind: PhonePanelWidgetKind | string;
+  col: number;
+  row: number;
+  w: number;
+  h: number;
+  title: string;
+  accent: string;
+  opts: PhoneWidgetOpts;
+};
+
+export type PhonePanelPage = {
+  id: string;
+  title: string;
+  widgets: PhonePanelWidget[];
+};
+
+export type PhonePanelOrientation = "landscape" | "portrait" | "tablet";
+
+export type PhonePanelProfile = {
+  id: string;
+  name: string;
+  orientation: PhonePanelOrientation | string;
+  cols: number;
+  rows: number;
+  theme: PhonePanelTheme;
+  showHeader: boolean;
+  showPageDots: boolean;
+  pixelShift: boolean;
+  wakeLock: boolean;
+  pages: PhonePanelPage[];
+};
+
+export type PanelMonitorInfo = {
+  id: string;
+  name: string;
+  friendlyName: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  isPrimary: boolean;
+  isVirtual: boolean;
+  scalePercent: number;
+  supportedScales: number[];
+};
+
+export type PanelMonitorsSnapshot = {
+  monitors: PanelMonitorInfo[];
+  vddInstalled: boolean;
+  effectiveMonitorId: string | null;
+  effectiveMonitorName: string | null;
+  hasSecondary: boolean;
+  h264Available?: boolean;
+  h264Encoder?: string;
+};
+
+export type PanelScreenTelemetry = {
+  available: boolean;
+  hasSecondary: boolean;
+  vddInstalled: boolean;
+  monitorId: string;
+  monitorName: string;
+  width: number;
+  height: number;
+  isPrimary: boolean;
+  isVirtual: boolean;
+  scalePercent?: number;
+  supportedScales?: number[];
+  hasWindow: boolean;
+  windowTitle: string;
+  cursorOnMonitor: boolean;
+  cursorOnRightEdge: boolean;
+  autoSwitch: boolean;
+  defaultFps: number;
+  defaultQuality: number;
+  defaultMaxWidth?: number;
+  h264Available?: boolean;
+  h264Encoder?: string;
+};
+
+export type PhonePanelConfig = {
+  enabled: boolean;
+  port: number;
+  token: string;
+  requireToken: boolean;
+  refreshMs: number;
+  usbPowerSync?: boolean;
+  screenMonitorId?: string;
+  screenFps?: number;
+  screenQuality?: number;
+  screenMaxWidth?: number;
+  screenAutoSwitch?: boolean;
+  activeProfileId: string;
+  deviceProfiles?: Record<string, string>;
+  profiles: PhonePanelProfile[];
+};
+
+export type PhonePanelClientInfo = {
+  id: string;
+  ip: string;
+  label: string;
+  viewport: string;
+  connectedSecs: number;
+};
+
+export type PhonePanelStatus = {
+  running: boolean;
+  enabled: boolean;
+  port: number;
+  url: string;
+  urls: string[];
+  pcName: string;
+  token: string;
+  requireToken: boolean;
+  clients: PhonePanelClientInfo[];
+  activeProfileId: string;
+  activeProfileName: string;
+};
+
+export type PhonePanelTelemetry = {
+  tsMs: number;
+  pcName: string;
+  fps: {
+    fps: number;
+    avgFps: number;
+    minFps: number;
+    maxFps: number;
+    low1Fps: number;
+    low01Fps: number;
+    frametimeMs: number;
+    frametimeHistory: number[];
+    fpsHistory: number[];
+    process: string;
+    api: string;
+    status: string;
+    elevated: boolean;
+  };
+  system: {
+    cpu: number;
+    cpuName: string;
+    cpuTemp: number | null;
+    cpuWatts: number | null;
+    cpuMhz: number;
+    cores: number[];
+    memUsedGb: number;
+    memTotalGb: number;
+    memPct: number;
+    gpuName: string;
+    gpuLoad: number | null;
+    gpuTemp: number | null;
+    gpuWatts: number | null;
+    gpuMhz: number;
+    vramUsedGb: number;
+    vramTotalGb: number;
+    vramPct: number;
+    netRxBps: number;
+    netTxBps: number;
+    netName: string;
+    netIp: string;
+    uptimeSecs: number;
+    disks: {
+      mount: string;
+      name: string;
+      usedGb: number;
+      totalGb: number;
+      pct: number;
+      load: number;
+      readMbs: number;
+      writeMbs: number;
+    }[];
+    topProcs: {
+      name: string;
+      cpu: number;
+      memMb: number;
+    }[];
+    cpuHistory: number[];
+    gpuHistory: number[];
+    ramHistory: number[];
+    netHistory: number[];
+  };
+  media: {
+    active: boolean;
+    sessionId: string;
+    appName: string;
+    title: string;
+    artist: string;
+    album: string;
+    status: string;
+    positionMs: number;
+    durationMs: number;
+    thumbnail: string | null;
+    canNext: boolean;
+    canPrev: boolean;
+  };
+  audio: {
+    masterVolume: number;
+    masterMuted: boolean;
+    micAvailable: boolean;
+    micVolume: number;
+    micMuted: boolean;
+  };
+  weather: {
+    available: boolean;
+    city: string;
+    temp: number | null;
+    feels: number | null;
+    condition: string;
+    humidity: number | null;
+    wind: number | null;
+  };
+  devices: {
+    name: string;
+    kind: string;
+    level: number;
+    charging: boolean;
+  }[];
+  prayer: {
+    available: boolean;
+    nextName: string;
+    nextTime: string;
+    remaining: string;
+    city: string;
+  };
+  ups: {
+    available: boolean;
+    status: string;
+    battery: number | null;
+    load: number | null;
+    runtimeMin: number | null;
+  };
+  screen?: PanelScreenTelemetry;
 };
 
 export type PcReceivedFile = {
@@ -1619,6 +1985,8 @@ export type CompanionLiveStatus = {
   dnd: boolean;
   screenOn: boolean;
   finding: boolean;
+  usbToPc?: boolean;
+  pluggedType?: string | null;
 };
 
 export type CompanionMediaItem = {
@@ -2182,6 +2550,8 @@ export type AmbilightLiveSnapshot = {
   fps: number;
   captureMs: number;
   error: string | null;
+  portBusy: boolean;
+  conflictProcess: string | null;
   rambiboxDetected: boolean;
   ledCount: number;
   zones: AmbilightZone[];

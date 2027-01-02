@@ -34,6 +34,11 @@ import type {
   CompanionLiveStatus,
   CompanionMediaItem,
   PcReceivedFile,
+  PhoneAvStatus,
+  PanelMonitorsSnapshot,
+  PhonePanelConfig,
+  PhonePanelStatus,
+  PhonePanelTelemetry,
   Note,
   ObsidianNote,
   OcrResult,
@@ -450,6 +455,8 @@ export const featuresApi = {
           host: null,
           port: null,
           deviceName: null,
+          activeDeviceId: null,
+          devices: [],
           discovered: [
             {
               host: "192.168.1.50",
@@ -478,6 +485,8 @@ export const featuresApi = {
           host: null,
           port: null,
           deviceName: null,
+          activeDeviceId: null,
+          devices: [],
           discovered: [],
           apkPath: null,
           downloadDir: "C:\\Users\\User\\Downloads\\Lumen",
@@ -488,7 +497,176 @@ export const featuresApi = {
           pcName: "Lumen PC",
           qrPayload: "lumen://pair?v=1&h=192.168.1.10&p=18767&c=914205&n=Lumen%20PC",
         } satisfies CompanionInfo),
-  phoneCompanionUnpair: () => call<CompanionInfo>("phone_companion_unpair"),
+  phoneCompanionUnpair: (id?: string) =>
+    call<CompanionInfo>("phone_companion_unpair", { id: id ?? null }),
+  phoneCompanionSelect: (id: string) =>
+    call<CompanionInfo>("phone_companion_select", { id }),
+  phoneCompanionSetRole: (id: string, role: string) =>
+    call<CompanionInfo>("phone_companion_set_role", { id, role }),
+  phoneCompanionRename: (id: string, name: string) =>
+    call<CompanionInfo>("phone_companion_rename", { id, name }),
+  phoneCompanionOpenPanel: (url: string, id?: string) =>
+    call<string>("phone_companion_open_panel", { id: id ?? null, url }),
+  phoneCompanionPushApk: (id?: string) =>
+    call<string[]>("phone_companion_push_apk", { id: id ?? null }),
+  phoneAvStatus: () =>
+    desktop()
+      ? call<PhoneAvStatus>("phone_av_status")
+      : Promise.resolve({
+          speakerActive: false,
+          speakerDeviceId: null,
+          speakerDeviceName: null,
+          speakerDevices: [],
+          speakerSourceId: null,
+          micActive: false,
+          micDeviceId: null,
+          micDeviceName: null,
+          micDevices: [],
+          micOutputId: null,
+          micMonitor: false,
+          micLevel: 0,
+          micGain: 1,
+          cameraActive: false,
+          cameraDeviceId: null,
+          cameraLens: "back",
+          cameraTorch: false,
+          cameraUrl: null,
+          cameras: [],
+          outputDevices: [],
+          inputDevices: [],
+          virtualCableId: null,
+          virtualMicCaptureId: null,
+          virtualMicCaptureName: null,
+          virtualMicIsDefault: false,
+          virtualSpeakerRenderId: null,
+          virtualSpeakerRenderName: null,
+          virtualSpeakerIsDefault: false,
+          virtualSpeakerDedicated: false,
+          error: null,
+        } satisfies PhoneAvStatus),
+  phoneAvStartSpeaker: (deviceId?: string, sourceDeviceId?: string | null) =>
+    call<PhoneAvStatus>("phone_av_start_speaker", {
+      deviceId: deviceId ?? null,
+      sourceDeviceId: sourceDeviceId ?? null,
+    }),
+  phoneAvStopSpeaker: (deviceId?: string) =>
+    call<PhoneAvStatus>("phone_av_stop_speaker", { deviceId: deviceId ?? null }),
+  phoneAvSetSpeakerSource: (sourceDeviceId: string | null) =>
+    call<PhoneAvStatus>("phone_av_set_speaker_source", { sourceDeviceId }),
+  phoneAvStartMic: (
+    deviceId?: string,
+    outputDeviceId?: string | null,
+    gain?: number,
+    monitor?: boolean,
+  ) =>
+    call<PhoneAvStatus>("phone_av_start_mic", {
+      deviceId: deviceId ?? null,
+      outputDeviceId: outputDeviceId ?? null,
+      gain: gain ?? null,
+      monitor: monitor ?? null,
+    }),
+  phoneAvStopMic: (deviceId?: string) =>
+    call<PhoneAvStatus>("phone_av_stop_mic", { deviceId: deviceId ?? null }),
+  phoneAvSetMicGain: (gain: number) => call<PhoneAvStatus>("phone_av_set_mic_gain", { gain }),
+  phoneAvSetMicMonitor: (enabled: boolean) =>
+    call<PhoneAvStatus>("phone_av_set_mic_monitor", { enabled }),
+  phoneAvSetWindowsDefaultAudio: (deviceId: string) =>
+    call<PhoneAvStatus>("phone_av_set_windows_default_audio", { deviceId }),
+  phoneAvInstallVirtualCable: (kind: "vbcable" | "hificable" = "vbcable") =>
+    call<PhoneAvStatus>("phone_av_install_virtual_cable", { kind }),
+  phoneAvStartCamera: (deviceId?: string, lens?: "back" | "front", torch?: boolean, fps?: number) =>
+    call<PhoneAvStatus>("phone_av_start_camera", {
+      deviceId: deviceId ?? null,
+      lens: lens ?? null,
+      torch: torch ?? null,
+      fps: fps ?? null,
+    }),
+  phoneAvStopCamera: (deviceId?: string) =>
+    call<PhoneAvStatus>("phone_av_stop_camera", { deviceId: deviceId ?? null }),
+  phonePanelStatus: () =>
+    desktop()
+      ? call<PhonePanelStatus>("phone_panel_status")
+      : Promise.resolve({
+          running: true,
+          enabled: true,
+          port: 18768,
+          url: "http://192.168.1.10:18768/?t=demo-token",
+          urls: ["http://192.168.1.10:18768/?t=demo-token"],
+          pcName: "Lumen PC",
+          token: "demo-token",
+          requireToken: true,
+          clients: [],
+          activeProfileId: "gaming-hud",
+          activeProfileName: "Игровой HUD",
+        } satisfies PhonePanelStatus),
+  phonePanelGetConfig: () =>
+    desktop()
+      ? call<PhonePanelConfig>("phone_panel_get_config")
+      : import("@features/phone-panel/model").then((m) => m.createDefaultPhonePanelConfig()),
+  phonePanelSaveConfig: (config: PhonePanelConfig) =>
+    desktop()
+      ? call<PhonePanelConfig>("phone_panel_save_config", { config })
+      : Promise.resolve(config),
+  phonePanelRegenerateToken: () =>
+    desktop()
+      ? call<PhonePanelStatus>("phone_panel_regenerate_token")
+      : Promise.resolve({
+          running: true,
+          enabled: true,
+          port: 18768,
+          url: "http://192.168.1.10:18768/?t=new-token",
+          urls: ["http://192.168.1.10:18768/?t=new-token"],
+          pcName: "Lumen PC",
+          token: "new-token",
+          requireToken: true,
+          clients: [],
+          activeProfileId: "gaming-hud",
+          activeProfileName: "Игровой HUD",
+        } satisfies PhonePanelStatus),
+  phonePanelResetPreset: (presetId: string) =>
+    desktop()
+      ? call<PhonePanelConfig>("phone_panel_reset_preset", { presetId })
+      : import("@features/phone-panel/model").then((m) => m.createDefaultPhonePanelConfig()),
+  phonePanelTelemetry: () =>
+    desktop()
+      ? call<PhonePanelTelemetry>("phone_panel_telemetry")
+      : import("@features/phone-panel/model").then((m) => m.samplePhonePanelTelemetry()),
+  phonePanelOpenOnDevice: (deviceId?: string) =>
+    desktop()
+      ? call<string>("phone_panel_open_on_device", { deviceId: deviceId ?? null })
+      : Promise.resolve("Pixel 9 Pro"),
+  phonePanelMonitors: () =>
+    desktop()
+      ? call<PanelMonitorsSnapshot>("phone_panel_monitors")
+      : Promise.resolve({
+          monitors: [],
+          vddInstalled: false,
+          effectiveMonitorId: null,
+          effectiveMonitorName: null,
+          hasSecondary: false,
+        } satisfies PanelMonitorsSnapshot),
+  phonePanelInstallVdd: () =>
+    desktop()
+      ? call<string>("phone_panel_install_vdd")
+      : Promise.resolve("VirtualDriverControl-x64.exe"),
+  phonePanelOpenDisplaySettings: () =>
+    desktop() ? call<void>("phone_panel_open_display_settings") : Promise.resolve(),
+  phonePanelSetMonitorScale: (scalePercent: number, monitorId?: string) =>
+    desktop()
+      ? call<PanelMonitorsSnapshot>("phone_panel_set_monitor_scale", {
+          monitorId: monitorId ?? null,
+          scalePercent,
+        })
+      : Promise.resolve({
+          monitors: [],
+          vddInstalled: false,
+          effectiveMonitorId: null,
+          effectiveMonitorName: null,
+          hasSecondary: false,
+        } satisfies PanelMonitorsSnapshot),
+  openPhonePanelStudio: () => call<void>("open_phone_panel_studio"),
+  closePhonePanelStudio: () =>
+    desktop() ? call<void>("close_phone_panel_studio") : Promise.resolve(),
   phoneCompanionStatus: () => call<CompanionLiveStatus>("phone_companion_status"),
   phoneCompanionMedia: (limit?: number) =>
     call<CompanionMediaItem[]>("phone_companion_media", { limit: limit ?? null }),
@@ -699,6 +877,15 @@ export const featuresApi = {
     desktop()
       ? call<AmbilightLiveSnapshot>("ambilight_import_rambibox", { json: json ?? null })
       : Promise.resolve(browserAmbilightState),
+  ambilightStopConflict: () =>
+    desktop()
+      ? call<AmbilightLiveSnapshot>("ambilight_stop_conflict")
+      : Promise.resolve({
+          ...browserAmbilightState,
+          error: null,
+          portBusy: false,
+          conflictProcess: null,
+        }),
   ambilightPreviewHeartbeat: () =>
     desktop() ? call<void>("ambilight_preview_heartbeat") : Promise.resolve(),
   ambilightBlackout: () =>

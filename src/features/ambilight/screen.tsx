@@ -17,6 +17,7 @@ export function AmbilightScreen() {
   const [frame, setFrame] = useState<AmbilightFrameEvent | null>(null);
   const [ports, setPorts] = useState<AmbilightPortInfo[]>([]);
   const [importing, setImporting] = useState(false);
+  const [stoppingConflict, setStoppingConflict] = useState(false);
 
   const saveTimerRef = useRef<number | null>(null);
   const pendingConfigRef = useRef<AmbilightConfig | null>(null);
@@ -164,16 +165,40 @@ export function AmbilightScreen() {
       .finally(() => setImporting(false));
   }, []);
 
+  const handleStopConflict = useCallback(() => {
+    const appName = live.conflictProcess;
+    setStoppingConflict(true);
+    const gen = ++configGenRef.current;
+    void api
+      .ambilightStopConflict()
+      .then((snap) => {
+        if (configGenRef.current === gen) setLive(snap);
+        notify.success(
+          appName ? `${appName} закрыт` : "Порт освобождён",
+          `Переподключаюсь к ${snap.config.device.port || "контроллеру"}…`,
+          { source: "Амбилайт" },
+        );
+      })
+      .catch((err: unknown) => {
+        notify.fromError(err, "Не удалось закрыть конкурирующую программу", {
+          source: "Амбилайт",
+        });
+      })
+      .finally(() => setStoppingConflict(false));
+  }, [live.conflictProcess]);
+
   return (
     <AmbilightView
       live={live}
       frame={frame}
       ports={ports}
       importing={importing}
+      stoppingConflict={stoppingConflict}
       onSaveConfig={commitConfig}
       onSetEnabled={handleSetEnabled}
       onRefreshPorts={loadPorts}
       onImportRambibox={handleImportRambibox}
+      onStopConflict={handleStopConflict}
     />
   );
 }

@@ -16,6 +16,7 @@ import {
   resolveInstalledFeatures,
 } from "@entities/feature";
 import { PanelStudio } from "@features/panel";
+import { PhonePanelStudio } from "@features/phone-panel";
 import { WelcomeView, isWelcomeEnabled, useWelcome } from "@pages/welcome";
 import { api, desktop } from "@shared/api";
 import { notify } from "@shared/notifications";
@@ -37,8 +38,10 @@ export default function App() {
   const label = desktop() ? getCurrentWindow().label : "";
   const params = !desktop() ? new URLSearchParams(window.location.search) : null;
   const studio = label === "studio" || params?.get("studio") === "1";
+  const phonePanelStudio =
+    label === "phone-panel-studio" || params?.get("phonePanelStudio") === "1";
 
-  const welcomeGate = !studio && isWelcomeEnabled();
+  const welcomeGate = !studio && !phonePanelStudio && isWelcomeEnabled();
   const welcome = useWelcome(welcomeGate);
   const prefs = useAppPrefs(welcome.resolve);
 
@@ -62,7 +65,7 @@ export default function App() {
   }, []);
 
   const { timer, setTimer } = useTimer(prefs.features.timer);
-  const updater = useUpdater(desktop() && !studio);
+  const updater = useUpdater(desktop() && !studio && !phonePanelStudio);
 
   const extensionSnapshot = useMemo<ExtensionSettingsSnapshot>(
     () => ({
@@ -96,7 +99,7 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (!desktop() || studio) return;
+    if (!desktop() || studio || phonePanelStudio) return;
     const sub = listen<string>("screen-select-start", (event) => {
       const purpose = event.payload === "copy" ? "copy" : "overlay";
       setScreenPurpose(purpose);
@@ -109,7 +112,7 @@ export default function App() {
   }, [studio]);
 
   useEffect(() => {
-    if (studio || selecting) return;
+    if (studio || phonePanelStudio || selecting) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (document.querySelector(":popover-open")) return;
@@ -136,6 +139,10 @@ export default function App() {
 
   if (studio) {
     return <PanelStudio />;
+  }
+
+  if (phonePanelStudio) {
+    return <PhonePanelStudio />;
   }
 
   const mainState: MainState = {

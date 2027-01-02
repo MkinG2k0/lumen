@@ -84,7 +84,7 @@ let cacheEpoch = 0;
 
 function deviceKeyFor(info: CompanionInfo | null | undefined): string {
   if (!info?.paired) return "";
-  return `${info.host ?? ""}:${info.port ?? ""}:${info.deviceName ?? ""}`;
+  return `${info.activeDeviceId ?? ""}:${info.host ?? ""}:${info.port ?? ""}:${info.deviceName ?? ""}`;
 }
 
 function getStorage(): Storage | null {
@@ -242,11 +242,35 @@ function discoveredEqual(
   return true;
 }
 
+function pairedDevicesEqual(
+  a: CompanionInfo["devices"] | undefined,
+  b: CompanionInfo["devices"] | undefined,
+): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) {
+    if (
+      left[i].id !== right[i].id ||
+      left[i].host !== right[i].host ||
+      left[i].port !== right[i].port ||
+      left[i].deviceName !== right[i].deviceName ||
+      left[i].role !== right[i].role ||
+      left[i].active !== right[i].active ||
+      left[i].online !== right[i].online
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function compInfoEqual(a: CompanionInfo | null, b: CompanionInfo | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
   return (
     a.paired === b.paired &&
+    a.activeDeviceId === b.activeDeviceId &&
     a.host === b.host &&
     a.port === b.port &&
     a.deviceName === b.deviceName &&
@@ -256,6 +280,7 @@ function compInfoEqual(a: CompanionInfo | null, b: CompanionInfo | null): boolea
     a.pairCode === b.pairCode &&
     a.pairPort === b.pairPort &&
     a.qrPayload === b.qrPayload &&
+    pairedDevicesEqual(a.devices, b.devices) &&
     discoveredEqual(a.discovered, b.discovered)
   );
 }

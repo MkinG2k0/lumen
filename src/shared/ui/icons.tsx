@@ -154,6 +154,16 @@ function featurePaths(id: FeatureId): ReactNode {
           <path d="M10.5 18h3" />
         </>
       );
+    case "phone_panel":
+      return (
+        <>
+          <rect x="2.5" y="5.5" width="19" height="13" rx="2.5" />
+          <rect x="5.5" y="8.5" width="5.5" height="7" rx="1" />
+          <path d="M13.5 9h5" />
+          <path d="M13.5 12h5" />
+          <path d="M13.5 15h3.5" />
+        </>
+      );
     case "dispatcher":
       return (
         <>
@@ -293,6 +303,7 @@ function modePaths(mode: Mode): ReactNode {
     case "prayer":
     case "weather":
     case "phone":
+    case "phone_panel":
     case "dispatcher":
     case "translate":
     case "dictation":

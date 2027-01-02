@@ -75,6 +75,9 @@ const PanelView = lazy(() =>
 const PhoneScreen = lazy(() =>
   import("@features/phone").then((m) => ({ default: m.PhoneScreen })),
 );
+const PhonePanelScreen = lazy(() =>
+  import("@features/phone-panel").then((m) => ({ default: m.PhonePanelScreen })),
+);
 const PrayerScreen = lazy(() =>
   import("@features/prayer").then((m) => ({ default: m.PrayerScreen })),
 );
@@ -118,6 +121,7 @@ const tabs: Record<Mode, ReactElement> = {
   prayer: <PrayerScreen />,
   weather: <WeatherScreen />,
   phone: <PhoneTab />,
+  phone_panel: <PhonePanelScreen />,
   dispatcher: <DispatcherTab />,
   translate: <TranslateTab />,
   dictation: <DictationScreen />,

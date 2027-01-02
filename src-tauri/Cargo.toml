@@ -1,6 +1,6 @@
 [package]
 name = "lumen"
-version = "0.22.1"
+version = "0.23.0"
 description = "Lumen work overlay"
 edition = "2021"
 rust-version = "1.77"
@@ -33,6 +33,9 @@ windows = { version = "0.61", features = [
   "Media",
   "Media_Control",
   "Media_Ocr",
+  "Graphics_Capture",
+  "Graphics_DirectX",
+  "Graphics_DirectX_Direct3D11",
   "Graphics_Imaging",
   "Storage_Streams",
   "Foundation",
@@ -67,6 +70,9 @@ windows = { version = "0.61", features = [
   "Win32_System_LibraryLoader",
   "Win32_System_Performance",
   "Win32_System_Threading",
+  "Win32_System_WinRT",
+  "Win32_System_WinRT_Direct3D11",
+  "Win32_System_WinRT_Graphics_Capture",
   "Win32_UI_Accessibility",
   "Win32_UI_HiDpi",
   "Win32_UI_Input_KeyboardAndMouse",
@@ -77,6 +83,7 @@ windows = { version = "0.61", features = [
   "Win32_System_SystemInformation",
   "Win32_System_Registry",
   "Win32_Devices_Bluetooth",
+  "Win32_Devices_Display",
   "Win32_Devices_DeviceAndDriverInstallation",
   "Win32_Devices_Properties",
   "Win32_Security_Cryptography",
@@ -104,6 +111,11 @@ debug = false
 incremental = false
 
 [profile.dev.package.tinyasr]
+opt-level = 3
+debug = false
+incremental = false
+
+[profile.dev.package.image]
 opt-level = 3
 debug = false
 incremental = false

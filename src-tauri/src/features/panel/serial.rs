@@ -741,9 +741,15 @@ fn ignored_ports(app: &AppHandle) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn ambilight_port(app: &AppHandle) -> Option<String> {
+    app.try_state::<crate::features::ambilight::AmbilightState>()
+        .and_then(|state| state.configured_port())
+}
+
 fn claim(app: &AppHandle) -> Option<Box<dyn SerialPort>> {
     let preferred = port_pref(app);
     let ignored = ignored_ports(app);
+    let reserved_ambilight = ambilight_port(app);
     let mut ports = serialport::available_ports().ok()?;
     if preferred
         .as_deref()
@@ -760,7 +766,12 @@ fn claim(app: &AppHandle) -> Option<Box<dyn SerialPort>> {
         };
         return try_open(&info);
     }
-    ports.retain(|info| !is_ignored_port(&ignored, &info.port_name));
+    ports.retain(|info| {
+        !is_ignored_port(&ignored, &info.port_name)
+            && !reserved_ambilight
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(&info.port_name))
+    });
     ports.sort_by(|a, b| a.port_name.cmp(&b.port_name));
     for info in ports {
         let SerialPortType::UsbPort(usb) = &info.port_type else {
